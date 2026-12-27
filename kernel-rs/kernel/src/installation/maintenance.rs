@@ -147,7 +147,7 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
     if path == "/_konae/health" {
         return next.run(request).await;
     }
-    let Some(deployment) = deployment_for(&state, request.headers()).await else {
+    let Some(deployment) = crate::routing::shared_deployment_for(&state, request.headers()).await else {
         if let Some(message) = crate::recovery::hold(&state.data_root) { return refusal(&message); }
         return next.run(request).await;
     };

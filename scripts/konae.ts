@@ -36,6 +36,7 @@ import { ACTION_TYPES_FILE, renderActionTypes } from "../src/lib/action-types";
 import { defaultModuleStates } from "../src/lib/app-folder";
 import { verifyServerFolder } from "../src/kernel/functions";
 import { exportProjectInventory, folderArchiveEntries } from "../src/lib/export-project-inventory";
+import { assetBundle, assetEntries, readAssets } from "./project-assets";
 import { exportArtifactEntries } from "./konae-export";
 import { requirePortableTypeConfig } from "./portable-type-config";
 import { folderBuildCandidate, rebuildBeforeReuse } from "./folder-build-candidate";
@@ -89,7 +90,7 @@ function describePolicy(policy: SignupPolicy) {
 export function signupPolicyWarning(wanted: SignupPolicy, current: SignupPolicy): string | undefined {
   const entries = (policy: SignupPolicy) => policy.allowlist.map((entry) => entry.trim().toLowerCase()).filter(Boolean).sort().join("\n");
   if (wanted.mode === current.mode && !wanted.passkeys === !current.passkeys && (wanted.mode !== "allowlist" || entries(wanted) === entries(current))) return undefined;
-  return `konae.json asks for signup ${describePolicy(wanted)}, but this app has ${describePolicy(current)}. A publish sets the policy only on the first release and never changes who may join afterwards. Change it in the editor's Settings > Access > Sign-in, or use module_set on auth with a credential that holds manage_users.`;
+  return `konae.json asks for signup ${describePolicy(wanted)}, but this app has ${describePolicy(current)}. A publish sets the policy only on the first release and never changes who may join afterwards. Change it in the editor's Settings > Access > Users, or use module_set on auth with a credential that holds manage_users.`;
 }
 
 
@@ -170,7 +171,7 @@ test      --dir <folder> status|calls|reply <call-id>|schedule <action>|intake <
           Reads local test state, accepts a staged file with --path and --file, supplies a JSON reply,
           runs a paused schedule, or consumes ordered response steps. It never targets production.
 pull      --dir <folder> [--url <installation URL>]
-          Downloads app/, dist/, konae.json settings and data into <folder>/.konae/pull. Needs login
+          Downloads app/, assets/, dist/, konae.json settings and data into <folder>/.konae/pull. Needs login
           --export-data. Use --data-only to refresh data without changing sources or their base markers.
           It replaces local sources and settings only when their saved digests match; otherwise it
           stages published files and preserves local edits. dev --reset imports pulled data after a backup.
@@ -197,6 +198,8 @@ contract  --dir <folder> [--out <folder>]   Writes action-contract.json, its sch
           actions.d.ts, which types miniapp.actions.call.
 publish   --dir <folder> [--url <installation URL>] [--plan [--json]] [--confirm-schema <confirmation>]
           [--build-ref <ref> --reviewed-artifact-digest <sha256>]
+          Publishes assets/ beside the build at /assets/. An absent directory keeps the current
+          assets. An empty one clears them. The 256 MiB assets quota is separate from dist/.
           Builds and publishes to --url or the installation login saved. Set each signing secret
           with secret set first. The Kernel changes the database to what schema.sql states. A
           change that drops a table or a column, or changes a column's type, prints its plan and
@@ -207,7 +210,7 @@ conform   --url <app URL> --contract <file> [--token <app session>] [--key <API 
           Calls every action and checks the answers against the contract. It runs each mutation once,
           so point it at a test Deployment.
 export    --dir <folder> --out <empty folder> [--with-data]
-          Writes konae.json, app/, dist/, server/ when present and generated developer files.
+          Writes konae.json, app/, assets/, dist/, server/ when present and generated developer files.
           Published folders retain their built version even when editable sources are ahead.
           --with-data adds the published app's data/ and needs a credential from
           login --export-data. Secrets never go with it.
@@ -484,6 +487,7 @@ export async function publishLocal(root: string, config: Config, token: string, 
   const marker = await json<{ sourcesRevision: number; installation?: string; projectId?: string }>(path.join(root, ".konae/source-revision.json")).catch(() => undefined);
   const scopedMarker = matchesSourceRevisionScope(marker, installation, project.id) ? marker : undefined;
   const prepared = await buildLocal(root, { customBuild: false, settings: config.settings });
+  const assets = await readAssets(root);
   const sourcePayload = prepared.source;
   checkSourceFiles(sourcePayload);
   checkArtifact(prepared.artifact);
@@ -495,9 +499,10 @@ export async function publishLocal(root: string, config: Config, token: string, 
   const request = {
     project,
     prepare: async () => {
-      const remote = await client.call<{ deployment?: { id: string } | null; sourcesRevision: number }>("project_inspect", { projectId: project.id });
+      const remote = await client.call<{ deployment?: { id: string } | null; sourcesRevision: number; assets?: Record<string, string> }>("project_inspect", { projectId: project.id, ...(assets && { includeAssets: true }) });
       first = !remote.deployment;
       return {
+        assets: await assetBundle(assets, remote.assets),
         sources: sourcePayload, visibility: manifest.visibility ?? "private", artifact: prepared.artifact, serverArtifact: prepared.serverArtifact,
         initialSignupPolicy: first ? wanted : undefined, contactEmail: first ? config.contactEmail : undefined,
         initialModules: first ? initialModules : undefined,
@@ -520,7 +525,7 @@ export async function publishLocal(root: string, config: Config, token: string, 
       return {
         ...report,
         sourceRevision: { observed: null, planned: null },
-        plan: { mode: "local-first-release" },
+        plan: { mode: "local-first-release", ...(assets && { assets: { files: assets.files.length, bytes: assets.files.reduce((sum, entry) => sum + entry.size, 0) } }) },
         expiresAt: null,
         productionRequirements: ["This project is not registered on the installation. A normal publish will register it and create its first Deployment.", ...await productionRequirements(root)],
       };
@@ -549,7 +554,7 @@ export async function publishLocal(root: string, config: Config, token: string, 
     await mkdir(stateDir, { recursive: true });
     const marker = {
       ...sourceRevisionScope(installation, project.id), sourcesRevision, ...fingerprint,
-      settingsDigest: publishedSettingsDigest };
+      assetsDigest: assets?.digest, settingsDigest: publishedSettingsDigest };
     await writeFile(path.join(stateDir, "source-revision.json"), JSON.stringify(marker, null, 2), { mode: 0o600 });
     await writeFile(path.join(stateDir, "published.json"), JSON.stringify(receipt, null, 2));
   } catch (error) {
@@ -717,7 +722,7 @@ export async function exportLocal(root: string, output: string, remote?: { url: 
   const exportSettings = { ...settings, directories, sourceEncodings: source.encodings };
   const inventory = exportProjectInventory([
     { path: SETTINGS_FILE, contents: `${JSON.stringify(exportSettings, null, 2)}\n` },
-...folderFileEntries(source),...artifacts], await folderResources());
+...folderFileEntries(source),...artifacts, ...await assetEntries(await readAssets(root))], await folderResources());
   await writeEntries(output, inventory.entries);
   await createSourceDirectories(output, directories);
   return { output, data: false };
@@ -1306,6 +1311,10 @@ export async function main() {
         console.log(`Plan for ${value.target.projectName} (${value.target.projectId}) at ${value.target.installation}`);
         console.log(`Sources ${value.sourceDigest}; artifact ${value.artifactDigest}; remote sources revision ${value.sourceRevision.planned}.`);
         console.log(value.expiresAt === null ? "This local-only baseline has no remote plan ID or expiry." : `Plan expires ${value.expiresAt}.`);
+        if (value.plan.assets) {
+          const { files, bytes } = value.plan.assets;
+          console.log(files ? `Publishing ${files} static assets totaling ${bytes} bytes.` : "This release clears all static assets.");
+        }
         if (value.plan.schema) {
           console.log(describeSchemaChange(value.plan.schema).join("\n"));
         }

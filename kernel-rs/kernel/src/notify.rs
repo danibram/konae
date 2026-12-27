@@ -252,14 +252,14 @@ fn queue_notices(
 
 fn verified_email(state: &AppState, deployment_id: &str, account: &str) -> anyhow::Result<Option<String>> {
     let path = crate::layout::identity(&state.data_root, &deployment_id);
-    let Some(db) = crate::app_db::read_optional(&path)? else { return Ok(None) };
-    Ok(db
-        .query_row(
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    Ok(crate::app_db::read_current_identity(&path, |db| {
+        db.prepare_cached(
             "SELECT email FROM app_users WHERE id = ?1 AND state = 'active' AND verified_at IS NOT NULL",
-            [account],
-            |row| row.get(0),
-        )
-        .optional()?)
+        )?.query_row([account], |row| row.get(0)).optional()
+    })?)
 }
 #[cfg(test)]
 mod tests {
@@ -468,5 +468,64 @@ mod tests {
         let (subject, text, _) = render(&declared, "Notes", &plain(&json!({}), None));
         assert_eq!(subject, "Notice from Notes");
         assert!(text.ends_with("Notes sent this notice through Konae because you own the app.\n"));
+    }
+}
+
+#[cfg(test)]
+mod recipient_reads {
+    use super::*;
+
+    fn seed(path: &std::path::Path) -> Connection {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let db = Connection::open(path).unwrap();
+        db.execute_batch("CREATE TABLE app_users(id TEXT PRIMARY KEY, email TEXT, state TEXT, verified_at INTEGER);
+            WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<49)
+            INSERT INTO app_users SELECT 'id'||i, i||'@example.test', 'active', 1 FROM n;").unwrap();
+        db
+    }
+
+    #[test]
+    fn recipient_reads_follow_suspension_and_identity_replacement() {
+        let app = crate::accounts::tests::fixture(crate::auth::Verification::Local, false);
+        let path = crate::layout::identity(&app.root, "notes");
+        let email = || verified_email(&app.state, "notes", "id0").unwrap();
+        assert_eq!(email(), None);
+        let db = seed(&path);
+        assert_eq!(email().as_deref(), Some("0@example.test"));
+        db.execute("UPDATE app_users SET state='suspended' WHERE id='id0'", []).unwrap();
+        assert_eq!(email(), None);
+        db.execute("UPDATE app_users SET state='active', verified_at=NULL WHERE id='id0'", []).unwrap();
+        assert_eq!(email(), None);
+        drop(db);
+        let next = path.with_extension("new");
+        let replacement = seed(&next);
+        replacement.execute("UPDATE app_users SET email='new@example.test' WHERE id='id0'", []).unwrap();
+        drop(replacement);
+        std::fs::rename(next, &path).unwrap();
+        assert_eq!(email().as_deref(), Some("new@example.test"));
+        assert_eq!(verified_email(&app.state, "notes", "missing").unwrap(), None);
+        crate::app_db::forget(&path);
+    }
+
+    #[test]
+    #[ignore = "manual benchmark of recipient checks before queuing mail"]
+    fn bench_round2_notices() {
+        let app = crate::accounts::tests::fixture(crate::auth::Verification::Local, false);
+        let path = crate::layout::identity(&app.root, "notes");
+        drop(seed(&path));
+        for count in [1, MAX_RECIPIENTS_PER_RUN] {
+            let ids: Vec<_> = (0..count).map(|i| format!("id{i}")).collect();
+            let mut samples = Vec::new();
+            for run in 0..110 {
+                let start = std::time::Instant::now();
+                for id in &ids {
+                    std::hint::black_box(verified_email(&app.state, "notes", id).unwrap().unwrap());
+                }
+                if run >= 10 { samples.push(start.elapsed().as_nanos()); }
+            }
+            samples.sort_unstable();
+            eprintln!("notices recipients={count} n=100 p50={} p95={} ns", samples[49], samples[94]);
+        }
+        crate::app_db::forget(&path);
     }
 }

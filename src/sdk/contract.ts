@@ -59,7 +59,7 @@ export type SdkModule = {
   title: string;
   summary: string;
   ownerSummary: string;
-  settings: "features" | "sign-in";
+  settings: "features" | "users";
   switch: boolean;
   options: SdkModuleOption[];
   permission: string;
@@ -297,7 +297,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       data: {"version": 1, "components": ["identity"]},
       title: "App accounts",
       ownerSummary: "People sign in to the app with their own account.",
-      settings: "sign-in",
+      settings: "users",
       summary: "Who is using the app. The Kernel owns accounts and sessions. A public app can draw its sign-in.",
       options: [
         { key: "signupPolicy", type: "signup-policy", values: ["open", "allowlist", "invitation"], valueLabels: { open: "Open", allowlist: "Allowlist", invitation: "Invitation only" }, default: null, label: "Who can create an account", help: "Choose who may create an app account. Allowlist entries stay as separate email addresses or domains. With Open and passkeys on, passkeys: true lets anyone create an account with a name and a passkey, without email." },
@@ -308,7 +308,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
         "Visibility decides who may open the app shell. It never grants data access on its own. The owner changes it on the live app, and a deploy can make a public app private but never opens a private one.",
         "An app account has no role the Kernel keeps. An app that needs an administrator keeps roles in its own table, keyed by the account ID that actor.id binds, and its owner names the first one with SQL in the editor's Data panel.",
         "The Deployment's Signup Policy decides who may create an account: Open, Invitation only or an Allowlist. Under Invitation only, the sign-in page offers no account creation; invited people accept from the link in their email, which opens /_konae/invitation and offers every method the app has, passkeys included. On an installation whose development transport sends no email, the owner's invitation call answers that link as acceptUrl, once, for the owner to hand over. A pending person who signs in with the right password, or with Google, is told that an invitation is waiting.",
-        "The owner may add Continue with Google to the sign-in page in Settings > Access > Sign-in, once the app's own Google client ID and secret are set as signing secrets. A Google sign-in reaches the app account that holds the same email, with the same actor.id as the password, and the Signup Policy decides whether an email without an account gets one. Google proves only Gmail addresses and addresses of a Google Workspace domain; any other address signs in with email and password. Password sign-in stays on.",
+        "The owner may add Continue with Google to the sign-in page in Settings > Access > Users, once the app's own Google client ID and secret are set as signing secrets. A Google sign-in reaches the app account that holds the same email, with the same actor.id as the password, and the Signup Policy decides whether an email without an account gets one. Google proves only Gmail addresses and addresses of a Google Workspace domain; any other address signs in with email and password. Password sign-in stays on.",
       ],
       declarations: [
         { key: "sign-in.html, invitation.html, password.html", file: "pages/auth/", summary: "A public app with pages/auth/sign-in.html, pages/auth/invitation.html or pages/auth/password.html shows that page in place of Konae's. They are ordinary pages: the build serves them at /auth/ with the same bundle. Konae's own page returns when the file is gone. A private app always shows Konae's pages. The sign-in page calls options, one of the signIn or signUp calls and then continueToApp. The invitation page calls readLink and completeLink. The password page calls readLink: without a link it asks for the email and calls requestPasswordReset, with one it calls completeLink.",

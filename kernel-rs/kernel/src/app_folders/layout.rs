@@ -25,6 +25,7 @@ paths_under!(folder {
     settings: SETTINGS_FILE,
     sources: "app",
     dist: "dist",
+    assets: "assets",
     data: "data",
     private: ".konae",
     server: "server",

@@ -178,6 +178,8 @@ export async function assembleStaticArtifact(input) {
       if (kind === "module" && !bundled.has(target) && !sourceByServedPath.get(target).startsWith("public/")) pending.push({ target, kind, from, raw });
       return;
     }
+    if (!held.has(target) && target.startsWith("assets/") && kind === "asset" && !/\.(?:html?|xhtml|[cm]?js|css|wasm)$/i.test(target)
+      && input.hasAsset?.(target.slice(7))) return;
     if (!held.has(target)) throw new Error(`${from} references ${raw}, but the Capsule holds no ${target}.`);
     claim(target, target);
     pending.push({ target, kind, from, raw });

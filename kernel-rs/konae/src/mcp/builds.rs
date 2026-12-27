@@ -26,9 +26,9 @@ pub(super) fn definitions() -> Vec<OwnerToolGroup> {
             vec![
                 tool(
                     "project_build",
-                    "Queue a production build of saved sources or a complete project document uploaded for this project. Reusing the requestId with the same inputs recovers the job.",
+                    "Queue a production build of saved sources or a complete project document uploaded for this project. Attach a completed assetsTransferId before review to replace assets/. Include assetsDigest in the candidate identity. Reusing the requestId with the same inputs recovers the job.",
                     json!({
-                        "projectId":id,"baseRevision":revision,"sourcesTransferId":id,"candidateDigest":checksum,
+                        "projectId":id,"baseRevision":revision,"sourcesTransferId":id,"assetsTransferId":id,"candidateDigest":checksum,
                         "mode":{"type":"string","enum":["production"]},"requestId":id
                     }),
                     &[
@@ -135,6 +135,7 @@ pub(super) async fn call(
     }?;
     if let Some(operation) = response.get_mut("operation").and_then(Value::as_object_mut) {
         operation.remove("sourcesTransferId");
+        operation.remove("assetsTransferId");
         operation.remove("profile");
     }
     Ok(response)
@@ -249,6 +250,11 @@ async fn admit(
     let request_id = field(args, "requestId")?;
     let base_revision = args["baseRevision"].as_u64().context("Missing base revision.")?;
     let transfer = args["sourcesTransferId"].as_str();
+    let assets_id = args["assetsTransferId"].as_str();
+    if let Some(id) = assets_id {
+        owner.require("publish", Some(project))?;
+        op["assetsTransferId"] = json!(id);
+    }
     let signature = digest(&serde_json::to_vec(&json!({
         "operation":op,"baseRevision":base_revision,"candidateDigest":args["candidateDigest"],"uploaded":transfer.is_some()
     }))?);
@@ -302,6 +308,9 @@ async fn admit(
                     | "encodings" | "directories" | "manifest" | "updatedAt" | "initialSettings") });
     let modules = builds::modules(state, project).await?;
     validate_candidate(&snapshot, project, &modules)?;
+    let upload = if name == "project_build" {
+        builds::assets::freeze(state, project, principal, assets_id, &mut snapshot).await?
+    } else { None };
     let candidate = build_identity::candidate_digest(&owner.id, &snapshot, &modules)?;
     if name == "project_build" {
         ensure!(
@@ -325,6 +334,7 @@ async fn admit(
             base_revision,
             candidate_digest: &candidate,
             input_digest: &input,
+            assets: upload.as_ref().map(|upload| (state.data_root.as_path(), upload)),
             snapshot: &snapshot,
             modules: &modules,
             operation: &op,
@@ -368,7 +378,11 @@ async fn read(
         page["dependencyDiffTransfer"] = transfers::build_download(state, principal, &bytes, project).await?;
     }
     if args["sources"] == true {
-        let snapshot = jobs::snapshot(&builds::open(&state.data_root)?, &owner.id, project, &id)?;
+        let mut snapshot = jobs::snapshot(&builds::open(&state.data_root)?, &owner.id, project, &id)?;
+        if let Some(fields) = snapshot.as_object_mut() {
+            fields.remove("assetsBundle");
+            fields.remove("inheritedAssets");
+        }
         page["sourcesTransfer"] =
             transfers::build_download(state, principal, &serde_json::to_vec(&snapshot)?, project).await?;
     }

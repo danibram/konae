@@ -15,7 +15,7 @@ mod import_staging;
 pub(crate) mod publication;
 pub use publication::ProjectRelease;
 pub use release::deploy_project;
-pub(crate) use release::deploy_import_in_switch;
+pub(crate) use release::{deploy_import_in_switch, staged_assets};
 
 pub use settings::{Deployment, Settings, Installed, ReleasedSettings, KERNEL_VERSION, is_private};
 pub use input::{DeployInput, ProjectInput, BuildArtifact};
@@ -37,6 +37,6 @@ pub(crate) use settings::released_settings;
 pub(crate) use records::{Recorded, persist_settings_and_record};
 
 pub use validation::{validate_import_release, validate_release};
-pub(crate) use validation::validate_published_release;
+pub(crate) use validation::lock_and_validate_published_folder;
 
 pub(crate) use import_staging::stage_import_release;

@@ -13,7 +13,7 @@ pub fn find_project_deployment(
 }
 
 pub async fn deployment_by_id(state: &AppState, id: &str) -> Option<Deployment> {
-    state.deployments.read().await.values().find(|deployment| deployment.id == id).cloned()
+    state.deployments.read().await.by_id(id).cloned()
 }
 
 pub(crate) async fn register_deployment(state: &AppState, deployment: &Deployment) {
@@ -21,12 +21,12 @@ pub(crate) async fn register_deployment(state: &AppState, deployment: &Deploymen
 }
 
 pub(crate) async fn deployment_exists(state: &AppState, id: &str) -> bool {
-    state.deployments.read().await.values().any(|deployment| deployment.id == id)
+    state.deployments.read().await.by_id(id).is_some()
 }
 
 pub(crate) async fn deployment_at_release(state: &AppState, observed: &Deployment) -> Option<Deployment> {
-    state.deployments.read().await.values().find(|live|
-        live.id == observed.id && live.project_id == observed.project_id
+    state.deployments.read().await.by_id_where(&observed.id, |live|
+        live.project_id == observed.project_id
             && live.artifact_version == observed.artifact_version
     ).cloned()
 }

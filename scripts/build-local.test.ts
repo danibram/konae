@@ -55,6 +55,16 @@ async function folder() {
   return root;
 }
 
+test("a local build checks assets beside app/ before leaving them out of dist", async () => {
+  const root = await folder();
+  await put(root, "app/index.html", '<main><img src="/assets/icons/logo.png"></main>');
+  await expect(buildLocal(root)).rejects.toThrow("no assets/icons/logo.png");
+  await put(root, "assets/icons/logo.png", Uint8Array.of(1, 2, 3));
+  const result = await buildLocal(root);
+  expect(result.artifact.files["index.html"]).toContain("/assets/icons/logo.png");
+  expect(result.artifact.files["assets/icons/logo.png"]).toBeUndefined();
+}, 30_000);
+
 const recipeScript = (server: boolean, end = "") => `
 import { mkdir, writeFile } from "node:fs/promises";
 console.log("recipe invocation");

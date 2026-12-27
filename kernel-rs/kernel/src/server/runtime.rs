@@ -2,6 +2,7 @@
 use crate::*;
 use crate::transfers::{ADMIN_CHUNK, CHUNK, MAX_TRANSFER, download_body, transfer, transfer_call, transfer_path};
 use rusqlite::params;
+use std::sync::LazyLock;
 
 pub use super::mcp_protocol::{
     MCP_BODY_BYTES, MCP_BODY_REFUSED, McpDispatch, VERSION, answer, dispatch, parse_call, read_body_up_to, read_call,
@@ -34,11 +35,14 @@ fn oauth_challenge(resource_metadata: &str) -> Response {
     response
 }
 
+static SESSION_TOOLS: LazyLock<Vec<Value>> = LazyLock::new(runtime_tools);
+static VISITOR_TOOLS: LazyLock<Vec<Value>> = LazyLock::new(anonymous_runtime_tools);
+static ACCOUNT_TOOLS: LazyLock<Vec<Value>> = LazyLock::new(account_tools);
+
 struct RuntimeCaller {
     deployment: Deployment,
     principal: String,
-    tools: Vec<Value>,
-    app_tools: Vec<Value>,
+    granted_tools: Vec<Value>,
     credential: RuntimeCredential,
     _release_guard: crate::NamedLockGuard,
 }
@@ -120,7 +124,7 @@ async fn runtime_caller(state: &AppState, headers: &HeaderMap, peer: Option<std:
         Ok(user) => user,
         Err(_) => return Err(app_unauthorized(state, headers)),
     }};
-    let full_app_tools = published_mcp_tools(&deployment);
+    let full_app_tools = if has_app_oauth_bearer { published_mcp_tools(&deployment) } else { Vec::new() };
     let oauth = if session_user.is_none() {
         match crate::server::app_oauth::authenticate(state, &deployment, headers, &full_app_tools).await {
             Ok(value) => value,
@@ -134,19 +138,13 @@ async fn runtime_caller(state: &AppState, headers: &HeaderMap, peer: Option<std:
     };
     let principal = credential.actor().map(|user| limits::action_principal(&deployment.id, &user.user_id))
         .unwrap_or_else(visitor);
-    let (mut tools, app_tools) = match &credential {
-        RuntimeCredential::Session(_) => (runtime_tools(), full_app_tools),
-        RuntimeCredential::AppMcp(grant) => (
-            Vec::new(),
-            full_app_tools.into_iter()
-                .filter(|tool| tool["name"].as_str().is_some_and(|name| grant.scopes.contains(name)))
-                .collect(),
-        ),
-        RuntimeCredential::Visitor if is_private(&deployment) => (account_tools(), Vec::new()),
-        RuntimeCredential::Visitor => (anonymous_runtime_tools(), Vec::new()),
+    let granted_tools = match &credential {
+        RuntimeCredential::AppMcp(grant) => full_app_tools.into_iter()
+            .filter(|tool| tool["name"].as_str().is_some_and(|name| grant.scopes.contains(name)))
+            .collect(),
+        _ => Vec::new(),
     };
-    tools.extend(app_tools.clone());
-    Ok(RuntimeCaller { deployment, principal, tools, app_tools, credential, _release_guard: release_guard })
+    Ok(RuntimeCaller { deployment, principal, granted_tools, credential, _release_guard: release_guard })
 }
 
 async fn put_transfer(State(state): State<AppState>, AxumPath(id): AxumPath<String>, request: Request) -> Result<Response, Response> {
@@ -218,7 +216,7 @@ async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Re
     let deferred = request.extensions().get::<super::http::RuntimeAppCheck>().cloned();
     let headers = request.headers().clone();
     let peer = crate::request_peer(&request);
-    let RuntimeCaller { deployment, principal, tools, app_tools, credential, _release_guard } = runtime_caller(&state, &headers, peer).await?;
+    let RuntimeCaller { deployment, principal, granted_tools, credential, _release_guard } = runtime_caller(&state, &headers, peer).await?;
     let timing = timing.map(|(request, routed)| (request, routed, std::time::Instant::now()));
     let actor = credential.actor();
     let anonymous = actor.is_none();
@@ -237,22 +235,31 @@ async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Re
             return Err(super::http::unconfirmed(&failure));
         }
     }
+    let (fixed_tools, app_tools): (&[Value], Vec<Value>) = match &credential {
+        RuntimeCredential::Session(_) => {
+            let needs_catalog = method == "tools/list" || tool.is_some_and(|name| name.contains('.'));
+            (&SESSION_TOOLS, if needs_catalog { published_mcp_tools(&deployment) } else { Vec::new() })
+        }
+        RuntimeCredential::AppMcp(_) => (&[], granted_tools),
+        RuntimeCredential::Visitor if account_only => (&ACCOUNT_TOOLS, Vec::new()),
+        RuntimeCredential::Visitor => (&VISITOR_TOOLS, Vec::new()),
+    };
+    let tools = || fixed_tools.iter().chain(&app_tools);
     if account_only
         && !(["initialize", "ping"].contains(&method)
             || method.starts_with("notifications/")
-            || (method == "tools/call"
-                && call["params"]["name"].as_str().is_some_and(|name| tools.iter().any(|t| t["name"] == name))))
+            || tool.is_some_and(|name| tools().any(|t| t["name"] == name)))
     {
         return Err(app_unauthorized(&state, &headers));
     }
     let mut limited_response = session;
     let mut session_cookie: Option<HeaderValue> = None;
-    let (id, name) = match dispatch(&call, env!("CARGO_PKG_VERSION"), INSTRUCTIONS, || &tools) {
+    let (id, name) = match dispatch(&call, env!("CARGO_PKG_VERSION"), INSTRUCTIONS, || tools().collect::<Vec<_>>()) {
         McpDispatch::Tool { id, name } => (id, name),
         McpDispatch::Reply(response) => return Ok(response),
     };
-    let Some(definition) = tools.iter().find(|t| t["name"] == name) else {
-        if runtime_tools().iter().any(|t| t["name"] == name) {
+    let Some(definition) = tools().find(|t| t["name"] == name) else {
+        if SESSION_TOOLS.iter().any(|t| t["name"] == name) {
             return Err(Json(json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"authentication-required"}],"isError":true}})).into_response());
         }
         return Err(rpc_error(id, -32602, "Unknown tool or insufficient permission."));
@@ -260,7 +267,12 @@ async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Re
     let arguments = tool_arguments(&call, definition)
         .map_err(|error| rpc_error(id.clone(), -32602, &error.to_string()))?;
     let published_action_tool = name.contains('.') && app_tools.iter().any(|tool| tool["name"] == name);
-    if name == "actions_invoke" || published_action_tool {
+    let action = match name {
+        "actions_invoke" => Some(arguments["name"].as_str().unwrap()),
+        _ if published_action_tool => Some(name),
+        _ => None,
+    };
+    if action.is_some() {
         let limited = state.guards.check_action(&app, actor.map(|user| user.user_id.as_str()), || {
             state.guards.client_ip(peer, &headers) });
         if let Err(wait) = limited { return Err(rate_limited_tool(&id, wait)); }
@@ -291,7 +303,7 @@ async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Re
             }
             None => Err(anyhow::anyhow!("authentication-required")),
         }
-    } else if account_tools().iter().any(|t| t["name"] == name) {
+    } else if ACCOUNT_TOOLS.iter().any(|t| t["name"] == name) {
         let client = state.guards.client_ip(peer, &headers);
         match crate::accounts::runtime_tool(&state, &headers, client, name, &arguments).await {
             Ok((value, cookie)) => {
@@ -322,12 +334,16 @@ async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Re
     if let Some(limits::Busy(wait)) = result.as_ref().err().and_then(|e| e.downcast_ref::<limits::Busy>()) {
         return Err(rate_limited_tool(&id, *wait));
     }
+    let require_replica = result.is_ok() && action.is_some_and(|action| state.copies.replica.requires(&app, action));
     let clear_cookie = name == "auth_logout" && result.is_ok();
     let mut response = answer(id, Ok(tool_result(result)));
     if let Some((request, routed, authenticated)) = timing {
         response.extensions_mut().insert(super::http::DrillReply {
             request, routed, authenticated, answered: std::time::Instant::now(),
         });
+    }
+    if require_replica {
+        response.extensions_mut().insert(crate::copies::disk::RequireReplica);
     }
     if limited_response {
         response.extensions_mut().insert(super::http::DataAndIdentityResponse);
@@ -537,9 +553,9 @@ pub fn transfer_tools(runtime: bool) -> Vec<Value> {
             if runtime {
                 "Start a size-bounded upload with an expected SHA-256 checksum. A file is at most the installation's per-file limit, which a refusal names."
             } else {
-                "Start a size-bounded upload with an expected SHA-256 checksum. An upload is at most 32 MiB unless it names a component of an export, which may be as large as that component's quota."
+                "Start a size-bounded upload with an expected SHA-256 checksum. An upload is at most 32 MiB unless it names an export component or the assets bundle for a release."
             },
-            json!({"size":{"type":"integer","minimum":1},"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"projectId":{"type":"string"},"component":{"type":"string","enum":crate::package::component_names()},"name":{"type":"string"},"type":{"type":"string"},"visibility":{"type":"string","enum":["private","public","app-users"]},"folder":{"type":"string"}}),
+            json!({"size":{"type":"integer","minimum":1},"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"projectId":{"type":"string"},"component":{"type":"string","enum":crate::package::component_names().into_iter().chain(["assets".to_owned()]).collect::<Vec<_>>()},"name":{"type":"string"},"type":{"type":"string"},"visibility":{"type":"string","enum":["private","public","app-users"]},"folder":{"type":"string"}}),
             &["size", "sha256"],
             false,
         ),
@@ -612,7 +628,7 @@ fn runtime_action_result(reply: crate::actions::ActionReply) -> (Result<Value>, 
 pub use crate::deployments::{keep_private, validate_import_release, validate_release};
 
 async fn counted(state: &AppState, app: &str, headers: &HeaderMap) -> bool {
-    let deployment = crate::deployment_by_id(state, app).await;
+    let deployment = state.deployments.read().await.shared_by_id(app);
     match deployment {
         Some(deployment) => !crate::enter::entered_request(state, &deployment, headers).await,
         None => true,
@@ -629,14 +645,14 @@ pub async fn runtime_call(
 ) -> Result<Value> {
     if name.starts_with("auth_") {
         if let Some(id) = app {
-            if let Some(deployment) = state.deployments.read().await.values().find(|deployment| deployment.id == id) {
+            if let Some(deployment) = state.deployments.read().await.by_id(id) {
                 crate::modules::require_on(&deployment.modules, "auth")?;
             }
         }
     }
     if name == "actions_invoke" {
         if let Some(id) = app {
-            if let Some(deployment) = state.deployments.read().await.values().find(|deployment| deployment.id == id) {
+            if let Some(deployment) = state.deployments.read().await.by_id(id) {
                 crate::modules::require_on(&deployment.modules, "actions")?;
             }
         }
@@ -766,6 +782,67 @@ pub fn origin(state: &AppState, headers: &HeaderMap) -> String {
 mod tests {
     use axum::http::{header, HeaderMap};
     use serde_json::json;
+
+    async fn mcp_schemas(state: &crate::AppState, cookie: Option<&str>, call: serde_json::Value) -> serde_json::Value {
+        use crate::accounts::tests::{APP_HOST, request};
+        let mut request = request("POST", APP_HOST, "/_konae/mcp", call);
+        if let Some(cookie) = cookie {
+            request.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
+        }
+        let response = super::runtime(axum::extract::State(state.clone()), request).await;
+        let body = axum::body::to_bytes(response.into_body(), 100_000).await.unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn runtime_schemas_follow_the_session_and_current_publication() {
+        use crate::accounts::tests::{APP_HOST, app_signup, cookie_of, fixture};
+        let app = fixture(crate::auth::Verification::Local, false);
+        let cookie = cookie_of(&app_signup(&app, APP_HOST, "member@example.test").await).unwrap();
+        let mut deployment = app.app(APP_HOST).await;
+        deployment.modules.insert("mcp".into(), json!({"on": true}));
+        deployment.modules.insert("actions".into(), json!({"on": true}));
+        deployment.actions = json!({"version":1,"actions":{"notes.mine":{
+            "kind":"query","access":"authenticated","statement":"SELECT ?1 AS owner LIMIT 1",
+            "bindings":[{"source":"actor","field":"id"}],"mcp":{"description":"List my notes."}
+        }}}).to_string();
+        crate::deployments::register_deployment(&app.state, &deployment).await;
+        let list = || json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+        let mut expected = super::runtime_tools();
+        expected.extend(super::published_mcp_tools(&deployment));
+        let member = mcp_schemas(&app.state, Some(&cookie), list()).await;
+        assert_eq!(member["result"]["tools"], json!(expected));
+        let visitor = mcp_schemas(&app.state, None, list()).await;
+        assert_eq!(visitor["result"]["tools"], json!(super::anonymous_runtime_tools()));
+        let denied = mcp_schemas(&app.state, None, json!({
+            "jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"notes.mine","arguments":{}}
+        })).await;
+        assert_eq!(denied["error"]["code"], -32602);
+        deployment.modules.insert("mcp".into(), json!({"on": false}));
+        crate::deployments::register_deployment(&app.state, &deployment).await;
+        let changed = mcp_schemas(&app.state, Some(&cookie), list()).await;
+        assert_eq!(changed["result"]["tools"], json!(super::runtime_tools()));
+    }
+
+    #[tokio::test]
+    #[ignore = "manual benchmark, run with --release and --nocapture"]
+    async fn bench_runtime_schemas() {
+        use crate::accounts::tests::{APP_HOST, fixture, request};
+        let app = fixture(crate::auth::Verification::Local, false);
+        for method in ["ping", "tools/list"] {
+            let call = json!({"jsonrpc":"2.0","id":1,"method":method});
+            let mut times = Vec::new();
+            for iteration in 0..1100 {
+                let request = request("POST", APP_HOST, "/_konae/mcp", call.clone());
+                let start = std::time::Instant::now();
+                let response = super::runtime_reply(app.state.clone(), request).await.unwrap();
+                assert!(response.status().is_success());
+                if iteration >= 100 { times.push(start.elapsed().as_nanos()); }
+            }
+            times.sort_unstable();
+            eprintln!("MCP {method} n=1000 p50={} ns p95={} ns", times[499], times[949]);
+        }
+    }
 
     #[tokio::test]
     async fn only_an_app_session_can_authorize_an_http_upload() {

@@ -8,7 +8,7 @@ Each app decides these for itself. The host does not replace them. For the tasks
 | --- | --- |
 | [Signup policy](#signup-policy) | `module_set` and `modules_read` on `auth` |
 | [Sign-in methods](#sign-in-methods) | `signInMethods`, the Google client and its callbacks |
-| [Users and invitations](#users-and-invitations) | `app_users_list`, `app_user_suspend`, `app_user_resume`, `app_user_enter` and the `app_invitations` tools |
+| [Users and invitations](#users-and-invitations) | `app_users_list`, `app_user_suspend`, `app_user_resume`, `app_user_verify`, `app_user_send_verification`, `app_user_enter` and the `app_invitations` tools |
 | [Verified accounts](#verified-accounts) | The `/_konae/auth/` routes and the runtime account tools |
 | [Owner signup](#owner-signup) | `POST /_konae/owner/signup` and `GET /_konae/owner/config` |
 | [Account email](#account-email) | `mail_status` and the mail queue |
@@ -32,7 +32,7 @@ A first release may set any mode in `initialSignupPolicy` with `publish`. The Ke
 
 A republish keeps the policy. The one exception is a public app republished as private, which turns Open into Invitation only and ends passkey-only signup.
 
-The editor's Deploy dialog sends `initialSignupPolicy` on a first publish. After that it shows the current policy read-only. The owner changes it in **Settings > Access > Sign-in**.
+The editor's Deploy dialog sends `initialSignupPolicy` on a first publish. After that it shows the current policy read-only. The owner changes it in **Settings > Access > Users**.
 
 When the owner's request leaves access open for an app with accounts, an agent proposes private and `invitation`.
 
@@ -52,7 +52,11 @@ The `auth` module's `signInMethods` option defaults to `["password"]`. An app ca
 
 A verified email user can add or remove a key in their own session after confirming their password or signing in with Google or a passkey within five minutes. Support sessions cannot do this.
 
-Only the owner's editor session can issue an [enrollment link](../accounts-and-access.md#manage-passkeys-in-app-accounts). An active account must present its own session at both registration steps. An owner can reset accounts without email, and any account in an app whose only method is passkeys. A reset requires the account ID and fresh owner authentication. The Kernel records the actor, operation, account ID and time in `passkey_audit`. It stores a hash of the enrollment secret. Email verification settings leave accounts without email unchanged. Suspension closes sessions and cancels enrollment. For accounts without email, resume returns an account with a remaining credential to active status and one without a credential to pending status.
+Only the owner's editor session can issue an [enrollment link](../accounts-and-access.md#manage-passkeys-in-app-accounts). An active account must present its own session at both registration steps.
+
+An owner can [reset access](../accounts-and-access.md#recover-a-lost-passkey) for accounts without email. An email account also qualifies when `verified` is true and the app uses only passkeys. A reset leaves `verified` unchanged and sets `state` to `pending` until registration. An unaccepted invitation needs a resend. Suspended accounts cannot reset. A reset requires the account ID and fresh owner authentication. The Kernel records the actor, operation, account ID and time in `passkey_audit`. It stores a hash of the enrollment secret.
+
+Email verification settings leave accounts without email unchanged. Suspension closes sessions and cancels enrollment. For accounts without email, resume returns an account with a remaining credential to active status and one without a credential to pending status.
 
 ### The app's Google client
 
@@ -66,7 +70,7 @@ Those names take only `use: "google"`. Konae never returns the values, and no ro
 - the same on a verified custom domain;
 - `<domain>/p/<id>/_konae/auth/google/callback` while the path address is on. The name address uses this callback too, so a rename leaves it working.
 
-**Settings > Access > Sign-in** in the editor shows the same redirect URIs, the two fields and the switch.
+**Settings > Access > Users** in the editor shows the same redirect URIs, the two fields and the switch.
 
 | Situation | Answer |
 | --- | --- |
@@ -108,13 +112,17 @@ These tools take a `projectId` and need `manage_users` and the project grant. Ea
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `app_users_list` | `userId`, `limit` (1 to 100, default 50), `cursor`, `state` | `{ users: [{ userId, email, displayName, name, passkeys, enrollmentId, enrollmentExpiresAt, state, verified, verifiedAt, createdAt, credentials? }], nextCursor }`. Email accounts sort by email. Passkey accounts sort by ID, have null `email` and `verifiedAt`, and list each credential's `id`, `rp`, `created`, `used` and `revoked`. |
+| `app_users_list` | `userId`, `limit` (1 to 100, default 50), `cursor`, `state` | `{ users: [{ userId, email, displayName, name, passkeys, enrollmentId, enrollmentExpiresAt, state, verified, verifiedAt, emailVerified, ownerVerifiedAt, needsPassword, setupId, verificationId, pendingInvitationId, createdAt, credentials? }], nextCursor }`. Email accounts sort by email. Accounts without email sort by ID, have null `email` and `verifiedAt`, and list each credential's `id`, `rp`, `created`, `used` and `revoked`. |
 | `app_user_suspend`, `app_user_resume` | `userId` | `{ userId, email, state }`. Suspension ends sessions and open links and keeps the ID, password and rows. For email accounts, resume returns `active` if the account ever verified, otherwise `pending`. |
-| `app_user_enter` | `userId` | `{ userId, email, url, expiresAt }`. `url` is `/_konae/enter#entry=<token>` on the app's host and signs the browser that opens it in as that active account, once, within two minutes. Needs the owner's own browser session. The audit row names the account, and Usage and Signals do not count the session. |
+| `app_user_verify` | `userId`, `email`, optional `replaceSetupLink` | Activates the account without email. Share the one-time `setupUrl` privately if the person needs a password. Replace the link only while `needsPassword` is true. |
+| `app_user_send_verification` | `userId`, `email` | Sends a verification link for a pending account or a password recovery link for an active account. Resend a pending invitation through `app_invitation_resend` instead. |
+| `app_user_enter` | `userId` | `{ userId, email, url, expiresAt }`. `url` is `/_konae/enter#entry=<token>` on the app's host and signs the browser that opens it in as that active account, once, within two minutes. Needs the owner's own browser session. Passkeys-only apps refuse this operation. The audit row names the account, and Usage and Signals do not count the session. |
 | `app_invitations_create` | `emails` (1 to 50), `idempotencyKey` (8 to 128 characters) | `{ policy, results: [...] }`, one per distinct address: `invited` with `invitationId`, `expiresAt`, `acceptable` and `delivery`; `already-invited` with the pending `invitationId`; `already-member`; `suspended`; or `invalid-email`. |
 | `app_invitations_list` | `limit`, `cursor` | `{ invitations: [{ invitationId, email, status, invitedBy, createdAt, expiresAt, acceptedAt, revokedAt, delivery, sends }], nextCursor }`, newest first. |
 | `app_invitation_resend` | `invitationId`, `idempotencyKey` | A new seven-day link for a pending invitation; the earlier link stops working. Refused for an accepted or revoked invitation and for an active or suspended account. |
 | `app_invitation_revoke` | `invitationId` | Ends a pending invitation. Revoking twice answers the same; an accepted invitation is refused. |
+
+Both verification tools require the owner's browser session and a password-enabled app. They refuse suspended users. Check the result with `app_users_list`. The `verified` flag includes owner approval. Only `emailVerified` tells you the person proved control of the mailbox. The owner setup link expires after 30 minutes and works once.
 
 The editor's Settings > Access > Users calls the same tools with the owner's session. It reuses one idempotency key when a batch is retried. While `mail_status` reports `sending: false`, it turns invite and resend off and shows the reason.
 
@@ -149,7 +157,7 @@ Under local verification nobody proves an email, so whoever signs up first with 
 
 ## Verified accounts
 
-`KONAE_ACCOUNT_VERIFICATION=required` makes every new account, owner or app user, prove its email before it is active. The default `local` keeps unverified signup for development. [Operate an installation](../operate.md#verified-accounts) covers the switch.
+`KONAE_ACCOUNT_VERIFICATION=required` requires email confirmation for signup with an email address. An owner may also activate an app account with `app_user_verify`. This does not confirm the email address. The default `local` keeps unverified signup for development. [Operate an installation](../operate.md#verified-accounts) covers the switch.
 
 In required mode, signup takes only an email. The person chooses the password on the page the link opens.
 

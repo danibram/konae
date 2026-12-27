@@ -34,9 +34,11 @@ The home opens with the Refugio landscape. A working list lets visitors add a na
 
 ## Add or change a docs page
 
-Edit the markdown under `docs/`. A new page also needs an entry in `docs/site.json`, which holds the navigation. Write links to other pages as relative `.md` paths, such as `./capsule.md#layout`, so they work in the repository and on the site. Write a diagram as a `mermaid` code block and say the same in the paragraph under it, because an agent reads the markdown and search skips the block. `bun run docs:site` copies `@mermaid-js/tiny` into `public/docs/vendor/`, about 2.9 MB that only a page with a diagram loads. A page that only keeps an old address alive goes under `unlisted` in `docs/site.json`.
+Edit the markdown under `docs/`. Add a page to the navigation in `docs/site.json`. The generator already includes every file under `docs/adr/`, so link a new decision from `docs/adr/README.md`. Write links to other pages as relative `.md` paths, such as `./capsule.md#layout`, so they work in the repository and on the site. Write a diagram as a `mermaid` code block and say the same in the paragraph under it, because an agent reads the markdown and search skips the block. `bun run docs:site` copies `@mermaid-js/tiny` into `public/docs/vendor/`, about 2.9 MB that only a page with a diagram loads. A page that only keeps an old address alive goes under `unlisted` in `docs/site.json`.
 
-`scripts/docs-site.test.ts` fails when a page in the navigation is missing, when a relative link names a file or a heading that does not exist, or when the MCP reference misses a tool the Kernel registers.
+Run `bun test --timeout 30000 scripts/docs-site.test.ts` from the repository root. It checks navigation, links, diagram captions, the ADR index and search rows. It also checks the MCP reference against registered tools and the operator table against storage and copy settings in the Kernel.
+
+Search opens the heading that contains the match, including nested headings. The generator skips Mermaid source. If a section exceeds the SQL batch budget, split it with a descriptive subheading. After publishing, reload the search rows with the seed command below.
 
 ## Publish it
 

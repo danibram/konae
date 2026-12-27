@@ -1228,6 +1228,7 @@ impl Repository {
         package.validate_inventory(max_bytes)?;
         std::fs::create_dir_all(destination)?;
         let mut cleanup = RemoveDirectory(destination.to_owned(), false);
+        let mut previous = None::<(&AppCutBlock, Vec<u8>)>;
         for file in &package.files {
             let candidate = match source(&file.path) {
                 AppCutSource::Omit => continue,
@@ -1251,11 +1252,17 @@ impl Repository {
                 if let Some(lease) = lease.as_deref_mut() {
                     self.renew_during_recovery_if_due(lease).await?;
                 }
-                let bytes = self.get_verified(&block.key, &block.sha256, APP_BLOCK_BYTES).await?;
+                let bytes = match previous.take().filter(|(last, _)| {
+                    last.key == block.key && last.sha256 == block.sha256
+                }) {
+                    Some((_, bytes)) => bytes,
+                    None => self.get_verified(&block.key, &block.sha256, APP_BLOCK_BYTES).await?,
+                };
                 ensure!(bytes.len() == block.size as usize, "App-cut block size differs for {}.", file.path);
                 file_size = file_size.checked_add(bytes.len() as u64).context("App-cut file size overflow.")?;
                 file_hash.update(&bytes);
                 output.write_all(&bytes)?;
+                previous = block.key.starts_with(APP_DATA).then_some((block, bytes));
             }
             ensure!(
                 file_size == file.size && hex::encode(file_hash.finalize()) == file.sha256,
@@ -1976,6 +1983,7 @@ impl Repository {
         );
         let mut paths = HashSet::new();
         let mut files = Vec::with_capacity(package.files.len());
+        let mut previous = None::<(ConfirmedObject, Vec<u8>)>;
         for file in package.files {
             ensure!(
                 crate::safe_relative_path(&file.path)
@@ -1998,9 +2006,12 @@ impl Repository {
                     "App-cut file {} has an invalid block reference.",
                     file.path
                 );
-                let (object, bytes) = self
-                    .inventory_object(&block.key, &block.sha256, APP_BLOCK_BYTES)
-                    .await?;
+                let (object, bytes) = match previous.take().filter(|(last, _)| {
+                    last.key == block.key && last.sha256 == block.sha256
+                }) {
+                    Some(verified) => verified,
+                    None => self.inventory_object(&block.key, &block.sha256, APP_BLOCK_BYTES).await?,
+                };
                 ensure!(
                     bytes.len() == block.size as usize,
                     "App-cut block size differs for {}.",
@@ -2010,6 +2021,9 @@ impl Repository {
                     .checked_add(bytes.len() as u64)
                     .context("App-cut file size overflow.")?;
                 file_hash.update(&bytes);
+                if block.key.starts_with(APP_DATA) {
+                    previous = Some((object.clone(), bytes));
+                }
                 blocks.push(object);
             }
             ensure!(

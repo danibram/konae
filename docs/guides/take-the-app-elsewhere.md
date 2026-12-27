@@ -18,7 +18,7 @@ flowchart TB
 
 Export one app to run it on a standalone Kernel or import it into another Konae installation. To move every app and the owner accounts together, ask the operator to [restore an installation copy](../operate.md#data-directory-and-copies).
 
-An export never moves sessions, email links, live API keys or signing secrets. People sign in again with their passwords. Each API key arrives revoked, so you issue new ones. You set each secret again on the destination.
+An export never moves sessions, email links, live API keys or signing secrets. People sign in again on the destination. For a passkey, check the [sign-in hostname](../reference/export-and-import.md#moving-passkeys) before the move. Each API key arrives revoked, so you issue new ones. You set each secret again on the destination.
 
 ## In the editor
 
@@ -51,7 +51,7 @@ An import keeps the destination's addresses, secrets, API keys and Signup Policy
 
 ## Check it worked
 
-- On the destination, sign in with an existing password and open one row the app owned.
+- On the destination, sign in with an existing app account. Check that you can open a row and a private file that belong to that account.
 - After `project_export`, the read-back is `transfer_read`. Verify the size and SHA-256 of every download.
 - After `transfer_begin` or `transfer_complete`, the read-back is `transfer_status`. `transfer_write` answers `nextOffset`, the start of the next block, so it needs none. Bytes in an open transfer are not a Deployment.
 - After `release_apply` on the destination, read its receipt with `release_read` using the destination `projectId` and the same `planId`.
@@ -88,7 +88,7 @@ The editor's Export and `konae export` also include generated developer files. T
 
 ## Run it without Konae
 
-The `kernel` binary serves an exported folder as it is, with its `data/`. It writes its own record into `.konae/` and prints the app's address. People sign in with the passwords they have.
+The `kernel` binary serves an exported folder as it is, with its `data/`. It writes its own record into `.konae/` and prints the app's address. Existing passwords still work for apps that offer password sign-in.
 
 The export holds two states of the app. `konae.json` and `app/` carry saved drafts. A separate released snapshot keeps the effective published settings, actions, schema and artifact identity.
 

@@ -320,6 +320,7 @@ pub async fn rebuild_from_folder(state: &AppState, id: &str, folder: &Path) -> R
         initial_modules: None,
         initial_package: None,
         contact_email: None,
+        assets: None,
         schema_confirmation: None,
     };
     rebuild_deployment(state, id, input).await

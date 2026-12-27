@@ -55,10 +55,21 @@ pub(super) async fn validate_candidate(state: &AppState, input: &DeployInput, ag
     validate_against(state, &restored, against, existing.as_ref(), input.initial_released.is_some())
 }
 
-pub(crate) async fn validate_published_release(state: &AppState, input: &DeployInput, against: Option<&Path>) -> Result<crate::schema_change::Change> {
+pub(crate) async fn lock_and_validate_published_folder(
+    state: &AppState,
+    input: &DeployInput,
+) -> Result<(crate::NamedLockGuard, Option<crate::schema_change::Change>)> {
     let _guard = crate::AppLock::ReleaseValidation.acquire(state, &input.project.id, true).await;
+    let database = crate::database_lock(state, &input.project.id).await;
     let existing = find_project_deployment(&*state.deployments.read().await, &input.project.id);
-    Ok(validate_against(state, input, against, existing.as_ref(), true)?.change)
+    let validated = validate_against(state, input, None, existing.as_ref(), true)?;
+    let same_database = existing.as_ref().is_some_and(|app| app.id == input.project.id);
+    let same_target = input.initial_modules.as_ref().is_some_and(|modules| {
+        crate::modules::is_on(modules, "actions")
+            && crate::modules::is_on(&validated.modules, "actions")
+            && crate::modules::is_on(modules, "search") == crate::modules::is_on(&validated.modules, "search")
+    });
+    Ok((database, (same_database && same_target).then_some(validated.change)))
 }
 
 fn validate_against(
@@ -115,6 +126,8 @@ fn validate_release_inner(
     artifact::check_paths(&input.artifact, &input.project.files, |path| {
         path.starts_with("_konae/") || matches!(path.split('/').next(), Some("server" | "functions")) })?;
     let artifact_files = artifact::decode(&input.artifact).map_err(anyhow::Error::msg)?;
+    let assets = crate::layout::assets(root, existing.map_or(input.project.id.as_str(), |d| &d.id));
+    crate::app_folders::assets::validate_references(artifact_files.iter().map(|(key, bytes)| (key.as_str(), bytes.as_slice())), &assets, input.assets.as_ref())?;
     let destinations = input.project.files.get(crate::files::DECLARATION_FILE).map(String::as_str);
     let uses_files = destinations.is_some() || crate::modules::artifact_uses_files(artifact_files.values().map(Vec::as_slice))
         || crate::modules::sources_use_files(input.project.files.values().map(String::as_bytes))

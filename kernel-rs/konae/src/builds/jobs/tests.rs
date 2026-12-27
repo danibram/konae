@@ -19,6 +19,7 @@ fn admission<'a>(
         owner,
         project,
         request_id,
+        assets: None,
         signature: "request-signature",
         base_revision: 7,
         candidate_digest: "candidate",

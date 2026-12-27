@@ -14,7 +14,7 @@ To add uploads to an app you already have, ask for them in **Describe** or write
 
 ## Before you start
 
-- **The `files` module on.** It needs `auth` on, and the row needs `actions`. **Settings > Features** in the editor lists `files` and `actions`, **Settings > Access > Sign-in** has the `auth` switch, and `module_set` turns each on. Both the Gate and the Kernel refuse a Capsule that uses `miniapp.files` while `files` is off.
+- **The `files` module on.** It needs `auth` on, and the row needs `actions`. **Settings > Features** in the editor lists `files` and `actions`, **Settings > Access > Users** has the `auth` switch, and `module_set` turns each on. Both the Gate and the Kernel refuse a Capsule that uses `miniapp.files` while `files` is off.
 - **A signed-in app user to try it.** An upload needs an app session.
 
 ## Steps
@@ -118,7 +118,7 @@ const stored = await ctx.files.save(name, bytes, {
 
 The destination supplies the folder and read policy. The Kernel checks upload access again before publishing the file. The published read query controls listings, direct file URLs, and Functions, including when `fileAccess` is `app-users`. An export carries the declaration, folder, and file binding.
 
-A Files folder organizes the catalog on either storage backend. S3 still stores blobs under their stable IDs. Listing a folder reads the catalog without moving blob keys.
+A Files folder organizes the catalog on either storage backend. Listing a folder reads the catalog without moving bytes. With [one folder per app](../adr/0027-each-app-has-one-folder-in-the-bucket.md), S3 uses the file ID as the key under `files/`. Older installations can have [named keys](../operate.md#put-existing-files-under-named-s3-keys).
 
 ## Check it worked
 

@@ -54,6 +54,10 @@ pub(super) fn tool_call(
 .as_ref().ok().and_then(|receipt| receipt["id"].as_str()).map(|id| format!("deployment {id}"));
             (project, deployment)
         }
+        "app_user_verify" | "app_user_send_verification" => (
+            arguments["projectId"].as_str().map(str::to_owned),
+            arguments["userId"].as_str().map(str::to_owned),
+        ),
         "app_user_enter" => (
             arguments["projectId"].as_str().map(str::to_owned),
             Some(match result {

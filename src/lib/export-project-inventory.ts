@@ -6,7 +6,7 @@ import { skippedName } from "./source-rules";
 import { ancestorsOf } from "./project-files";
 import { archiveEntriesUnder, normalizeArchivePath, readTar } from "./tar";
 
-const dataAndAppRoots = new Set([DATA_FOLDER, DIST_FOLDER, SERVER_FOLDER, SOURCES_FOLDER]);
+const dataAndAppRoots = new Set([DATA_FOLDER, DIST_FOLDER, SERVER_FOLDER, SOURCES_FOLDER, "assets"]);
 const emptyActions = '{"version":1,"actions":{}}';
 
 export function folderArchiveEntries(archive: Uint8Array) {

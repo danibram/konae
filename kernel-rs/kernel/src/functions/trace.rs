@@ -544,7 +544,13 @@ impl CompletedTrace {
                 "rowsRead": row.rows_read, "rowsWritten": row.rows_written, "replyBytes": row.reply_bytes,
                 "sqliteUs": row.sqlite_us, "errorCode": records.name(row.error_code),
             })).collect::<Vec<_>>();
-        json!({"at":at,"traceId":hex(&self.inner.context.trace_id),"spanId":hex(&self.inner.response_span),"runnerKind":self.inner.runner_kind,"status":self.status,"outcome":self.outcome,"truncated":records.truncated,"spans":spans})
+        let mut trace = json!({
+            "at": at, "traceId": hex(&self.inner.context.trace_id), "spanId": hex(&self.inner.response_span),
+            "runnerKind": self.inner.runner_kind, "status": self.status, "outcome": self.outcome,
+            "truncated": records.truncated
+        });
+        trace["spans"] = Value::Array(spans);
+        trace
     }
 
     pub(crate) fn action_timings(&self, version: &str) -> Vec<crate::usage::FunctionActionTiming> {
@@ -686,6 +692,80 @@ mod function_trace_tests {
         assert!(!text.contains("SQL text"));
         assert!(!text.contains("exception detail"));
         assert_eq!(value["traceId"], hex(&trace_id));
+    }
+
+    fn completed_query_trace(actions: u16) -> CompletedTrace {
+        let trace = TraceBuffer::new(TraceContext::new(), Instant::now(), "wasm");
+        for sequence in 1..=actions {
+            let start = u64::from(sequence) * 10;
+            let Some(parent) = trace.push(TraceRecord {
+                duration_us: 8,
+                rows_read: Some(2),
+                reply_bytes: Some(56),
+                ..TraceRecord::action("orders.list", sequence, start)
+            }) else { break };
+            let _ = trace.push(TraceRecord {
+                parent: Some(parent),
+                name: "konae.sqlite",
+                sequence: Some(sequence),
+                start_us: start + 2,
+                duration_us: 4,
+                sqlite_us: Some(4),
+                rows_read: Some(2),
+                ..TraceRecord::default()
+            });
+        }
+        trace.set_completion_hook(Box::new(|_| {}));
+        trace.finish(200, "ok");
+        trace.completed().unwrap()
+    }
+
+    #[test]
+    fn local_json_preserves_span_order_fields_and_parent_indices() {
+        let trace = completed_query_trace(1);
+        let duration = trace.inner.records().rows()[0].duration_us;
+        let expected = json!({
+            "at": 123, "traceId": hex(&trace.inner.context.trace_id),
+            "spanId": hex(&trace.inner.response_span), "runnerKind": "wasm",
+            "status": 200, "outcome": "ok", "truncated": false,
+            "spans": [
+                {"name":"konae.http.server", "parent":null, "startUs":0, "durationUs":duration,
+                 "action":null, "origin":null, "sequence":null, "rowsRead":null,
+                 "rowsWritten":null, "replyBytes":null, "sqliteUs":null, "errorCode":null},
+                {"name":"konae.action", "parent":0, "startUs":10, "durationUs":8,
+                 "action":"orders.list", "origin":"function", "sequence":1, "rowsRead":2,
+                 "rowsWritten":null, "replyBytes":56, "sqliteUs":null, "errorCode":null},
+                {"name":"konae.sqlite", "parent":1, "startUs":12, "durationUs":4,
+                 "action":null, "origin":null, "sequence":1, "rowsRead":2,
+                 "rowsWritten":null, "replyBytes":null, "sqliteUs":4, "errorCode":null}
+            ]
+        });
+        assert_eq!(trace.local_json(123), expected);
+        assert_eq!(trace.local_json(123), expected);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_round7_localtrace() {
+        for (case, actions) in [("root", 0), ("single", 1), ("batch", 32), ("capped", 80)] {
+            let trace = completed_query_trace(actions);
+            let count = 1 + 2 * usize::from(actions);
+            let mut samples = Vec::with_capacity(31);
+            for run in 0..36 {
+                let start = Instant::now();
+                let value = trace.local_json(1_800_000_000_000);
+                let elapsed = start.elapsed().as_nanos();
+                let spans = value["spans"].as_array().unwrap();
+                assert_eq!(spans.len(), count.min(MAX_RECORDS - 2));
+                assert_eq!(value["truncated"], count > MAX_RECORDS - 2);
+                assert_eq!(spans[0]["name"], "konae.http.server");
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("localtrace case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
     }
 
     #[test]

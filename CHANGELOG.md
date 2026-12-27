@@ -11,6 +11,27 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - `konae build` installs apps with many dependencies. Before, it kept two copies of every package in the guest's memory, and an app with about 240 packages stopped with `ENOSPC`.
 - `konae build` accepts a package whose dependency range names a release tag, such as `>=3.0.0 || insiders` in the official Tailwind CSS plugins.
 
+## [0.31.0] - 2026-12-27
+
+### Added
+
+- On experimental [disk-async installations](./docs/disk-async.md#require-s3-for-selected-actions) with full replication, set `KONAE_STORAGE_DURABLE_ACTIONS` to require a verified S3 copy for selected Server Actions. This also covers HTTP POST requests to Functions that allow those actions. If confirmation fails or takes over 30 seconds, the Kernel returns HTTP 503. The local write still stands. Check the result before retrying a direct action.
+- Publish [static assets](./docs/cli.md#publish-static-assets) with the CLI or owner MCP. Each release can carry up to 256 MiB of media and other files alongside the 16 MiB build. Managed reviews serve the selected files, and Konae checks HTML and CSS references before publication.
+- Owners can [verify a user](./docs/guides/invite-people.md#verify-a-user) from the account row without sending email. For a pending account, the owner gets a one-time link to share privately so the person can choose a password. The list distinguishes owner approval from a confirmed email address.
+- Owners can also send a verification link from the account row when the person needs to confirm their email.
+
+### Changed
+
+- Settings > Access > Users brings accounts, invitations, signup rules, passkeys and Google sign-in together. Old Sign-in bookmarks open Users.
+- Apps with many published pages spend less time matching requests to routes, serving static files and building sitemaps. The Kernel also does less work when reopening apps and resuming queued tasks after a restart.
+- The Kernel loads account details in batches, sorts only the files on the requested page and calculates latency percentiles only for the series shown in Usage. The database editor can reuse one SQL statement for several edits in the same column.
+- The Kernel checks upload quotas and clears expired transfers using indexed lookups. Restoring a backup uses less memory, and repeated blocks take fewer reads.
+
+### Fixed
+
+- The editor stops showing an invitation link when you replace or revoke it, or verify the account yourself.
+- In a passkeys-only app, owners can now [reset access](./docs/accounts-and-access.md#recover-a-lost-passkey) for people who accepted an invitation by email. A replacement passkey keeps the same account, rows and files.
+
 ## [0.30.3] - 2026-12-25
 
 0.30.1 and 0.30.2 were never published. This version has their changes.

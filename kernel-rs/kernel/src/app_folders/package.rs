@@ -528,15 +528,20 @@ fn write_folder_tar(folder: &Path, assets: &Path, target: &Path, settings: &[u8]
     let mut output = std::io::BufWriter::new(std::fs::File::create(target)?);
     let mut entries = vec![crate::layout::SETTINGS_FILE.to_owned()];
     crate::functions::read_artifact(&folder.join("server"))?;
-    for top in ["app", "dist", "server"] {
+    for top in ["app", "dist", "server", "assets"] {
         let folder = if top == "dist" { assets } else { folder };
-        let mut pending = vec![folder.join(top)];
+        let directory = folder.join(top);
+        if top == "assets" && directory.try_exists()? {
+            ensure!(directory.symlink_metadata()?.is_dir(), "Expected an assets directory.");
+        }
+        let mut pending = vec![directory];
         while let Some(directory) = pending.pop() {
-            let Ok(listing) = std::fs::read_dir(&directory) else {
+            let Some(listing) = crate::optional_file(std::fs::read_dir(&directory))? else {
                 continue;
             };
             for entry in listing {
                 let entry = entry?;
+                ensure!(!entry.file_type()?.is_symlink(), "App folder contains a symbolic link.");
                 if entry.file_type()?.is_dir() {
                     pending.push(entry.path());
                 } else {

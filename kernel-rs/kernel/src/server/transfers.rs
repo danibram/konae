@@ -39,6 +39,20 @@ fn ensure_schema(db: &rusqlite::Connection) -> Result<()> {
     Ok(())
 }
 
+const ADMISSION_INDEXES: &str = "
+    CREATE INDEX IF NOT EXISTS transfers_expires ON transfers(expires);
+    CREATE INDEX IF NOT EXISTS transfers_principal ON transfers(principal);";
+
+const EXPIRED: &str = "SELECT id,principal,body FROM transfers WHERE expires<=?1";
+const PRINCIPAL_COUNT: &str = "SELECT count(*) FROM transfers WHERE principal=?1";
+const ADMIN_COUNT: &str = "
+    SELECT (SELECT count(*) FROM transfers WHERE principal < 'runtime:')
+         + (SELECT count(*) FROM transfers WHERE principal >= 'runtime;')";
+const VISITOR_COUNT: &str = "SELECT count(*) FROM transfers WHERE principal >= ?1 AND principal < ?2";
+const USER_COUNT: &str = "
+    SELECT (SELECT count(*) FROM transfers WHERE principal >= ?1 AND principal < ?2)
+         + (SELECT count(*) FROM transfers WHERE principal >= ?3 AND principal < ?4)";
+
 pub fn transfer_path(state: &AppState, id: &str) -> Result<PathBuf> {
     anyhow::ensure!(Uuid::parse_str(id).is_ok(), "Invalid transfer ID.");
     Ok(state.data_root.join("transfers").join(id))
@@ -142,28 +156,46 @@ async fn cleanup_transfers(state: &AppState) -> Result<()> {
         if !crate::table_exists(db, "transfers")? {
             return Ok(Vec::new());
         }
-        Ok(crate::query_rows(db, "SELECT id,principal,body FROM transfers WHERE expires<=?1", [now_ms()], |r| {
+        Ok(crate::query_rows(db, EXPIRED, [now_ms()], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)) })?)
     }).await?;
     let mut expired = Vec::new();
+    let mut uploads = HashMap::<PathBuf, HashMap<String, PathBuf>>::new();
     for (id, principal, body) in ids {
         if state.db_locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-.contains_key(&format!("transfer:{id}")) { continue;
+            .contains_key(&format!("transfer:{id}"))
+        {
+            continue;
         }
-        let _ = tokio::fs::remove_file(transfer_path(state, &id)?).await;
-        if serde_json::from_str::<Value>(&body).is_ok_and(|value| value["directUpload"] == true) {
-            if let Some(deployment) = principal.strip_prefix("runtime:").and_then(|rest| rest.split(':').next()) {
-                let directory = crate::layout::files(&state.data_root, deployment);
-                if let Ok(mut entries) = tokio::fs::read_dir(directory).await {
-                    while let Some(entry) = entries.next_entry().await? {
-                        if entry.file_name().to_str().is_some_and(|name| name.starts_with(&format!(".{id}.blob.upload-"))) {
-                            let _ = tokio::fs::remove_file(entry.path()).await;
-                        }
-                    }
-                }
-            }
+        let path = transfer_path(state, &id)?;
+        if serde_json::from_str::<Value>(&body).is_ok_and(|value| value["directUpload"] == true)
+            && let Some(deployment) = principal.strip_prefix("runtime:").and_then(|rest| rest.split(':').next())
+        {
+            let directory = crate::layout::files(&state.data_root, deployment);
+            uploads.entry(directory).or_default().insert(id.clone(), path);
+        } else {
+            let _ = tokio::fs::remove_file(path).await;
         }
         expired.push(id);
+    }
+    for (directory, paths) in uploads {
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            for path in paths.values() {
+                let _ = std::fs::remove_file(path);
+            }
+            let Ok(entries) = std::fs::read_dir(directory) else { return Ok(()) };
+            for entry in entries {
+                let entry = entry?;
+                let name = entry.file_name();
+                if let Some(name) = name.to_str().and_then(|name| name.strip_prefix('.'))
+                    && let Some((id, _)) = name.split_once(".blob.upload-")
+                    && paths.contains_key(id)
+                {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+            Ok(())
+        }).await??;
     }
     for batch in expired.chunks(128) {
         let ids = batch.to_vec();
@@ -196,19 +228,32 @@ pub(crate) async fn publish_download(state: &AppState, principal: &str, mut valu
     publish_transfer(state, principal, value, Payload::Download(bytes)).await
 }
 
+fn pool_usage(db: &rusqlite::Connection, principal: &str) -> Result<(usize, usize)> {
+    // In SQLite binary order, replacing a trailing ':' with ';' gives the exclusive end of the prefix.
+    let Some(rest) = principal.strip_prefix("runtime:") else {
+        return Ok((db.query_row(ADMIN_COUNT, [], |row| row.get(0))?, MAX_ADMIN_TRANSFERS));
+    };
+    let (deployment, user) = rest.split_once(':').unwrap_or((rest, ""));
+    let visitors = format!("runtime:{deployment}:anon:");
+    let after_visitors = format!("runtime:{deployment}:anon;");
+    if user.starts_with("anon:") {
+        let total = db.query_row(VISITOR_COUNT, [visitors, after_visitors], |row| row.get(0))?;
+        return Ok((total, MAX_VISITOR_TRANSFERS));
+    }
+    let users = db.query_row(
+        USER_COUNT,
+        [format!("runtime:{deployment}:"), visitors, after_visitors, format!("runtime:{deployment};")],
+        |row| row.get(0),
+    )?;
+    Ok((users, MAX_DEPLOYMENT_TRANSFERS))
+}
+
 async fn publish_transfer(state: &AppState, principal: &str, value: Value, payload: Payload<'_>) -> Result<Value> {
     cleanup_transfers(state).await?;
-    let (pool, excluded, limit, per_principal, ttl) = match principal.strip_prefix("runtime:") {
-        Some(rest) => {
-            let deployment = rest.split(':').next().unwrap_or("");
-            let visitors = format!("runtime:{deployment}:anon:");
-            if principal.starts_with(&visitors) {
-                (visitors, None, MAX_VISITOR_TRANSFERS, MAX_RUNTIME_PRINCIPAL_TRANSFERS, RUNTIME_TRANSFER_TTL_MS)
-            } else {
-                (format!("runtime:{deployment}:"), Some(visitors), MAX_DEPLOYMENT_TRANSFERS, MAX_RUNTIME_PRINCIPAL_TRANSFERS, RUNTIME_TRANSFER_TTL_MS)
-            }
-        }
-        None => (String::new(), Some("runtime:".to_owned()), MAX_ADMIN_TRANSFERS, MAX_ADMIN_PRINCIPAL_TRANSFERS, ADMIN_TRANSFER_TTL_MS),
+    let (per_principal, ttl) = if principal.starts_with("runtime:") {
+        (MAX_RUNTIME_PRINCIPAL_TRANSFERS, RUNTIME_TRANSFER_TTL_MS)
+    } else {
+        (MAX_ADMIN_PRINCIPAL_TRANSFERS, ADMIN_TRANSFER_TTL_MS)
     };
     let id = Uuid::new_v4().to_string();
     let expires = now_ms() + ttl;
@@ -226,26 +271,21 @@ async fn publish_transfer(state: &AppState, principal: &str, value: Value, paylo
     let body = value.to_string();
     let reserved = database::transaction(state, move |db| {
         ensure_schema(db)?;
-        let count: usize = db.query_row(
-            "SELECT COUNT(*) FROM transfers WHERE principal=?1",
-            [&owner],
-            |r| r.get(0),
-        )?;
-        let total: usize = db.query_row(
-            "SELECT COUNT(*) FROM transfers WHERE substr(principal,1,length(?1))=?1
-               AND (?2 IS NULL OR substr(principal,1,length(?2))<>?2)",
-            params![&pool, excluded],
-            |r| r.get(0),
-        )?;
-        anyhow::ensure!(
-            count < per_principal && total < limit,
-            "Too many active transfers. Cancel completed transfers before starting another.");
+        db.execute_batch(ADMISSION_INDEXES)?;
+        let count: usize = db.query_row(PRINCIPAL_COUNT, [&owner], |row| row.get(0))?;
+        let (total, limit) = pool_usage(db, &owner)?;
+        if count >= per_principal || total >= limit {
+            return Ok(false);
+        }
         db.execute(
             "INSERT INTO transfers(id,principal,body,expires) VALUES(?1,?2,?3,?4)",
             params![transfer_id, owner, body, expires],
         )?;
+        Ok(true)
+    }).await.and_then(|admitted| {
+        anyhow::ensure!(admitted, "Too many active transfers. Cancel completed transfers before starting another.");
         Ok(())
-    }).await;
+    });
     if let Err(failure) = reserved {
         if materialized { let _ = tokio::fs::remove_file(&path).await; }
         return Err(failure);
@@ -342,7 +382,9 @@ pub async fn transfer_call(
         let component = a["component"].as_str().filter(|_| !runtime);
         match component {
             Some(component) => {
-                let limit = crate::package::component_limit(component, &state.files.limits)?;
+                let limit = if component == "assets" {
+                    crate::app_folders::assets::MAX_UPLOAD
+                } else { crate::package::component_limit(component, &state.files.limits)? };
                 anyhow::ensure!(
                     (1..=limit).contains(&size),
                     "Transfer size is outside the limit of {limit} bytes for the {component} component.");
@@ -453,6 +495,154 @@ pub async fn transfer_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PREVIOUS_SCHEMA: &str = "
+        CREATE TABLE transfers(id TEXT PRIMARY KEY, principal TEXT NOT NULL, body TEXT NOT NULL, expires INTEGER NOT NULL);
+        CREATE TABLE file_receipts(transfer_id TEXT PRIMARY KEY, principal TEXT NOT NULL, request_hash TEXT NOT NULL, body TEXT NOT NULL);";
+
+    #[tokio::test]
+    async fn admission_upgrades_legacy_transfers_and_preserves_receipts() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-transfer-upgrade-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root)?;
+        let legacy = rusqlite::Connection::open(root.join("transfers.sqlite"))?;
+        legacy.execute_batch(PREVIOUS_SCHEMA)?;
+        let id = Uuid::new_v4().to_string();
+        let owner = "runtime:app:user";
+        legacy.execute("INSERT INTO transfers VALUES(?1,?2,'{}',?3)", params![id, owner, now_ms() + 60_000])?;
+        legacy.execute("INSERT INTO file_receipts VALUES('done',?1,'direct','{}')", [owner])?;
+        drop(legacy);
+        database::migrate(&root)?;
+        let state = AppState::for_test(&root);
+        let upload = json!({"directUpload":true,"size":1});
+        new_transfer(&state, owner, upload.clone()).await?;
+        let refusal = new_transfer(&state, owner, upload.clone()).await.unwrap_err();
+        assert!(refusal.to_string().contains("Too many active transfers"));
+        assert!(matches!(direct_upload(&state, owner, "done").await?, Some(DirectUpload::Receipt(_))));
+        database::transaction(&state, |tx| {
+            tx.execute_batch("DROP INDEX transfers_principal")?;
+            Ok(())
+        }).await?;
+        let refusal = new_transfer(&state, owner, upload).await.unwrap_err();
+        assert!(refusal.to_string().contains("Too many active transfers"));
+        database::read(&state, move |db| {
+            assert_eq!(db.query_row("SELECT id FROM transfers INDEXED BY transfers_expires ORDER BY expires LIMIT 1",
+                [], |row| row.get::<_, String>(0))?, id);
+            assert_eq!(db.query_row("SELECT count(*) FROM transfers INDEXED BY transfers_principal WHERE principal=?1",
+                [owner], |row| row.get::<_, usize>(0))?, 2);
+            Ok(())
+        }).await?;
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
+    }
+
+    #[test]
+    fn quota_ranges_match_exact_deployment_and_visitor_prefixes() -> Result<()> {
+        let db = rusqlite::Connection::open_in_memory()?;
+        ensure_schema(&db)?;
+        db.execute_batch(ADMISSION_INDEXES)?;
+        let principals = [
+            "admin:a", "owner:b", "runtime", "runtime;", "z", "Runtime:d1:user",
+            "runtime:d1:alice", "runtime:d1:anon", "runtime:d1:anon;", "runtime:d1:Álvaro",
+            "runtime:d1:anon:127.0.0.1", "runtime:d1:anon:::1", "runtime:d10:anon:127.0.0.1",
+            "runtime:D1:alice", "runtime:d1;:bob", "runtime:d1%:user", "runtime:d1_:user",
+        ];
+        for principal in principals {
+            db.execute("INSERT INTO transfers VALUES(?1,?1,'{}',100)", [principal])?;
+        }
+        assert_eq!(pool_usage(&db, "owner:b")?, (6, MAX_ADMIN_TRANSFERS));
+        assert_eq!(pool_usage(&db, "runtime:d1:alice")?, (4, MAX_DEPLOYMENT_TRANSFERS));
+        assert_eq!(pool_usage(&db, "runtime:d1:anon:::1")?, (2, MAX_VISITOR_TRANSFERS));
+        assert_eq!(pool_usage(&db, "runtime:d10:alice")?, (0, MAX_DEPLOYMENT_TRANSFERS));
+        assert_eq!(pool_usage(&db, "runtime:d1_:user")?, (1, MAX_DEPLOYMENT_TRANSFERS));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "manual benchmark, run with --release and --nocapture"]
+    fn bench_transfer_admission() -> Result<()> {
+        use std::time::Instant;
+        fn median(mut work: impl FnMut() -> Result<()>) -> Result<u128> {
+            work()?;
+            let mut timings = Vec::new();
+            for _ in 0..51 {
+                let start = Instant::now();
+                work()?;
+                timings.push(start.elapsed().as_nanos());
+            }
+            timings.sort_unstable();
+            Ok(timings[timings.len() / 2])
+        }
+
+        let db = rusqlite::Connection::open_in_memory()?;
+        ensure_schema(&db)?;
+        db.execute_batch(ADMISSION_INDEXES)?;
+        for sql in [EXPIRED, PRINCIPAL_COUNT, ADMIN_COUNT, VISITOR_COUNT, USER_COUNT] {
+            let mut statement = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+            let args = vec![""; statement.parameter_count()];
+            let plan = statement.query_map(rusqlite::params_from_iter(args), |row| row.get::<_, String>(3))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            eprintln!("{sql} -> {plan:?}");
+            assert!(plan.iter().any(|step| step.contains("SEARCH transfers")));
+            assert!(!plan.iter().any(|step| step.contains("SCAN transfers")));
+        }
+
+        let root = std::env::temp_dir().join(format!("konae-bench-transfers-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root)?;
+        for (storage, rows) in [("memory", 10), ("memory", 10_000), ("WAL FULL", 10), ("WAL FULL", 10_000)] {
+            let db = if storage == "memory" {
+                rusqlite::Connection::open_in_memory()?
+            } else {
+                let db = rusqlite::Connection::open(root.join(format!("{rows}.sqlite")))?;
+                db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+                db
+            };
+            db.execute_batch(PREVIOUS_SCHEMA)?;
+            db.execute(
+                "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM seq WHERE i+1<?1)
+                 INSERT INTO transfers SELECT i, 'runtime:app'||(i/10)||':user-'||(i%10), '{}', 100 FROM seq",
+                [rows],
+            )?;
+            let principal = "runtime:app0:user-1";
+            for indexed in [false, true] {
+                if indexed {
+                    let start = Instant::now();
+                    let tx = db.unchecked_transaction()?;
+                    tx.execute_batch(ADMISSION_INDEXES)?;
+                    tx.commit()?;
+                    eprintln!("{storage}, {rows} rows, creating both indexes took {:?}", start.elapsed());
+                }
+                let reads = median(|| {
+                    assert!(!db.prepare(EXPIRED)?.exists([1])?);
+                    let count: usize = db.query_row(PRINCIPAL_COUNT, [principal], |row| row.get(0))?;
+                    let total = if indexed {
+                        pool_usage(&db, principal)?.0
+                    } else {
+                        db.query_row(
+                            "SELECT COUNT(*) FROM transfers WHERE substr(principal,1,length(?1))=?1
+                               AND (?2 IS NULL OR substr(principal,1,length(?2))<>?2)",
+                            ["runtime:app0:", "runtime:app0:anon:"], |row| row.get(0),
+                        )?
+                    };
+                    assert_eq!((count, total), (1, 10));
+                    Ok(())
+                })?;
+                let writes = median(|| {
+                    let tx = rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate)?;
+                    ensure_schema(&tx)?;
+                    if indexed {
+                        tx.execute_batch(ADMISSION_INDEXES)?;
+                    }
+                    tx.execute("INSERT INTO transfers VALUES('new',?1,'{}',101)", [principal])?;
+                    tx.commit()?;
+                    db.execute("DELETE FROM transfers WHERE id='new'", [])?;
+                    Ok(())
+                })?;
+                eprintln!("{storage}, {rows} rows, indexed={indexed}, median expiry and quota reads {reads} ns, schema check plus insert and delete {writes} ns");
+            }
+        }
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_download_publishes_only_complete_payloads_and_cleans_up_a_failed_insert() -> Result<()> {
@@ -610,6 +800,105 @@ mod tests {
         }
         assert!(begin("runtime:d1:user-extra".into()).await.is_err());
         let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn cleanup_only_removes_expired_unlocked_uploads_in_their_own_directory() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-upload-cleanup-{}", Uuid::new_v4()));
+        let state = AppState::for_test(&root);
+        let a = crate::layout::files(&root, "a");
+        let b = crate::layout::files(&root, "b");
+        std::fs::create_dir_all(&a)?;
+        std::fs::create_dir_all(&b)?;
+        let db = store(&state)?;
+        let [first, second, other, locked, live, ordinary] =
+            std::array::from_fn(|_| Uuid::new_v4().to_string());
+        for (id, app) in [(&first, "a"), (&second, "a"), (&other, "b"), (&locked, "a"), (&live, "a"), (&ordinary, "a")] {
+            db.execute(
+                "INSERT INTO transfers(id,principal,body,expires) VALUES(?1,?2,?3,?4)",
+                params![id, format!("runtime:{app}:{id}"), json!({"directUpload":id != &ordinary}).to_string(),
+                    if id == &live { now_ms() + 60_000 } else { 0 }],
+            )?;
+        }
+        std::fs::create_dir_all(root.join("transfers"))?;
+        let remove = [
+            transfer_path(&state, &first)?,
+            transfer_path(&state, &ordinary)?,
+            a.join(format!(".{first}.blob.upload-one")),
+            a.join(format!(".{first}.blob.upload-retry")),
+            a.join(format!(".{second}.blob.upload-one")),
+            b.join(format!(".{other}.blob.upload-one")),
+        ];
+        let keep = [
+            transfer_path(&state, &live)?,
+            a.join(format!(".{first}.blob")),
+            a.join(format!(".{first}0.blob.upload-one")),
+            a.join(format!(".{first}.blob.upload")),
+            a.join(format!(".{other}.blob.upload-one")),
+            b.join(format!(".{first}.blob.upload-one")),
+            a.join(format!(".{ordinary}.blob.upload-one")),
+            a.join(format!(".{live}.blob.upload-one")),
+        ];
+        let busy = a.join(format!(".{locked}.blob.upload-one"));
+        for path in remove.iter().chain(&keep).chain([&busy]) {
+            std::fs::write(path, b"data")?;
+        }
+        let guard = database_lock(&state, &format!("transfer:{locked}")).await;
+        cleanup_transfers(&state).await?;
+        assert!(remove.iter().all(|path| !path.exists()));
+        assert!(busy.exists());
+        let count = || db.query_row("SELECT count(*) FROM transfers", [], |row| row.get::<_, usize>(0));
+        assert_eq!(count()?, 2);
+        drop(guard);
+        cleanup_transfers(&state).await?;
+        assert!(!busy.exists());
+        assert_eq!(count()?, 1);
+        assert!(keep.iter().all(|path| path.exists()));
+        drop(db);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "measures cleanup of expired transfers and staged uploads"]
+    async fn bench_round5_expired() -> Result<()> {
+        for (case, uploads, files) in [("single", 1, 8), ("batch", 32, 1_000)] {
+            let root = std::env::temp_dir().join(format!("konae-expired-bench-{}", Uuid::new_v4()));
+            let state = AppState::for_test(&root);
+            let folder = crate::layout::files(&root, "a");
+            std::fs::create_dir_all(&folder)?;
+            for i in 0..files {
+                std::fs::write(folder.join(format!("{i}.blob")), b"published")?;
+            }
+            let db = store(&state)?;
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let tx = db.unchecked_transaction()?;
+                for user in 0..uploads {
+                    let id = Uuid::new_v4().to_string();
+                    tx.execute(
+                        "INSERT INTO transfers(id,principal,body,expires) VALUES(?1,?2,?3,0)",
+                        params![id, format!("runtime:a:user-{user}"), r#"{"directUpload":true}"#],
+                    )?;
+                    let path = folder.join(format!(".{id}.blob.upload-{}", Uuid::new_v4()));
+                    std::fs::write(path, b"partial")?;
+                }
+                tx.commit()?;
+                let start = std::time::Instant::now();
+                cleanup_transfers(&state).await?;
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(std::fs::read_dir(&folder)?.count(), files);
+                assert_eq!(db.query_row("SELECT count(*) FROM transfers", [], |r| r.get::<_, usize>(0))?, 0);
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("expired case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+            drop(db);
+            std::fs::remove_dir_all(root)?;
+        }
+        Ok(())
     }
 
     #[tokio::test]

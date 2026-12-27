@@ -1,5 +1,7 @@
 mod authority;
+mod confirmation;
 pub(crate) use authority::promote;
+pub(crate) use confirmation::{Replica, RequireReplica};
 mod operator;
 mod revocations;
 
@@ -25,7 +27,8 @@ pub(crate) fn enabled() -> Result<bool> {
             || [
                 "KONAE_STORAGE_MODE",
                 "KONAE_STORAGE_S3_SCOPE",
-                "KONAE_STORAGE_SYNC_SECONDS"
+                "KONAE_STORAGE_SYNC_SECONDS",
+                confirmation::SELECTOR,
             ]
             .iter()
             .all(|n| std::env::var_os(n).is_none()),
@@ -270,38 +273,45 @@ async fn sync(state: &AppState, c: &Config, id: &str) -> Result<()> {
 }
 
 pub(crate) fn spawn(state: AppState) {
-    tokio::spawn(async move {
-        if recovery::hold(&state.data_root).is_some() {
-            return;
-        }
-        revocations::spawn(state.data_root.clone());
-        let mut retry = 1u64;
-        loop {
-            let state = state.clone();
-            let attempt = tokio::spawn(async move {
-                let c = Config::read()?;
-                let id = c.check(&state.data_root)?;
-                clean_staging(&state.data_root)?;
-                sync(&state, &c, &id).await?;
-                Ok::<_, anyhow::Error>(c.interval)
-            })
+    state.copies.replica.started.get_or_init(|| {
+        tokio::spawn(run(state.clone()));
+    });
+}
+
+async fn run(state: AppState) {
+    if recovery::hold(&state.data_root).is_some() {
+        return;
+    }
+    revocations::spawn(state.data_root.clone());
+    let mut retry = 1u64;
+    loop {
+        let attempt = tokio::spawn(replicate(state.clone()))
             .await
             .context("Disk replication worker stopped")
             .and_then(|v| v);
-            let delay = match attempt {
-                Ok(interval) => {
-                    retry = 1;
-                    interval
-                }
-                Err(error) => {
-                    eprintln!("Disk replication pending: {error:#}");
-                    retry = (retry * 2).min(60);
-                    retry / 2 + (uuid::Uuid::new_v4().as_u128() as u64 % (retry / 2 + 1))
-                }
-            };
-            tokio::time::sleep(Duration::from_secs(delay)).await;
-        }
-    });
+        let delay = match attempt {
+            Ok(interval) => {
+                retry = 1;
+                interval
+            }
+            Err(error) => {
+                eprintln!("Disk replication pending: {error:#}");
+                retry = (retry * 2).min(60);
+                retry / 2 + (uuid::Uuid::new_v4().as_u128() as u64 % (retry / 2 + 1))
+            }
+        };
+        state.copies.replica.wait(Duration::from_secs(delay)).await;
+    }
+}
+
+async fn replicate(state: AppState) -> Result<u64> {
+    state.copies.replica.attempt(async {
+        let config = Config::read()?;
+        let id = config.check(&state.data_root)?;
+        clean_staging(&state.data_root)?;
+        sync(&state, &config, &id).await?;
+        Ok(config.interval)
+    }).await
 }
 
 fn clean_staging(root: &Path) -> Result<()> {
