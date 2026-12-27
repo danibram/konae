@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstat, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
+import { resolveReference, scanCss, scanHtml, type StaticArtifact } from "../src/lib/static-artifact.js";
 import { checkAssetSize, encodeAssetBundle, type Asset } from "../src/lib/project-assets";
 
 export type Assets = { directory: string; files: Asset[]; digest: string };
@@ -42,6 +43,23 @@ export async function readAssets(root: string): Promise<Assets | undefined> {
   await visit("");
   files.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
   return { directory, files, digest: hash(JSON.stringify(files)) };
+}
+
+/** The guest cannot see assets/, so the pages it built are checked against the folder here. */
+export function checkAssetReferences(artifact: StaticArtifact, assets?: Assets) {
+  const held = new Set([...Object.keys(artifact.files), ...(assets?.files ?? []).map(file => "assets/" + file.path)]);
+  const check = (raw: string, from: string) => {
+    let target: string | null;
+    try { target = resolveReference(raw, from); }
+    // A page with a declared path climbs out of its folder to reach the root.
+    catch { target = resolveReference(raw.trim().replace(/^(?:\.\.?\/)+/, "/"), from); }
+    if (target?.startsWith("assets/") && !held.has(target)) throw Error(`${from} references ${raw}, but the Capsule holds no ${target}.`);
+  };
+  for (const [file, text] of Object.entries(artifact.files)) {
+    if (artifact.encodings?.[file]) continue;
+    if (file.endsWith(".html")) scanHtml(text, file, check);
+    else if (file.endsWith(".css")) scanCss(text, file, check);
+  }
 }
 
 async function contents(assets: Assets, file: Asset) {

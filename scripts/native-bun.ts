@@ -1,3 +1,4 @@
+import path from "node:path";
 import manifest from "./guest-toolchain.manifest.json";
 import { bunTools } from "./guest-bun";
 import { requirePortableTypeConfig } from "./portable-type-config";
@@ -13,7 +14,7 @@ export async function nativeBunTools(root: string, source: SourceTree) {
   }
   let customRootConfig = false;
   const projects = await requirePortableTypeConfig(root, source, () => { customRootConfig = true; });
-  const tools = bunTools(source, projects, true);
+  const tools = bunTools(source, projects, path.resolve(root));
   // Only the TypeScript package reads a custom tsconfig.json from the folder's root.
   return customRootConfig ? { ...tools, checkTypesWithBun: undefined } : tools;
 }

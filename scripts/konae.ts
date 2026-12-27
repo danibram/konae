@@ -36,7 +36,7 @@ import { ACTION_TYPES_FILE, renderActionTypes } from "../src/lib/action-types";
 import { defaultModuleStates } from "../src/lib/app-folder";
 import { verifyServerFolder } from "../src/kernel/functions";
 import { exportProjectInventory, folderArchiveEntries } from "../src/lib/export-project-inventory";
-import { assetBundle, assetEntries, readAssets } from "./project-assets";
+import { assetBundle, assetEntries, checkAssetReferences, readAssets } from "./project-assets";
 import { exportArtifactEntries } from "./konae-export";
 import { requirePortableTypeConfig } from "./portable-type-config";
 import { folderBuildCandidate, rebuildBeforeReuse } from "./folder-build-candidate";
@@ -478,7 +478,11 @@ const buildForRelease: ReleaseBuild = async (root, options) => {
   const { producers } = await resolveBuildRecipe(root, source, {});
   if (producers.pages === "recipe") return buildLocal(root, { ...options, source });
   const { guestReleaseBuild } = await import("./guest-build-cli");
-  return guestReleaseBuild(root);
+  const build = await guestReleaseBuild(root);
+  const assets = await readAssets(root);
+  // A publish without assets/ keeps the published files, which only the Kernel can check.
+  if (assets || options.customBuild !== false) checkAssetReferences(build.artifact, assets);
+  return build;
 };
 
 async function productionRequirements(root: string, confirmation?: string | null) {

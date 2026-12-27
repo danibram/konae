@@ -10,7 +10,7 @@ import { moduleRequests } from "./module-requests";
 import type { TypeProject } from "./portable-type-config";
 import type { StandardTools } from "./standard-build";
 
-async function checkTypes(directory: string, entries: string[], projects?: TypeProject[]) {
+async function checkTypes(directory: string, entries: string[], projects?: TypeProject[], folder?: string) {
   // Bun names each file relative to the real path of its working directory.
   const work = await realpath(directory);
   const functions = entries.filter(entry => /\.(?:[cm]?ts|tsx)$/.test(entry)).map(entry => path.join(work, "app", entry));
@@ -45,7 +45,7 @@ async function checkTypes(directory: string, entries: string[], projects?: TypeP
     } else {
       await save(path.join(work, "konae-" + id + ".json"), {
         ...appTypeScriptConfig,
-        compilerOptions: { strict: false, types: ["*"], typeRoots: ["./node_modules/@types", "./app/node_modules/@types"], noUncheckedSideEffectImports: false, ...appTypeScriptConfig.compilerOptions },
+        compilerOptions: { strict: false, types: ["*"], typeRoots: typeRoots(work, folder), noUncheckedSideEffectImports: false, ...appTypeScriptConfig.compilerOptions },
         files: functions.length ? functions : undefined,
       });
       checks.push(created[0]);
@@ -57,6 +57,15 @@ async function checkTypes(directory: string, entries: string[], projects?: TypeP
   } finally {
     await Promise.all(created.map(file => rm(file, { force: true })));
   }
+}
+
+/** The installed packages, and in `dev` also those of a workspace above the app folder. */
+function typeRoots(work: string, folder?: string) {
+  const roots = ["node_modules/@types", "app/node_modules/@types"].map(directory => path.join(work, directory));
+  for (let parent = folder && path.dirname(folder); parent && parent !== path.dirname(parent); parent = path.dirname(parent)) {
+    roots.push(path.join(parent, "node_modules/@types"));
+  }
+  return roots;
 }
 
 async function runCheck(work: string, config: string, references: boolean) {
@@ -279,9 +288,11 @@ async function bundle(root: string, entries: string[], { development, tsconfig, 
   return scripts;
 }
 
-export function bunTools(source: SourceFiles, projects?: TypeProject[], linkedPackages = false): Partial<StandardTools> {
+/** Pass the folder when the build runs outside the guest, where packages can be linked from elsewhere on the computer. */
+export function bunTools(source: SourceFiles, projects?: TypeProject[], folder?: string): Partial<StandardTools> {
+  const linkedPackages = !!folder;
   return {
-    checkTypesWithBun: (work, entries) => checkTypes(work, entries, projects),
+    checkTypesWithBun: (work, entries) => checkTypes(work, entries, projects, folder),
     buildStandardPages: options => buildStandardPages({
       ...options,
       compileModule: async (app: string, entry: string) => {

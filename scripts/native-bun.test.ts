@@ -77,6 +77,8 @@ test.skipIf(old)("a type check reads installed declarations of globals", async (
   const nested = Object.fromEntries(Object.entries(globals).map(([file, text]) => ["app/" + file, text]));
   await appFolder({ ...main, ...nested }, async root => { await develop(root); });
   await appFolder({ ...main, ...nested, ...config }, async root => { await develop(root); });
+  const inWorkspace = Object.fromEntries(Object.entries({ ...page, "app/src/main.ts": "document.title = SAMPLE;" }).map(([file, text]) => ["packages/main/" + file, text]));
+  await appFolder({ ...inWorkspace, ...globals }, async root => { await develop(path.join(root, "packages/main")); });
 });
 
 test.skipIf(old)("a development build names the file of a type error", async () => {

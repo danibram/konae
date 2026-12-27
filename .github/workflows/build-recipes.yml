@@ -20,6 +20,8 @@ on:
       - scripts/standard-build.ts
       - scripts/build-recipe.ts
       - scripts/build-recipe.test.ts
+      - scripts/project-assets.ts
+      - scripts/project-assets.test.ts
       - scripts/guest-build-cli.ts
       - scripts/guest-build-cli.test.ts
       - scripts/build-generation.ts
@@ -61,7 +63,7 @@ jobs:
         with:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
-      - run: bun test --timeout 30000 scripts/guest-bun.test.ts scripts/guest-npm.test.ts scripts/native-bun.test.ts scripts/build-recipe.test.ts
+      - run: bun test --timeout 30000 scripts/guest-bun.test.ts scripts/guest-npm.test.ts scripts/native-bun.test.ts scripts/build-recipe.test.ts scripts/project-assets.test.ts
       - name: Export and build with the compiled CLI in the guest
         run: |
           KONAE_BINARY_OUTFILE="$RUNNER_TEMP/konae" bun run scripts/build-konae-binary.ts
