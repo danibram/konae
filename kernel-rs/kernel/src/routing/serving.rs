@@ -148,7 +148,9 @@ async fn serve_deployment(
         if let Ok(bytes) = result {
             count_page_view(&state, &deployment, &headers, &candidate).await;
             if let Some(address) = &address && is_html_file(&candidate) {
-                let html = || seo::html_response(&deployment, &candidate, &bytes, address, &headers, &cache).unwrap();
+                let html = || seo::html_response_in(
+                    Some(&state.data_root), &deployment, &candidate, &bytes, address, &headers, &cache,
+                ).unwrap();
                 if cache.private { return html(); }
                 return seo::discovery::document(&state, &deployment, &candidate, &bytes, &headers, &cache, html).await;
             }
