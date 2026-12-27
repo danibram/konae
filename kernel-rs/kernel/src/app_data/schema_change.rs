@@ -280,6 +280,7 @@ fn install_search_and_check_actions(
 
 fn derive(transaction: &Connection, scratch: &Scratch, change: &mut Change) -> Result<()> {
     let live = Schema::read(transaction)?;
+    let before_tables = change.statements.len();
     for wanted in &scratch.schema.tables {
         match live.table(&wanted.name) {
             None => run(transaction, change, wanted.sql.clone())?,
@@ -298,7 +299,12 @@ fn derive(transaction: &Connection, scratch: &Scratch, change: &mut Change) -> R
             run(transaction, change, format!("DROP TABLE {}", quote(&current.name)))?;
         }
     }
-    let indexes = Schema::read(transaction)?.indexes;
+    // Dropping or rebuilding a table also removes its indexes.
+    let indexes = if change.statements.len() == before_tables {
+        live.indexes
+    } else {
+        Schema::read(transaction)?.indexes
+    };
     for current in &indexes {
         let wanted = scratch.schema.index(&current.name);
         if !wanted.is_some_and(|wanted| same_sql(&wanted.sql, &current.sql)) {
@@ -714,6 +720,60 @@ mod tests {
         Connection::open(&path)
 .unwrap().execute_batch("INSERT INTO tasks(title, done) VALUES ('first', 0), ('second', 1), ('third', 0);").unwrap();
         (root, path)
+    }
+
+    #[test]
+    fn deriving_indexes_after_a_rebuild_recreates_the_index_on_the_new_table() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(TASKS)?;
+        db.execute_batch("INSERT INTO tasks(title) VALUES('keep')")?;
+        let scratch = Scratch::load(&TASKS.replace("title TEXT NOT NULL", "title TEXT"))?;
+        let tx = db.unchecked_transaction()?;
+        let mut change = Change::default();
+        derive(&tx, &scratch, &mut change)?;
+        let title: String = tx.query_row(
+            "SELECT title FROM tasks INDEXED BY tasks_title", [], |row| row.get(0),
+        )?;
+        assert_eq!(title, "keep");
+        let mut second = Change::default();
+        derive(&tx, &scratch, &mut second)?;
+        assert_eq!(second, Change::default());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "measures schema comparison inside a publication transaction"]
+    fn bench_round5_schemadiff() -> Result<()> {
+        for (case, tables, extra) in [
+            ("single", 1, ""),
+            ("unchanged", 100, ""),
+            ("index", 100, "CREATE INDEX IF NOT EXISTS by_name ON t0(name);"),
+            ("table", 100, "CREATE TABLE IF NOT EXISTS added(id INTEGER PRIMARY KEY);"),
+        ] {
+            let schema = (0..tables).map(|i| format!(
+                "CREATE TABLE IF NOT EXISTS t{i}(id INTEGER PRIMARY KEY, name TEXT);"
+            )).collect::<String>();
+            let db = Connection::open_in_memory()?;
+            db.execute_batch(&schema)?;
+            let scratch = Scratch::load(&(schema + extra))?;
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let tx = db.unchecked_transaction()?;
+                let mut change = Change::default();
+                let start = std::time::Instant::now();
+                derive(&tx, &scratch, &mut change)?;
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(change.statements.len(), usize::from(!extra.is_empty()));
+                assert!(change.losses.is_empty());
+                tx.rollback()?;
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("schemadiff case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
+        Ok(())
     }
 
     #[test]
