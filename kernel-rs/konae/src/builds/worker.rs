@@ -109,6 +109,7 @@ async fn serve(
                 if now >= next_gc {
                     artifacts::gc(db)?;
                     jobs::expire(db)?;
+                    super::assets::gc(root, db)?;
                     next_gc = now + Duration::from_secs(60);
                 }
                 // Each live task owns its cgroup until it reports cleanup.
@@ -130,7 +131,7 @@ async fn serve(
                         let id = lease.build_id.clone();
                         let task = tasks.spawn(async move {
                             let db = super::open(&root)?;
-                            run_job(db, sandbox, stop, profile, lease).await });
+                            run_job(&root, db, sandbox, stop, profile, lease).await });
                         active.insert(task.id(), id);
                     }
                 }
@@ -390,7 +391,7 @@ enum Collected {
     Cancelled,
 }
 
-fn collect(lease: &Lease, environment: &JobSandbox<'_>, result: JobResult) -> Result<Collected> {
+fn collect(root: &Path, lease: &Lease, environment: &JobSandbox<'_>, result: JobResult) -> Result<Collected> {
     let terminal = match result {
         JobResult::Terminal(terminal) => terminal,
         JobResult::Failed(cause) => return Ok(Collected::Failed(cause.into(), Value::Null)),
@@ -398,7 +399,7 @@ fn collect(lease: &Lease, environment: &JobSandbox<'_>, result: JobResult) -> Re
     };
     match terminal["status"].as_str() {
         Some("succeeded") if lease.operation["kind"] == "build" => {
-            let collected = artifacts::collect(lease, &environment.work)?;
+            let collected = artifacts::collect(lease, &environment.work, root)?;
             ensure!(
                 collected.observed_inventory() == &terminal["inventory"],
                 "The artifact bytes differ from the CLI inventory.");
@@ -431,6 +432,7 @@ fn fail(db: &Connection, lease: &Lease, cause: &str, error: anyhow::Error) -> Re
 }
 
 async fn run_job(
+    root: &Path,
     mut db: Connection,
     sandbox: Arc<Sandbox>,
     stop: CancellationToken,
@@ -446,7 +448,7 @@ async fn run_job(
     let environment = sandbox.allocate(uuid::Uuid::parse_str(&lease.build_id)?)?;
     let result = execute(&mut db, &lease, &stop, &environment, deadline).await;
     environment.stop().await?;
-    let result = result.and_then(|outcome| collect(&lease, &environment, outcome));
+    let result = result.and_then(|outcome| collect(root, &lease, &environment, outcome));
     environment.cleanup()?;
     match result {
         Ok(Collected::Build(build)) => {

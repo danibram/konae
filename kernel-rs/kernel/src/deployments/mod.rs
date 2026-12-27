@@ -15,7 +15,7 @@ mod import_staging;
 pub(crate) mod publication;
 pub use publication::ProjectRelease;
 pub use release::deploy_project;
-pub(crate) use release::deploy_import_in_switch;
+pub(crate) use release::{deploy_import_in_switch, staged_assets};
 
 pub use settings::{Deployment, Settings, Installed, ReleasedSettings, KERNEL_VERSION, is_private};
 pub use input::{DeployInput, ProjectInput, BuildArtifact};

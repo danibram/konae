@@ -161,6 +161,10 @@ async fn serve_deployment(
         }
     }
 
+    if let Some(key) = path.strip_prefix("assets/") {
+        return crate::app_folders::assets::serve(&layout::assets(&state.data_root, &deployment.id), key, &headers).await;
+    }
+
     if check_pages {
         let routes = http::route_table(&deployment);
         if routes.has_pages() {

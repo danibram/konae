@@ -122,6 +122,10 @@ export class McpClient {
         await this.call("transfer_write", { transferId: transfer.transferId, offset, data: encodeBase64(bytes.subarray(offset, offset + transfer.chunkBytes)) }, signal);
       }
       await this.call("transfer_complete", { transferId: transfer.transferId }, signal);
+      if (component === "assets") {
+        const status = await this.call<{ complete: boolean; sha256: string; size: number }>("transfer_status", { transferId: transfer.transferId }, signal);
+        if (!status.complete || status.sha256 !== sha256 || status.size !== bytes.length) throw new McpError("The assets upload did not match its checksum or size.");
+      }
       return transfer;
     } catch (error) {
       await this.cancel(transfer.transferId, AbortSignal.timeout(5_000)).catch(() => {});
@@ -129,9 +133,9 @@ export class McpClient {
     }
   }
 
-  async download(transfer: Transfer, signal?: AbortSignal, { parallel = false } = {}): Promise<Uint8Array> {
+  async download(transfer: Transfer, signal?: AbortSignal, { parallel = false, appFolder = false } = {}): Promise<Uint8Array> {
     try {
-      if (!Number.isSafeInteger(transfer.size) || transfer.size < 0 || transfer.size > 32 * 1024 * 1024) throw new McpError("Invalid MCP download size.");
+      if (!Number.isSafeInteger(transfer.size) || transfer.size < 0 || transfer.size > (appFolder ? 384 : 32) * 1024 * 1024) throw new McpError("Invalid MCP download size.");
       const blockBytes = blockLimit(transfer);
       const bytes = new Uint8Array(transfer.size);
       const fill = async (start: number, end: number) => {
