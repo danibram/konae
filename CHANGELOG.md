@@ -8,7 +8,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Documentation
 
-- Explain [what a confirmed SQLite write waits for](./docs/operate.md#installation-storage-in-s3) and record the [S3 latency experiments and recovery checks](./docs/plans/evidence/confirmed-writes-2026-12-27.md). The Kernel still publishes WAL segments separately and adds no batching delay.
+- Explain [what a confirmed SQLite write waits for](./docs/operate.md#installation-storage-in-s3) and record the [S3 latency experiments and recovery checks](./docs/plans/evidence/confirmed-writes-2026-12-27.md). [ADR 0018](./docs/adr/0018-s3-holds-the-confirmed-sqlite-history.md#keep-the-active-wal-tail-in-the-head) records the decision to keep the active WAL tail in the head. This documentation change leaves the running Kernel unchanged.
 
 ## [0.31.0] - 2026-12-27
 

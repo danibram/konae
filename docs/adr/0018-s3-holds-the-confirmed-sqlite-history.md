@@ -15,8 +15,10 @@ sequenceDiagram
   participant S as S3
   K->>L: Commit the change
   L-->>K: Committed WAL pages
-  K->>S: Upload segments
-  K->>S: Conditional head update
+  opt Earlier WAL pages fill a segment
+    K->>S: Store the sealed segment
+  end
+  K->>S: Conditional head update with the WAL tail
   alt S3 confirms
     S-->>K: New head
   else Reply lost
@@ -29,19 +31,21 @@ The head identifies the snapshot and log segments that make up the confirmed dat
 
 The installation keeps internal records in `konae.sqlite`. Each app keeps separate business, identity, Usage and secrets databases. Each protected database has one writer and an authenticated S3 head with its owner, fencing epoch, revision, lease deadline, snapshot, WAL tail and committed sequence. There is no cross-app transaction.
 
-1. The writer validates complete SQLite WAL commits and uploads encrypted, immutable segments. Storing only changed pages avoids uploading the entire database per commit.
-2. It publishes the references and renewed deadline together with `If-Match` on the last head ETag. Creation uses `If-None-Match: *`. A separate app lease would leave a gap between checking ownership and publishing data.
+1. The writer validates complete SQLite WAL commits and appends their pages in order. Storing only changed pages avoids uploading the entire database per commit.
+2. It publishes the WAL tail, segment references and renewed deadline together with `If-Match` on the last head ETag. Creation uses `If-None-Match: *`. A separate app lease would leave a gap between checking ownership and publishing data.
 3. The Kernel acknowledges the write only after confirmation. An ambiguous response requires a read-back matching the exact proposed head. If the result stays unknown, the writer stops admitting writes.
 
-Up to eight eligible queued SQL mutations can share a publication. Actions with Signals, notices, document issue or `subscribe` stay separate. Segments split at 64 MiB on commit boundaries. Online snapshots rotate after 32 MiB of WAL or 64 segments. A new snapshot uploads only the blocks that differ from the current one.
+Up to eight eligible queued SQL mutations can share a publication. Actions with Signals, notices, document issue or `subscribe` stay separate. Version 0.31.0 splits segments at 64 MiB on commit boundaries. Online snapshots rotate after 32 MiB of WAL or 64 segments. A new snapshot uploads only the blocks that differ from the current one.
 
 The Kernel reuses bounded SQLite connections and prepared statements. It attaches the WAL commit fence per transaction. Synchronous durability hooks require a multithread runtime or a blocking thread.
 
-### Keep the segment separate from the head
+### Keep the active WAL tail in the head
 
-A small write usually needs two sequential PUTs once the writer holds its lease. The segment must exist before a reader can follow the new head. The writer groups mutations already waiting for the same app. It starts without waiting for more requests.
+Every new app database commit ends in the encrypted S3 head. The writer fills immutable segments with earlier pages and keeps the final pages in the head, even for a large transaction. The head publishes the entire commit atomically. Until its conditional PUT succeeds, readers see the previous commit. Closing an app leaves the same representation in place.
 
-We [tested storing a compressed WAL tail in the head](../plans/evidence/confirmed-writes-2026-12-27.md). This saved a round trip for small commits in a controlled test. Keep separate objects until older readers can reopen the database after rollback, [independent copies](0021-historical-copies-run-per-app-in-object-storage.md#capture-a-complete-point) contain every byte they need and [restore points](0028-a-restore-point-names-what-the-bucket-already-holds.md#the-sweep) survive cleanup. A fixed delay before the first batch also made individual writes slower in the 10 ms trial.
+A small write under an existing lease takes one PUT. The writer starts immediately. [The latency trials](../plans/evidence/confirmed-writes-2026-12-27.md) showed why saving a round trip matters and why we rejected a fixed batching delay.
+
+This is the decision for the next implementation. Version 0.31.0 stores the tail separately. Compatibility belongs in the reader. It opens existing histories, [copies](0021-historical-copies-run-per-app-in-object-storage.md#capture-a-complete-point) and [restore points](0028-a-restore-point-names-what-the-bucket-already-holds.md#the-sweep). The writer has one publication path. Operators have no setting to choose and no conversion command to run.
 
 ### Claim each database head on write
 

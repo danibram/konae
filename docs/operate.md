@@ -181,7 +181,7 @@ Set `KONAE_DATA_DIR` and configure one private S3 bucket that supports condition
 
 In both layouts, SQLite runs on local disk. Each protected database has its own S3 confirmation record.
 
-For a slow save, measure the time until the authenticated action replies. A writer that already holds its lease usually uploads a WAL segment and then updates the confirmation record with a second request. Up to eight eligible mutations waiting for the same app can share those requests. Compare single writes and concurrent writes separately. A fast read can reuse a verified local image. Increasing the [read verification window](#writer-leases-in-s3) does not remove either write. See [how S3 confirms a write](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#authoritative-wal-history-and-conditional-head).
+For a slow save, measure the time until the authenticated action replies. In 0.31.0 a writer that already holds its lease usually uploads a WAL segment and then updates the confirmation record with a second request. Up to eight eligible mutations waiting for the same app can share those requests. Compare single writes and concurrent writes separately. A fast read can reuse a verified local image. Increasing the [read verification window](#writer-leases-in-s3) does not remove either write. See [how S3 confirms a write](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#authoritative-wal-history-and-conditional-head).
 
 The installation keeps the routing catalog, deadlines and shared services available. A request, an owner operation or due work can open an app. Its four stores have independent heads. S3 confirms protected writes before success is reported. Closing the app releases resources without deferring durability until shutdown.
 

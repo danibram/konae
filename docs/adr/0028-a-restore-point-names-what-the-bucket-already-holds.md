@@ -32,7 +32,7 @@ A restore reads the chosen point first. Then it writes a point with the current 
 
 ### The sweep
 
-Both the live head and every retained head name the last segment to keep, if any. The sweep checks that each named tail exists and counts the segments in the replay range by the sequence in their names. A [tail stored inside a head](0018-s3-holds-the-confirmed-sqlite-history.md#keep-the-segment-separate-from-the-head) would break those checks if it named an object that had never been uploaded. Verifying a restore point must work without creating any missing object in the source bucket.
+A restore point keeps the captured [WAL tail](0018-s3-holds-the-confirmed-sqlite-history.md#keep-the-active-wal-tail-in-the-head) with its head. Verification only reads the bucket. Before deleting, the sweep checks the exact segment keys reachable from the live head and every retained point. An unrelated segment ending at the same sequence could hide a missing link from a check that only counts objects.
 
 A sweep removes the objects of one folder that neither the current heads nor a kept point can reach. In an app's folder that includes the uploads that no app cut names.
 
