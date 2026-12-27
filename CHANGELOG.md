@@ -6,6 +6,12 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Apps with many published pages spend less time matching requests to routes, serving static files and building sitemaps. The Kernel also does less work when reopening apps and resuming queued tasks after a restart.
+- The Kernel loads account details in batches, sorts only the files on the requested page and calculates latency percentiles only for the series shown in Usage. The database editor can reuse one SQL statement for several edits in the same column.
+- The Kernel checks upload quotas and clears expired transfers using indexed lookups. Restoring a backup uses less memory, and repeated blocks take fewer reads.
+
 ### Fixed
 
 - In a passkeys-only app, owners can now [reset access](./docs/accounts-and-access.md#recover-a-lost-passkey) for people who accepted an invitation by email. A replacement passkey keeps the same account, rows and files.
