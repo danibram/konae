@@ -198,6 +198,7 @@ async fn state_from_configuration(
     conversion: Option<&crate::app_recovery::StorageConfig>,
 ) -> Result<(AppState, Option<copies::CopyConfig>)> {
 
+    let replica = copies::disk::Replica::from_env()?;
     let data_root = startup.data_root.clone();
     let public_origin = startup.hosts.public_origin.clone();
     tokio::fs::create_dir_all(crate::layout::apps(&data_root)).await?;
@@ -275,12 +276,13 @@ async fn state_from_configuration(
             },
         }
     };
-    let copies = copies::CopyStatus::open(
+    let mut copies = copies::CopyStatus::open(
         copy_config.as_ref(),
         &copies::status_directory(&data_root),
         copy_settings.as_ref().map_or("", |settings| settings.endpoint.as_str()),
         copy_settings.as_ref().map_or("", |settings| settings.bucket.as_str()),
     );
+    copies.replica = replica;
     let copy_s3 = copy_settings.map(|settings| (file_store::s3_client(&settings), settings.bucket));
     let otlp = functions::otlp::Exporter::from_env()?;
     let state = AppState {

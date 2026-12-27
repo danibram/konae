@@ -267,7 +267,12 @@ async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Re
     let arguments = tool_arguments(&call, definition)
         .map_err(|error| rpc_error(id.clone(), -32602, &error.to_string()))?;
     let published_action_tool = name.contains('.') && app_tools.iter().any(|tool| tool["name"] == name);
-    if name == "actions_invoke" || published_action_tool {
+    let action = match name {
+        "actions_invoke" => Some(arguments["name"].as_str().unwrap()),
+        _ if published_action_tool => Some(name),
+        _ => None,
+    };
+    if action.is_some() {
         let limited = state.guards.check_action(&app, actor.map(|user| user.user_id.as_str()), || {
             state.guards.client_ip(peer, &headers) });
         if let Err(wait) = limited { return Err(rate_limited_tool(&id, wait)); }
@@ -329,12 +334,16 @@ async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Re
     if let Some(limits::Busy(wait)) = result.as_ref().err().and_then(|e| e.downcast_ref::<limits::Busy>()) {
         return Err(rate_limited_tool(&id, *wait));
     }
+    let require_replica = result.is_ok() && action.is_some_and(|action| state.copies.replica.requires(&app, action));
     let clear_cookie = name == "auth_logout" && result.is_ok();
     let mut response = answer(id, Ok(tool_result(result)));
     if let Some((request, routed, authenticated)) = timing {
         response.extensions_mut().insert(super::http::DrillReply {
             request, routed, authenticated, answered: std::time::Instant::now(),
         });
+    }
+    if require_replica {
+        response.extensions_mut().insert(crate::copies::disk::RequireReplica);
     }
     if limited_response {
         response.extensions_mut().insert(super::http::DataAndIdentityResponse);

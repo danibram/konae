@@ -195,7 +195,7 @@ The [file index](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-
 
 ### How an app opens and closes with installation storage
 
-This table covers synchronous S3 storage. In [disk-async mode](./adr/0025-serve-from-disk-and-replicate-to-s3.md) apps stay on disk, and a write returns after the local commit.
+This table covers synchronous S3 storage. In [disk-async mode](./adr/0025-serve-from-disk-and-replicate-to-s3.md) apps stay on disk. Writes return after the local commit unless the operator [requires a verified S3 point](./disk-async.md#require-s3-for-selected-actions) for the action.
 
 | Event | Work on the Kernel | What remains durable |
 | --- | --- | --- |
