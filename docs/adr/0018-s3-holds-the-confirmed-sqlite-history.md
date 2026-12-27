@@ -47,6 +47,8 @@ A writer with a lease sends one PUT when the new pages fit in the active tail. I
 
 The writer extends the tail while its encoded segment fits in 128 KiB and compresses to at most 16 KiB with Zstandard. When the next commit would cross a limit, the writer seals the earlier segment under its reserved immutable key. If the incoming segment alone exceeds a limit, S3 holds its prefix under a separate key and the head contains its final 12 KiB, compressed. Recovery checks the prefix and the entire segment against their digests before replay. A cached image ending inside an extended tail must match the earlier commits and their predecessor before the Kernel applies the remaining commits.
 
+If the transfer is still running halfway through a lease, the writer renews the last confirmed head. It publishes the new pages with the latest ETag only after all segments are durable. A takeover stops the old writer.
+
 Version 2 of the head identifies the embedded tail on either bucket layout. The reader accepts version 1, so upgrading needs no conversion. [Copies](0021-historical-copies-run-per-app-in-object-storage.md#capture-a-complete-point) and [restore points](0028-a-restore-point-names-what-the-bucket-already-holds.md#the-sweep) keep their existing references to complete immutable segments.
 
 ### Claim each database head on write

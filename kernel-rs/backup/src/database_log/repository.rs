@@ -1500,6 +1500,23 @@ impl Repository {
         self.append_with_app_cut(lease, segment, None).await
     }
 
+    /// A renewal changes only the revision and expiry, and `advance` sets both again.
+    async fn renew_during(
+        &self,
+        lease: &mut Lease,
+        transfer: impl std::future::Future<Output = Result<()>>,
+    ) -> Result<()> {
+        let mut transfer = std::pin::pin!(transfer);
+        loop {
+            let due = lease.remaining().saturating_sub(self.duration / 2);
+            tokio::select! {
+                biased;
+                result = &mut transfer => return result,
+                _ = tokio::time::sleep(due) => self.renew_if_due(lease).await?,
+            }
+        }
+    }
+
     pub async fn append_with_app_cut(
         &self,
         lease: &mut Lease,
@@ -1514,7 +1531,8 @@ impl Repository {
         if let Some(cut) = app_cut {
             proposed.app_cut = Some(cut.reference(last));
         }
-        self.append_tail(&mut proposed, segment, last, format!("segments/{last:020}-{}", id())).await?;
+        let tail = self.append_tail(&mut proposed, segment, last, format!("segments/{last:020}-{}", id()));
+        self.renew_during(lease, tail).await?;
         self.advance(lease, proposed).await?;
         Ok(last)
     }
