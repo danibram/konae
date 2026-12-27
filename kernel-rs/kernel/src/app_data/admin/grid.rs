@@ -116,6 +116,80 @@ mod tests {
     }
 
     #[test]
+    fn grid_reports_exact_totals_after_page_jumps_and_empty_filters() -> Result<()> {
+        let root = TempRoot::new("konae-grid-total");
+        std::fs::create_dir_all(&root)?;
+        let path = root.join("database.sqlite");
+        Connection::open(&path)?.execute_batch(
+            "CREATE TABLE notes(title TEXT);
+             INSERT INTO notes VALUES ('beta'),('alpha'),(NULL),('beta'),('gamma'),('delta');",
+        )?;
+        let mut args = json!({
+            "tableName":"notes", "pageSize":2, "sortColumn":"title", "sortDirection":"DESC",
+            "filter":{"column":"title","operator":"notNull"}
+        });
+        for (page, ids) in [(2, vec![2_i64]), (0, vec![5, 6]), (9, vec![]), (1, vec![1, 4])] {
+            args["page"] = json!(page);
+            let result = browse_table(&path, &args)?;
+            assert_eq!(result["page"], page);
+            assert_eq!(result["totalRows"], 5);
+            let rows = result["rows"].as_array().unwrap();
+            assert_eq!(rows.iter().map(|r| r["rowId"].as_i64().unwrap()).collect::<Vec<_>>(), ids);
+        }
+        args["page"] = json!(0);
+        args["filter"] = json!({"column":"title","operator":"contains","value":"ETA"});
+        assert_eq!(browse_table(&path, &args)?["totalRows"], 2);
+        args["page"] = json!(1);
+        let past = browse_table(&path, &args)?;
+        assert_eq!(past["rows"], json!([]));
+        assert_eq!(past["totalRows"], 2);
+        args["page"] = json!(0);
+        args["filter"]["value"] = json!("absent");
+        let empty = browse_table(&path, &args)?;
+        assert_eq!(empty["rows"], json!([]));
+        assert_eq!(empty["totalRows"], 0);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "manual benchmark, run with --release and --nocapture"]
+    fn bench_round3_grid() -> Result<()> {
+        use std::time::Instant;
+
+        let root = TempRoot::new("konae-bench-grid");
+        std::fs::create_dir_all(&root)?;
+        let path = root.join("database.sqlite");
+        Connection::open(&path)?.execute_batch(
+            "CREATE TABLE notes(title TEXT);
+             WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 20000)
+             INSERT INTO notes SELECT CASE WHEN n % 2000 = 0 THEN 'rare note' ELSE 'regular note' END FROM seq;",
+        )?;
+        for (case, value, page, size, total, len) in [
+            ("few", "rare", 0, 50, 10, 10),
+            ("none", "absent", 0, 50, 0, 0),
+            ("last", "rare", 1, 6, 10, 4),
+            ("full", "regular", 0, 50, 19_990, 50),
+        ] {
+            let args = json!({
+                "tableName":"notes", "page":page, "pageSize":size,
+                "filter":{"column":"title","operator":"contains","value":value}
+            });
+            let mut samples = Vec::new();
+            for run in 0..35 {
+                let start = Instant::now();
+                let result = browse_table(&path, &args)?;
+                let elapsed = start.elapsed().as_nanos();
+                if run >= 4 { samples.push(elapsed); }
+                assert_eq!(result["totalRows"], total);
+                assert_eq!(result["rows"].as_array().unwrap().len(), len);
+            }
+            samples.sort_unstable();
+            eprintln!("grid case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn grid_filters_before_paging_and_commits_edits_together() {
         let root = TempRoot::new("konae-grid");
         std::fs::create_dir_all(&root).unwrap();
