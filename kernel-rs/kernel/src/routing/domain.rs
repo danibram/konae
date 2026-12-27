@@ -131,7 +131,14 @@ pub async fn forget(state: &AppState, id: &str) -> Result<()> {
     RECORDS.write(state, id, None).await
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_DOMAIN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn read_record(state: &AppState, id: &str) -> Option<Record> {
+    #[cfg(test)]
+    TEST_DOMAIN_READS.with(|count| count.set(count.get() + 1));
     RECORDS.read(&state.data_root, id)
 }
 
