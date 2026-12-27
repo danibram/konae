@@ -473,55 +473,48 @@ pub(crate) async fn wake_pending(state: &AppState) {
         Err(error) => eprintln!("Could not restore pending notice wakes: {error:#}"),
     }
     let mut apps = crate::deployments::deployment_ids(state).await;
-    apps.sort();
-    let mut after = match crate::installation::app_wakes::backfill_after(state, resource).await {
+    let after = match crate::installation::app_wakes::backfill_after(state, resource).await {
         Ok(after) => after,
         Err(error) => {
             eprintln!("Could not read notice backfill progress: {error:#}");
             return;
         }
     };
-    loop {
-        let batch = apps.iter().filter(|app| after.as_deref().is_none_or(|last| app.as_str() > last))
-            .take(8).cloned().collect::<Vec<_>>();
-        if batch.is_empty() {
-            if let Err(error) = crate::installation::app_wakes::finish_migration(state, resource).await {
-                eprintln!("Could not finish migrating notice deadlines: {error:#}");
-            }
-            break;
-        }
+    for batch in crate::installation::app_wakes::backfill_batches(&mut apps, after.as_deref()) {
         for app in batch {
-            let _app_handle = match state.open_app(&app).await {
+            let _app_handle = match state.open_app(app).await {
                 Ok(handle) => handle,
                 Err(failure) => {
                     eprintln!("Notify startup scan could not open {app}: {failure:#}");
-                    wake_for_commit(state, &app);
+                    wake_for_commit(state, app);
                     return;
                 }
             };
-            if let Err(error) = state.app_recovery.allow_store_change(&app, "deliver app notices") {
+            if let Err(error) = state.app_recovery.allow_store_change(app, "deliver app notices") {
                 eprintln!("Notify startup scan for {app} was refused: {error:#}");
-                wake_for_commit(state, &app);
+                wake_for_commit(state, app);
                 return;
             }
-            match notice_deadline(state, &app).await {
+            match notice_deadline(state, app).await {
                 Ok(deadline) => {
-                    if let Err(error) = crate::installation::app_wakes::record_backfill(state, resource, &app, deadline).await {
+                    if let Err(error) = crate::installation::app_wakes::record_backfill(state, resource, app, deadline).await {
                         eprintln!("Could not save notice deadline for {app}: {error:#}");
-                        wake_for_commit(state, &app);
+                        wake_for_commit(state, app);
                         return;
                     }
-                    if deadline.is_some() { wake_for_commit(state, &app); }
-                    after = Some(app);
+                    if deadline.is_some() { wake_for_commit(state, app); }
                 }
                 Err(failure) => {
                     eprintln!("Notify startup scan for {app} failed: {failure:#}");
-                    wake_for_commit(state, &app);
+                    wake_for_commit(state, app);
                     return;
                 }
             }
         }
         tokio::task::yield_now().await;
+    }
+    if let Err(error) = crate::installation::app_wakes::finish_migration(state, resource).await {
+        eprintln!("Could not finish migrating notice deadlines: {error:#}");
     }
 }
 

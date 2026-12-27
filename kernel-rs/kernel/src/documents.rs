@@ -486,8 +486,7 @@ pub(crate) fn spawn_worker(state: crate::AppState) {
                 Err(error) => eprintln!("Could not restore pending document timers: {error:#}"),
             }
             let mut apps = crate::deployments::deployment_ids(&state).await;
-            apps.sort();
-            let mut after = match app_wakes::backfill_after(&state, RESOURCE).await {
+            let after = match app_wakes::backfill_after(&state, RESOURCE).await {
                 Ok(after) => after,
                 Err(error) => {
                     eprintln!("Could not read document backfill progress: {error:#}");
@@ -495,36 +494,32 @@ pub(crate) fn spawn_worker(state: crate::AppState) {
                 }
             };
             let mut failed = false;
-            loop {
-                let batch = apps.iter().filter(|app| after.as_deref().is_none_or(|last| app.as_str() > last))
-                    .take(8).cloned().collect::<Vec<_>>();
-                if batch.is_empty() { break; }
+            for batch in app_wakes::backfill_batches(&mut apps, after.as_deref()) {
                 for app in batch {
-                    let _app_handle = match state.open_app(&app).await {
+                    let _app_handle = match state.open_app(app).await {
                         Ok(handle) => handle,
                         Err(error) => {
                             failed = true;
                             eprintln!("Could not open app {app} to backfill document deadlines: {error:#}");
-                            state.dispatcher.wake(RESOURCE, &app);
+                            state.dispatcher.wake(RESOURCE, app);
                             break;
                         }
                     };
-                    if let Err(error) = state.app_recovery.allow_store_change(&app, "backfill document deadlines") {
+                    if let Err(error) = state.app_recovery.allow_store_change(app, "backfill document deadlines") {
                         failed = true;
                         eprintln!("Document deadline backfill for {app} was refused: {error:#}");
-                        state.dispatcher.wake(RESOURCE, &app);
+                        state.dispatcher.wake(RESOURCE, app);
                         break;
                     }
-                    match render_deadline_held(&state, &app).await {
+                    match render_deadline_held(&state, app).await {
                         Ok(deadline) => {
-                            if let Err(error) = app_wakes::record_backfill(&state, RESOURCE, &app, deadline).await {
+                            if let Err(error) = app_wakes::record_backfill(&state, RESOURCE, app, deadline).await {
                                 failed = true;
                                 eprintln!("Could not save document deadline for {app}: {error:#}");
-                                state.dispatcher.wake(RESOURCE, &app);
+                                state.dispatcher.wake(RESOURCE, app);
                                 break;
                             }
                             if let Some(at) = deadline { timers.schedule(app.clone(), app_wakes::instant(at)); }
-                            after = Some(app);
                         }
                         Err(error) => {
                             failed = true;
