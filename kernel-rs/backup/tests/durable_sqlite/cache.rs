@@ -298,3 +298,133 @@ async fn exercise(config: aws_sdk_s3::config::Builder, bucket: String) -> Result
     Database::open_recovered(recovery).await?.close().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn cached_inline_prefix() -> Result<()> {
+    for open in [Repository::new, Repository::in_folder] {
+        exercise_inline_prefix(open).await?;
+    }
+    Ok(())
+}
+
+async fn exercise_inline_prefix(open: OpenRepository) -> Result<()> {
+    let objects = Objects::default();
+    let config = offline_config(objects.clone());
+    let reads = HistoryReads::default();
+    let repo = open(
+        Client::from_conf(config.interceptor(reads.clone()).build()),
+        "test-bucket".into(),
+        &Uuid::new_v4().simple().to_string(),
+        Arc::new(CopyKey::derive("test")),
+        Duration::from_secs(60),
+    )?
+    .for_app_volume(Some(Uuid::new_v4()), Duration::from_secs(5))?;
+    let root = Scratch::new()?;
+    let original = root.0.join("seed.sqlite");
+    seed(&original)?;
+    let cut = root.0.join("cut");
+    fs::create_dir(&cut)?;
+    let prepared = repo
+        .prepare_operation_payload(&cut, "test", Default::default())
+        .await?;
+    let path = root.0.join("live.sqlite");
+    let writer = Database::create_with_app_cut(repo.clone(), original, path, prepared).await?;
+    writer.write(|tx| {
+        tx.execute("INSERT INTO writes VALUES(1)", [])?;
+        Ok(())
+    })
+    .await?;
+    assert!(!objects.store.lock().unwrap().keys().any(|key| key.contains("/segments/")));
+    let cached = root.0.join("cached");
+    fs::create_dir(&cached)?;
+    let path = root.0.join("cached-reader.sqlite");
+    let mut reader = repo.begin_recovery(&path, HeadClaim::ReadOnly).await?;
+    assert!(reader.reuse_app_cut(|_, _| true)?.is_some());
+    reader.mark_app_cut_ready().await?;
+    Database::open_recovered(reader).await?.close_for_cache().await?.unwrap().stage(&cached)?;
+
+    for id in 2..=3 {
+        writer
+            .write(move |tx| {
+                tx.execute("INSERT INTO writes VALUES(?)", [id])?;
+                if id == 3 {
+                    tx.execute_batch("CREATE TABLE payload AS SELECT randomblob(32768) AS bytes;")?;
+                }
+                Ok(())
+            })
+            .await?;
+        reads.0.store(0, Ordering::Relaxed);
+        let mut recovery = repo.begin_cached_recovery(&path, &cached).await?;
+        assert_eq!(reads.0.load(Ordering::Relaxed), if id == 2 { 1 } else { 2 });
+        assert!(recovery.reuse_app_cut(|_, _| true)?.is_some());
+        recovery.mark_app_cut_ready().await?;
+        let rows: i64 =
+            Connection::open(&path)?
+                .query_row("SELECT COUNT(*) FROM writes", [], |row| row.get(0))?;
+        assert_eq!(rows, id);
+        fs::remove_file(cached.join("receipt"))?;
+        Database::open_recovered(recovery)
+            .await?
+            .close_for_cache()
+            .await?
+            .unwrap()
+            .stage(&cached)?;
+    }
+    writer.write(|tx| {
+        tx.execute("INSERT INTO writes VALUES(4)", [])?;
+        Ok(())
+    }).await?;
+    writer.close().await?;
+    let closed = repo.capture_confirmed_head().await?;
+    let head = &serde_json::to_value(&closed)?["head"];
+    assert_eq!(head["sequence"], 4);
+    assert!(head["inline"]["suffix"].is_string());
+    reads.0.store(0, Ordering::Relaxed);
+    repo.begin_cached_recovery(&path, &cached).await?;
+    assert_eq!(reads.0.load(Ordering::Relaxed), 1);
+    let count = Connection::open(&path)?
+        .query_row("SELECT COUNT(*) FROM writes", [], |row| row.get::<_, u64>(0))?;
+    assert_eq!(count, 4);
+    Ok(())
+}
+
+#[tokio::test]
+async fn small_commits_roll_over_without_a_split_prefix() -> Result<()> {
+    let objects = Objects::default();
+    let repo = Repository::in_folder(
+        Client::from_conf(offline_config(objects.clone()).build()),
+        "test-bucket".into(),
+        &Uuid::new_v4().simple().to_string(),
+        Arc::new(CopyKey::derive("test")),
+        Duration::from_secs(60),
+    )?
+    .for_app_volume(Some(Uuid::new_v4()), Duration::from_secs(5))?;
+    let root = Scratch::new()?;
+    let original = root.0.join("seed.sqlite");
+    seed(&original)?;
+    let cut = root.0.join("cut");
+    fs::create_dir(&cut)?;
+    let prepared = repo
+        .prepare_operation_payload(&cut, "test", Default::default())
+        .await?;
+    let path = root.0.join("live.sqlite");
+    let writer = Database::create_with_app_cut(repo.clone(), original, path, prepared).await?;
+    for id in 1..=40 {
+        writer.write(move |tx| {
+            tx.execute("INSERT INTO writes VALUES(?)", [id])?;
+            Ok(())
+        }).await?;
+        let captured = serde_json::to_value(repo.capture_confirmed_head().await?)?;
+        let tail = &captured["head"]["inline"];
+        assert!(tail["suffix"].is_string());
+        assert!(tail.get("prefix").is_none());
+    }
+    assert!(objects.store.lock().unwrap().keys().any(|key| key.contains("/segments/")));
+    writer.close().await?;
+    let cold = root.0.join("cold.sqlite");
+    repo.begin_recovery(&cold, HeadClaim::ReadOnly).await?;
+    let count = Connection::open(&cold)?
+        .query_row("SELECT COUNT(*) FROM writes", [], |row| row.get::<_, u64>(0))?;
+    assert_eq!(count, 40);
+    Ok(())
+}
