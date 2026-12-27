@@ -41,3 +41,12 @@ In one local run the interruption probe measured 1.103 s, 0.895 s and 0.973 s af
 ## Further work
 
 Keep the writer's recovery state, lease state and transaction guard transitions in one place. A future database API should return the verified generation with each handle and declare required stores once per operation. Independent cold opens must reserve unavailable paths before serving any request. Otherwise a direct SQLite open could create a second unprotected database at the missing path. Test cold starts, eviction, account revocation and exports together before making that change.
+
+### Reduce the cost of a confirmed write
+
+[ADR 0018](../adr/0018-s3-holds-the-confirmed-sqlite-history.md#keep-the-active-wal-tail-in-the-head) settles the write path. These checks cover the parts that [the prototype](evidence/confirmed-writes-2026-12-27.md) did not prove.
+
+1. With the lease held, assert that a small commit takes one conditional PUT. Cross a segment boundary with one large transaction. Kill the writer before and after the head PUT and drop its reply. Recovery must show the entire transaction or none of it.
+2. Open an existing bucket and restore historical copies and points without conversion. Verify a new point with read-only credentials. Restore independent classic and v3 copies with the source bucket offline.
+3. Keep a point, extend the WAL, rotate the snapshot and run two sweeps. Restore the point on an empty volume and compare rows, accounts, files and revocations. Replace a middle segment with an orphan ending at the same sequence. The sweep must stop before deleting anything.
+4. Compare release builds against 0.31.0 on the same host, region and layout. Record PUT counts and p50 and p95 latency for single writes and bursts.

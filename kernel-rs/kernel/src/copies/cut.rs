@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use futures_util::{stream, StreamExt, TryStreamExt};
 use konae_backup::{SqliteSnapshot, database_log::CopyObjects};
-#[cfg(any(test, unix))]
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -564,24 +564,6 @@ struct Views {
     checked_blobs: Vec<CheckedFile>,
 }
 
-/// Pins the four authenticated app database heads under one app-scoped
-/// admission barrier, then validates their immutable object graphs after the
-/// barrier has been released. No app SQLite file is opened or materialized.
-#[allow(dead_code)]
-pub(super) async fn confirmed_app_histories(
-    state: &AppState,
-    app: &str,
-) -> Result<ConfirmedAppHistorySet> {
-    let storage = crate::app_recovery::StorageConfig::from_env()?
-        .context("Per-app history capture requires installation storage.")?;
-    ensure!(
-        crate::app_recovery::storage::confirmed_apps_for_copy(&state.data_root)?
-            .iter().any(|id| id == app),
-        "App {app} is missing from the confirmed catalog."
-    );
-    confirmed_app_histories_with_storage(state, app, &storage).await
-}
-
 fn ensure_no_pending_import(state: &AppState, app: &str) -> Result<()> {
     ensure!(
         !crate::import::has_pending(&state.data_root, app)?,
@@ -595,16 +577,11 @@ async fn confirmed_app_histories_with_storage(
     app: &str,
     storage: &crate::app_recovery::StorageConfig,
 ) -> Result<ConfirmedAppHistorySet> {
-    capture_histories(state, app, storage, None).await
-}
-
-pub(super) async fn capture_histories(
-    state: &AppState,
-    app: &str,
-    storage: &crate::app_recovery::StorageConfig,
-    exclusive: Option<&crate::app_lifecycle::AppCopyGuard>,
-) -> Result<ConfirmedAppHistorySet> {
-    capture_heads(state, app, storage, exclusive).await?.inventory(storage, app).await
+    let mut captured = capture_heads(state, app, storage, None).await?;
+    for (_, repository, head) in &mut captured.heads {
+        repository.materialize_for_copy(head).await?;
+    }
+    captured.inventory(storage, app).await
 }
 
 /// The heads of an app's four databases at one moment, before anything reads the
@@ -651,6 +628,10 @@ pub(super) async fn capture_heads(
 }
 
 impl CapturedHeads {
+    pub(super) fn contents(&self) -> Result<BTreeMap<&str, String>> {
+        self.heads.iter().map(|(identity, _, head)| Ok((identity.as_str(), head.contents()?))).collect()
+    }
+
     /// Validates the immutable objects that the captured heads name.
     pub(super) async fn inventory(
         self, storage: &crate::app_recovery::StorageConfig, app: &str,
@@ -861,7 +842,7 @@ fn merge_tree(source: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(test, unix))]
+#[cfg(test)]
 impl ConfirmedAppHistorySet {
     /// Stable content identity for comparing an app with its last completed
     /// copy. Store order and mutable database leases do not affect the digest.

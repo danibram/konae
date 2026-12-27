@@ -820,13 +820,16 @@ async fn recovery_reads_the_app_files_and_external_commit_named_by_one_head() ->
 #[tokio::test]
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
 async fn confirmed_history_pins_one_authenticated_head_without_renewing_it() -> Result<()> {
-    pin_confirmed_history(Repository::new, "sqlite-wal/v1/").await?;
-    pin_confirmed_history(Repository::in_folder, "").await
+    for inline in [false, true] {
+        pin_confirmed_history(Repository::new, "sqlite-wal/v1/", inline).await?;
+        pin_confirmed_history(Repository::in_folder, "", inline).await?;
+    }
+    Ok(())
 }
 
 type OpenRepository = fn(Client, String, &str, Arc<CopyKey>, Duration) -> Result<Repository>;
 
-async fn pin_confirmed_history(open: OpenRepository, scope: &str) -> Result<()> {
+async fn pin_confirmed_history(open: OpenRepository, scope: &str, inline: bool) -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
     seed(&seed_path)?;
@@ -844,6 +847,11 @@ async fn pin_confirmed_history(open: OpenRepository, scope: &str) -> Result<()> 
         Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
         LEASE,
     )?;
+    let repository = if inline {
+        repository.for_app_volume(Some(Uuid::new_v4()), Duration::from_secs(5))?
+    } else {
+        repository
+    };
     let database_path = root.0.join("writer/database.sqlite");
     let mut writer = Writer::create(repository.clone(), &seed_path, &database_path).await?;
     writer
@@ -877,13 +885,23 @@ async fn pin_confirmed_history(open: OpenRepository, scope: &str) -> Result<()> 
 
     writer.renew().await?;
     let writes_after_renewal = head_writes.load(Ordering::Relaxed);
-    let captured = repository.capture_confirmed_head().await?;
+    let mut captured = repository.capture_confirmed_head().await?;
+    assert_eq!(serde_json::to_value(&captured)?["head"]["inline"].is_object(), inline);
+    let contents = captured.contents()?;
+    let mut concurrent = captured.clone();
+    tokio::try_join!(
+        repository.materialize_for_copy(&mut captured),
+        repository.materialize_for_copy(&mut concurrent),
+    )?;
+    assert_eq!(contents, captured.contents()?);
+    assert_eq!(contents, concurrent.contents()?);
     assert_eq!(head_writes.load(Ordering::Relaxed), writes_after_renewal);
     writer.renew().await?;
     let writes_after_second_renewal = head_writes.load(Ordering::Relaxed);
     let after_renewal = repository.inventory_confirmed_head(&captured).await?;
     assert_eq!(after_renewal.sequence, 2);
     let fingerprint = after_renewal.fingerprint().to_owned();
+    assert_eq!(repository.confirmed_history().await?.fingerprint(), fingerprint);
     assert_eq!(
         head_writes.load(Ordering::Relaxed),
         writes_after_second_renewal
@@ -895,8 +913,13 @@ async fn pin_confirmed_history(open: OpenRepository, scope: &str) -> Result<()> 
             Ok(())
         })
         .await?;
-    let later = repository.confirmed_history().await?;
+    let mut extended = repository.capture_confirmed_head().await?;
     let writes_after_later_commit = head_writes.load(Ordering::Relaxed);
+    repository.materialize_for_copy(&mut extended).await?;
+    let later = repository.inventory_confirmed_head(&extended).await?;
+    if inline {
+        assert_eq!(later.wal_segments.last().map(|s| (s.first, s.last)), Some((2, 3)));
+    }
     let first = repository.inventory_confirmed_head(&captured).await?;
     assert!(later.sequence > first.sequence);
     assert_ne!(later.fingerprint(), first.fingerprint());
@@ -2087,6 +2110,8 @@ fn write_app_marker(root: &Path, app_id: &str, marker: &str) -> Result<()> {
 
 #[path = "durable_sqlite/cache.rs"]
 mod cache;
+#[path = "durable_sqlite/inline.rs"]
+mod inline;
 
 #[tokio::test]
 #[ignore = "requires an empty bucket from tests/smoke/with-minio.py"]

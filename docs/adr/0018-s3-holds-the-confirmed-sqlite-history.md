@@ -15,8 +15,10 @@ sequenceDiagram
   participant S as S3
   K->>L: Commit the change
   L-->>K: Committed WAL pages
-  K->>S: Upload segments
-  K->>S: Conditional head update
+  opt Earlier WAL pages fill a segment
+    K->>S: Store the sealed segment
+  end
+  K->>S: Conditional head update with the WAL tail
   alt S3 confirms
     S-->>K: New head
   else Reply lost
@@ -29,13 +31,25 @@ The head identifies the snapshot and log segments that make up the confirmed dat
 
 The installation keeps internal records in `konae.sqlite`. Each app keeps separate business, identity, Usage and secrets databases. Each protected database has one writer and an authenticated S3 head with its owner, fencing epoch, revision, lease deadline, snapshot, WAL tail and committed sequence. There is no cross-app transaction.
 
-1. The writer validates complete SQLite WAL commits and uploads encrypted, immutable segments. Storing only changed pages avoids uploading the entire database per commit.
-2. It publishes the references and renewed deadline together with `If-Match` on the last head ETag. Creation uses `If-None-Match: *`. A separate app lease would leave a gap between checking ownership and publishing data.
+1. The writer validates complete SQLite WAL commits and appends their pages in order. Storing only changed pages avoids uploading the entire database per commit.
+2. It publishes the WAL tail, segment references and renewed deadline together with `If-Match` on the last head ETag. Creation uses `If-None-Match: *`. A separate app lease would leave a gap between checking ownership and publishing data.
 3. The Kernel acknowledges the write only after confirmation. An ambiguous response requires a read-back matching the exact proposed head. If the result stays unknown, the writer stops admitting writes.
 
-Up to eight eligible queued SQL mutations can share a publication. Actions with Signals, notices, document issue or `subscribe` stay separate. Segments split at 64 MiB on commit boundaries. Online snapshots rotate after 32 MiB of WAL or 64 segments. A new snapshot uploads only the blocks that differ from the current one.
+Up to eight eligible queued SQL mutations can share a publication. Actions with Signals, notices, document issue or `subscribe` stay separate. Version 0.31.0 splits segments at 64 MiB on commit boundaries. Online snapshots rotate after 32 MiB of WAL or 64 segments. A new snapshot uploads only the blocks that differ from the current one.
 
 The Kernel reuses bounded SQLite connections and prepared statements. It attaches the WAL commit fence per transaction. Synchronous durability hooks require a multithread runtime or a blocking thread.
+
+### Keep the active WAL tail in the head
+
+For an app's business database under installation storage, every commit ends in the encrypted head. The conditional PUT publishes all its pages together. Closing an app leaves the tail in place. The installation database, auxiliary stores and legacy single-app storage keep their existing publication rules.
+
+A writer with a lease sends one PUT when the new pages fit in the active tail. It starts immediately. [The latency trials](../plans/evidence/confirmed-writes-2026-12-27.md) measured the cost of the second round trip and of waiting for more requests.
+
+The writer extends the tail while its encoded segment fits in 128 KiB and compresses to at most 16 KiB with Zstandard. When the next commit would cross a limit, the writer seals the earlier segment under its reserved immutable key. If the incoming segment alone exceeds a limit, S3 holds its prefix under a separate key and the head contains its final 12 KiB, compressed. Recovery checks the prefix and the entire segment against their digests before replay. A cached image ending inside an extended tail must match the earlier commits and their predecessor before the Kernel applies the remaining commits.
+
+If the transfer is still running halfway through a lease, the writer renews the last confirmed head. It publishes the new pages with the latest ETag only after all segments are durable. A takeover stops the old writer.
+
+Version 2 of the head identifies the embedded tail on either bucket layout. The reader accepts version 1, so upgrading needs no conversion. [Copies](0021-historical-copies-run-per-app-in-object-storage.md#capture-a-complete-point) and [restore points](0028-a-restore-point-names-what-the-bucket-already-holds.md#the-sweep) keep their existing references to complete immutable segments.
 
 ### Claim each database head on write
 

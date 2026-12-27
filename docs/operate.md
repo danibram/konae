@@ -56,7 +56,7 @@ Keep an operator-owned list of critical routes outside the served tree. Include 
 
 Run `python3 ops/verify-deployment.py /etc/konae/probes.json` through the public proxy before stopping and after starting. Supply the entire app cookie in the named environment variable. The command exits nonzero for missing probes, redirects, failures or changed results. It prints names, durations and outcomes. Keep probe names free of secrets. Stop promotion on failure. A failed baseline calls for investigation before an upgrade. For a failed candidate, check which routes failed and whether the previous binary can read the current data before reverting.
 
-Before a [server restart](#restart-on-the-same-volume), rehearse the two binaries on a disposable volume. Install MinIO and mc on PATH. The test signs in again on each version, checks both published apps, exercises a private attachment and repeats an idempotent mutation. It writes one JSON report.
+Before a [server restart](#restart-on-the-same-volume), rehearse the two binaries on a disposable volume. Use `tests/smoke/layout-upgrade.py` for installations created by 0.29.1. The round trip below uses layout 2. Install MinIO and mc on PATH. The test signs in again on each version, checks both published apps, exercises a private attachment and repeats an idempotent mutation. It writes one JSON report.
 
 ```sh
 python3 tests/smoke/with-minio.py python3 tests/smoke/upgrade.py ./previous/konae ./candidate/konae --report upgrade.json
@@ -180,6 +180,12 @@ Set `KONAE_DATA_DIR` and configure one private S3 bucket that supports condition
 | 2, new or [converted](#move-an-installation-to-one-folder-per-app) | Every published app | [Restore points](#restore-points-in-the-bucket) that refer to existing objects |
 
 In both layouts, SQLite runs on local disk. Each protected database has its own S3 confirmation record.
+
+For a small write to the business database, a writer with a lease normally sends one conditional PUT. The [confirmation record](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#keep-the-active-wal-tail-in-the-head) contains the latest WAL pages. Filling a segment or saving a large transaction requires extra requests. Up to eight eligible queued mutations can share one confirmation.
+
+Existing buckets, copies and points need no conversion. During a slow WAL transfer the writer renews its lease on the last confirmed state. The new rows become durable when S3 accepts the final conditional update. If another Kernel takes over, the old writer cannot confirm the write.
+
+Before switching back to the previous release, follow [Return to 0.31.0](#return-to-0310). Stopping the server leaves the latest WAL pages in S3.
 
 The installation keeps the routing catalog, deadlines and shared services available. A request, an owner operation or due work can open an app. Its four stores have independent heads. S3 confirms protected writes before success is reported. Closing the app releases resources without deferring durability until shutdown.
 
@@ -464,7 +470,7 @@ Check `copies.targets` in [copy health](#copy-health). The `points` target keeps
 
 #### Restore points in the bucket
 
-Layout 2 keeps restore points beside the data. A point refers to history the bucket already holds. Each round checks open apps, apps opened since the last round and projects whose sources or publication changed. The Kernel skips unchanged sleeping apps. It writes a point only when the recorded state changes. A round runs every hour by default. Set `KONAE_COPY_INTERVAL_SECONDS` to change the interval.
+Layout 2 keeps restore points beside the data. A point keeps a reference to the complete WAL segment at capture time. Each round checks open apps, apps opened since the last round and projects whose sources or publication changed. The Kernel skips unchanged sleeping apps. It writes a point only when the recorded state changes. A round runs every hour by default. Set `KONAE_COPY_INTERVAL_SECONDS` to change the interval.
 
 The Kernel keeps the newest installation point. When another replaces it, the old point stays for 48 hours, or 30 days if it was the last of its UTC day. App points get one extra day. [Project deletion](./reference/projects-and-releases.md#delete-a-project) retains the final data even after the points expire. Health reports the target `points`.
 
@@ -708,6 +714,15 @@ KONAE_DATA_DIR=/data konae reconcile --without-record
 Stop the Kernel before you run `reconcile`. For a held restore of an encrypted S3 copy, supply the same copy key and the signed S3 record. Start the Kernel after the command finishes.
 
 An app that was in maintenance before the copy stays in maintenance after a restore, because its state travels in the copy.
+
+#### Return to 0.31.0
+
+Version 0.31.0 cannot read a live head that contains WAL pages. Rehearse the rollback on a disposable installation first. Restoring ends active sessions and discards changes after the selected point.
+
+1. Pause writes. Confirm that a complete restore point or independent copy includes the last write to every app.
+2. Stop the server. Use the **new Kernel** to verify and restore the whole installation. Follow the steps for [a point](#restore-an-earlier-point) or [verify the copy](#check-a-complete-installation-copy-in-isolation) and [restore it](#restore-an-earlier-s3-copy). Leave out `--app`. Verification alone leaves the live heads unchanged. Wait until the next step before restarting the server.
+3. Check standard error before starting 0.31.0. A full restore seals the last WAL segment of deleted projects so the old Kernel can sweep them. If you see `Do not roll back to 0.31.0`, keep the new Kernel even if the command exited successfully. It can recover active apps while a deleted project remains unreadable. Resolve the storage or lease error and repeat the restore while writes remain paused.
+4. Once the restore succeeds without that warning, start 0.31.0. Sign in again, check the last confirmed rows and private files, and check the next sweep for errors before resuming writes.
 
 #### Restore an earlier point
 

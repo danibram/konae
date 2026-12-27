@@ -10,11 +10,13 @@ from pathlib import Path
 from urllib.error import HTTPError
 
 from support import app, assertions, fixtures, installation
+from support.history import cli
 
 HERE = Path(__file__).resolve().parent
 HOST, OTHER = fixtures.HOST, fixtures.SLEEPER
 # The Kernel before 0.29.0 saved this spelling, and a newer one still reads it.
 CLOSED, CLOSED_HOST = "startup_idle_closed", "startup-idle-closed.localhost"
+DELETED = "startup_idle_deleted"
 install = runpy.run_path(str(HERE.parents[1] / "ops/install-editor.py"))["install"]
 verification = runpy.run_path(str(HERE.parents[1] / "ops/verify-deployment.py"))
 
@@ -60,6 +62,23 @@ def probes(port, pages):
         for host, digest in pages.items()]
 
 
+def next_point(port, previous=None):
+    def fresh():
+        reports = installation.complete(port) or []
+        return next((r["lastCopyId"] for r in reports
+                     if r["kind"] == "points" and r["lastCopyId"] != previous), None)
+    return installation.wait(fresh, "no new restore point", 60)
+
+
+def delete_written_app(port, owner):
+    fixtures.seed_apps(port, owner, [DELETED])
+    host = DELETED.replace("_", "-") + ".localhost"
+    session = app.app_account(port, host, app.ACCOUNTS[0])[1]
+    app.runtime_call(port, host, session, "entries.add", {"key": "last", "body": "last", "fileId": "last"})
+    app.call(port, fixtures.APP_HOST, "project_delete",
+             {"projectId": DELETED, "name": "Idle startup fixture 1"}, owner, owner=True)
+
+
 def scenario(args, work, report):
     data = work / "data"
     data.mkdir()
@@ -71,6 +90,7 @@ def scenario(args, work, report):
         env.update(KONAE_STORAGE_LEASE_SECONDS="60", KONAE_APP_IDLE_SECONDS="0")
         report.update(leaseSeconds=60, idleSeconds=0)
     rows = []
+    restore_before_rollback = False
     steps = [("baseline", args.previous), ("candidate", args.candidate), ("rollback", args.previous)]
     for phase, binary in steps:
         result = {"phase": phase, "ok": False}
@@ -80,6 +100,13 @@ def scenario(args, work, report):
             result["sha256"] = sha(binary.read_bytes())
         report["steps"].append(result)
         boot = dict(env, KONAE_STORAGE_BOOTSTRAP="1") if not rows else env
+        swept = None
+        if phase == "rollback" and restore_before_rollback:
+            boot = dict(env, KONAE_COPY_INTERVAL_SECONDS="2", KONAE_STORAGE_SWEEP_SECONDS="2")
+            ledger = data / ".points"
+            if ledger.exists():
+                ledger.rename(work / "candidate-points")
+            swept = ledger / "condemned" / f"{DELETED}.json"
         start = time.monotonic()
         with installation.server(binary, boot) as (port, proc):
             result["startupMs"] = round((time.monotonic() - start) * 1000)
@@ -94,6 +121,11 @@ def scenario(args, work, report):
                     pages[host] = sha(body)
                 for email in app.ACCOUNTS:
                     app.app_account(port, HOST, email)
+                reply, _ = installation.request(port, "/_konae/mcp", {
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize"}, {"Host": HOST})
+                version = reply["result"]["serverInfo"]["version"]
+                result["version"] = version
+                restore_before_rollback = args.previous != args.candidate and (version.startswith("0.30.") or version == "0.31.0")
             if rows:
                 try:
                     preserved = assertions.entries(port, session)
@@ -131,24 +163,39 @@ def scenario(args, work, report):
             assert assertions.entries(port, second) == []
             result["confirmed"] = len(rows)
             if phase == "candidate":
+                if restore_before_rollback:
+                    delete_written_app(port, owner)
                 # A new copy of the closed app, so the rollback opens one the candidate wrote.
                 app.call(port, fixtures.APP_HOST, "module_set",
                          {"projectId": CLOSED, "module": "calls", "on": True}, owner, owner=True)
+            if swept is not None:
+                def swept_after_rollback():
+                    return installation.complete(port) and swept.exists()
+                installation.wait(swept_after_rollback, "rollback never swept the deleted app", 60)
+                result["sweptDeletedApp"] = True
             stop = time.monotonic()
         result["shutdownMs"] = round((time.monotonic() - stop) * 1000)
         if phase == "candidate":
             result["restartPreserved"] = False
-            with installation.server(binary, env) as (port, _):
+            restart = dict(env, KONAE_COPY_INTERVAL_SECONDS="2") if restore_before_rollback else env
+            with installation.server(binary, restart) as (port, _):
                 assert assertions.entries(port, session) == rows
                 assert assertions.entries(port, second) == []
                 assert app.app_request(port, HOST, "/_konae/files/" + private, cookie=session)[0] == b"private"
                 result["restartPreserved"] = True
+                if restore_before_rollback:
+                    point = next_point(port, next_point(port))
+            if restore_before_rollback:
+                cli(binary, env, "restore", "--verify-only", "--copy", point)
+                cli(binary, env, "restore", "--copy", point)
+                result["rollbackPoint"] = point
         result["ok"] = True
     report["requiresSignIn"] = [step["phase"] for step in report["steps"]
                                 if step.get("sessionPreserved") is False]
     if not args.image:
         dist = data / "apps/startup_idle_alpha/dist"
-        dist.rename(work / "withheld")
+        if dist.exists():
+            dist.rename(work / "withheld")
         with installation.server(args.previous, env) as (port, _):
             # From 0.30 on, a new installation serves a missing build from the bucket.
             enrollment = json.loads((data / ".s3-storage-enrollment").read_text())

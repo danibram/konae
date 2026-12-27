@@ -4,7 +4,7 @@ Status: accepted.
 
 Until 0.30 an installation in S3 copied itself every hour into `copies/`, in the same bucket. Each round read the heads of every app, asked the bucket for every object they named, and wrote a manifest that grew with the installation. An app that nobody opened still cost requests 24 times a day. The history that no copy and no head named stayed in the bucket forever, because nothing could tell which objects were in use.
 
-The bucket already holds the history of every database as immutable objects. A copy inside the same bucket protects from a mistake, such as a bad migration or a deleted row. It never protected from losing the bucket.
+A point in the same bucket protects against a mistake, such as a bad migration or a deleted row. Losing the bucket also loses its points.
 
 ## Decision
 
@@ -31,6 +31,10 @@ A point stays for 48 hours after the next one replaces it. The last point of a U
 A restore reads the chosen point first. Then it writes a point with the current state, and only then replaces the data. If that point cannot be written, it stops. An operator whose current data is already damaged can go on with `--discard-current`. Uploads return to the bucket from the app cut, also the ones that somebody deleted after the point. The restored catalog names the build of each app, so an empty disk serves them.
 
 ### The sweep
+
+When an app changes, the Kernel stores the [captured WAL tail](0018-s3-holds-the-confirmed-sqlite-history.md#keep-the-active-wal-tail-in-the-head) under its reserved key before publishing the point. The saved head names that immutable segment. Verification only reads the bucket.
+
+The sweep protects a live tail's prefix and follows its predecessor. It also checks the segments that every retained point names. Before deleting, it checks the exact keys along each chain. A saved segment can end inside a longer live segment, so an object count alone cannot show whether every link is present.
 
 A sweep removes the objects of one folder that neither the current heads nor a kept point can reach. In an app's folder that includes the uploads that no app cut names.
 

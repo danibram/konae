@@ -1,6 +1,8 @@
 mod cache;
 mod head_trace;
+mod inline;
 mod sweep;
+use inline::{INLINE_FORMAT, InlineWal};
 use head_trace::HeadTrace;
 pub use cache::ClosedImage;
 pub use sweep::{Roots, StillOwner, Swept};
@@ -30,7 +32,7 @@ const SNAPSHOT_READS: usize = 8;
 const SEGMENT_READS: usize = 16;
 const BLOCK_CHECKS: usize = 32;
 const MAX_READ_AHEAD_BYTES: u64 = 128 * 1024 * 1024;
-const HEAD_BYTES: usize = 16 * 1024;
+const HEAD_BYTES: usize = 40 * 1024;
 const MANIFEST_BYTES: usize = 8 * 1024 * 1024;
 const SEGMENT_METADATA_BYTES: usize = 4096;
 const SEGMENT_OBJECT_BYTES: usize = 4 + SEGMENT_METADATA_BYTES + MAX_SEGMENT_BYTES;
@@ -518,6 +520,8 @@ struct Head {
     segments: u32,
     snapshot: Snapshot,
     tail: Option<SegmentRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inline: Option<InlineWal>,
     #[serde(default)]
     app_cut: Option<AppCutRef>,
 }
@@ -1049,6 +1053,7 @@ impl Repository {
                 segments: 0,
                 snapshot,
                 tail: None,
+                inline: None,
                 app_cut: app_cut.map(|cut| cut.reference(0)),
             },
             earlier.as_ref().map(|earlier| earlier.etag.as_str()),
@@ -1495,6 +1500,23 @@ impl Repository {
         self.append_with_app_cut(lease, segment, None).await
     }
 
+    /// A renewal changes only the revision and expiry, and `advance` sets both again.
+    async fn renew_during(
+        &self,
+        lease: &mut Lease,
+        transfer: impl std::future::Future<Output = Result<()>>,
+    ) -> Result<()> {
+        let mut transfer = std::pin::pin!(transfer);
+        loop {
+            let due = lease.remaining().saturating_sub(self.duration / 2);
+            tokio::select! {
+                biased;
+                result = &mut transfer => return result,
+                _ = tokio::time::sleep(due) => self.renew_if_due(lease).await?,
+            }
+        }
+    }
+
     pub async fn append_with_app_cut(
         &self,
         lease: &mut Lease,
@@ -1504,34 +1526,13 @@ impl Repository {
         self.ensure_prepared_app_cut(app_cut.as_ref()).await?;
         self.require_recovered(lease)?;
         let mut proposed = lease.version.head.clone();
-        let first = proposed.sequence.checked_add(1).context("Durable sequence exhausted.")?;
-        let last = proposed
-.sequence.checked_add(u64::from(segment.commit_count())).context("Durable sequence exhausted.")?;
-        let metadata = serde_json::to_vec(&SegmentMetadata {
-            first,
-            last,
-            prev: proposed.tail.clone(),
-        })?;
-        ensure!(metadata.len() <= SEGMENT_METADATA_BYTES, "WAL segment metadata too large.");
-        let mut payload = (metadata.len() as u32).to_be_bytes().to_vec();
-        payload.extend(metadata);
-        let bytes = segment.encode();
-        proposed.wal_bytes = proposed
-.wal_bytes.checked_add(bytes.len() as u64).context("Durable WAL length overflow.")?;
-        proposed.segments += 1;
-        ensure!(proposed.segments as usize <= MAX_CHAIN, "Durable WAL chain needs a snapshot.");
-        payload.extend(bytes);
-        // The sequence in the name tells whether a segment is still needed without reading the chain.
-        let object = self.put_named(format!("segments/{last:020}-{}", id()), payload).await?;
-        proposed.sequence = last;
-        proposed.tail = Some(SegmentRef {
-            first,
-            last,
-            object,
-        });
+        let last = proposed.sequence.checked_add(u64::from(segment.commit_count()))
+            .context("Durable sequence exhausted.")?;
         if let Some(cut) = app_cut {
             proposed.app_cut = Some(cut.reference(last));
         }
+        let tail = self.append_tail(&mut proposed, segment, last, format!("segments/{last:020}-{}", id()));
+        self.renew_during(lease, tail).await?;
         self.advance(lease, proposed).await?;
         Ok(last)
     }
@@ -1552,6 +1553,8 @@ impl Repository {
         let mut proposed = lease.version.head.clone();
         proposed.snapshot = snapshot;
         proposed.tail = None;
+        proposed.inline = None;
+        proposed.format = FORMAT;
         proposed.segments = 0;
         proposed.wal_bytes = 0;
         if let Some(cut) = app_cut {
@@ -1600,6 +1603,8 @@ impl Repository {
     /// Captures and validates the immutable objects selected by one
     /// authenticated head. This is a read-only reference snapshot: it does
     /// not claim or renew a lease and does not materialize SQLite locally.
+    /// A live inline tail has no immutable object until a copy stores it.
+    /// To create a copy, call materialize_for_copy on the captured head first.
     pub async fn confirmed_history(&self) -> Result<ConfirmedHistory> {
         let head = self.capture_confirmed_head().await?;
         self.inventory_confirmed_head(&head).await
@@ -1682,6 +1687,7 @@ impl Repository {
                     sha256: history.snapshot.descriptor.sha256.clone(),
                 },
             },
+            inline: None,
             tail: history.wal_segments.last().map(|segment| SegmentRef {
                 first: segment.first,
                 last: segment.last,
@@ -2230,12 +2236,13 @@ impl Repository {
 
     // A cached prefix must end at the exact immutable object, not just
     // a matching sequence number. Check ancestry before changing the image.
+    // An extended inline tail must match each cached commit and the previous object.
     async fn apply_history(
         &self, lease: &mut Lease, directory: &Path, image: &mut std::fs::File, base: Option<&Head>,
     ) -> Result<()> {
         let head = lease.version.head.clone();
         let start = base.map_or(head.snapshot.at, |old| old.sequence);
-        let count = head.segments.checked_sub(base.map_or(0, |old| old.segments))
+        let mut count = head.segments.checked_sub(base.map_or(0, |old| old.segments))
             .context("Cached history is newer than the remote head.")?;
         let mut chain = Vec::new();
         let mut expected = head.sequence;
@@ -2246,20 +2253,38 @@ impl Repository {
             ensure!(chain.len() < MAX_CHAIN, "Durable WAL chain exceeds the recovery limit.");
             ensure!(
                 reference.last == expected
-                    && reference.first > start
+                    && reference.first > head.snapshot.at
+                    && reference.last > start
                     && reference.first <= reference.last,
                 "Durable WAL chain has an invalid sequence.");
             self.renew_during_recovery_if_due(lease).await?;
-            let (metadata, segment) = match ahead.remove(&reference.object.key) {
-                Some(payload) if hex::encode(Sha256::digest(&payload)) == reference.object.sha256 =>
-                    open_segment(&reference, &payload)?,
-                _ => self.get_segment(&reference).await?,
+            let (metadata, mut segment) = if let Some(inline) = &head.inline
+                && head.tail.as_ref() == Some(&reference)
+            {
+                let (metadata, segment, _) = self.open_inline(&head, inline, &reference).await?;
+                (metadata, segment)
+            } else {
+                match ahead.remove(&reference.object.key) {
+                    Some(payload) if hex::encode(Sha256::digest(&payload)) == reference.object.sha256 =>
+                        open_segment(&reference, &payload)?,
+                    _ => self.get_segment(&reference).await?,
+                }
             };
-            expected = reference.first - 1;
-            next = metadata.prev;
+            let overlaps_cache = reference.first <= start;
+            if overlaps_cache {
+                let cached = base.context("Missing cached WAL prefix.")?;
+                cached.remove_inline_prefix(&metadata, &mut segment)?;
+                count += 1;
+            }
             let path = Temporary(directory.join(format!(".sqlite-segment-{}", id())));
             std::fs::write(&path.0, segment.encode())?;
             chain.push(path);
+            if overlaps_cache {
+                expected = start;
+                break;
+            }
+            expected = reference.first - 1;
+            next = metadata.prev;
         }
         ensure!(chain.len() as u32 == count, "Durable WAL chain has the wrong number of segments.");
         ensure!(expected == start, "Durable WAL chain does not reach its base.");
@@ -2292,7 +2317,11 @@ impl Repository {
             .start_after(format!("{prefix}segments/{:020}", start.saturating_add(1)))
             .send().await;
         let Ok(page) = listed else { return Ok(segments) };
-        let last = format!("segments/{:020}", head.sequence.saturating_add(1));
+        let end = match (&head.inline, &head.tail) {
+            (Some(_), Some(tail)) => tail.first,
+            _ => head.sequence.saturating_add(1),
+        };
+        let last = format!("segments/{end:020}");
         let mut bytes = 0;
         let keys = page.contents().iter()
             .filter_map(|object| Some((object.key()?.strip_prefix(&prefix)?.to_owned(), object.size()? as u64)))
@@ -2540,7 +2569,8 @@ impl Repository {
         };
         let head: Head = serde_json::from_slice(&bytes)?;
         ensure!(
-            head.format == FORMAT
+            ((head.format == FORMAT && head.inline.is_none())
+                || (head.format == INLINE_FORMAT && head.inline.is_some() && head.app_cut.is_some()))
                 && head.epoch > 0
                 && head.snapshot.at <= head.sequence
                 && head.segments as usize <= MAX_CHAIN
@@ -2550,6 +2580,7 @@ impl Repository {
                     cut.sequence <= head.sequence && cut.valid_object_reference()
                 }),
             "Invalid durable database head.");
+        head.validate_inline()?;
         Ok(Some(VersionedHead { head, etag }))
     }
 
@@ -2627,6 +2658,17 @@ impl Repository {
             .map(|(etag, plaintext, _)| (etag, plaintext)))
     }
 
+    fn cached_envelope(&self, key: &str, limit: usize) -> Result<Option<(String, Vec<u8>, Vec<u8>)>> {
+        if let Some(objects) = &self.copy_objects
+            && let Some((etag, ciphertext)) = objects.read(&objects.name(&self.bucket, &self.scope, key))
+            && ciphertext.len() <= limit + ENVELOPE_BYTES
+            && let Some(plain) = self.open_envelope(key, &ciphertext, limit)?
+        {
+            return Ok(Some((etag, plain, ciphertext)));
+        }
+        Ok(None)
+    }
+
     async fn get_envelope(
         &self,
         key: &str,
@@ -2644,13 +2686,10 @@ impl Repository {
         let Some(objects) = self.copy_objects.as_ref().filter(|_| immutable) else {
             return self.fetch_envelope(key, limit, None).await;
         };
-        let name = objects.name(&self.bucket, &self.scope, key);
-        if let Some((etag, ciphertext)) = objects.read(&name)
-            && ciphertext.len() <= limit + ENVELOPE_BYTES
-            && let Some(plain) = self.open_envelope(key, &ciphertext, limit)?
-        {
-            return Ok(Some((etag, plain, ciphertext)));
+        if let Some(cached) = self.cached_envelope(key, limit)? {
+            return Ok(Some(cached));
         }
+        let name = objects.name(&self.bucket, &self.scope, key);
         let fetched = self.fetch_envelope(key, limit, None).await?;
         if let Some((etag, _, ciphertext)) = &fetched {
             if let Err(error) = objects.keep(&name, etag, ciphertext) {

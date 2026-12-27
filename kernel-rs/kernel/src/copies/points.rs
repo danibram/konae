@@ -1,7 +1,6 @@
 //! Restore points for storage layout 2. A point keeps the confirmed heads of one
-//! app, or of the installation, as a small object in the same folder. The history
-//! it names is already in the bucket, so a point copies nothing. The sweep then
-//! removes the objects that no current head and no kept point can reach.
+//! app or the installation. A changed app saves its captured WAL tail under
+//! its immutable key. The sweep keeps the history of the live and retained heads.
 
 use super::{CopyKey, Staging, blocks::AppJobFailures, blocks::AppSources, cut, portable};
 use crate::{
@@ -367,14 +366,18 @@ pub(super) async fn publish(state: &AppState, name: &str) -> Result<()> {
         });
     };
     let written = stream::iter(points)
-        .map(|(app, point)| {
+        .map(|(app, mut point)| {
             let (storage, ledger) = (&storage, &ledger);
             async move {
                 let outcome = async {
                     let contents = app_point_contents(&point)?;
                     let unchanged = ledger.0.get(&app).is_some_and(|entry| entry.contents == contents);
                     if !unchanged {
-                        storage.repository(Store::App(&app))?.put_point(name, serde_json::to_vec(&point)?).await?;
+                        let repository = storage.repository(Store::App(&app))?;
+                        if let Some(head) = point.databases.get_mut(&app) {
+                            repository.materialize_for_copy(head).await?;
+                        }
+                        repository.put_point(name, serde_json::to_vec(&point)?).await?;
                     }
                     Ok::<_, anyhow::Error>((!unchanged).then_some((contents, digest_of(&point.binding)?)))
                 }.await;
