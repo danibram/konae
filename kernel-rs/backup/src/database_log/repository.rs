@@ -1410,8 +1410,8 @@ impl Repository {
 
     pub async fn reclaim_if_unchanged(&self, lease: &mut Lease) -> Result<u64> {
         ensure!(lease.scope == self.scope && lease.is_reclaimable(), LeaseReplaced);
-        let observed = self.read_lease_head(lease).await?;
         if let Some(pending) = lease.pending() {
+            let observed = self.read_lease_head(lease).await?;
             let version = self.resolve_pending(lease, observed, &pending).await?;
             if tokio::time::Instant::now() < pending.deadline {
                 lease.hold(version, pending.deadline);
@@ -1505,11 +1505,11 @@ impl Repository {
     }
 
     /// A renewal changes only the revision and expiry, and `advance` sets both again.
-    async fn renew_during(
+    async fn renew_during<T>(
         &self,
         lease: &mut Lease,
-        transfer: impl std::future::Future<Output = Result<()>>,
-    ) -> Result<()> {
+        transfer: impl std::future::Future<Output = Result<T>>,
+    ) -> Result<T> {
         let mut transfer = std::pin::pin!(transfer);
         loop {
             let due = lease.remaining().saturating_sub(self.duration / 2);
@@ -1528,17 +1528,40 @@ impl Repository {
         app_cut: Option<PreparedAppCut>,
     ) -> Result<u64> {
         self.ensure_prepared_app_cut(app_cut.as_ref()).await?;
-        self.require_recovered(lease)?;
+        if app_cut.is_some() || !self.commit_can_claim(lease) {
+            self.require_recovered(lease)?;
+        }
         let mut proposed = lease.version.head.clone();
         let last = proposed.sequence.checked_add(u64::from(segment.commit_count()))
             .context("Durable sequence exhausted.")?;
         if let Some(cut) = app_cut {
             proposed.app_cut = Some(cut.reference(last));
         }
-        let tail = self.append_tail(&mut proposed, segment, last, format!("segments/{last:020}-{}", id()));
-        self.renew_during(lease, tail).await?;
+        let plan = self.plan_tail(proposed, segment, last, format!("segments/{last:020}-{}", id()));
+        let (mut proposed, objects) = if lease.is_live() { self.renew_during(lease, plan).await? } else { plan.await? };
+        if !lease.is_live() && self.commit_can_claim(lease) {
+            if objects.is_empty() {
+                proposed.epoch = proposed.epoch.checked_add(1).context("Durable database epoch exhausted.")?;
+                self.publish_head(lease, proposed).await?;
+                return Ok(last);
+            }
+            // Claim first, so that a replaced writer stops before it uploads anything.
+            proposed.epoch = self.reclaim_if_unchanged(lease).await?;
+        }
+        self.renew_during(lease, self.store_tail(objects)).await?;
         self.advance(lease, proposed).await?;
         Ok(last)
+    }
+
+    /// True when the conditional PUT of the next commit can also claim or renew the lease.
+    /// The PUT names the last confirmed ETag, so S3 refuses it after another writer claims.
+    pub(super) fn commit_can_claim(&self, lease: &Lease) -> bool {
+        self.app_read_window.is_some()
+            && lease.scope == self.scope
+            && lease.recovered
+            && lease.version.head.app_cut.is_some()
+            && lease.is_reclaimable()
+            && lease.pending().is_none()
     }
 
     pub async fn checkpoint(&self, lease: &mut Lease, image: &Path) -> Result<()> {
@@ -2483,9 +2506,13 @@ impl Repository {
         Ok(true)
     }
 
-    async fn advance(&self, lease: &mut Lease, mut proposed: Head) -> Result<()> {
+    async fn advance(&self, lease: &mut Lease, proposed: Head) -> Result<()> {
         self.require_writer(lease)?;
         self.reconcile_pending_renewal(lease).await?;
+        self.publish_head(lease, proposed).await
+    }
+
+    async fn publish_head(&self, lease: &mut Lease, mut proposed: Head) -> Result<()> {
         let start = tokio::time::Instant::now();
         self.update_revision(&mut proposed)?;
         let etag = lease.version.etag.clone();
@@ -2644,9 +2671,14 @@ impl Repository {
 
     async fn put_named(&self, key: String, bytes: Vec<u8>) -> Result<Object> {
         let sha256 = hex::encode(Sha256::digest(&bytes));
-        self.prepare_conditional_put(&key, bytes, None)?
-.send().await.context("Could not write immutable durable database object.")?;
+        self.put_immutable(&key, bytes).await?;
         Ok(Object { key, sha256 })
+    }
+
+    async fn put_immutable(&self, key: &str, bytes: Vec<u8>) -> Result<()> {
+        self.prepare_conditional_put(key, bytes, None)?
+            .send().await.context("Could not write immutable durable database object.")?;
+        Ok(())
     }
 
     async fn get_verified(&self, key: &str, sha256: &str, limit: usize) -> Result<Vec<u8>> {

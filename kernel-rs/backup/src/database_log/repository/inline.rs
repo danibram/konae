@@ -18,6 +18,19 @@ impl std::fmt::Debug for InlineWal {
     }
 }
 
+/// An immutable object that S3 must hold before a head can name it.
+pub(super) enum TailObject {
+    /// The tail that the previous head embeds, under the key it reserved.
+    Sealed(SegmentRef, Vec<u8>),
+    New(String, Vec<u8>),
+}
+
+fn planned(objects: &mut Vec<TailObject>, key: String, bytes: Vec<u8>) -> Object {
+    let object = Object { key: key.clone(), sha256: hex::encode(Sha256::digest(&bytes)) };
+    objects.push(TailObject::New(key, bytes));
+    object
+}
+
 impl InlineWal {
     fn pack(payload: &[u8]) -> Result<Option<String>> {
         if payload.len() <= MAX_PAYLOAD {
@@ -174,18 +187,20 @@ impl Repository {
         Ok((metadata, segment, payload))
     }
 
-    pub(super) async fn append_tail(
+    /// Builds the head that names `segment` and the objects S3 needs before that head.
+    pub(super) async fn plan_tail(
         &self,
-        head: &mut Head,
+        mut head: Head,
         segment: &Segment,
         last: u64,
         key: String,
-    ) -> Result<()> {
+    ) -> Result<(Head, Vec<TailObject>)> {
+        let mut objects = Vec::new();
         let business = self.app_read_window.is_some() && head.app_cut.is_some();
         let mut joined = None;
         if let Some(inline) = head.inline.take() {
             let tail = head.tail.as_ref().context("Missing inline WAL tail.")?;
-            let (metadata, prior, payload) = self.open_inline(head, &inline, tail).await?;
+            let (metadata, prior, payload) = self.open_inline(&head, &inline, tail).await?;
             if inline.prefix.is_none()
                 && let Some(bytes) = prior.encode_with(segment, MAX_PAYLOAD)?
             {
@@ -199,7 +214,7 @@ impl Repository {
                 }
             }
             if joined.is_none() {
-                self.store_inline_segment(tail, payload).await?;
+                objects.push(TailObject::Sealed(tail.clone(), payload));
             }
         }
         let (first, size, payload, packed) = match joined {
@@ -230,11 +245,8 @@ impl Repository {
                 (None, suffix)
             } else {
                 let (prefix, suffix) = payload.split_at(payload.len() - SUFFIX_BYTES);
-                let object = self
-                    .put_named(format!("segments/{last:020}-{}", id()), prefix.to_vec())
-                    .await?;
                 (
-                    Some(object),
+                    Some(planned(&mut objects, format!("segments/{last:020}-{}", id()), prefix.to_vec())),
                     STANDARD.encode(zstd::bulk::compress(suffix, 1)?),
                 )
             };
@@ -246,7 +258,7 @@ impl Repository {
             }
         } else {
             head.format = FORMAT;
-            self.put_named(key, payload).await?
+            planned(&mut objects, key, payload)
         };
         head.sequence = last;
         head.tail = Some(SegmentRef {
@@ -254,6 +266,16 @@ impl Repository {
             last,
             object,
         });
+        Ok((head, objects))
+    }
+
+    pub(super) async fn store_tail(&self, objects: Vec<TailObject>) -> Result<()> {
+        for object in objects {
+            match object {
+                TailObject::Sealed(tail, payload) => self.store_inline_segment(&tail, payload).await?,
+                TailObject::New(key, payload) => self.put_immutable(&key, payload).await?,
+            }
+        }
         Ok(())
     }
 

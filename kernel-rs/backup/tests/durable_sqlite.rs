@@ -2112,6 +2112,8 @@ fn write_app_marker(root: &Path, app_id: &str, marker: &str) -> Result<()> {
 mod cache;
 #[path = "durable_sqlite/inline.rs"]
 mod inline;
+#[path = "durable_sqlite/commit_claim.rs"]
+mod commit_claim;
 
 #[tokio::test]
 #[ignore = "requires an empty bucket from tests/smoke/with-minio.py"]

@@ -626,7 +626,7 @@ impl Writer {
 
     pub(super) async fn confirm_external_commits(&mut self, frames: &[u32]) -> Result<u64> {
         if frames.is_empty() {
-            self.require_external_commit().await?;
+            self.require_external_commit(true).await?;
             return Ok(self.sequence());
         }
         let guard = self.guard_committed(true).await?;
@@ -635,7 +635,7 @@ impl Writer {
     }
 
     async fn guard_committed(&mut self, ordinary: bool) -> Result<LeaseGuard> {
-        let admitted = self.require_external_commit().await;
+        let admitted = self.require_external_commit(ordinary).await;
         let guard = self.begin_unusable();
         if let Err(failure) = admitted {
             let active = self.external.active.load(Ordering::Acquire);
@@ -719,13 +719,23 @@ impl Writer {
         Ok(())
     }
 
-    async fn require_external_commit(&mut self) -> Result<()> {
+    async fn require_external_commit(&mut self, ordinary: bool) -> Result<()> {
         self.require_ready()?;
         ensure!(
             self.external.active.load(Ordering::Acquire),
             "External SQLite commit has no active database guard.");
+        if ordinary && self.repository.commit_can_claim(&self.lease) {
+            return Ok(());
+        }
         if !self.keeps_lease_warm() && !self.lease.is_live() {
             self.maintain_lease().await?;
+        }
+        self.repository.require_writer(&self.lease)
+    }
+
+    fn require_publisher(&self) -> Result<()> {
+        if self.repository.commit_can_claim(&self.lease) {
+            return Ok(());
         }
         self.repository.require_writer(&self.lease)
     }
@@ -734,12 +744,14 @@ impl Writer {
         let (mut input, mut cursor) = self.open_wal()?;
         for boundaries in cursor.plan_segments(frames)? {
             let segment = cursor.capture_commits(&mut input, boundaries)?;
-            self.repository.renew_if_due(&mut self.lease).await?;
+            if !self.repository.commit_can_claim(&self.lease) {
+                self.repository.renew_if_due(&mut self.lease).await?;
+            }
             self.repository.append(&mut self.lease, &segment).await?;
             self.wal = Some(cursor.clone());
             self.sync_deadline();
         }
-        self.repository.require_writer(&self.lease)?;
+        self.require_publisher()?;
         Ok(self.sequence())
     }
 
@@ -769,9 +781,8 @@ impl Writer {
                     .append_with_app_cut(&mut self.lease, &segment, app_cut)
 .await? } None => { if let Some(cut) = app_cut { self.repository.publish_app_cut(&mut self.lease, cut).await?;
                 }
-                self.repository.require_writer(&self.lease)?;
                 self.lease.sequence() } };
-        self.repository.require_writer(&self.lease)?;
+        self.require_publisher()?;
         self.sync_deadline();
         Ok(sequence)
     }
@@ -919,7 +930,9 @@ impl Writer {
     pub async fn begin_external_commit(&mut self) -> Result<()> {
         self.verify_read_head().await?;
         if !self.keeps_lease_warm() {
-            self.maintain_lease().await?;
+            if self.connection.is_none() || !self.repository.commit_can_claim(&self.lease) {
+                self.maintain_lease().await?;
+            }
             if !self.repository.installation_store() && self.snapshot_due() {
                 self.snapshot_locked(None).await?;
             }

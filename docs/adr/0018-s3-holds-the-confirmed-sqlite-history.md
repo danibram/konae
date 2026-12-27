@@ -37,13 +37,13 @@ The installation keeps internal records in `konae.sqlite`. Each app keeps separa
 
 Up to eight eligible queued SQL mutations can share a publication. Actions with Signals, notices, document issue or `subscribe` stay separate. Version 0.31.0 splits segments at 64 MiB on commit boundaries. Online snapshots rotate after 32 MiB of WAL or 64 segments. A new snapshot uploads only the blocks that differ from the current one.
 
-The Kernel reuses bounded SQLite connections and prepared statements. It attaches the WAL commit fence per transaction. Synchronous durability hooks require a multithread runtime or a blocking thread.
+The Kernel opens a SQLite connection for each action, or group of queued mutations, on a protected app's business database. It can reuse a verified identity connection. It attaches the WAL commit fence per transaction. Synchronous durability hooks require a multithread runtime or a blocking thread.
 
 ### Keep the active WAL tail in the head
 
 For an app's business database under installation storage, every commit ends in the encrypted head. The conditional PUT publishes all its pages together. Closing an app leaves the tail in place. The installation database, auxiliary stores and legacy single-app storage keep their existing publication rules.
 
-A writer with a lease sends one PUT when the new pages fit in the active tail. It starts immediately. [The latency trials](../plans/evidence/confirmed-writes-2026-12-27.md) measured the cost of the second round trip and of waiting for more requests.
+A write sends one PUT when the new pages fit in the active tail, even after its lease expires. It starts immediately. [The latency trials](../plans/evidence/confirmed-writes-2026-12-27.md) measured the cost of the second round trip and of waiting for more requests.
 
 The writer extends the tail while its encoded segment fits in 128 KiB and compresses to at most 16 KiB with Zstandard. When the next commit would cross a limit, the writer seals the earlier segment under its reserved immutable key. If the incoming segment alone exceeds a limit, S3 holds its prefix under a separate key and the head contains its final 12 KiB, compressed. Recovery checks the prefix and the entire segment against their digests before replay. A cached image ending inside an extended tail must match the earlier commits and their predecessor before the Kernel applies the remaining commits.
 
@@ -58,8 +58,12 @@ A read can recover a confirmed app image without claiming it. A writer claims an
 | Policy | App databases under `KONAE_STORAGE_*` | Installation database and legacy `KONAE_DURABILITY_*` |
 | --- | --- | --- |
 | Startup | Only the same stable identity holding the exclusive volume lock may reclaim a live head. A replacement volume waits for release or expiry. | `HeadClaim::Startup` can take over immediately by conditional write. Offline `WhenFree` claims refuse active leases. |
-| Renewal | No heartbeat while idle. Long writes and snapshots can renew. The next writer checks that the confirmed state still matches before reclaiming an expired head. | The installation renews on write and during snapshot work. Offline commands and legacy writers renew near half-life. |
+| Renewal | No heartbeat while idle. Long writes and snapshots can renew. The next writer reclaims an expired head with `If-Match` on the last confirmed ETag. | The installation renews on write and during snapshot work. Offline commands and legacy writers renew near half-life. |
 | Reads | Concurrent reads share verification for `KONAE_STORAGE_REVALIDATE_SECONDS`, five seconds by default. A changed app cut invalidates the image even at the same WAL sequence. A failed check when due refuses the read. | Installation reads reuse the verified head for the same window, even after the lease expires. The next check compares the exact head and ETag. Legacy readers check within the two-second margin. |
+
+A small commit to an app's business database can claim an expired lease with its own head PUT. The PUT publishes the pages, the next epoch and the new deadline together. The transaction runs in SQLite without a lease, and nobody can read its rows before S3 confirms them. If another writer claimed the head meanwhile, `If-Match` refuses the PUT and the old writer stops. A commit that uploads a segment claims the lease first, so a replaced writer stops before the upload. A commit with an app cut and the first claim of a recovered image also claim first. A mutation that changes no row publishes nothing, so its result can be as old as a read's.
+
+On an app's hostname or custom domain, the Kernel checks the installation head and the app heads at the same time. It finds the app in memory, and the catalog still decides the route. Both checks must pass and the later steps repeat their own. A path address has no early check, because the Kernel resolves the app after it checks the installation.
 
 A check on every read would add network round trips to each query. The verification window bounds how long readers can use an older image. A read response in the final 350 ms of a cached window can queue one early head check. The worker cancels that check at the old deadline or when foreground work arrives. Only a matching head starts a new window, measured from the start of the check. A full queue or a transient error leaves the previous deadline in place. Sleeping apps schedule no checks. For renewing writers, an outage through expiry suspends service with HTTP 503. They can reclaim an unchanged head conditionally. A replacement head stops the old writer permanently. See [Writer leases in S3](../operate.md#writer-leases-in-s3).
 
