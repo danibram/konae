@@ -79,7 +79,10 @@ async fn fixture(root: &TempRoot, replica: Replica) -> (AppState, Deployment) {
         "kind": "mutation", "access": "anonymous",
         "statement": "INSERT INTO orders(id) VALUES(NULL)", "bindings": []
     });
-    let actions = json!({"version": 1, "actions": {"orders.save": insert, "orders.add": insert}});
+    let actions = json!({"version": 1, "actions": {
+        "orders.save": insert, "orders.add": insert,
+        "order.placed": {"kind": "signal", "access": "anonymous", "bindings": [], "signal": {"name": "order.placed"}}
+    }});
     payload["project"]["files"]["actions.json"] = actions.to_string().into();
     payload["serverArtifact"]["manifest"]["functions"][APP]["actions"] = json!(["orders.add", "orders.save"]);
     payload["project"]["files"]["functions.json"] = json!(payload["serverArtifact"]["manifest"].to_string());
@@ -135,6 +138,36 @@ async fn sdk_waits_after_commit_and_ordinary_writes_continue_during_upload() -> 
         assert_eq!(count(&root), 3);
         Ok(())
     }).await?
+}
+
+#[tokio::test]
+async fn critical_signal_waits_for_usage_before_requesting_a_cut() -> Result<()> {
+    let root = TempRoot::new("konae-durable-signal");
+    let (state, deployment) = fixture(&root, Replica::parse("orders/order.placed", true, "all")?).await;
+    let path = crate::layout::usage(&root, APP);
+    crate::usage::count(&root, APP, crate::usage::Operation::Session);
+    assert!(crate::usage::flush_status());
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute_batch("CREATE TRIGGER reject_signal BEFORE INSERT ON signals
+        BEGIN SELECT RAISE(ABORT, 'reject signal'); END;")?;
+
+    let service = crate::stack(state.clone(), axum::Router::new());
+    let failed = service.oneshot(request(&deployment, "order.placed"));
+    let response = tokio::select! {
+        result = failed => result?,
+        _ = state.copies.replica.wait(Duration::from_secs(10)) => panic!("Requested a cut for a failed Signal"),
+    };
+    let answer = body_json(response).await;
+    assert_eq!(answer["result"]["isError"], true, "{answer}");
+    assert!(state.copies.replica.pending.lock().unwrap().is_none());
+
+    db.execute_batch("DROP TRIGGER reject_signal")?;
+    let reply = waiting(&state, request(&deployment, "order.placed")).await;
+    let events = crate::usage::read_signals(&path, Some("order.placed"), None)?;
+    assert_eq!(events["signals"].as_array().unwrap().len(), 1);
+    state.copies.replica.attempt(async { Ok(()) }).await?;
+    assert_eq!(body_json(reply.await?).await["result"]["structuredContent"]["result"]["recorded"], true);
+    Ok(())
 }
 
 #[tokio::test]
