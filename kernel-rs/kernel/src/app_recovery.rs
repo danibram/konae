@@ -508,11 +508,18 @@ impl AppRecovery {
         }
     }
 
-    pub(crate) async fn verify_blob_digest(&self, app_id: &str, id: &str, bytes: &[u8]) -> Result<()> {
-        let Some(cut) = self.confirmed_cut(app_id).await? else { return Ok(()) };
+    /// The SHA-256 that the confirmed app records for a file, or `None` without an S3 writer.
+    pub(crate) async fn confirmed_blob_digest(&self, app_id: &str, id: &str, size: u64) -> Result<Option<String>> {
+        let Some(cut) = self.confirmed_cut(app_id).await? else { return Ok(None) };
         let path = format!("apps/{app_id}/data/files/{id}.blob");
         let file = cut.file(&path).context("The confirmed app has no such file.")?;
-        ensure!(file.size == bytes.len() as u64 && file.sha256 == crate::digest(bytes),
+        ensure!(file.size == size, "Stored file differs from its confirmed size.");
+        Ok(Some(file.sha256.clone()))
+    }
+
+    pub(crate) async fn verify_blob_digest(&self, app_id: &str, id: &str, bytes: &[u8]) -> Result<()> {
+        let expected = self.confirmed_blob_digest(app_id, id, bytes.len() as u64).await?;
+        ensure!(expected.is_none_or(|expected| expected == crate::digest(bytes)),
             "Stored file differs from its confirmed digest.");
         Ok(())
     }

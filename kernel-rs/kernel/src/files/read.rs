@@ -1,8 +1,11 @@
 use super::*;
 use crate::file_store::Blob;
 use sha2::Digest;
-use std::{io::Cursor, ops::Range};
-use tokio::io::AsyncReadExt;
+use futures_util::{Stream, StreamExt};
+use std::{io::Cursor, ops::Range, pin::Pin, task::{Context, Poll}};
+use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
+
+const RESPONSE_CHUNK: usize = 64 * 1024;
 
 pub async fn serve_file(
     State(state): State<AppState>,
@@ -87,7 +90,8 @@ impl<'a> FileReads<'a> {
         if matches!(reader, FileReader::ApiKey(_)) && !valid_file_id(id) {
             return Ok(None);
         }
-        let index = super::index::lock_published_index(self.state, &self.deployment.id)
+        // The lock covers the index only. An ID never names other bytes, so a download needs no lock.
+        let _index = super::index::lock_published_index(self.state, &self.deployment.id)
 .await.map_err(|failure| FileReadError::Unavailable(failure.to_string()))?;
         let Some(metadata) = find_file_metadata(self.state, &self.deployment.id, id)
             .await
@@ -102,7 +106,6 @@ impl<'a> FileReads<'a> {
             state: self.state,
             deployment: &self.deployment.id,
             metadata,
-            _index: index,
         }))
     }
 }
@@ -180,7 +183,6 @@ struct AuthorizedFile<'a> {
     state: &'a AppState,
     deployment: &'a str,
     metadata: Value,
-    _index: Option<NamedLockGuard>,
 }
 
 impl AuthorizedFile<'_> {
@@ -209,53 +211,14 @@ impl AuthorizedFile<'_> {
     }
 
     async fn open_blob(&self, range: Option<Range<u64>>) -> Result<Blob, FileReadError> {
-        let protected = self.state.app_recovery.protects(self.deployment);
-        if protected {
-            self.verify_recovery().await?;
+        if !self.state.app_recovery.protects(self.deployment) {
+            return self.stored_blob(range).await;
         }
-        let id = self.id();
-        let blob = self
-            .state
-            .files
-            .store
-            .get(
-                self.deployment,
-                id,
-                if protected { None } else { range.clone() },
-).await.map_err(|failure| { eprintln!("konae: could not read file {id}: {failure:#}");
-                FileReadError::Store })?.ok_or(FileReadError::BlobMissing)?;
-        if !protected {
-            return Ok(blob);
-        }
-        let size = self.size();
-        let expected_size = usize::try_from(size).ok();
-        let Some(expected_size) = expected_size
-            .filter(|_| size <= self.state.files.limits.max_file_bytes && blob.length == size)
-        else {
-            return Err(FileReadError::Unavailable(
-                "Protected file size differs from its published index.".into(),
-            ));
-        };
-        let mut bytes = vec![0; expected_size];
-        let mut reader = blob.reader;
-        let complete = async {
-            reader.read_exact(&mut bytes).await?;
-            Ok::<_, std::io::Error>(reader.read(&mut [0]).await? == 0)
-        }
-.await.map_err(|failure| { FileReadError::Unavailable(format!("Protected file could not be read: {failure}")) })?;
-        if !complete
-            || self.metadata["sha256"]
-                .as_str()
-                .is_some_and(|expected| hex::encode(sha2::Sha256::digest(&bytes)) != expected)
-        {
-            return Err(FileReadError::Unavailable(
-                "Protected file bytes differ from their published digest.".into(),
-            ));
-        }
-        if self.metadata["sha256"].as_str().is_none() {
-            self.state.app_recovery.verify_blob_digest(self.deployment, id, &bytes).await
-                .map_err(|error| FileReadError::Unavailable(error.to_string()))?;
-        }
+        let mut blob = self.verified_blob().await?;
+        let mut bytes = Vec::with_capacity(blob.length as usize);
+        blob.reader.read_to_end(&mut bytes).await.map_err(|failure| {
+            FileReadError::Unavailable(format!("Protected file could not be read: {failure}"))
+        })?;
         self.verify_recovery().await?;
         let mut bytes = axum::body::Bytes::from(bytes);
         if let Some(range) = range {
@@ -273,6 +236,129 @@ impl AuthorizedFile<'_> {
             reader: Box::pin(Cursor::new(bytes)),
         })
     }
+
+    /// A range or a small file is checked before its response starts, because the digest covers the whole file.
+    fn checks_while_sending(&self, range: Option<&Range<u64>>) -> bool {
+        range.is_none() && self.size() > RESPONSE_CHUNK as u64 && self.state.app_recovery.protects(self.deployment)
+    }
+
+    async fn stored_blob(&self, range: Option<Range<u64>>) -> Result<Blob, FileReadError> {
+        let id = self.id();
+        self.state.files.store.get(self.deployment, id, range).await
+            .map_err(|failure| {
+                eprintln!("konae: could not read file {id}: {failure:#}");
+                FileReadError::Store
+            })?
+            .ok_or(FileReadError::BlobMissing)
+    }
+
+    /// Its reader fails before the last byte unless the whole file matches the published digest.
+    async fn verified_blob(&self) -> Result<Blob, FileReadError> {
+        self.verify_recovery().await?;
+        let expected = match self.metadata["sha256"].as_str() {
+            Some(sha256) => Some(sha256.to_owned()),
+            None => self.state.app_recovery.confirmed_blob_digest(self.deployment, self.id(), self.size()).await
+                .map_err(|failure| FileReadError::Unavailable(failure.to_string()))?,
+        };
+        let blob = self.stored_blob(None).await?;
+        let size = self.size();
+        if size > self.state.files.limits.max_file_bytes || blob.length != size {
+            return Err(FileReadError::Unavailable(
+                "Protected file size differs from its published index.".into(),
+            ));
+        }
+        Ok(Blob {
+            length: size,
+            reader: Box::pin(VerifiedReader {
+                source: blob.reader,
+                id: self.id().to_owned(),
+                expected,
+                digest: sha2::Sha256::new(),
+                remaining: size,
+                last: None,
+            }),
+        })
+    }
+}
+
+/// Hashes a file as it passes and holds its last byte until the size and digest match.
+struct VerifiedReader {
+    source: Pin<Box<dyn AsyncRead + Send>>,
+    id: String,
+    expected: Option<String>,
+    digest: sha2::Sha256,
+    remaining: u64,
+    last: Option<u8>,
+}
+
+impl VerifiedReader {
+    fn read_source(&mut self, context: &mut Context<'_>, bytes: &mut [u8]) -> Poll<std::io::Result<usize>> {
+        let mut part = ReadBuf::new(bytes);
+        std::task::ready!(self.source.as_mut().poll_read(context, &mut part))
+            .map_err(|failure| self.stop(&failure.to_string()))?;
+        Poll::Ready(Ok(part.filled().len()))
+    }
+
+    fn stop(&self, reason: &str) -> std::io::Error {
+        eprintln!("konae: stopped reading file {}: {reason}", self.id);
+        std::io::Error::other(reason.to_owned())
+    }
+}
+
+impl AsyncRead for VerifiedReader {
+    fn poll_read(mut self: Pin<&mut Self>, context: &mut Context<'_>, output: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        const SIZE: &str = "The stored file size differs from its published index.";
+        let this = &mut *self;
+        if this.remaining == 0 || output.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        if this.remaining > 1 {
+            let length = (this.remaining - 1).min(output.remaining() as u64) as usize;
+            let read = std::task::ready!(this.read_source(context, output.initialize_unfilled_to(length)))?;
+            if read == 0 {
+                return Poll::Ready(Err(this.stop(SIZE)));
+            }
+            this.digest.update(&output.initialized()[output.filled().len()..][..read]);
+            output.advance(read);
+            this.remaining -= read as u64;
+            return Poll::Ready(Ok(()));
+        }
+        let mut byte = [0];
+        let last = match this.last {
+            Some(last) => last,
+            None => {
+                if std::task::ready!(this.read_source(context, &mut byte))? == 0 {
+                    return Poll::Ready(Err(this.stop(SIZE)));
+                }
+                this.digest.update(byte);
+                *this.last.insert(byte[0])
+            }
+        };
+        if std::task::ready!(this.read_source(context, &mut byte))? != 0 {
+            return Poll::Ready(Err(this.stop(SIZE)));
+        }
+        let digest = hex::encode(this.digest.finalize_reset());
+        if this.expected.as_ref().is_some_and(|expected| *expected != digest) {
+            return Poll::Ready(Err(this.stop("The stored file differs from its published digest.")));
+        }
+        this.remaining = 0;
+        output.put_slice(&[last]);
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// Reads the store at its own speed and keeps what the client has not taken yet, at most one file.
+/// The store can close a connection that waits for a slow client.
+fn read_ahead(mut stored: impl Stream<Item = std::io::Result<axum::body::Bytes>> + Send + Unpin + 'static) -> Body {
+    let (chunks, mut waiting) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(chunk) = stored.next().await {
+            if chunks.send(chunk).is_err() {
+                return;
+            }
+        }
+    });
+    Body::from_stream(futures_util::stream::poll_fn(move |context| waiting.poll_recv(context)))
 }
 
 fn file_not_found() -> Response {
@@ -325,7 +411,9 @@ async fn file_response(file: AuthorizedFile<'_>, headers: &HeaderMap) -> Respons
             return response;
         }
     };
-    let blob = match file.open_blob(range.clone()).await { Ok(v) => v, Err(failure) => return failure.into_response() };
+    let checks_while_sending = file.checks_while_sending(range.as_ref());
+    let opened = if checks_while_sending { file.verified_blob().await } else { file.open_blob(range.clone()).await };
+    let blob = match opened { Ok(v) => v, Err(failure) => return failure.into_response() };
     let content_type = file.content_type();
     let inline = [
         "image/png",
@@ -335,8 +423,15 @@ async fn file_response(file: AuthorizedFile<'_>, headers: &HeaderMap) -> Respons
         "image/avif",
     ].contains(&content_type);
     let length = blob.length;
-    let body = Body::from_stream(tokio_util::io::ReaderStream::with_capacity(blob.reader, 64 * 1024));
+    let sending = tokio_util::io::ReaderStream::with_capacity(blob.reader, RESPONSE_CHUNK);
+    let body = if checks_while_sending { read_ahead(sending) } else { Body::from_stream(sending) };
     let mut response = Response::new(body);
+    // A client cannot resume from a weak tag, so it never joins unchecked bytes to a later range.
+    let etag = if checks_while_sending {
+        HeaderValue::from_str(&format!("W/\"{id}-{size}\"")).unwrap_or(etag)
+    } else {
+        etag
+    };
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
@@ -410,6 +505,49 @@ mod tests {
             blob: Blob { length: size, reader: Box::pin(Cursor::new(bytes)), },
             remaining: size,
         }
+    }
+
+    fn verified(bytes: &'static [u8], size: u64, published: &[u8]) -> VerifiedReader {
+        VerifiedReader {
+            source: Box::pin(bytes),
+            id: "photo".into(),
+            expected: Some(hex::encode(sha2::Sha256::digest(published))),
+            digest: sha2::Sha256::new(),
+            remaining: size,
+            last: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_verified_reader_withholds_its_last_byte_from_a_file_that_differs() {
+        for (stored, size) in [(&b"photo"[..], 5), (b"p", 1)] {
+            let mut bytes = Vec::new();
+            verified(stored, size, stored).read_to_end(&mut bytes).await.unwrap();
+            assert_eq!(bytes, stored);
+        }
+        for (stored, size, sent) in [
+            (&b"phot0"[..], 5, 4),
+            (b"photo and more", 5, 4),
+            (b"pho", 5, 3),
+            (b"x", 1, 0),
+        ] {
+            let mut bytes = Vec::new();
+            assert!(verified(stored, size, b"photo").read_to_end(&mut bytes).await.is_err());
+            assert_eq!(bytes, stored[..sent]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_client_that_has_not_read_yet_does_not_hold_the_store() {
+        let (drained, store) = tokio::sync::oneshot::channel();
+        let chunks = futures_util::stream::iter((0..200).map(|_| Ok(axum::body::Bytes::from_static(&[7; 1024]))));
+        let end = futures_util::stream::once(async move {
+            drained.send(()).unwrap();
+            Ok(axum::body::Bytes::from_static(b"end"))
+        });
+        let body = read_ahead(Box::pin(chunks.chain(end)));
+        tokio::time::timeout(std::time::Duration::from_secs(5), store).await.unwrap().unwrap();
+        assert_eq!(axum::body::to_bytes(body, usize::MAX).await.unwrap().len(), 200 * 1024 + 3);
     }
 
     #[tokio::test]
