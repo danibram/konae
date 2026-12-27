@@ -284,6 +284,35 @@ impl Repository {
         Ok(())
     }
 
+    /// Moves the WAL tail of a closed database from its head to the bucket.
+    /// The confirmed history, owner and epoch stay the same.
+    pub async fn seal_tail(&self) -> Result<()> {
+        ensure!(
+            self.saved.is_none() && self.copy_objects.is_none(),
+            "Only a live repository can seal a WAL tail."
+        );
+        let Some(VersionedHead { head, etag }) = self.read_head().await? else {
+            return Ok(());
+        };
+        if head.inline.is_none() {
+            return Ok(());
+        }
+        if head.until_ms > now_ms()? {
+            return Err(LeaseHeld.into());
+        }
+        let mut sealed = ConfirmedHead { scope: self.scope.clone(), head };
+        self.materialize_for_copy(&mut sealed).await?;
+        sealed.head.revision = id();
+        if let Err(failure) = self.put_head(&sealed.head, Some(&etag)).await {
+            let observed = self.read_head().await?;
+            ensure!(
+                observed.is_some_and(|observed| observed.head == sealed.head),
+                "Could not confirm the sealed head: {failure:#}"
+            );
+        }
+        Ok(())
+    }
+
     async fn store_inline_segment(&self, tail: &SegmentRef, payload: Vec<u8>) -> Result<()> {
         ensure!(self.saved.is_none(), "Cannot write to a saved history.");
         let object = &tail.object;

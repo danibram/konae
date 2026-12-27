@@ -620,6 +620,7 @@ async fn apply(
         }
         confirm_catalog(&staged, publications)
             .context("Could not confirm the restored apps in the installation catalog.")?;
+        crate::copies::deleted_projects::seal_heads(config, &staged).await?;
         replace_installation_with_control(root, stores, &staged, confirmed).await?;
     }
     ensure!(
