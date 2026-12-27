@@ -1245,6 +1245,7 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_STORAGE_REVALIDATE_SECONDS` | `5` | How long the Kernel can reuse a verified database head before the next protected read checks S3. Set an integer from 1 to 300. |
 | `KONAE_STORAGE_MODE` | unset | Set to `disk-async` for the experimental [disk mode](./disk-async.md). Unset keeps synchronous S3 storage when the other storage variables are present. The Kernel refuses any other value. |
 | `KONAE_STORAGE_S3_SCOPE` | `all` | What `disk-async` replicates: `all`, `databases` or `assets`. Only `all` supports a full restore. |
+| `KONAE_STORAGE_DURABLE_ACTIONS` | unset | Comma-separated `app/action` pairs that [wait for a verified point](./disk-async.md#require-s3-for-selected-actions) on direct runtime calls and HTTP Function POSTs. Requires `disk-async` and scope `all`. |
 | `KONAE_STORAGE_SYNC_SECONDS` | `60` | Seconds between the end of one `disk-async` replication and the start of the next, from 1 to 86400. |
 | `KONAE_STORAGE_AUTHORITY_DIR` | required for `disk-async` | Persistent directory outside the data volume that records the current writer and revocations. |
 | `KONAE_STORAGE_VOLUME_ID` | unset | Volume ID from the provider. Set it before enrollment. `disk-async` refuses to start if it changes later. |

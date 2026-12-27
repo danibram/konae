@@ -255,7 +255,7 @@ pub fn check_keys(name: &str, action: &ActionDefinition) -> Result<(), Refusal> 
     }
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     name.len() <= MAX_NAME_CHARS && dotted_name(name)
 }
 
