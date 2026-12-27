@@ -6,6 +6,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-27
+
 ### Changed
 
 - Small writes to an app's business database in [S3 installation storage](./docs/operate.md#installation-storage-in-s3) normally take one conditional PUT while the writer holds its lease. Existing buckets, historical copies and restore points need no conversion.
