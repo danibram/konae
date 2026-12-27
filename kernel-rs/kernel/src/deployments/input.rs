@@ -13,6 +13,8 @@ pub struct DeployInput {
     pub project: ProjectInput,
     pub visibility: String,
     pub artifact: BuildArtifact,
+    #[serde(skip)]
+    pub assets: Option<crate::app_folders::assets::Upload>,
     #[serde(default)]
     pub server_artifact: Option<functions::ServerArtifact>,
     #[serde(default)]

@@ -162,6 +162,9 @@ async fn deploy_input_in(state: &AppState, mut input: DeployInput, entry: Releas
         stage_local_artifact(state, &id, artifact_version, &candidate.artifact_files).await?;
         release_step(&id, "stage_local_artifact")?;
         functions::stage(&staged_server(state, &id, artifact_version), input.server_artifact.as_ref()).await?;
+        if let Some(upload) = &input.assets {
+            upload.stage(layout::assets(&state.data_root, &id), staged_assets(state, &id, artifact_version)).await?;
+        }
         release_step(&id, "stage_server") }.await;
     if let Err(error_value) = staged_artifacts {
         remove_staged_dist(state, &id, artifact_version).await;
@@ -455,6 +458,10 @@ pub fn staged_dist(state: &AppState, id: &str, version: &str) -> PathBuf {
     layout::private(&state.data_root, id).join(format!("dist-{version}"))
 }
 
+pub(crate) fn staged_assets(state: &AppState, id: &str, version: &str) -> PathBuf {
+    layout::private(&state.data_root, id).join(format!("assets-{version}"))
+}
+
 pub fn staged_server(state: &AppState, id: &str, version: &str) -> PathBuf {
     layout::private(&state.data_root, id).join(format!("server-{version}"))
 }
@@ -512,8 +519,10 @@ async fn switch_artifacts(
     let root = &state.data_root;
     let dist = (layout::dist(root, id), staged_dist(state, id, version), "dist", "switch_dist");
     let server = server.map(|staged| (layout::server(root, id), staged, "server", "switch_server"));
+    let assets = staged_assets(state, id, version);
+    let assets = assets.try_exists()?.then(|| (layout::assets(root, id), assets, "assets", "switch_assets"));
     let mut changed = Vec::new();
-    for (live, staged, label, step) in std::iter::once(dist).chain(server) {
+    for (live, staged, label, step) in std::iter::once(dist).chain(server).chain(assets) {
         let moved = async {
             let retired = layout::private(root, id).join(format!("{label}-retired-{}", Uuid::new_v4().simple()));
             let retired = crate::rename_existing(&live, &retired).await?.then_some(retired);
@@ -554,12 +563,13 @@ fn release_step(_id: &str, _step: &'static str) -> Result<()> {
 pub async fn remove_staged_dist(state: &AppState, id: &str, version: &str) {
     let _ = tokio::fs::remove_dir_all(staged_dist(state, id, version)).await;
     let _ = tokio::fs::remove_dir_all(staged_server(state, id, version)).await;
+    let _ = tokio::fs::remove_dir_all(staged_assets(state, id, version)).await;
 }
 
 pub async fn remove_stale_dist(state: &AppState, id: &str) {
     if let Ok(mut entries) = tokio::fs::read_dir(layout::private(&state.data_root, id)).await {
         while let Ok(Some(entry)) = entries.next_entry().await {
-            if !entry.file_name().to_str().is_some_and(|name| name.starts_with("dist-") || name.starts_with("server-")) {
+            if !entry.file_name().to_str().is_some_and(|name| name.starts_with("dist-") || name.starts_with("server-") || name.starts_with("assets-")) {
                 continue;
             }
             let removed = match entry.file_type().await {
@@ -593,13 +603,21 @@ mod persistence_tests {
         let files = HashMap::from([("index.html".into(), b"candidate".to_vec())]);
         stage_local_artifact(&state, id, "next", &files).await?;
         functions::stage(&staged_server(&state, id, "next"), None).await?;
+        let assets = layout::assets(&root, id);
+        let staged = staged_assets(&state, id, "next");
+        tokio::fs::create_dir_all(&assets).await?;
+        tokio::fs::create_dir_all(&staged).await?;
+        tokio::fs::write(assets.join("sound.ogg"), b"previous").await?;
+        tokio::fs::write(staged.join("sound.ogg"), b"candidate").await?;
         let artifacts = switch_release_artifacts(&state, id, "next").await?;
+        assert_eq!(tokio::fs::read(assets.join("sound.ogg")).await?, b"candidate");
         let retired_server = artifacts.changed.iter().find(|tree| tree.live == server).and_then(|tree| tree.retired.as_ref()).unwrap();
         tokio::fs::rename(retired_server, root.join("displaced-server")).await?;
 
         let failure = artifacts.rollback().await.unwrap_err();
         assert!(failure.to_string().contains(&server.display().to_string()));
         assert_eq!(tokio::fs::read(dist.join("index.html")).await?, b"previous");
+        assert_eq!(tokio::fs::read(assets.join("sound.ogg")).await?, b"previous");
         assert_eq!(tokio::fs::read(root.join("displaced-server/previous.mjs")).await?, b"previous");
         tokio::fs::remove_dir_all(root).await?;
         Ok(())

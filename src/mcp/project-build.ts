@@ -34,6 +34,7 @@ export type ProjectBuildStart = {
   baseRevision: number;
   candidateDigest: string;
   snapshot: MiniAppProject;
+  assets?: Uint8Array;
   requestId: string;
 };
 export type ProjectDependencyEdit = {
@@ -511,14 +512,18 @@ export async function startProjectBuild(
   const bytes = new TextEncoder().encode(JSON.stringify(snapshot));
   const sha256 = await checksum(bytes);
   signal?.throwIfAborted();
+  let assetUpload: Transfer | undefined;
   const upload = await client.upload(bytes, projectId, undefined, signal);
   try {
     const status = record(await client.call("transfer_status", { transferId: upload.transferId }, signal));
     requireProtocol(status.transferId === upload.transferId && status.complete === true && status.size === bytes.length && status.sha256 === sha256, "Snapshot transfer read-back mismatch.");
     const operation: BuildOperation = { kind: "build", mode: "production" };
-    const args = { projectId, baseRevision, candidateDigest, requestId, mode: operation.mode, sourcesTransferId: upload.transferId };
+    if (input.assets) assetUpload = await client.upload(input.assets, projectId, "assets", signal);
+    const args = { projectId, baseRevision, candidateDigest, requestId, mode: operation.mode, sourcesTransferId: upload.transferId,
+      ...(assetUpload && { assetsTransferId: assetUpload.transferId }) };
     return await admit(client, "project_build", args, operation, candidateDigest, signal, onEvents, settleOnInterrupt);
   } finally {
+    if (assetUpload) await client.cancel(assetUpload.transferId, AbortSignal.timeout(5_000)).catch(() => {});
     await client.cancel(upload.transferId, AbortSignal.timeout(5_000)).catch(() => {});
   }
 }

@@ -352,20 +352,51 @@ When a change needs confirmation and there is no terminal, run again with the pr
 
 **Data.** `publish` applies the schema change to the rows currently on the Deployment. It never uploads local `data/`. Use `konae push --yes` only when the owner explicitly wants to replace published data with the folder's data after a backup.
 
+### Publish static assets
+
+Put files that ship with the app in `assets/` next to `app/`. Use the Files module for uploads that people make while using the app. Each static asset follows the page's access rules, even when Files is off.
+
+For example, to publish a recording with a lesson, copy it into the app folder.
+
+```sh
+mkdir -p ./my-app/assets/audio
+cp lesson.ogg ./my-app/assets/audio/
+```
+
+An HTML page on the app's hostname can play it directly.
+
+```html
+<audio controls src="/assets/audio/lesson.ogg"></audio>
+```
+
+For an app at a path address, use a relative URL such as `assets/audio/lesson.ogg` from the start page so the browser keeps the app's path prefix.
+
+For a local build, run `konae publish --dir ./my-app --plan` to check the file count and total bytes, then publish as usual. On a managed installation, `konae build --remote` uploads the files before review. Open the review URL and play the recording there. Changing the folder requires a new build and review.
+
+| Local folder at publication | Effect on the published app |
+| --- | --- |
+| No `assets/` directory | Keeps the published files |
+| `assets/` contains files | Replaces the set, reusing unchanged files at the same paths |
+| Empty `assets/` directory | Removes all static assets |
+
+Konae checks static HTML and CSS references against the files in the release. Remove references before deleting a file. A refused release leaves the current version in place.
+
+The folder can contain [up to 50,000 regular files totaling 256 MiB](./limits.md#sources-transfers-and-publishing), separate from the 16 MiB build limit. Keep HTML, CSS, JavaScript and WebAssembly in the build. Avoid hidden paths, symbolic links, names that differ only by case and paths already in `dist/assets/`. See the [MCP upload format](./mcp-tools.md#publish-static-assets) for scripted releases.
+
 ## pull
 
 ```sh
 konae pull --dir ./my-app [--data-only] [--url <installation URL>]
 ```
 
-Downloads the saved `app/` sources, the published `dist/` and any `server/` bundles, settings, and app data into `.konae/pull/`. The saved sources can be ahead of the publication. Pull needs `export_data` and leaves the publication in place.
+Downloads the saved `app/` sources, the published `assets/`, `dist/` and any `server/` bundles, settings, and app data into `.konae/pull/`. The saved sources can be ahead of the publication. Pull needs `export_data` and leaves the publication in place.
 
-A clean pull installs `app/` and `konae.json`, and keeps `dist/` staged. The revision it records is scoped to this installation and project.
+A clean pull installs `app/`, `assets/` and `konae.json`, and keeps `dist/` staged. The revision it records is scoped to this installation and project.
 
-**When local edits differ.** If local sources or settings differ from their last recorded values, pull stages the incoming app, artifact and settings and keeps local edits. To take the incoming app:
+**When local edits differ.** If local sources, assets or settings differ from their last recorded values, pull stages the incoming app, artifact and settings and keeps local edits. To take the incoming app:
 
-1. Back up local `app/` and `konae.json`.
-2. Copy the staged app and settings into place unchanged.
+1. Back up local `app/`, `assets/` and `konae.json`.
+2. Copy the staged app, assets and settings into place unchanged.
 3. Pull again to record the observed revision.
 4. Reapply or merge the saved local edits, before publishing.
 
@@ -373,7 +404,7 @@ A clean pull installs `app/` and `konae.json`, and keeps `dist/` staged. The rev
 
 **What a pending pull blocks.** A pending source revision blocks `publish`. Pending pulled data separately blocks `push` until `dev --reset` imports it after a backup. The source folder can be ahead of the applied rules in `konae.json.released`.
 
-**`pull --data-only`.** It refreshes the data snapshot and keeps local `app/`, `konae.json` and the recorded source baseline. The downloaded snapshot stays under `.konae/pull/`. `dev --reset` imports it into `data/` after a backup. `rehearse` checks the snapshot without changing local `data/`.
+**`pull --data-only`.** It refreshes the data snapshot and keeps local `app/`, `assets/`, `konae.json` and the recorded source baseline. The downloaded snapshot stays under `.konae/pull/`. `dev --reset` imports it into `data/` after a backup. `rehearse` checks the snapshot without changing local `data/`.
 
 ## rehearse
 
@@ -454,7 +485,7 @@ A refusal names the largest offending file and the totals.
 bun run konae -- export --dir ./my-app --out <empty folder> [--with-data]
 ```
 
-Writes the app folder into an empty folder: `konae.json`, `app/`, a fresh `dist/` and the files `init` writes. Secrets and `.konae/` never go with it.
+Writes the app folder into an empty folder: `konae.json`, `app/`, optional `assets/`, a fresh `dist/` and the files `init` writes. Secrets and `.konae/` never go with it.
 
 `--with-data` adds the published app's `data/` from `project_export`. It needs a credential from `login --export-data`.
 

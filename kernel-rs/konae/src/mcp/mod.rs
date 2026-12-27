@@ -485,8 +485,8 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
         ),
         tool(
             "project_inspect",
-            "Inspect a project and its deployed revision. Set includeSavedCandidate to compute the saved candidate digest for a draft without a recorded digest.",
-            json!({"projectId":text,"includeSavedCandidate":{"type":"boolean"}}),
+            "Inspect a project and its deployed revision. Set includeAssets to read the published assets map of relative paths to SHA-256. Set includeSavedCandidate to compute the saved candidate digest for a draft without a recorded digest.",
+            json!({"projectId":text,"includeSavedCandidate":{"type":"boolean"},"includeAssets":{"type":"boolean"}}),
             &["projectId"],
             true,
         ),
@@ -573,9 +573,9 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
         tool("api_keys_revoke", "Revoke a deployment's API key by its ID.", json!({"projectId":text,"keyId":text}), &["projectId","keyId"], false),
         tool(
             "release_plan",
-            "Plan a managed release with projectId, buildRef, candidateDigest, reviewedArtifactDigest and observedSourcesRevision. A legacy release uses an upload. Validate against the source revision this caller read. Existing apps need observedSourcesRevision from project_inspect or project_sources_read. If sources changed, run konae pull --dir <folder> and publish again. Repeating an initial package already applied to this project returns its saved receipt even with the original source revision. transferId is the release JSON; sourcesTransferId is app/ as { files, encodings }.",
+            "Plan a managed release with projectId, buildRef, candidateDigest, reviewedArtifactDigest and observedSourcesRevision. A legacy release uses an upload. Validate against the source revision this caller read. Existing apps need observedSourcesRevision from project_inspect or project_sources_read. If sources changed, run konae pull --dir <folder> and publish again. Repeating an initial package already applied to this project returns its saved receipt even with the original source revision. transferId is the release JSON; sourcesTransferId is app/ as { files, encodings }. For a managed release attach assets to project_build before review. For a legacy release, to replace assets/, pass assetsTransferId from a completed project transfer with component assets. Send one UTF-8 JSON array of {path,size,sha256,reuse?}, LF, then each file in order as raw bytes. For reuse:true omit its bytes and match project_inspect with includeAssets. Omit assetsTransferId to keep assets. An empty array plus LF clears them. Limit 256 MiB and 50000 files.",
             json!({"projectId":text,"buildRef":text,"candidateDigest":sha256(),"reviewedArtifactDigest":sha256(),
-                "transferId":text,"sourcesTransferId":text,"observedSourcesRevision":{"type":"integer","minimum":0}}),
+                "transferId":text,"sourcesTransferId":text,"assetsTransferId":text,"observedSourcesRevision":{"type":"integer","minimum":0}}),
             &[],
             false,
         ),
@@ -591,8 +591,8 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
     publish_tools.extend(path_tools());
     publish_tools.push(tool(
         "project_import",
-        "Replace an existing deployment's sources, data or both with those of an exported app folder. It backs up what it replaces first; database_execute list-backups shows it. restore-backup accepts data-only backups for apps with S3 storage protection. Rows are never merged. replace sources or both takes transferId, the release JSON, and may take sourcesTransferId for app/ and artifactTransferId for { version, entrypoint, files, encodings }. The app keeps its sign-in methods, address, secrets and existing API keys. Only active email accounts without passkey history keep sessions. A private app stays private whatever the release says. A release that takes a public app private changes an Open Signup Policy to Invitation only. When the schema change loses data, the answer is { imported: false, schema } and nothing changed; call again with schema.confirmation as confirmSchema after the owner agrees. Works in maintenance. Requires publish. Read back with project_inspect and database_execute list-backups.",
-        json!({"projectId":text,"replace":{"type":"string","enum":["sources","data","both"]},"transferId":text,"sourcesTransferId":text,"artifactTransferId":text,"package":{"type":"object"},"confirmSchema":{"type":"string","minLength":64,"maxLength":64}}),
+        "Replace an existing deployment's sources, data or both with those of an exported app folder. It backs up what it replaces first; database_execute list-backups shows it. restore-backup accepts data-only backups for apps with S3 storage protection. Rows are never merged. replace sources or both takes transferId, the release JSON, and may take sourcesTransferId for app/ and artifactTransferId for { version, entrypoint, files, encodings }. Pass assetsTransferId with sources or both to replace assets/. The app keeps its sign-in methods, address, secrets and existing API keys. Only active email accounts without passkey history keep sessions. A private app stays private whatever the release says. A release that takes a public app private changes an Open Signup Policy to Invitation only. When the schema change loses data, the answer is { imported: false, schema } and nothing changed; call again with schema.confirmation as confirmSchema after the owner agrees. Works in maintenance. Requires publish. Read back with project_inspect and database_execute list-backups.",
+        json!({"projectId":text,"replace":{"type":"string","enum":["sources","data","both"]},"transferId":text,"sourcesTransferId":text,"artifactTransferId":text,"assetsTransferId":text,"package":{"type":"object"},"confirmSchema":{"type":"string","minLength":64,"maxLength":64}}),
         &["projectId", "replace"],
         false,
     ));
@@ -830,7 +830,7 @@ async fn admin(State(state): State<Konae>, request: Request) -> Result<Response,
     let (mut result, transfer) = if name.starts_with("transfer_") {
         owner_transfer(&state, &owner, &principal, name, &arguments).await
     } else {
-        let result = Box::pin(admin_call(&state, &owner, &principal, name, arguments.clone())).await;
+        let result = admin_call(&state, &owner, &principal, name, arguments.clone()).await;
         (result, None) };
     if let Some(admitted) = execution {
         let definitive_refusal = result.as_ref().err().is_some_and(|error| {
@@ -873,7 +873,10 @@ async fn owner_transfer(
             arguments["projectId"].as_str()
         } else {
             transfer.as_ref().and_then(|record| record["projectId"].as_str()) };
-        let scope = if transfer.as_ref().is_some_and(|record| record["exportData"] == true) {
+        let scope = if arguments["component"] == "assets" || transfer.as_ref().is_some_and(|t| t["component"] == "assets") {
+            anyhow::ensure!(project.is_some(), "An assets upload needs projectId.");
+            "publish"
+        } else if transfer.as_ref().is_some_and(|record| record["exportData"] == true) {
             "export_data"
         } else if transfer.as_ref().is_some_and(|record|
             (record["buildDownload"] == true && matches!(name, "transfer_status" | "transfer_read"))
@@ -984,7 +987,17 @@ async fn list_projects(state: &Konae, owner: &Owner, include_metadata: bool) -> 
     Ok(json!({"projects":projects}))
 }
 
-async fn admin_call(
+fn admin_call<'a>(
+    state: &'a Konae,
+    owner: &'a Owner,
+    principal: &'a str,
+    name: &'a str,
+    arguments: Value,
+) -> futures_util::future::BoxFuture<'a, Result<Value>> {
+    Box::pin(dispatch_admin_call(state, owner, principal, name, arguments))
+}
+
+async fn dispatch_admin_call(
     state: &Konae,
     owner: &Owner,
     principal: &str,
@@ -1136,15 +1149,27 @@ async fn admin_call(
             project["files"] = template["files"].clone();
             if initial_sources.is_some() { project["sourcesRevision"] = json!(1); }
             Ok(project) } "project_inspect" => { let id = a["projectId"].as_str().unwrap();
+            let inventory_guard = if a["includeAssets"] == true {
+                Some(kernel::AppLock::Project.acquire(state, id, false).await)
+            } else { None };
             let (project, revision) = owned_project(state, owner, id, "read")?;
             let deployment = find_project_deployment(&*state.deployments.read().await, id);
             let (mut sources_revision, mut saved_candidate) = crate::projects::sources::saved_candidate(state, owner, id)?;
+            let assets = if inventory_guard.is_some() {
+                Some(match &deployment {
+                    Some(d) => json!(kernel::app_folders::assets::inventory(kernel::layout::assets(&state.data_root, &d.id)).await?),
+                    None => json!({}),
+                })
+            } else { None };
+            drop(inventory_guard);
             if a["includeSavedCandidate"] == true && crate::builds::managed() && deployment.is_none()
                 && sources_revision > 0 && saved_candidate.is_none()
             {
                 (sources_revision, saved_candidate) = crate::projects::sources::inspect_draft_candidate(state, owner, id).await?;
             }
-            Ok(json!({"project":project,"revision":revision,"sourcesRevision":sources_revision,"savedCandidateDigest":saved_candidate,"deployment":deployment.as_ref().map(|app| receipt_with_maintenance(state, app)).transpose()?}))
+            let mut result = json!({"project":project,"revision":revision,"sourcesRevision":sources_revision,"savedCandidateDigest":saved_candidate,"deployment":deployment.as_ref().map(|app| receipt_with_maintenance(state, app)).transpose()?});
+            if let Some(assets) = assets { result["assets"] = assets; }
+            Ok(result)
         }
         "project_build" | "project_build_cancel" | "project_dependencies_edit" | "project_build_read" | "project_build_review" =>
             builds::call(state, owner, principal, name, &a).await,
@@ -1330,12 +1355,12 @@ async fn admin_call(
         }
         "project_export" => crate::projects::release::export(state, owner, principal, &a).await,
         "function_candidate_check" => function_candidate::check(state, owner, principal, &a).await,
-        "release_plan" => crate::projects::release::plan(state, owner, principal, &a).await,
-        "release_apply" => crate::projects::release::apply(state, owner, principal, &a).await,
+        "release_plan" => Box::pin(crate::projects::release::plan(state, owner, principal, &a)).await,
+        "release_apply" => Box::pin(crate::projects::release::apply(state, owner, principal, &a)).await,
         "release_read" => crate::projects::release::read_receipt(
             state, owner, a["projectId"].as_str().unwrap(), a["planId"].as_str().unwrap(),
         ).await,
-        "project_import" => crate::projects::release::import(state, owner, principal, &a).await,
+        "project_import" => Box::pin(crate::projects::release::import(state, owner, principal, &a)).await,
         "app_user_enter" => {
             anyhow::ensure!(owner.session, "app_user_enter signs a browser in to the app, so it takes the owner's own browser session. A delegated token cannot call it.");
             let deployment = owned_deployment(state, owner, a["projectId"].as_str().unwrap_or_default(), "manage_users").await?;
