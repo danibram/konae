@@ -5,7 +5,7 @@ Set the Deployment's Signup Policy, then send an invitation to each email that s
 ## Before you start
 
 - **A published app.** Settings > Access > Users invites people and lists accounts only once the app has a Deployment.
-- **An installation that can send email.** The Invitations list shows when mail is unavailable. A local installation sends no email and shows each link once, with a **Copy** button, so you can send it yourself. Over MCP, call `mail_status` and look for `sending: true`. Without a mail transport, `app_invitations_create` refuses and creates nothing. From an app folder, run `bun run konae -- tool mail_status --dir <folder>`.
+- **An installation that can send email.** The invitation list shows when mail is unavailable. A local installation sends no email and shows each link once, with a **Copy** button, so you can send it yourself. Over MCP, call `mail_status` and look for `sending: true`. Without a mail transport, `app_invitations_create` refuses and creates nothing. From an app folder, run `bun run konae -- tool mail_status --dir <folder>`.
 
 ## Steps
 
