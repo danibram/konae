@@ -53,25 +53,15 @@ impl ResultBudget {
 }
 
 pub(crate) fn json_string_cost(bytes: &[u8]) -> usize {
-    let mut cost = 2usize;
-    let mut remaining = bytes;
-    while !remaining.is_empty() {
-        match std::str::from_utf8(remaining) {
-            Ok(valid) => {
-                cost = cost.saturating_add(escaped_len(valid.as_bytes()));
-                break;
-            }
-            Err(error_value) => {
-                let valid = &remaining[..error_value.valid_up_to()];
-                cost = cost.saturating_add(escaped_len(valid));
-                remaining = &remaining[error_value.valid_up_to()..];
-                let invalid_bytes = error_value.error_len().unwrap_or(remaining.len()).max(1);
-                cost = cost.saturating_add(invalid_bytes.saturating_mul(3));
-                remaining = &remaining[invalid_bytes..];
-            }
-        }
-    }
-    cost
+    let (valid, rest) = match std::str::from_utf8(bytes) {
+        Ok(_) => return 2usize.saturating_add(escaped_len(bytes)),
+        Err(error) => bytes.split_at(error.valid_up_to()),
+    };
+    let cost = 2usize.saturating_add(escaped_len(valid));
+    rest.utf8_chunks().fold(cost, |cost, part| {
+        cost.saturating_add(escaped_len(part.valid().as_bytes()))
+            .saturating_add(part.invalid().len().saturating_mul(3))
+    })
 }
 
 fn escaped_len(valid: &[u8]) -> usize {
