@@ -112,6 +112,12 @@ pub fn file_readable(deployment: &Deployment, file: &Value, actor_id: Option<&st
 
 pub fn file_view(deployment: &Deployment, file: &Value, actor_id: Option<&str>) -> Value {
     let mut view = file.clone();
+    redact_file_view(deployment, &mut view, actor_id);
+    view
+}
+
+pub(super) fn redact_file_view(deployment: &Deployment, view: &mut Value, actor_id: Option<&str>) {
+    let hide_owner = file_owner(view) != actor_id;
     if let Some(object) = view.as_object_mut() {
         object.remove("url");
         object.remove("sha256");
@@ -123,14 +129,13 @@ pub fn file_view(deployment: &Deployment, file: &Value, actor_id: Option<&str>) 
                 object.insert("destination".into(), json!(id));
             }
         }
-        if app_user_files(deployment) && file.get("ownerOnly").and_then(Value::as_bool) != Some(true) {
+        if app_user_files(deployment) && object.get("ownerOnly").and_then(Value::as_bool) != Some(true) {
             object.insert("visibility".into(), json!("app-users"));
         }
-        if file_owner(file) != actor_id {
+        if hide_owner {
             object.remove("ownerId");
         }
     }
-    view
 }
 
 pub(crate) const INVALID_FOLDER: &str =
