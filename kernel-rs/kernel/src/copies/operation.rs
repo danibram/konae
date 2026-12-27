@@ -201,6 +201,9 @@ pub(crate) async fn confirm_action<T>(
     action: &crate::ActionDefinition,
     work: impl Future<Output = T>,
 ) -> Result<T> {
+    if action.kind == "signal" && state.copies.replica.requires(app, name) {
+        return crate::usage::confirmed_signals(work).await.context("Could not confirm the Signal in Usage.");
+    }
     if action.kind != "mutation" || (action.signal.is_none() && action.notify.is_none()) {
         return Ok(work.await);
     }

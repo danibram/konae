@@ -52,11 +52,13 @@ Use the deployment ID and the exact Server Action name. Separate pairs with comm
 
 In the knowledge-base example, both `POST /api/notes` and `POST /api/scan-document` allow `notes.save`. The selector above covers both. Their `files.save` operation writes files that the full copy includes. Only Server Actions belong in the selector.
 
+For a listed `kind: signal` action, the Kernel waits for Usage to commit the Signal before requesting a copy. If the queue drops the event or Usage cannot confirm the write, the SDK receives an action error. The usual exclusion for owners who enter as an app user still applies.
+
 SQLite uses `synchronous=FULL` for local writes. The Kernel flushes local file contents before renaming them and syncs their directory. Use storage that honors these flushes. A critical request releases its locks after the local commit and wakes the same worker that takes periodic copies. Requests already waiting can share the next cut. An upload already in progress cannot confirm them. The worker publishes the full point and reads its authenticated manifest back. Later writes can change the same rows before the cut.
 
-Allow up to 30 seconds for confirmation after the handler finishes. A failed attempt or an expired wait returns HTTP 503. **The local commit stands.** The worker continues copying the current state without executing the action again. Other requests can still write locally while S3 is down.
+Allow up to 30 seconds for confirmation after the handler finishes. A failed attempt or an expired wait returns HTTP 503. **The local commit stands.** The wait includes retention cleanup and the status update, so a timeout can occur after S3 has the point. The worker continues copying the current state without executing the action again. Other requests can still write locally while S3 is down.
 
-- For a Function, retry with the same actor, request and `Idempotency-Key`. A matching receipt waits for a new point and returns the usual `409 idempotency_replay` after confirmation. Read current state through an authorized query.
+- For a Function, retry with the same actor, request and `Idempotency-Key`. The Kernel checks the currently published Function's action list on every retry. If it still includes a listed action, a matching receipt waits for a new point before returning `409 idempotency_replay`. Otherwise the replay can return 409 without waiting for S3. Read current state through an authorized query.
 - For a direct action, check the result before resubmitting. A second call can execute the mutation again.
 
 ## Observe and restore
