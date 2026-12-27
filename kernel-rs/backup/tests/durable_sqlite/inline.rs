@@ -1,7 +1,7 @@
 use super::*;
 use konae_backup::database_log::ConfirmedHead;
 
-fn ids(path: &Path) -> Result<Vec<i64>> {
+pub(super) fn ids(path: &Path) -> Result<Vec<i64>> {
     let db = Connection::open(path)?;
     Ok(db
         .prepare("SELECT id FROM writes ORDER BY id")?
@@ -87,7 +87,7 @@ async fn inline_point_survives_sweeps_snapshot_and_restart() -> Result<()> {
     Ok(())
 }
 
-async fn app_writer(repo: &Repository, root: &Scratch) -> Result<Writer> {
+pub(super) async fn app_writer(repo: &Repository, root: &Scratch) -> Result<Writer> {
     let original = root.0.join("seed.sqlite");
     seed(&original)?;
     let mut writer = Writer::create(repo.clone(), &original, &root.0.join("writer.sqlite")).await?;

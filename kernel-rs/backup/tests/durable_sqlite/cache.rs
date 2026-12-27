@@ -2,6 +2,7 @@ use super::*;
 use aws_smithy_runtime_api::client::{
     http::{HttpConnector, HttpConnectorFuture, SharedHttpConnector, http_client_fn},
     orchestrator::{HttpRequest, HttpResponse},
+    result::ConnectorError,
 };
 use std::{collections::HashMap, fs, sync::Mutex};
 
@@ -75,7 +76,7 @@ impl Intercept for HistoryReads {
     }
 }
 
-fn offline_config(transport: Objects) -> aws_sdk_s3::config::Builder {
+fn offline_config(transport: impl HttpConnector + Clone + 'static) -> aws_sdk_s3::config::Builder {
     aws_sdk_s3::Config::builder()
         .behavior_version(BehaviorVersion::latest())
         .region(Region::new("us-east-1"))
@@ -426,5 +427,125 @@ async fn small_commits_roll_over_without_a_split_prefix() -> Result<()> {
     let count = Connection::open(&cold)?
         .query_row("SELECT COUNT(*) FROM writes", [], |row| row.get::<_, u64>(0))?;
     assert_eq!(count, 40);
+    Ok(())
+}
+
+#[derive(Clone, Debug, Default)]
+struct SlowSegments {
+    objects: Objects,
+    slow: Arc<AtomicBool>,
+    lose: Arc<Mutex<Option<&'static str>>>,
+    calls: Arc<Mutex<Vec<String>>>,
+}
+
+impl HttpConnector for SlowSegments {
+    fn call(&self, request: HttpRequest) -> HttpConnectorFuture {
+        let transport = self.clone();
+        HttpConnectorFuture::new(async move {
+            let path = request.uri().split('?').next().unwrap();
+            let method = request.method().to_owned();
+            let kind = if path.contains("/segments/") {
+                "segment"
+            } else if path.ends_with("/head") {
+                "head"
+            } else {
+                "other"
+            };
+            if kind == "segment" && transport.slow.load(Ordering::Relaxed) {
+                let seconds = if method == "GET" { 20 } else { 9 };
+                tokio::time::sleep(Duration::from_secs(seconds)).await;
+            }
+            let response = transport.objects.call(request).await?;
+            transport.calls.lock().unwrap().push(format!("{method} {kind}"));
+            let mut lose = transport.lose.lock().unwrap();
+            if method == "PUT" && response.status().is_success() && *lose == Some(kind) {
+                *lose = None;
+                return Err(ConnectorError::io("Lost the successful reply.".into()));
+            }
+            Ok(response)
+        })
+    }
+}
+
+async fn writer_after_split_commit(transport: &SlowSegments, root: &Scratch) -> Result<(Repository, Writer)> {
+    let config = offline_config(transport.clone())
+        .stalled_stream_protection(aws_sdk_s3::config::StalledStreamProtectionConfig::disabled());
+    let repo = Repository::in_folder(
+        Client::from_conf(config.build()),
+        "test-bucket".into(),
+        &Uuid::new_v4().simple().to_string(),
+        Arc::new(CopyKey::derive("test")),
+        Duration::from_secs(15),
+    )?
+    .for_app_volume(Some(Uuid::new_v4()), Duration::from_secs(5))?;
+    let mut writer = super::inline::app_writer(&repo, root).await?;
+    writer.write(|tx| {
+        tx.execute_batch("INSERT INTO writes VALUES(1);
+            CREATE TABLE payload AS SELECT randomblob(262144) AS bytes;")?;
+        Ok(())
+    }).await?;
+    let captured = serde_json::to_value(repo.capture_confirmed_head().await?)?;
+    assert!(captured["head"]["inline"]["prefix"].is_object());
+    transport.calls.lock().unwrap().clear();
+    transport.slow.store(true, Ordering::Relaxed);
+    Ok((repo, writer))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_small_commit_after_a_split_one_keeps_its_lease_during_slow_transfers() -> Result<()> {
+    for lost in [None, Some("segment"), Some("head")] {
+        let transport = SlowSegments::default();
+        let root = Scratch::new()?;
+        let (repo, mut writer) = writer_after_split_commit(&transport, &root).await?;
+        *transport.lose.lock().unwrap() = lost;
+        writer.write(|tx| {
+            tx.execute("INSERT INTO writes VALUES(2)", [])?;
+            Ok(())
+        }).await.with_context(|| format!("The small commit failed with lost reply {lost:?}."))?;
+        assert!(transport.lose.lock().unwrap().is_none(), "no reply was lost");
+        let calls = std::mem::take(&mut *transport.calls.lock().unwrap());
+        if lost.is_none() {
+            let count = |call: &str| calls.iter().filter(|seen| *seen == call).count();
+            assert_eq!((count("GET segment"), count("PUT segment")), (1, 1), "{calls:?}");
+            assert_eq!((count("GET head"), count("PUT head")), (0, 4), "{calls:?}");
+        }
+
+        writer.write(|tx| {
+            tx.execute("INSERT INTO writes VALUES(3)", [])?;
+            Ok(())
+        }).await?;
+        assert_eq!(*transport.calls.lock().unwrap(), ["PUT head"]);
+
+        transport.slow.store(false, Ordering::Relaxed);
+        let cold = root.0.join("cold.sqlite");
+        repo.begin_recovery(&cold, HeadClaim::ReadOnly).await?;
+        let db = Connection::open(&cold)?;
+        assert_eq!(super::inline::ids(&cold)?, [1, 2, 3]);
+        let bytes: i64 = db.query_row("SELECT length(bytes) FROM payload", [], |row| row.get(0))?;
+        assert_eq!(bytes, 262144);
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_transfer_cannot_renew_over_a_successor() -> Result<()> {
+    let transport = SlowSegments::default();
+    let root = Scratch::new()?;
+    let (repo, mut writer) = writer_after_split_commit(&transport, &root).await?;
+    let (written, successor) = tokio::join!(
+        writer.write(|tx| {
+            tx.execute("INSERT INTO writes VALUES(2)", [])?;
+            Ok(())
+        }),
+        async {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            repo.claim_at_startup().await
+        },
+    );
+    let failure = written.unwrap_err();
+    assert!(failure.to_string().contains("replaced"), "{failure:#}");
+    let mut successor = successor?;
+    repo.verify_lease(&mut successor).await?;
+    assert_eq!(successor.sequence(), 1);
     Ok(())
 }

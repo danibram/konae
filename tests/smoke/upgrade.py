@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 HOST, OTHER = fixtures.HOST, fixtures.SLEEPER
 # The Kernel before 0.29.0 saved this spelling, and a newer one still reads it.
 CLOSED, CLOSED_HOST = "startup_idle_closed", "startup-idle-closed.localhost"
+DELETED = "startup_idle_deleted"
 install = runpy.run_path(str(HERE.parents[1] / "ops/install-editor.py"))["install"]
 verification = runpy.run_path(str(HERE.parents[1] / "ops/verify-deployment.py"))
 
@@ -69,6 +70,15 @@ def next_point(port, previous=None):
     return installation.wait(fresh, "no new restore point", 60)
 
 
+def delete_written_app(port, owner):
+    fixtures.seed_apps(port, owner, [DELETED])
+    host = DELETED.replace("_", "-") + ".localhost"
+    session = app.app_account(port, host, app.ACCOUNTS[0])[1]
+    app.runtime_call(port, host, session, "entries.add", {"key": "last", "body": "last", "fileId": "last"})
+    app.call(port, fixtures.APP_HOST, "project_delete",
+             {"projectId": DELETED, "name": "Idle startup fixture 1"}, owner, owner=True)
+
+
 def scenario(args, work, report):
     data = work / "data"
     data.mkdir()
@@ -80,6 +90,7 @@ def scenario(args, work, report):
         env.update(KONAE_STORAGE_LEASE_SECONDS="60", KONAE_APP_IDLE_SECONDS="0")
         report.update(leaseSeconds=60, idleSeconds=0)
     rows = []
+    restore_before_rollback = False
     steps = [("baseline", args.previous), ("candidate", args.candidate), ("rollback", args.previous)]
     for phase, binary in steps:
         result = {"phase": phase, "ok": False}
@@ -89,6 +100,13 @@ def scenario(args, work, report):
             result["sha256"] = sha(binary.read_bytes())
         report["steps"].append(result)
         boot = dict(env, KONAE_STORAGE_BOOTSTRAP="1") if not rows else env
+        swept = None
+        if phase == "rollback" and restore_before_rollback:
+            boot = dict(env, KONAE_COPY_INTERVAL_SECONDS="2", KONAE_STORAGE_SWEEP_SECONDS="2")
+            ledger = data / ".points"
+            if ledger.exists():
+                ledger.rename(work / "candidate-points")
+            swept = ledger / "condemned" / f"{DELETED}.json"
         start = time.monotonic()
         with installation.server(binary, boot) as (port, proc):
             result["startupMs"] = round((time.monotonic() - start) * 1000)
@@ -145,9 +163,16 @@ def scenario(args, work, report):
             assert assertions.entries(port, second) == []
             result["confirmed"] = len(rows)
             if phase == "candidate":
+                if restore_before_rollback:
+                    delete_written_app(port, owner)
                 # A new copy of the closed app, so the rollback opens one the candidate wrote.
                 app.call(port, fixtures.APP_HOST, "module_set",
                          {"projectId": CLOSED, "module": "calls", "on": True}, owner, owner=True)
+            if swept is not None:
+                def swept_after_rollback():
+                    return installation.complete(port) and swept.exists()
+                installation.wait(swept_after_rollback, "rollback never swept the deleted app", 60)
+                result["sweptDeletedApp"] = True
             stop = time.monotonic()
         result["shutdownMs"] = round((time.monotonic() - stop) * 1000)
         if phase == "candidate":
