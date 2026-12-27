@@ -114,11 +114,14 @@ impl RateLimiter {
         if buckets.len() < self.max_keys {
             return;
         }
-        let mut ages = buckets.iter().map(|(key, bucket)| (bucket.updated, key.clone())).collect::<Vec<_>>();
-        ages.sort();
-        for (_, key) in ages.into_iter().take(self.max_keys.div_ceil(4)) {
-            buckets.remove(&key);
-        }
+        let count = self.max_keys.div_ceil(4);
+        if count == 0 { return; }
+        let (cutoff, last_key) = {
+            let mut ages = buckets.iter().map(|(key, bucket)| (bucket.updated, key.as_str())).collect::<Vec<_>>();
+            let (_, (updated, key), _) = ages.select_nth_unstable(count - 1);
+            (*updated, (*key).to_owned())
+        };
+        buckets.retain(|key, bucket| (bucket.updated, key.as_str()) > (cutoff, last_key.as_str()));
     }
 
     #[cfg(test)]
@@ -435,6 +438,86 @@ mod tests {
         let later = start + Duration::from_secs(60);
         limiter.check_at("fresh", later).unwrap();
         assert_eq!(limiter.len(), 1);
+    }
+
+    #[test]
+    fn eviction_preserves_the_newest_buckets_and_breaks_ties_by_key() {
+        let start = Instant::now();
+        for limit in [1, 2, 4, 5, 7, 11, 64, 101] {
+            for groups in [1, 3, 17] {
+                let limiter = RateLimiter::new(1, Duration::from_secs(60), limit);
+                let mut expected = Vec::new();
+                for i in (0..limit).rev() {
+                    let key = format!("client-{i}");
+                    let updated = start + Duration::from_millis((i % groups) as u64);
+                    limiter.check_at(&key, updated).unwrap();
+                    expected.push((updated, key));
+                }
+                expected.sort();
+                let now = start + Duration::from_secs(1);
+                limiter.check_at("new", now).unwrap();
+                let removed = limit.div_ceil(4);
+                assert_eq!(limiter.len(), limit - removed + 1);
+                for (rank, (updated, key)) in expected.iter().enumerate() {
+                    let result = limiter.peek_at(key, now);
+                    if rank < removed {
+                        assert_eq!(result, Ok(()));
+                    } else {
+                        let wait = result.unwrap_err();
+                        assert!(wait.abs_diff(Duration::from_secs(60) - (now - *updated)) < Duration::from_micros(1));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_refilled_bucket_makes_room_without_discarding_active_clients() {
+        let limiter = RateLimiter::new(1, Duration::from_secs(60), 8);
+        let start = Instant::now();
+        let now = start + Duration::from_secs(60);
+        limiter.check_at("expired", start).unwrap();
+        for i in 0..7 {
+            limiter.check_at(&i.to_string(), now).unwrap();
+        }
+        limiter.check_at("new", now).unwrap();
+        assert_eq!(limiter.len(), 8);
+        assert!(limiter.peek_at("expired", now).is_ok());
+        for i in 0..7 {
+            assert_eq!(limiter.peek_at(&i.to_string(), now), Err(Duration::from_secs(60)));
+        }
+    }
+
+    #[test]
+    #[ignore = "measures admitting one new client at the tracking limit"]
+    fn bench_round3_throttle() {
+        for (case, limit, groups, expired) in [
+            ("small", 32, 32, false),
+            ("refilled", MAX_TRACKED_CLIENTS, 1, true),
+            ("tied", MAX_TRACKED_CLIENTS, 1, false),
+            ("active", MAX_TRACKED_CLIENTS, MAX_TRACKED_CLIENTS, false),
+        ] {
+            let keys = (0..limit).map(|i| format!("app|client-{i:05}@example.org|192.0.2.1")).collect::<Vec<_>>();
+            let start = Instant::now();
+            let now = start + Duration::from_secs(if expired { 61 } else { 1 });
+            let mut samples = Vec::new();
+            for run in 0..56 {
+                let limiter = RateLimiter::new(1, Duration::from_secs(60), limit);
+                for (i, key) in keys.iter().enumerate() {
+                    limiter.check_at(key, start + Duration::from_micros((i % groups) as u64)).unwrap();
+                }
+                let timer = Instant::now();
+                let result = limiter.check_at("new", now);
+                let elapsed = timer.elapsed().as_nanos();
+                result.unwrap();
+                assert_eq!(limiter.len(), if expired { 1 } else { limit - limit.div_ceil(4) + 1 });
+                assert!(limiter.peek_at(&keys[0], now).is_ok());
+                assert_eq!(limiter.peek_at(keys.last().unwrap(), now).is_ok(), expired);
+                if run >= 5 { samples.push(elapsed); }
+            }
+            samples.sort_unstable();
+            eprintln!("throttle case={case} n=51 p50={} p95={} ns", samples[25], samples[48]);
+        }
     }
 
     #[test]
