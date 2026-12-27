@@ -272,7 +272,7 @@ impl Listener {
         let bound = self.recipients.get(&address);
         let apps = self.state.deployments.read().await;
         let (deployment, source) = if let Some(recipient) = bound {
-            let Some(deployment) = apps.values().find(|app| app.id == recipient.app_id) else {
+            let Some(deployment) = apps.by_id(&recipient.app_id) else {
                 return UNAVAILABLE;
             };
             let Ok((definition, _)) =
@@ -295,7 +295,7 @@ impl Listener {
             {
                 return "550 5.1.1 Recipient unavailable";
             }
-            let Some(app) = apps.values().find(|app| app.id == app_id) else {
+            let Some(app) = apps.by_id(app_id) else {
                 return "550 5.1.1 Recipient unavailable";
             };
             let source =
