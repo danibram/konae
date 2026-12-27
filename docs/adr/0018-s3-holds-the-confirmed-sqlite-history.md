@@ -37,6 +37,12 @@ Up to eight eligible queued SQL mutations can share a publication. Actions with 
 
 The Kernel reuses bounded SQLite connections and prepared statements. It attaches the WAL commit fence per transaction. Synchronous durability hooks require a multithread runtime or a blocking thread.
 
+### Keep the segment separate from the head
+
+A small write usually needs two sequential PUTs once the writer holds its lease. The segment must exist before a reader can follow the new head. The writer groups mutations already waiting for the same app. It starts without waiting for more requests.
+
+We [tested storing a compressed WAL tail in the head](../plans/evidence/confirmed-writes-2026-12-27.md). This saved a round trip for small commits in a controlled test. Keep separate objects until older readers can reopen the database after rollback, [independent copies](0021-historical-copies-run-per-app-in-object-storage.md#capture-a-complete-point) contain every byte they need and [restore points](0028-a-restore-point-names-what-the-bucket-already-holds.md#the-sweep) survive cleanup. A fixed delay before the first batch also made individual writes slower in the 10 ms trial.
+
 ### Claim each database head on write
 
 A read can recover a confirmed app image without claiming it. A writer claims an available head and advances its epoch. Shared read guards keep readers from seeing local changes awaiting confirmation.

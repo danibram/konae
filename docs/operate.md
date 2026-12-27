@@ -181,6 +181,8 @@ Set `KONAE_DATA_DIR` and configure one private S3 bucket that supports condition
 
 In both layouts, SQLite runs on local disk. Each protected database has its own S3 confirmation record.
 
+For a slow save, measure the time until the authenticated action replies. A writer that already holds its lease usually uploads a WAL segment and then updates the confirmation record with a second request. Up to eight eligible mutations waiting for the same app can share those requests. Compare single writes and concurrent writes separately. A fast read can reuse a verified local image. Increasing the [read verification window](#writer-leases-in-s3) does not remove either write. See [how S3 confirms a write](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#authoritative-wal-history-and-conditional-head).
+
 The installation keeps the routing catalog, deadlines and shared services available. A request, an owner operation or due work can open an app. Its four stores have independent heads. S3 confirms protected writes before success is reported. Closing the app releases resources without deferring durability until shutdown.
 
 After a clean idle close or shutdown, the Kernel can reuse closed SQLite images in `$KONAE_DATA_DIR/.s3-sqlite-cache-v1/`. Protect that directory like the app data. The images contain local SQLite data, including accounts and secrets. The Kernel authenticates each receipt, verifies the image hash and checks the current S3 head before opening. If only new WAL segments are needed it fetches those segments. A missing or invalid image, different snapshot or divergent history triggers recovery from S3. Without a verified remote head the app stays unavailable.
