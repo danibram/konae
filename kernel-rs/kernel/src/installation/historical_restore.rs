@@ -1348,7 +1348,19 @@ mod tests {
             request_file(Some(&owner_session.token)),
         ).await;
         assert_eq!(old_owner.status(), axum::http::StatusCode::UNAUTHORIZED);
+        sibling_writers[0].write(|tx| {
+            tx.execute("UPDATE fixture SET value='last sibling row'", [])?;
+            Ok(())
+        }).await?;
+        let deleted_head = sibling_repository.capture_confirmed_head().await?;
+        assert_eq!(serde_json::to_value(&deleted_head)?["head"]["format"], 2);
         drop(sibling_writers);
+        {
+            let mut db = Connection::open(database::path(&historical))?;
+            let tx = db.transaction()?;
+            super::super::keep_deleted_project(&tx, sibling, sibling, "owner", &json!({"id": sibling}))?;
+            tx.commit()?;
+        }
 
         assert!(read_pending(&live)?.is_none());
         fs::write(live.join("mcp-app-clients.json"), br#"{"version":1,"clients":["current"]}"#)?;
@@ -1410,6 +1422,19 @@ mod tests {
             [], |row| row.get::<_, i64>(0))?, 0);
         assert_eq!(
             database::open(&completed)?.query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?, "historical");
+        assert_eq!(database::open(&completed)?.query_row(
+            "SELECT app FROM installation_deleted_projects", [], |row| row.get::<_, String>(0))?, sibling);
+        let sealed_head = sibling_repository.capture_confirmed_head().await?;
+        assert_eq!(sealed_head.contents()?, deleted_head.contents()?);
+        let (sealed, deleted) = (serde_json::to_value(&sealed_head)?, serde_json::to_value(&deleted_head)?);
+        assert_eq!(sealed["head"]["format"], 1);
+        for field in ["owner", "node", "epoch"] {
+            assert_eq!(sealed["head"][field], deleted["head"][field], "sealing changed {field}");
+        }
+        let kept = root.join("deleted-sibling.sqlite");
+        sibling_repository.begin_recovery(&kept, HeadClaim::ReadOnly).await?;
+        assert_eq!(Connection::open(&kept)?.query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?,
+            "last sibling row");
         drop(stores);
         fs::remove_dir_all(&completed)?;
         tokio::time::sleep(Duration::from_secs(16)).await;
