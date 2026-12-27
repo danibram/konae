@@ -774,8 +774,16 @@ pub(crate) fn preflight_legacy_calls(data_root: &Path, deployment: &Deployment) 
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let exists: bool = crate::exact_table_exists(&db, "calls")?;
     if !exists { return Ok(()); }
-    let rows = crate::query_rows(&db, "SELECT id, action FROM calls WHERE deployment=?1 AND state='pending' ORDER BY created_at, rowid",
-        [&deployment.id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+    check_pending_calls(&db, deployment)
+}
+
+pub(crate) fn check_pending_calls(db: &Connection, deployment: &Deployment) -> Result<()> {
+    let mut statement = db.prepare_cached(
+        "SELECT id, action FROM calls WHERE deployment=?1 AND state='pending' ORDER BY created_at, rowid",
+    )?;
+    let rows = statement
+        .query_map([&deployment.id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     let actions: Value = serde_json::from_str(&deployment.actions)?;
     for (id, name) in rows {
         let valid = actions["actions"].get(&name).and_then(|raw| call_from_declaration(&name, raw)).is_some();
@@ -1392,27 +1400,20 @@ async fn recover_wakes(state: &AppState, timers: &mut crate::execution::AppTimer
             timers.schedule(app, app_wakes::instant(at));
         }
         let mut apps = crate::deployments::deployment_ids(state).await;
-        apps.sort();
-        let mut after = app_wakes::backfill_after(state, resource).await?;
-        loop {
-            let batch = apps.iter().filter(|app| after.as_deref().is_none_or(|last| app.as_str() > last))
-                .take(8).cloned().collect::<Vec<_>>();
-            if batch.is_empty() {
-                app_wakes::finish_migration(state, resource).await?;
-                break;
-            }
+        let after = app_wakes::backfill_after(state, resource).await?;
+        for batch in app_wakes::backfill_batches(&mut apps, after.as_deref()) {
             for app in batch {
-                let _app_handle = state.open_app(&app).await?;
-                state.app_recovery.allow_store_change(&app, "backfill app call deadlines")?;
-                let deadline = call_deadline(state, &app).await?;
-                app_wakes::record_backfill(state, resource, &app, deadline).await?;
+                let _app_handle = state.open_app(app).await?;
+                state.app_recovery.allow_store_change(app, "backfill app call deadlines")?;
+                let deadline = call_deadline(state, app).await?;
+                app_wakes::record_backfill(state, resource, app, deadline).await?;
                 if let Some(deadline) = deadline {
                     timers.schedule(app.clone(), app_wakes::instant(deadline));
                 }
-                after = Some(app);
             }
             tokio::task::yield_now().await;
         }
+        app_wakes::finish_migration(state, resource).await?;
     }
     Ok(())
 }

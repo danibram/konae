@@ -78,12 +78,12 @@ A call to a tool outside the credential's list answers `Unknown tool or insuffic
 | `publish` | `release_plan`, `release_apply`, `secret_set`, `secret_delete`, `api_keys_create`, `api_keys_revoke`, `hostname_set`, `domain_set`, `domain_clear`, `path_set`, `path_clear`, `maintenance_set`, `contact_email_set`, `module_set`, `project_import`, and `initialSignupPolicy` on a first release |
 | `write` or `publish` | `project_build` and `project_build_cancel` |
 | `read`, `write` or `publish` | `project_build_read` and `project_build_review` |
-| `manage_users` | `module_set` for `auth`, `app_users_list`, `app_user_suspend`, `app_user_resume`, `app_user_enter` from the owner's browser session, the `app_invitations` tools, and `ftps_credentials_list`, `ftps_device_create`, `ftps_device_rotate` and `ftps_credential_revoke` |
+| `manage_users` | `module_set` for `auth`, `app_users_list`, `app_user_suspend`, `app_user_resume`, `app_user_enter`, `app_user_verify` and `app_user_send_verification` from the owner's browser session, the `app_invitations` tools, and `ftps_credentials_list`, `ftps_device_create`, `ftps_device_rotate` and `ftps_credential_revoke` |
 | `export_data` | `project_export` and reading its downloads |
 | `write` or `publish` | `project_build`, `project_build_cancel` |
 | `read`, `write` or `publish` | `project_build_read`, `project_build_review` |
 | `write` | `project_dependencies_edit` |
-| The owner's browser session | `tokens_list`, `token_create`, `token_revoke` and `app_user_enter` |
+| The owner's browser session | `tokens_list`, `token_create`, `token_revoke`, `app_user_enter`, `app_user_verify` and `app_user_send_verification` |
 
 | Transfer tool | Needs |
 | --- | --- |
@@ -118,7 +118,7 @@ A delegated token cannot create tokens or add permissions to itself. Run `konae 
 | Modules | `modules_read`, `module_set` |
 | Usage and Signals | `usage_summary`, `signals_read`, `usage_overview` |
 | Calls and notices | `calls_read`, `notices_read` |
-| App users and invitations | `app_users_list`, `app_user_suspend`, `app_user_resume`, `app_user_enter`, `app_invitations_create`, `app_invitations_list`, `app_invitation_resend`, `app_invitation_revoke` |
+| App users and invitations | `app_users_list`, `app_user_suspend`, `app_user_resume`, `app_user_enter`, `app_user_verify`, `app_user_send_verification`, `app_invitations_create`, `app_invitations_list`, `app_invitation_resend`, `app_invitation_revoke` |
 | Transfers | `transfer_begin`, `transfer_status`, `transfer_write`, `transfer_complete`, `transfer_read`, `transfer_cancel` |
 | Function preparation | `function_candidate_check` |
 | Credentials, owner session only | `tokens_list`, `token_create`, `token_revoke` |
@@ -210,6 +210,8 @@ After `transfer_cancel`, `transfer_status` answers `Transfer not found or expire
 | `app_invitation_revoke` | `app_invitations_list` |
 | `app_user_suspend` | `app_users_list` |
 | `app_user_resume` | `app_users_list` |
+| `app_user_verify` | `app_users_list` |
+| `app_user_send_verification` | `app_users_list` |
 | `app_user_enter` | `auth_session` |
 | `hostname_set` | `project_inspect` |
 | `domain_set` | `domain_read` |
@@ -254,13 +256,40 @@ The owner tools require `manage_users`.
 
 Create and rotate return the password once. List, revoke and status never return it. Keep the password out of prompts, audit records, generated app files and conversation history. Read [Receive files over FTPS](./ftps.md) for the two destination kinds and their access rules.
 
+## Publish static assets
+
+Use [`assets/`](./cli.md#publish-static-assets) for media, fonts and other files that ship with a release. The owner needs `read` to inspect the project and `publish` to upload assets. Check `session_inspect` for both grants.
+
+Call `project_inspect` with the following arguments to get the published `assets` map. Each key is a path relative to `assets/` and each value is its lowercase SHA-256. Ordinary inspections omit the map.
+
+```json
+{"projectId":"my-app","includeAssets":true}
+```
+
+1. List the complete target set in a compact UTF-8 JSON array. For each file, include `path`, `size` in bytes and `sha256`. Add `reuse: true` only when the file at that path already has the same size and digest.
+2. Append one LF byte to the JSON, then append each file's raw bytes in index order. Skip bytes for reused entries. The index including LF can use 24 MiB. The files can total 256 MiB across 50,000 paths, including reused files.
+3. Start `transfer_begin` with `projectId`, `component: "assets"`, `size` and `sha256` for the entire bundle. Write the chunks with `transfer_write`, call `transfer_complete` and verify the checksum and size through `transfer_status`.
+4. Pass the transfer ID as `assetsTransferId` at the step that selects the files.
+
+| Workflow | Where to pass `assetsTransferId` |
+| --- | --- |
+| Local build | `release_plan` alongside the build upload |
+| Managed build | `project_build` before `project_build_review`. The build reference carries the files into `release_plan` |
+| Import into an existing app | `project_import` with `replace: "sources"` or `replace: "both"` |
+
+For a managed upload, include `assetsDigest` in the candidate identity. Sort the index by the UTF-8 bytes of each path. Serialize each entry with keys `path`, `size` and `sha256` in that order. Hash the compact UTF-8 JSON array with SHA-256, excluding the LF and any `reuse` flags. The review serves those files. Once the job is queued, you can cancel the upload. A managed `release_plan` refuses a replacement transfer.
+
+For a release, check `assets.files`, `assets.bytes` and `assets.sha256` on the plan. Call `release_apply` after confirmation, then `release_read` for the receipt. After a release or import, repeat the inspection to verify the published paths and hashes.
+
+Omitting the upload keeps the current assets. To clear them, upload `[]` followed by LF. The Kernel rejects a release that still references a removed asset in HTML or CSS.
+
 ## Transfer grants and cleanup
 
 A live transfer with a project ID needs that project's grant. A consumed transfer ID retained in a release plan still has a project mapping and needs the same grant.
 
 A scoped credential can act only on the existing project IDs it names and cannot create a project. It cannot cancel an active upload without a project ID, because Konae cannot check its grant. Only an unknown or missing ID with no retained project mapping takes the scope-only no-op path.
 
-After a successful `release_apply`, Konae cancels the release JSON upload, any separate source upload and the package component uploads named by the release. The plan stores those IDs. If cleanup fails after confirmation, Konae still returns the receipt. Replaying `release_apply` with the same plan ID returns that receipt and retries cleanup.
+After a successful `release_apply`, Konae cancels the release JSON upload, separate source and asset uploads and the package component uploads named by the release. The plan stores those IDs. If cleanup fails after confirmation, Konae still returns the receipt. Replaying `release_apply` with the same plan ID returns that receipt and retries cleanup.
 
 A failed apply or a plan awaiting schema confirmation leaves its uploads available. `release_plan` alone does not consume them.
 

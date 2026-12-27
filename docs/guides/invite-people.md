@@ -5,25 +5,33 @@ Set the Deployment's Signup Policy, then send an invitation to each email that s
 ## Before you start
 
 - **A published app.** Settings > Access > Users invites people and lists accounts only once the app has a Deployment.
-- **An installation that can send email.** Settings > Access > Users says so at the top when it cannot. A local installation sends no email and shows each link once, with a **Copy** button, so you can send it yourself. Over MCP, call `mail_status` and look for `sending: true`. Without a mail transport, `app_invitations_create` refuses and creates nothing. From an app folder, run `bun run konae -- tool mail_status --dir <folder>`.
+- **An installation that can send email.** The invitation list shows when mail is unavailable. A local installation sends no email and shows each link once, with a **Copy** button, so you can send it yourself. Over MCP, call `mail_status` and look for `sending: true`. Without a mail transport, `app_invitations_create` refuses and creates nothing. From an app folder, run `bun run konae -- tool mail_status --dir <folder>`.
 
 ## Steps
 
-1. **Open Settings > Access > Users.** Open the project and go to Settings > Access > Users. After a deploy with the Invitation only policy, the deploy dialog also offers **Invite people**. After a deploy of a private app with no app account, it offers **Invite yourself** first, which invites the owner's email.
-2. **Check the Signup Policy.** It is in Settings > Access > Sign-in, under **Who can create an app account**. Change it if the app needs another one. Existing accounts keep working.
-3. **Send the invitations.** Under **Invite people**, at the top, enter the email addresses and send. Invite only the people the owner asked for, because this sends email.
+1. **Open Settings > Access > Users.** After a deploy with the Invitation only policy, the deploy dialog also offers **Invite people**. After a deploy of a private app with no app account, it offers **Invite yourself** first, which invites the owner's email.
+2. **Check the Signup Policy.** Look under **Signup and sign-in** for **Who can create an app account**. Change it if the app needs another one. Existing accounts keep working.
+3. **Send the invitations.** Under **Invitations**, enter the email addresses and send. Invite only the people the owner asked for, because this sends email.
 4. **The person accepts.** They open the link, choose a password or accept with Google or a passkey, and the page signs them in.
 
 To give the account a display name, or to add a person without an email, choose **Create user** under **App accounts**. With an email, the person gets an invitation. Without one, you get a link that registers a passkey, and it turns passkeys on for the app. You cannot delete an account without email, so passkeys stay on from then on.
 
-Resend or revoke an invitation from the list of invitations below **Invite people**. Under **App accounts** you can also suspend and resume an account. Suspension ends its sessions and keeps its rows. A person who was suspended before accepting an invitation needs a new one.
+Resend or revoke an invitation under **Invitations**. Under **App accounts** you can also suspend and resume an account. Suspension ends its sessions and keeps its rows. A person who was suspended before accepting an invitation needs a new one.
+
+## Verify a user
+
+In **Settings > Access > Users**, find the person under **App accounts**. Check their email address and choose **Verify user**. Confirm only if you know who the person is. This activates the account without sending email. The row shows **Verified by owner**. The app still needs proof of the email address before it can send notices there.
+
+For a pending account, this cancels any outstanding invitation and gives you a private link. Share it directly with that person. Whoever opens it first can set the password. The link expires after 30 minutes. Use **Replace password link** if it expires before they use it. An active user keeps their existing password.
+
+To have the person confirm their email instead, choose **Send verification** or resend their pending invitation. An active user who follows a verification email chooses a new password. Passkeys-only apps use their invitation and passkey flows.
 
 ## Check it worked
 
 - In Settings > Access > Users, the accepted account shows under **App accounts**.
 - After `module_set`, read the policy back with `modules_read` under `modules.auth.state.signupPolicy`.
 - After `app_invitations_create`, `app_invitation_resend` or `app_invitation_revoke`, read each invitation's state with `app_invitations_list`.
-- After `app_user_suspend` or `app_user_resume`, read the account back with `app_users_list`.
+- After `app_user_suspend`, `app_user_resume`, `app_user_verify` or `app_user_send_verification`, read the account back with `app_users_list`.
 
 An export carries each invitation as history without its link, so the owner resends it after an import.
 

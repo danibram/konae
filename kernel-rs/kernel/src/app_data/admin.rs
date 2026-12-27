@@ -93,10 +93,14 @@ pub fn inspect_database(path: &Path) -> Result<Vec<Value>> {
     let sql = format!("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND lower(name) NOT IN ({}) AND lower(name) NOT GLOB '__konae_fts_*' ORDER BY name", crate::modules::reserved_sql_names());
     let names = crate::query_rows(&db, &sql, [], |row| row.get::<_, String>(0))?;
     names.into_iter().map(|name| {
-        let columns = table_columns(&db, &name)?;
-        let count_sql = format!("SELECT COUNT(*) FROM {}", quote_identifier(&name));
+        anyhow::ensure!(!schema_transform::is_internal_table(&name), "Reserved Kernel table.");
+        let table = quote_identifier(&name);
+        let columns = crate::query_rows(&db, &format!("PRAGMA table_info({table})"), [], |row| {
+            row.get::<_, String>(1)
+        })?;
+        let count_sql = format!("SELECT COUNT(*) FROM {table}");
         let count: i64 = db.query_row(&count_sql, [], |row| row.get(0))?;
-        Ok(json!({"name": name, "columns": columns.iter().map(|column| column["name"].clone()).collect::<Vec<_>>(), "totalRows": count}))
+        Ok(json!({"name": name, "columns": columns, "totalRows": count}))
     }).collect()
 }
 
@@ -179,7 +183,8 @@ pub fn browse_table(path: &Path, body: &Value) -> Result<Value> {
     let metadata_bytes = columns.iter().fold(128usize, |bytes, column| {
         bytes.saturating_add(browse_column_json_cost(column)) });
     anyhow::ensure!(budget.reserve(metadata_bytes), "{QUERY_RESULT_TOO_LARGE}");
-    let paging = [SqlValue::Integer(page_size), SqlValue::Integer(page.saturating_mul(page_size))];
+    let offset = page.saturating_mul(page_size);
+    let paging = [SqlValue::Integer(page_size), SqlValue::Integer(offset)];
     let bindings = params_from_iter(params.iter().chain(&paging));
     let rows = bounded_rows(statement
         .query_map(bindings, |row| {
@@ -206,8 +211,14 @@ pub fn browse_table(path: &Path, body: &Value) -> Result<Value> {
                 }
             }
             Ok(json!({"rowId": row_id, "values": values})) })?)?;
-    let count_sql = format!("SELECT COUNT(*) FROM {}{predicate}", quote_identifier(table));
-    let total: i64 = db.query_row(&count_sql, params_from_iter(params), |row| row.get(0))?;
+    let returned = rows.len() as i64;
+    // An empty page beyond the first can start past the last matching row.
+    let total = if returned < page_size && (offset == 0 || returned > 0) {
+        offset + returned
+    } else {
+        let count_sql = format!("SELECT COUNT(*) FROM {}{predicate}", quote_identifier(table));
+        db.query_row(&count_sql, params_from_iter(params), |row| row.get(0))?
+    };
     Ok(
         json!({"columns": columns, "rows": rows, "totalRows": total, "page": page, "pageSize": page_size}),
     )
@@ -244,9 +255,80 @@ fn query_result(mut statement: rusqlite::Statement<'_>, first: &str, started: st
             anyhow::bail!("SQL returned more than 1000 rows.");
         }
     }
-    Ok(
-        json!({"columns": names, "rows": values, "changes": 0, "elapsedMs": started.elapsed().as_millis(), "statement": first}),
-    )
+    let mut result = json!({
+        "columns": names, "rows": null, "changes": 0,
+        "elapsedMs": started.elapsed().as_millis(), "statement": first
+    });
+    result["rows"] = Value::Array(values);
+    Ok(result)
+}
+
+#[cfg(test)]
+mod query_result_tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn select(db: &Connection, sql: &str) -> Result<Value> {
+        query_result(db.prepare(sql)?, "SELECT", Instant::now())
+    }
+
+    #[test]
+    fn query_result_preserves_names_rows_and_metadata() {
+        let db = Connection::open_in_memory().unwrap();
+        let mut result = select(&db, "SELECT 1 AS n, 'first' AS s, NULL AS x UNION ALL SELECT 2, 'second', 3").unwrap();
+        assert!(result["elapsedMs"].is_u64());
+        result["elapsedMs"] = json!(0);
+        assert_eq!(result, json!({
+            "columns": ["n", "s", "x"],
+            "rows": [{"n": 1, "s": "first", "x": null}, {"n": 2, "s": "second", "x": 3}],
+            "changes": 0, "elapsedMs": 0, "statement": "SELECT"
+        }));
+        let duplicate = select(&db, "SELECT 1 AS n, 2 AS n").unwrap();
+        assert_eq!(duplicate["columns"], json!(["n", "n"]));
+        assert_eq!(duplicate["rows"], json!([{"n": 2}]));
+        assert_eq!(select(&db, "SELECT 1 WHERE 0").unwrap()["rows"], json!([]));
+    }
+
+    #[test]
+    fn query_result_retains_row_and_byte_limits() {
+        let db = Connection::open_in_memory().unwrap();
+        let many = "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1001) SELECT n FROM seq";
+        assert_eq!(select(&db, many).unwrap_err().to_string(), "SQL returned more than 1000 rows.");
+        assert_eq!(select(&db, "SELECT printf('%2097152s', 'x')").unwrap_err().to_string(), "SQL result exceeds 2 MiB.");
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_round6_sqlrows() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE tasks AS WITH RECURSIVE seq(n) AS (
+                VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1000
+             ) SELECT n AS id, 'task ' || n AS title, printf('%0512d', n) AS body FROM seq;"
+        ).unwrap();
+        for (case, columns, count) in [
+            ("empty", "id, title", 0), ("one", "id, title", 1),
+            ("narrow", "id, title", 1000), ("wide", "id, title, body", 1000),
+        ] {
+            let sql = format!("SELECT {columns} FROM tasks LIMIT {count}");
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let statement = db.prepare(&sql).unwrap();
+                let start = Instant::now();
+                let result = query_result(statement, "SELECT", start).unwrap();
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(result["rows"].as_array().unwrap().len(), count);
+                if count > 0 {
+                    assert_eq!(result["rows"][count - 1]["id"], count);
+                }
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("sqlrows case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
+    }
 }
 
 pub fn run_admin_sql(path: &Path, sql: &str) -> Result<Value> {
@@ -360,5 +442,67 @@ pub fn value_to_sql(value: Option<&Value>) -> Result<SqlValue> {
             .or_else(|| v.as_f64().map(SqlValue::Real))
             .ok_or_else(|| anyhow::anyhow!("Invalid number.")),
         _ => anyhow::bail!("Unsupported SQLite value."),
+    }
+}
+
+#[cfg(test)]
+mod inspect_tests {
+    use super::*;
+
+    #[test]
+    fn inspect_database_preserves_column_order_counts_and_reserved_names() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("inspect-{}.sqlite", uuid::Uuid::new_v4()));
+        Connection::open(&path)?.execute_batch(
+            r#"CREATE TABLE "a""b" (z INTEGER, "title text" TEXT, g AS (z + 1));
+               CREATE TABLE empty (x TEXT);
+               CREATE TABLE __konae_documents (secret TEXT);
+               CREATE TABLE __konae_fts_notes (secret TEXT);
+               CREATE VIEW names AS SELECT z FROM "a""b";
+               INSERT INTO "a""b" VALUES (1,'one'), (2,'two');"#,
+        )?;
+        let report = inspect_database(&path)?;
+        assert_eq!(report, vec![
+            json!({"name":"a\"b","columns":["z","title text"],"totalRows":2}),
+            json!({"name":"empty","columns":["x"],"totalRows":0}),
+        ]);
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "measures the owner database inventory"]
+    fn bench_round5_inspect() -> Result<()> {
+        for (case, tables) in [("single", 1), ("many", 100)] {
+            let path = std::env::temp_dir().join(format!("inspect-{}.sqlite", uuid::Uuid::new_v4()));
+            let db = Connection::open(&path)?;
+            let tx = db.unchecked_transaction()?;
+            for i in 0..tables {
+                tx.execute_batch(&format!(
+                    "CREATE TABLE t{i:03}(id INTEGER PRIMARY KEY, title TEXT, done INTEGER DEFAULT 0, note TEXT);
+                     INSERT INTO t{i:03}(title) VALUES ('one'),('two');"
+                ))?;
+            }
+            tx.commit()?;
+            drop(db);
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let start = std::time::Instant::now();
+                let result = inspect_database(&path)?;
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(result.len(), tables);
+                for (i, row) in result.iter().enumerate() {
+                    assert_eq!(row["name"], format!("t{i:03}"));
+                    assert_eq!(row["columns"], json!(["id","title","done","note"]));
+                    assert_eq!(row["totalRows"], 2);
+                }
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("inspect case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+            std::fs::remove_file(path)?;
+        }
+        Ok(())
     }
 }

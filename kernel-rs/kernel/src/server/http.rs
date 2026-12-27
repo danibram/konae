@@ -273,6 +273,9 @@ async fn logical_request(State(state): State<AppState>, mut request: Request, ne
         }
         let mut response = next.run(request).await;
         state.app_recovery.verify_available(installation).await?;
+        if response.extensions_mut().remove::<crate::copies::disk::RequireReplica>().is_some() {
+            state.copies.replica.confirm().await?;
+        }
         if started.is_some() && let Some(measured) = response.extensions_mut().remove::<DrillReply>()
             && let Ok(value) = measured.header().parse()
         {

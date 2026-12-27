@@ -95,6 +95,8 @@ pub fn routes() -> Router<AppState> {
         .route("/_konae/passkeys", get(super::passkeys::page).post(super::passkeys::request))
         .route("/_konae/account", get(app_account_page))
         .route("/_konae/auth/verify", post(app_verify))
+        .route("/_konae/auth/setup", post(app_setup))
+        .route("/_konae/account/setup", get(|| async { html_page(APP_ACCOUNT_PAGE) }))
         .route("/_konae/auth/reset", post(app_reset))
         .route("/_konae/auth/recover", post(app_recover))
 }
@@ -207,6 +209,14 @@ pub async fn issue_and_send(
     delivery: Delivery,
     issue: impl FnOnce(Option<&dyn auth::ChallengeOutbox>) -> Result<Option<IssuedChallenge>, AuthError> + Send + 'static,
 ) -> Result<Option<String>, AuthError> {
+    Ok(deliver_challenge(outbox, delivery, issue).await?.map(|challenge| challenge.user_id))
+}
+
+async fn deliver_challenge(
+    outbox: Outbox,
+    delivery: Delivery,
+    issue: impl FnOnce(Option<&dyn auth::ChallengeOutbox>) -> Result<Option<IssuedChallenge>, AuthError> + Send + 'static,
+) -> Result<Option<IssuedChallenge>, AuthError> {
     match outbox {
         Outbox::Queue(queue) => {
             let recipient = delivery.email.trim().to_lowercase();
@@ -230,18 +240,14 @@ pub async fn issue_and_send(
                 );
                 issue(Some(&outbox)) }).await?;
             worker.wake();
-            Ok(issued.map(|challenge| challenge.user_id))
+            Ok(issued)
         }
         Outbox::Direct(mail) => {
             let issued = blocking(move || issue(None)).await?;
-            match issued {
-                Some(challenge) => {
-                    let user_id = challenge.user_id.clone();
-                    send(&*mail, challenge, &delivery.page)?;
-                    Ok(Some(user_id))
-                }
-                None => Ok(None),
+            if let Some(challenge) = &issued {
+                send(&*mail, challenge.clone(), &delivery.page)?;
             }
+            Ok(issued)
         }
     }
 }
@@ -264,6 +270,39 @@ fn app_delivery(state: &AppState, deployment: &Deployment, email: &str, client: 
 
 pub fn mail_ready(state: &AppState) -> Result<(), AuthError> {
     mail(state).map(|_| ())
+}
+
+pub(super) fn verification_reference(hash: &str) -> String {
+    auth::hash_token(&format!("verification-reference:{hash}"))
+}
+
+pub(super) async fn send_verification(
+    state: &AppState,
+    deployment: &Deployment,
+    auth: Arc<AuthService>,
+    user_id: String,
+    email: String,
+) -> Result<Value> {
+    let current = crate::deployment_by_id(state, &deployment.id).await
+        .ok_or_else(|| anyhow::anyhow!("Deployment not found."))?;
+    crate::modules::require_on(&current.modules, "auth")?;
+    anyhow::ensure!(!super::policy::passkeys_only(&current), "This app uses passkeys only.");
+    let email = auth::normalize_email(&email)?;
+    let delivery = app_delivery(state, &current, &email, std::net::Ipv4Addr::UNSPECIFIED.into());
+    let page = delivery.page.clone();
+    let issued = deliver_challenge(mail(state)?, delivery, move |outbox| {
+        auth.request_app_verification(&user_id, &email, &current.signup_policy, outbox).map(Some)
+    }).await?.ok_or(AuthError::InvalidChallenge)?;
+    let mut answer = json!({
+        "userId": issued.user_id, "email": issued.email, "purpose": issued.purpose,
+        "verificationId": verification_reference(&auth::hash_token(&issued.token)),
+        "expiresAt": issued.expires_at, "delivery": "queued",
+    });
+    if state.accounts.queue.as_ref().is_some_and(|queue| queue.local_mailbox().is_some()) {
+        answer["delivery"] = json!("local-mailbox");
+        answer["url"] = json!(format!("{page}#{}={}", issued.purpose.as_str(), issued.token));
+    }
+    Ok(answer)
 }
 
 pub async fn deliver_issued(
@@ -305,8 +344,7 @@ fn send(mail: &dyn AccountMail, challenge: IssuedChallenge, page: &str) -> Resul
 
 fn current_deployment_admits(deployments: &crate::deployments::LiveDeployments, id: &str, email: &str) -> bool {
     deployments
-        .values()
-        .find(|current| current.id == id)
+        .by_id(id)
         .is_some_and(|current| current.signup_policy.allows(email))
 }
 
@@ -357,14 +395,22 @@ pub async fn complete_app(
     let password = password.to_owned();
     let chosen = blocking(move || NewPassword::prepare(&password)).await?;
     let _identity_guard = database_lock(state, &format!("identity:{}", deployment.id)).await;
-    let deployments = state.deployments.read().await.clone();
-    if super::policy::passkeys_only(deployment) || deployments.values().any(|d| d.id == deployment.id && super::policy::passkeys_only(d)) { return Err(AuthError::SignupClosed); }
-    let id = deployment.id.clone();
+    let current = {
+        let deployments = state.deployments.read().await;
+        if super::policy::passkeys_only(deployment)
+            || deployments.by_id_where(&deployment.id, super::policy::passkeys_only).is_some()
+        {
+            return Err(AuthError::SignupClosed);
+        }
+        deployments.shared_by_id(&deployment.id)
+    };
     let auth = app_store(state, deployment)?;
     let token = token.to_owned();
     let session = blocking(move || {
         auth.complete_challenge(purpose, &token, chosen, |email| {
-            current_deployment_admits(&deployments, &id, email) }) }).await?;
+            current.as_ref().is_some_and(|app| app.signup_policy.allows(email))
+        })
+    }).await?;
     let operation = if purpose == Purpose::Recovery { crate::usage::Operation::Login } else { crate::usage::Operation::Signup };
     crate::usage::count(&state.data_root, &deployment.id, operation);
     Ok(session)
@@ -511,6 +557,18 @@ async fn app_verify(State(state): State<AppState>, request: Request) -> Response
     app_complete(state, request, Purpose::Verification).await.into_response()
 }
 
+async fn app_setup(State(state): State<AppState>, request: Request) -> Response {
+    password_challenge(&state, request, "set the first password", async |state, deployment, answer| {
+        if super::policy::passkeys_only(deployment) { return Err(AuthError::SignupClosed); }
+        let password = answer.password.clone();
+        let chosen = blocking(move || NewPassword::prepare(&password)).await?;
+        let token = answer.token.clone();
+        super::identity::write_identity(state, &deployment.id, move |auth| {
+            auth.set_initial_password(&token, chosen)
+        }).await
+    }).await.into_response()
+}
+
 async fn app_reset(State(state): State<AppState>, request: Request) -> Response {
     app_complete(state, request, Purpose::Recovery).await.into_response()
 }
@@ -575,12 +633,12 @@ const APP_ACCOUNT_PAGE: &str = crate::own_page::inline_stylesheet!(
 <p id="error" role="alert"></p><p><a id="login" href="/_konae/login">Back to sign in</a></p></main>
 <script>
 const match=/^\/p\/([^\/]+)(\/|$)/.exec(location.pathname);const prefix=match?'/p/'+match[1]:'';const at=path=>prefix+path;document.querySelector('#login').href=at('/_konae/login');
-const params=new URLSearchParams(location.hash.slice(1));const purpose=params.has('verification')?'verification':params.has('recovery')?'recovery':null;const token=purpose&&params.get(purpose);
+const params=new URLSearchParams(location.hash.slice(1));const purpose=['verification','recovery','setup'].find(key=>params.has(key));const token=purpose&&params.get(purpose);
 const $=s=>document.querySelector(s);
-if(token){history.replaceState(null,'',location.pathname);$('#recover').hidden=true;$('#answer').hidden=false;$('#title').textContent=purpose==='verification'?'Confirm your email':'Choose a new password';$('#note').textContent=purpose==='verification'?'Choose the password for your account. Confirming activates it.':'Your other sessions end when you confirm.';}
+if(token){history.replaceState(null,'',location.pathname);$('#recover').hidden=true;$('#answer').hidden=false;$('#title').textContent=purpose==='verification'?'Confirm your email':purpose==='setup'?'Choose your password':'Choose a new password';$('#note').textContent=purpose==='setup'?'The app owner verified your account. Choose a password to sign in.':purpose==='verification'?'Choose the password for your account. Confirming activates it.':'Your other sessions end when you confirm.';}
 async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const b=await r.json().catch(()=>({}));if(!r.ok)throw Error(b.error||'Request failed.');return {status:r.status,body:b};}
 $('#recover').addEventListener('submit',async e=>{e.preventDefault();try{const r=await post(at('/_konae/auth/recover'),{email:new FormData(e.currentTarget).get('email')});$('#note').textContent=r.body.result.message;$('#error').textContent='';}catch(x){$('#error').textContent=x.message}});
-$('#answer').addEventListener('submit',async e=>{e.preventDefault();try{await post(at(purpose==='verification'?'/_konae/auth/verify':'/_konae/auth/reset'),{token,password:new FormData(e.currentTarget).get('password')});location.replace(at('/'));}catch(x){$('#error').textContent=x.message}});
+$('#answer').addEventListener('submit',async e=>{e.preventDefault();try{await post(at(purpose==='setup'?'/_konae/auth/setup':purpose==='verification'?'/_konae/auth/verify':'/_konae/auth/reset'),{token,password:new FormData(e.currentTarget).get('password')});location.replace(at('/'));}catch(x){$('#error').textContent=x.message}});
 </script></html>"#
 );
 

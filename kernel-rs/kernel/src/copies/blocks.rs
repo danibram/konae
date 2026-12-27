@@ -130,7 +130,7 @@ impl PathScope for AppScope<'_> {
             return false;
         };
         if relative == "konae.json"
-            || ["app/", "dist/", "server/", ".konae/"]
+            || ["app/", "assets/", "dist/", "server/", ".konae/"]
                 .iter()
                 .any(|prefix| relative.starts_with(prefix))
             || self.is_database(path)

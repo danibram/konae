@@ -238,33 +238,52 @@ pub fn html_response(
     headers: &HeaderMap,
     cache: &ArtifactCache,
 ) -> Option<Response> {
+    html_response_in(None, deployment, candidate, bytes, address, headers, cache)
+}
+
+pub(super) fn html_response_in(
+    data_root: Option<&Path>,
+    deployment: &Deployment,
+    candidate: &str,
+    bytes: &[u8],
+    address: &Address,
+    headers: &HeaderMap,
+    cache: &ArtifactCache,
+) -> Option<Response> {
     if !super::serving::is_html_file(candidate) {
         return None;
     }
-    let is_template = page_template(&deployment.actions, candidate);
-    let canonical = page_canonical(&address.url, candidate, crate::artifact::routing(&deployment.manifest));
-    let Some(title) = title(&bytes) else {
+    let Some(title) = title(bytes) else {
         let mut response = cache.respond(headers, bytes.to_vec(), candidate);
         response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex"));
         return Some(response);
     };
-    let description = description(&bytes);
+    let canonical = page_canonical(&address.url, candidate, crate::artifact::routing(&deployment.manifest));
+    let description = description(bytes);
     let image = deployment.modules["seo"]["image"].as_str().map(|image| format!("{}/{}", address.url.trim_end_matches('/'), image.trim_start_matches('/')));
     let body = enrich_html(bytes, &canonical, &title, &description, image.as_deref());
     let option_state = serde_json::to_string(&deployment.modules["seo"]).unwrap_or_default();
-    let digest = sha2::Sha256::digest([body.as_slice(), address.url.as_bytes(), option_state.as_bytes()].concat());
+    let digest = sha2::Sha256::new()
+        .chain_update(&body)
+        .chain_update(address.url.as_bytes())
+        .chain_update(option_state.as_bytes())
+        .finalize();
     let tagged = cache.for_document(deployment, digest);
-    if crate::etag_matches(headers, &tagged.version_tag()) { return Some(tagged.not_modified(tagged.version_tag())); }
-    let mut response = tagged.respond(&HeaderMap::new(), body, candidate);
-    if is_template { response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex")); }
+    let mut response = tagged.respond(headers, body, candidate);
+    if response.status().is_success() && page_template(data_root, deployment, candidate) {
+        response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex"));
+    }
     Some(response)
 }
 
-fn page_template(actions: &str, candidate: &str) -> bool {
-    crate::action_shape::read(actions)
-        .is_ok_and(|program| program.actions.values().any(|action| {
-            action.page.as_ref().and_then(|page| page.get("file")).and_then(serde_json::Value::as_str) == Some(candidate)
-        }))
+fn page_template(data_root: Option<&Path>, deployment: &Deployment, candidate: &str) -> bool {
+    let program = match data_root {
+        Some(root) => crate::actions::checked_program(root, deployment),
+        None => crate::action_shape::read(&deployment.actions).map(std::sync::Arc::new),
+    };
+    program.is_ok_and(|program| program.actions.values().any(|action| {
+        action.page.as_ref().and_then(|page| page.get("file")).and_then(serde_json::Value::as_str) == Some(candidate)
+    }))
 }
 
 pub fn robots_response(
@@ -327,11 +346,13 @@ pub fn sitemap_response(
                 }
             }
         }
-        let deployment = deployment.clone();
-        let deployment_id = deployment.id.clone();
+        let dist = crate::layout::dist(&root, &id);
+        let routing = crate::artifact::routing(&deployment.manifest);
         let base = address.url.clone();
-        let built = tokio::task::spawn_blocking(move || sitemap(&root, &deployment, &base, lists)).await.ok()?;
-        if cacheable { sitemap_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(deployment_id, (key, built.clone())); }
+        let built = tokio::task::spawn_blocking(move || {
+            render_sitemap(&dist, routing, &base, program.as_ref(), lists)
+        }).await.ok()?;
+        if cacheable { sitemap_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, (key, built.clone())); }
         built };
     let digest = sha2::Sha256::digest([body.as_slice(), address.url.as_bytes()].concat());
     let tagged = cache.for_document(deployment, digest);
@@ -444,28 +465,40 @@ fn head_range(html: &str) -> (usize, usize) {
 
 pub fn sitemap(root: &Path, deployment: &Deployment, base: &str, lists: std::collections::HashMap<String, Vec<serde_json::Value>>) -> Vec<u8> {
     let program = crate::action_shape::read(&deployment.actions).ok();
-    let page_files = program.as_ref().map(|program| program.actions.values().filter_map(|action| {
-        action.page.as_ref()?.get("file")?.as_str().map(str::to_owned)
+    let dist = crate::layout::dist(root, &deployment.id);
+    let routing = crate::artifact::routing(&deployment.manifest);
+    render_sitemap(&dist, routing, base, program.as_ref(), lists)
+}
+
+fn render_sitemap(
+    dist: &Path,
+    routing: crate::artifact::Routing,
+    base: &str,
+    program: Option<&crate::ActionProgram>,
+    lists: std::collections::HashMap<String, Vec<serde_json::Value>>,
+) -> Vec<u8> {
+    let page_files = program.map(|program| program.actions.values().filter_map(|action| {
+        action.page.as_ref()?.get("file")?.as_str()
     }).collect::<std::collections::HashSet<_>>()).unwrap_or_default();
     let mut files = Vec::new();
-    if crate::artifact::routing(&deployment.manifest) == crate::artifact::Routing::Spa {
+    if routing == crate::artifact::Routing::Spa {
         files.push("index.html".to_owned());
     } else {
-        visit_html(&crate::layout::dist(root, &deployment.id), |_, relative| files.push(relative));
+        visit_html(dist, |_, relative| files.push(relative));
     }
     files.sort();
     let mut xml = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">",
     );
     for file in files {
-        if file.eq_ignore_ascii_case("404.html") || crate::app_accounts::screens::is_screen(&file) || page_files.contains(&file) {
+        if file.eq_ignore_ascii_case("404.html") || crate::app_accounts::screens::is_screen(&file) || page_files.contains(file.as_str()) {
             continue;
         }
-        if let Ok(bytes) = std::fs::read(crate::layout::dist(root, &deployment.id).join(&file)) {
+        if let Ok(bytes) = std::fs::read(dist.join(&file)) {
             if title(&bytes).is_some() {
                 xml.push_str(&format!(
                     "<url><loc>{}</loc></url>",
-                    escape(&page_canonical(base, &file, crate::artifact::routing(&deployment.manifest)))));
+                    escape(&page_canonical(base, &file, routing))));
             }
         }
     }
@@ -597,6 +630,84 @@ fn find_head_tag(html: &str, lowercase: &str, element: &str, name: &str, value: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accounts::tests::{APP_HOST, Fixture, fixture};
+    use axum::{body::Body, extract::Request, http::{StatusCode, header}};
+    use tower::ServiceExt;
+
+    async fn seo_app(actions: &str, html: &[u8]) -> Fixture {
+        let app = fixture(crate::auth::Verification::Local, false);
+        let mut deployment = app.app(APP_HOST).await;
+        deployment.actions = actions.to_owned();
+        deployment.modules.insert("seo".into(), serde_json::json!({"on": true}));
+        let dist = crate::layout::dist(&app.root, &deployment.id);
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(dist.join("post.html"), html).unwrap();
+        crate::deployments::register_deployment(&app.state, &deployment).await;
+        app
+    }
+
+    fn request(tag: Option<&HeaderValue>) -> Request {
+        let mut request = Request::get("/post.html").header(header::HOST, APP_HOST);
+        if let Some(tag) = tag {
+            request = request.header(header::IF_NONE_MATCH, tag);
+        }
+        request.body(Body::empty()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn seo_html_keeps_template_policy_and_revalidates_the_rendered_document() {
+        let actions = include_str!("../../../../examples/product-fit/blog/actions.json");
+        let html = b"<head><title>Post</title><script>window.ready=true</script></head>";
+        let app = seo_app(actions, html).await;
+        let service = crate::stack(app.state.clone(), axum::Router::new());
+        let first = service.clone().oneshot(request(None)).await.unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(first.headers()["x-robots-tag"], "noindex");
+        let hash = &crate::security::inline_script_hashes(html)[0];
+        assert!(first.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains(hash));
+        let tag = first.headers()[header::ETAG].clone();
+        let control = first.headers()[header::CACHE_CONTROL].clone();
+        let body = axum::body::to_bytes(first.into_body(), 4096).await.unwrap();
+        let mut deployment = app.app(APP_HOST).await;
+        let digest = crate::digest(&[&body[..], deployment.url.as_bytes(), br#"{"on":true}"#].concat());
+        assert_eq!(tag, format!("\"{}-{digest}\"", deployment.artifact_version));
+        let cached = service.clone().oneshot(request(Some(&tag))).await.unwrap();
+        assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(cached.headers()[header::ETAG], tag);
+        assert_eq!(cached.headers()[header::CACHE_CONTROL], control);
+        assert!(axum::body::to_bytes(cached.into_body(), 0).await.unwrap().is_empty());
+
+        deployment.actions = actions.replace("post.html", "other.html");
+        deployment.modules.get_mut("seo").unwrap()["image"] = serde_json::json!("cover.jpg");
+        crate::deployments::register_deployment(&app.state, &deployment).await;
+        let changed = service.oneshot(request(Some(&tag))).await.unwrap();
+        assert_eq!(changed.status(), StatusCode::OK);
+        assert_ne!(changed.headers()[header::ETAG], tag);
+        assert!(!changed.headers().contains_key("x-robots-tag"));
+    }
+
+    #[tokio::test]
+    #[ignore = "manual benchmark, run with --release and --nocapture"]
+    async fn bench_seo_html() {
+        let actions = include_str!("../../../../examples/showcase/starter/actions.json");
+        let html = include_bytes!("../../../../examples/showcase/starter/index.html");
+        crate::action_shape::read(actions).unwrap();
+        let app = seo_app(actions, html).await;
+        let service = crate::stack(app.state.clone(), axum::Router::new());
+        let first = service.clone().oneshot(request(None)).await.unwrap();
+        let tag = &first.headers()[header::ETAG];
+        for (validator, status) in [(None, StatusCode::OK), (Some(tag), StatusCode::NOT_MODIFIED)] {
+            let mut times = Vec::new();
+            for iteration in 0..1100 {
+                let start = std::time::Instant::now();
+                let response = service.clone().oneshot(request(validator)).await.unwrap();
+                assert_eq!(response.status(), status);
+                if iteration >= 100 { times.push(start.elapsed().as_nanos()); }
+            }
+            times.sort_unstable();
+            eprintln!("SEO {status} n=1000 p50={} ns p95={} ns", times[499], times[949]);
+        }
+    }
 
     #[test]
     fn adds_canonical_and_card_tags_with_escaped_app_text() {
@@ -708,5 +819,114 @@ mod tests {
         let output = String::from_utf8(enrich_html(html, "https://app.example/", &title, &description, None)).unwrap();
         assert!(output.contains("property=\"og:title\" content=\"Notes &mdash; Caf&#233; &nbsp; fish &amp; chips &quot;today&quot;\""));
         assert!(output.contains("property=\"og:description\" content=\"Notes &mdash; Caf&#233; &nbsp; fish &amp; chips &quot;today&quot;\""));
+    }
+}
+
+#[cfg(test)]
+mod generated_sitemap {
+    use super::*;
+    use crate::accounts::tests::{APP_HOST, Fixture, fixture};
+    use crate::tests::body_text;
+    use axum::http::{StatusCode, header};
+    use serde_json::json;
+
+    async fn blog() -> (Fixture, Deployment, Address) {
+        let app = fixture(crate::auth::Verification::Local, false);
+        let mut deployment = app.app(APP_HOST).await;
+        deployment.modules.insert("seo".into(), json!({"on": true}));
+        deployment.actions = json!({"version": 1, "actions": {
+            "posts.head": {
+                "kind": "query", "access": "anonymous",
+                "page": {"path": "/posts/:slug", "file": "post.html", "list": "posts.list"},
+                "statement": "SELECT title FROM posts WHERE slug = ?1 LIMIT 1",
+                "bindings": [{"source": "input", "key": "slug", "type": "string", "maxLength": 120}]
+            },
+            "posts.list": {
+                "kind": "query", "access": "anonymous",
+                "statement": "SELECT slug FROM posts WHERE published = 1 ORDER BY slug LIMIT 100",
+                "bindings": []
+            }
+        }}).to_string();
+        let dist = crate::layout::dist(&app.root, &deployment.id);
+        std::fs::create_dir_all(&dist).unwrap();
+        for file in ["index.html", "post.html"] {
+            std::fs::write(dist.join(file), "<head><title>Blog</title></head>").unwrap();
+        }
+        let db = rusqlite::Connection::open(crate::layout::database(&app.root, &deployment.id)).unwrap();
+        db.execute_batch("CREATE TABLE posts(slug TEXT, title TEXT, published INTEGER);
+            INSERT INTO posts VALUES ('z', 'Last', 1), ('a b', 'First', 1), ('hidden', 'Draft', 0);").unwrap();
+        let address = address(&app.state, &deployment);
+        (app, deployment, address)
+    }
+
+    async fn generate(app: &Fixture, deployment: &Deployment, address: &Address, headers: &HeaderMap) -> Response {
+        sitemap_response(&app.state, deployment, "sitemap.xml", None, address, headers, &ArtifactCache::of(deployment))
+            .await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn sitemap_uses_the_current_page_program_and_keeps_list_order() {
+        let (app, mut deployment, address) = blog().await;
+        let mut headers = HeaderMap::new();
+        let first = generate(&app, &deployment, &address, &headers).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        headers.insert(header::IF_NONE_MATCH, first.headers()[header::ETAG].clone());
+        let body = body_text(first).await;
+        assert_eq!(body.matches("<url>").count(), 3);
+        assert!(body.contains(&format!("<loc>{}/</loc>", address.url)));
+        assert!(body.find("/posts/a%20b<").unwrap() < body.find("/posts/z<").unwrap());
+        assert_eq!(generate(&app, &deployment, &address, &headers).await.status(), StatusCode::NOT_MODIFIED);
+
+        deployment.artifact_version = "v2".into();
+        deployment.actions = deployment.actions.replace("/posts/:slug", "/news/:slug");
+        let changed = body_text(generate(&app, &deployment, &address, &headers).await).await;
+        assert_eq!(changed, body.replace("/posts/", "/news/"));
+
+        deployment.artifact_version = "v3".into();
+        deployment.actions = "invalid".into();
+        let fallback = body_text(generate(&app, &deployment, &address, &headers).await).await;
+        assert_eq!(fallback.matches("<url>").count(), 2);
+        assert!(fallback.contains("/post</loc>"));
+    }
+
+    #[tokio::test]
+    async fn sitemap_skips_caching_when_a_list_fails() {
+        let (app, mut deployment, address) = blog().await;
+        deployment.actions = deployment.actions.replace("FROM posts WHERE published", "FROM missing WHERE published");
+        let body = body_text(generate(&app, &deployment, &address, &HeaderMap::new()).await).await;
+        assert_eq!(body.matches("<url>").count(), 1);
+        assert!(!sitemap_cache().lock().unwrap().contains_key(&deployment.id));
+    }
+
+    #[tokio::test]
+    #[ignore = "manual benchmark, run with --release and --nocapture"]
+    async fn bench_round3_sitemap() {
+        let (app, mut deployment, address) = blog().await;
+        let headers = HeaderMap::new();
+        let mut program: serde_json::Value = serde_json::from_str(&deployment.actions).unwrap();
+        for count in [2, 100] {
+            for i in 2..count {
+                program["actions"][format!("posts.query{i}")] = json!({
+                    "kind": "query", "access": "anonymous", "bindings": [],
+                    "statement": format!("SELECT title FROM posts WHERE published = 1 LIMIT {i}")
+                });
+            }
+            deployment.actions = program.to_string();
+            assert_eq!(crate::action_shape::read(&deployment.actions).unwrap().actions.len(), count);
+            let mut samples = Vec::new();
+            for run in 0..110 {
+                deployment.artifact_version = format!("v{count}-{run}");
+                let start = std::time::Instant::now();
+                let response = generate(&app, &deployment, &address, &headers).await;
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = body_text(response).await;
+                assert_eq!(body.matches("<url>").count(), 3);
+                assert!(body.contains("/posts/a%20b<") && body.contains("/posts/z<"));
+                if run >= 10 { samples.push(elapsed); }
+            }
+            samples.sort_unstable();
+            eprintln!("sitemap case=actions_{count} n=100 p50={} p95={} ns", samples[49], samples[94]);
+        }
     }
 }

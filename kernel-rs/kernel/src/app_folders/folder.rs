@@ -66,6 +66,7 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         Some(recovered) } else { settings.released.clone() };
     let dist = read_dist(&layout::dist(root, id))
         .with_context(|| format!("apps/{id}/dist/ is missing or not readable. Build it with npm run build"))?;
+    super::assets::validate_references(dist.iter().map(|(key, bytes)| (key.as_str(), bytes.as_slice())), &layout::assets(root, id), None)?;
     let dist_digest = version_of(&dist);
     let server_artifact = crate::functions::read_artifact(&layout::server(root, id))?;
     let server = crate::functions::validate_artifact(server_artifact.as_ref().map(|a| &a.manifest), server_artifact.as_ref())?;
@@ -166,11 +167,17 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         initial_sign_in_methods: Some(settings.sign_in_methods.clone()),
         initial_modules: Some(settings.modules.clone()),
         initial_package: None,
+        assets: None,
         contact_email: settings.contact_email.clone().or_else(|| released.as_ref().and_then(|snapshot| snapshot.contact_email.clone())),
         schema_confirmation: None,
     };
-    if read_candidate_sources { runtime::validate_release(state, &input, None).await?; }
-    else { crate::deployments::validate_published_release(state, &input, None).await?; }
+    let database = layout::database(root, id);
+    let (_database, validated_plan) = if read_candidate_sources {
+        runtime::validate_release(state, &input, None).await?;
+        (crate::database_lock(state, id).await, None)
+    } else {
+        crate::deployments::lock_and_validate_published_folder(state, &input).await?
+    };
     let search = crate::app_data::search::Search::from_manifest(&input.project.manifest, crate::modules::is_on(&settings.modules, "search"))?;
     let target_schema = || schema_change::TargetSchema {
         definition: &schema,
@@ -178,15 +185,17 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         transforms: schema_transforms.as_deref(),
         search: &search,
     };
-    let _database = crate::database_lock(state, id).await;
-    let database = layout::database(root, id);
     if actions_enabled || auth_enabled || server.is_some() {
         tokio::fs::create_dir_all(layout::data(root, id)).await?;
     }
     if actions_enabled && !database.exists() {
         initialize_database(&database)?;
     }
-    let plan = if actions_enabled { plan(state, &database, target_schema())? } else { schema_change::Change::default() };
+    let plan = match validated_plan {
+        Some(change) => change,
+        None if actions_enabled => plan(state, &database, target_schema())?,
+        None => schema_change::Change::default(),
+    };
     if let Some(expected) = plan.confirmation() {
         if confirmation != Some(expected.as_str()) {
             let mut effects = plan.losses.iter().map(|loss| loss.sentence.clone()).collect::<Vec<_>>();
@@ -292,7 +301,14 @@ async fn optional_text(path: &Path) -> Result<Option<String>> {
     Ok(crate::optional_file(tokio::fs::read_to_string(path).await)?)
 }
 
+#[cfg(test)]
+thread_local! {
+    static FOLDER_PLANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn plan(state: &AppState, database: &Path, target: schema_change::TargetSchema<'_>) -> Result<schema_change::Change> {
+    #[cfg(test)]
+    FOLDER_PLANS.set(FOLDER_PLANS.get() + 1);
     let copy = state.data_root.join(format!("validate-{}.sqlite", Uuid::new_v4()));
     schema_change::plan_copy(&copy, target, |path| crate::copies::vacuum_into(database, path))
 }
@@ -333,39 +349,46 @@ pub fn follow_settings(state: AppState) {
     tokio::spawn(async move {
         let mut seen: HashMap<String, SystemTime> = HashMap::new();
         loop {
-            let served = state.deployments.read().await.values().cloned().collect::<Vec<_>>();
-            for deployment in served {
-                let path = layout::settings(&state.data_root, &deployment.id);
-                let Ok(modified) = tokio::fs::metadata(&path).await.and_then(|metadata| metadata.modified()) else { continue };
-                match seen.insert(deployment.id.clone(), modified) {
-                    Some(before) if before != modified => reload(&state, deployment).await,
-                    _ => {}
-                }
-            }
+            let served = crate::deployments::deployment_ids(&state).await;
+            poll_settings(&state, served, &mut seen).await;
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     });
 }
 
-async fn reload(state: &AppState, deployment: Deployment) {
-    let settings = match Settings::read(&state.data_root, &deployment.id) {
+async fn poll_settings(state: &AppState, served: Vec<String>, seen: &mut HashMap<String, SystemTime>) {
+    for id in served {
+        let path = layout::settings(&state.data_root, &id);
+        let Ok(modified) = tokio::fs::metadata(&path).await.and_then(|metadata| metadata.modified()) else { continue };
+        let Some(before) = seen.get_mut(&id) else {
+            seen.insert(id, modified);
+            continue;
+        };
+        if *before != modified {
+            *before = modified;
+            reload(state, &id).await;
+        }
+    }
+}
+
+async fn reload(state: &AppState, id: &str) {
+    let settings = match Settings::read(&state.data_root, id) {
         Ok(settings) => settings,
         Err(error_value) => {
-            eprintln!("Kept the settings of {}: konae.json is not readable ({error_value:#}).", deployment.id);
+            eprintln!("Kept the settings of {id}: konae.json is not readable ({error_value:#}).");
             return;
         }
     };
-    let _identity = crate::AppLock::Identity.acquire(state, &deployment.id, true).await;
+    let _identity = crate::AppLock::Identity.acquire(state, id, true).await;
     let mut deployments = state.deployments.write().await;
-    let Some(current) = deployments.values().find(|item| item.id == deployment.id).cloned() else { return };
-    let previous = current.sign_in_methods.clone();
-    let mut updated = current;
+    let Some(current) = deployments.by_id(id) else { return };
+    let mut updated = current.clone();
     updated.signup_policy = settings.signup_policy;
     updated.sign_in_methods = settings.sign_in_methods;
     updated.contact_email = settings.contact_email;
     updated.modules = settings.modules;
     if crate::app_accounts::policy::validate_app(&updated).is_err()
-        || crate::modules::check_method_change(&state.data_root, &updated.id, &previous, &updated.sign_in_methods).is_err()
+        || crate::modules::check_method_change(&state.data_root, &updated.id, &current.sign_in_methods, &updated.sign_in_methods).is_err()
         || (crate::app_accounts::policy::passkeys(&updated) && crate::path::read_record(state, &updated.id).is_some_and(|p| p.enabled))
     {
         eprintln!("Kept the sign-in settings of {}. Check the app address, signup policy and existing accounts.", updated.id);
@@ -539,6 +562,72 @@ mod tests {
         std::fs::write(folder.join("app/actions.json"), ACTIONS).unwrap();
         std::fs::write(folder.join("app/schema.sql"), schema).unwrap();
         std::fs::write(folder.join("dist/index.html"), "<!doctype html><main>Notes</main>").unwrap();
+    }
+
+    #[tokio::test]
+    async fn reopening_a_publication_still_checks_the_current_rows() -> Result<()> {
+        let root = scratch();
+        let mut state = AppState::for_test(&root);
+        state.execution_mode = crate::execution::ExecutionMode::Live;
+        let id = "notes_app";
+        write_folder(&root, id, "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);");
+        open(&state, id, None).await?;
+        let path = layout::database(&root, id);
+        Connection::open(&path)?.execute_batch(
+            "ALTER TABLE notes ADD COLUMN extra TEXT;
+             INSERT INTO notes(body, extra) VALUES('kept', 'needs confirmation');"
+        )?;
+        let plans = FOLDER_PLANS.get();
+        let error = refused(open(&state, id, None).await);
+        assert_eq!(FOLDER_PLANS.get(), plans);
+        assert!(error.contains(CONFIRM_SCHEMA), "{error}");
+        let kept: String = Connection::open(&path)?.query_row("SELECT extra FROM notes", [], |row| row.get(0))?;
+        assert_eq!(kept, "needs confirmation");
+        let token = error.rsplit('=').next().unwrap().trim_end_matches('.');
+        Connection::open(&path)?.execute("INSERT INTO notes(body, extra) VALUES('new', 'changed')", [])?;
+        let stale = refused(open(&state, id, Some(token)).await);
+        assert!(stale.contains(CONFIRM_SCHEMA), "{stale}");
+        let updated = stale.rsplit('=').next().unwrap().trim_end_matches('.');
+        assert_ne!(token, updated);
+        open(&state, id, Some(updated)).await?;
+        let rows: i64 = Connection::open(&path)?.query_row("SELECT count(*) FROM notes", [], |row| row.get(0))?;
+        assert_eq!(rows, 2);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "manual benchmark, run with --release and --nocapture"]
+    async fn bench_published_folder_reopen() -> Result<()> {
+        let root = scratch();
+        let mut state = AppState::for_test(&root);
+        state.execution_mode = crate::execution::ExecutionMode::Live;
+        let id = "notes_app";
+        write_folder(&root, id, "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);");
+        let first = open(&state, id, None).await?;
+        let path = layout::database(&root, id);
+        for rows in [0, 8192] {
+            if rows > 0 {
+                Connection::open(&path)?.execute(
+                    "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<?1)
+                     INSERT INTO notes(body) SELECT printf('%04096d',i) FROM seq",
+                    [rows],
+                )?;
+            }
+            let mut times = Vec::new();
+            for i in 0..8 {
+                let start = std::time::Instant::now();
+                let reopened = open(&state, id, None).await?;
+                if i > 0 { times.push(start.elapsed().as_micros()); }
+                assert_eq!(first.artifact_version, reopened.artifact_version);
+                let actual: i64 = Connection::open(&path)?.query_row("SELECT count(*) FROM notes", [], |r| r.get(0))?;
+                assert_eq!(actual, rows);
+            }
+            times.sort_unstable();
+            eprintln!("{rows} rows, median reopen {} us, samples {times:?}", times[3]);
+        }
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[tokio::test]
@@ -868,6 +957,94 @@ mod tests {
         assert!(decide_app_modules(&root, "../../x", ModuleSource::Installed).await.is_err());
         assert!(!outside.exists());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn settings_poll_updates_the_current_release_and_skips_removed_apps() -> Result<()> {
+        let root = crate::tests::TempRoot::new("konae-settings-poll");
+        let state = AppState::for_test(&root);
+        let id = "notes_app";
+        write_folder(&root, id, "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);");
+        let mut current = open(&state, id, None).await?;
+        let mut settings = Settings::read(&root, id)?;
+        settings.modules.get_mut("seo").unwrap()["on"] = json!(true);
+        settings.write(&root).await?;
+
+        let mut seen = HashMap::new();
+        poll_settings(&state, crate::deployments::deployment_ids(&state).await, &mut seen).await;
+        assert!(seen.contains_key(id));
+        assert_ne!(state.deployments.read().await[&current.hostname].modules["seo"]["on"], true);
+
+        let served = crate::deployments::deployment_ids(&state).await;
+        current.artifact_version = "newer".into();
+        let host = current.hostname.clone();
+        state.deployments.write().await.insert(host.clone(), current);
+        seen.insert(id.into(), SystemTime::UNIX_EPOCH);
+        poll_settings(&state, served, &mut seen).await;
+        {
+            let live = state.deployments.read().await;
+            assert_eq!(live[&host].artifact_version, "newer");
+            assert_eq!(live[&host].modules["seo"]["on"], true);
+        }
+
+        let served = crate::deployments::deployment_ids(&state).await;
+        state.deployments.write().await.clear();
+        seen.insert(id.into(), SystemTime::UNIX_EPOCH);
+        poll_settings(&state, served, &mut seen).await;
+        assert!(state.deployments.read().await.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "measures the settings watch list and an unchanged poll with local files"]
+    async fn bench_round3_settings() -> Result<()> {
+        use std::{hint::black_box, time::Instant};
+
+        let mut program: Value = serde_json::from_str(ACTIONS)?;
+        let query = program["actions"]["notes.list"].clone();
+        for index in 1..32 {
+            program["actions"][format!("notes.list{index}")] = query.clone();
+        }
+        let actions = program.to_string();
+        for count in [1_usize, 100, 500] {
+            let root = crate::tests::TempRoot::new("konae-bench-settings");
+            let state = AppState::for_test(&root);
+            {
+                let mut live = state.deployments.write().await;
+                for index in 0..count {
+                    let id = format!("notes-{index}");
+                    let settings = Settings::new(&id, "Notes", &id, &json!({"version":1,"visibility":"public"}));
+                    std::fs::create_dir_all(layout::folder(&root, &id))?;
+                    std::fs::write(layout::settings(&root, &id), serde_json::to_vec(&settings)?)?;
+                    let app = settings.deployment(Installed {
+                        hostname: format!("{id}.localhost"), created_at: 1, released_at: Some(2),
+                        source_digest: None, actions: actions.clone(), artifact_version: "v1".into(), released: None,
+                    }, &state.public_origin);
+                    live.insert(app.hostname.clone(), app);
+                }
+            }
+            let mut seen = HashMap::new();
+            for phase in ["snapshot", "poll"] {
+                let mut samples = Vec::new();
+                for run in 0..36 {
+                    let start = Instant::now();
+                    let served = crate::deployments::deployment_ids(&state).await;
+                    let len = served.len();
+                    if phase == "poll" {
+                        poll_settings(&state, served, &mut seen).await;
+                    } else {
+                        drop(black_box(served));
+                    }
+                    let elapsed = start.elapsed().as_nanos();
+                    assert_eq!(len, count);
+                    if phase == "poll" { assert_eq!(seen.len(), count); }
+                    if run >= 5 { samples.push(elapsed); }
+                }
+                samples.sort_unstable();
+                eprintln!("settings case={phase}_{count} n=31 p50={} p95={} ns", samples[15], samples[29]);
+            }
+        }
+        Ok(())
     }
 
     #[tokio::test]

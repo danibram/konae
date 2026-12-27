@@ -1,5 +1,5 @@
 import { currentSignupMode } from "../lib/module-state";
-import type { ApiKey, AppInvitation, AppUserState, InvitationDelivery, InvitationResult, MailStatus, ModuleRead, SignInMethod, SignInMethods, SignupMode, SignupPolicy } from "../deployments/client";
+import type { ApiKey, AppInvitation, AppUser, AppUserState, InvitationDelivery, InvitationResult, MailStatus, ModuleRead, SignInMethod, SignInMethods, SignupMode, SignupPolicy } from "../deployments/client";
 import { usesAppAccounts } from "../deployments/client";
 import type { CandidateProject } from "../deployments/source-digest-identity";
 import type { DeploymentVisibility } from "../deployments/manifest";
@@ -56,6 +56,10 @@ export function accountChoice(methods: SignInMethod[]): AccountChoice {
   return methods.includes("passkey") ? methods.includes("password") ? "optional" : "personal" : "email";
 }
 
+export function canResetPasskeys(user: Pick<AppUser, "state" | "email" | "verified">, passkeysOnly: boolean) {
+  return user.state !== "suspended" && (user.email === null || (passkeysOnly && user.verified));
+}
+
 export function methodLabel(methods: SignInMethod[]) {
   if (accountChoice(methods) === "personal") return "Passkeys only";
   return ["Password", ...(methods.includes("google") ? ["Google"] : []), ...(methods.includes("passkey") ? ["optional passkeys"] : [])].join(", ");
@@ -86,12 +90,12 @@ export const visibilityCopy: Record<DeploymentVisibility, { label: string; sente
 
 export function republishAccessNote(current: { visibility: DeploymentVisibility; mode?: SignupMode }, next: DeploymentVisibility): string {
   if (current.visibility === "public" && next === "private" && current.mode === "open") {
-    return `This publish makes the app private, so Open signup becomes Invitation only. Invite people or change the policy in ${settingsPath("sign-in")} afterwards.`;
+    return `This publish makes the app private, so Open signup becomes Invitation only. Invite people or change the policy in ${settingsPath("users")} afterwards.`;
   }
   if (current.visibility === "public" && next === "private") {
-    return `This publish makes the app private. Signup stays the same. Change it in ${settingsPath("sign-in")}.`;
+    return `This publish makes the app private. Signup stays the same. Change it in ${settingsPath("users")}.`;
   }
-  return `Publishing again keeps the current signup rules. Change them in ${settingsPath("sign-in")}. Who can open the app is set in ${settingsPath("rules")}.`;
+  return `Publishing again keeps the current signup rules. Change them in ${settingsPath("users")}. Who can open the app is set in ${settingsPath("rules")}.`;
 }
 
 export const MAX_INVITATION_BATCH = 50;
@@ -167,7 +171,7 @@ export function invitationResultMessage(result: InvitationResult): { label: stri
 export function selfInviteOutcome(result: InvitationResult | undefined, listed: Pick<AppInvitation, "delivery"> | undefined, email: string): { sent: boolean; text: string; link?: string } {
   if (!result) return { sent: false, text: `The invitation call answered nothing. Open ${settingsPath("users")} and check it there.` };
   if (result.status !== "invited" && result.status !== "already-invited") return { sent: false, text: invitationResultMessage(result).text };
-  if (!result.acceptable) return { sent: false, text: `The invitation to ${email} exists, but this app's Signup Policy does not accept that address, so its link will not open the app. In ${settingsPath("sign-in")}, add ${email} to the allowlist or choose Invitation only.` };
+  if (!result.acceptable) return { sent: false, text: `The invitation to ${email} exists, but this app's Signup Policy does not accept that address, so its link will not open the app. In ${settingsPath("users")}, add ${email} to the allowlist or choose Invitation only.` };
   if (!listed) return { sent: false, text: `The invitation does not show in ${settingsPath("users")} yet. Open it and check there.` };
   if (result.status === "already-invited") return { sent: true, text: `An invitation to ${email} is already waiting. Open the link in that email, or resend it from ${settingsPath("users")} if it is lost.` };
   if (result.delivery === "local-mailbox") return { sent: true, text: result.acceptUrl ? "No email left this server. Open the invitation, choose a password, and the app opens." : `No email left this server. Resend the invitation from ${settingsPath("users")} to get its link.`, link: result.acceptUrl };

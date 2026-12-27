@@ -1303,7 +1303,7 @@ test("an editor publish keeps the SDK when a published module uses bracket acces
   const settings = await openSettings(page, "Features");
   await expect(settings.getByRole("switch", { name: "Incoming routes", exact: true })).toHaveAttribute("aria-checked", "false");
   await expect(settings.getByRole("switch", { name: "Outgoing calls", exact: true })).toHaveAttribute("aria-checked", "false");
-  const signIn = await openSettings(page, "Sign-in");
+  const signIn = await openSettings(page, "Users");
   const authSwitch = signIn.getByRole("switch", { name: "App accounts", exact: true });
   if (await authSwitch.getAttribute("aria-checked") !== "true") {
     await authSwitch.click();

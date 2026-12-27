@@ -318,24 +318,23 @@ fn percentiles(values: &mut [i64]) -> Value {
 }
 
 pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<Value> {
-    let empty = json!({"series": [], "maxSamples": MAX_SAMPLES, "seriesLimit": MAX_SERIES,
+    let mut report = json!({"series": [], "maxSamples": MAX_SAMPLES, "seriesLimit": MAX_SERIES,
         "seriesTruncated": false, "retainedOnly": true,
         "prunedThrough": null, "retainedFrom": null});
     let Some(db) = snapshot else {
-        return Ok(empty);
+        return Ok(report);
     };
     if !Samples::Function.exists(db)? {
-        return Ok(empty);
+        return Ok(report);
     }
     let (pruned, retained_from) = Samples::Function.retention_bounds(db)?;
-    let columns = crate::table_column_names(db, "function_latency")?;
-    let error_fields = if columns.contains("error_code") {
-        "substr(error_code,1,64),NULL" } else { "NULL,NULL" };
+    let has_code = crate::table_has_column(db, "function_latency", "error_code")?;
+    let error_code = if has_code { "substr(error_code,1,64)" } else { "NULL" };
     let mut groups: BTreeMap<(String, String, i64), Group> = BTreeMap::new();
     let mut query = db.prepare(&format!(
         "SELECT substr(name,1,64),substr(version,1,128),budget_us,total_us,
         queue_us,initialization_us,execution_us,cold,timed_out,substr(outcome,1,32),at,
-        {error_fields} FROM function_latency WHERE at >= ?1 AND at < ?2 ORDER BY id DESC LIMIT ?3"
+        {error_code} FROM function_latency WHERE at >= ?1 AND at < ?2 ORDER BY id DESC LIMIT ?3"
     ))?;
     let mut rows = query.query(params![from, to, MAX_SAMPLES])?;
     while let Some(row) = rows.next()? {
@@ -357,24 +356,27 @@ pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<
             *group.errors.entry(code).or_default() += 1;
         }
     }
-    let mut series: Vec<Value> = groups
-.into_iter().map(|((name, version, budget), mut group)| { let total = percentiles(&mut group.total);
-            json!({"name": name, "version": version, "limitMs": budget as f64 / 1000.0,
+    let mut recent: Vec<_> = groups.iter_mut().collect();
+    recent.sort_by_key(|(_, group)| std::cmp::Reverse(group.last_at));
+    let truncated = recent.len() > MAX_SERIES;
+    recent.truncate(MAX_SERIES);
+    let series: Vec<Value> = recent.into_iter()
+        .map(|((name, version, budget), group)| {
+            let total = percentiles(&mut group.total);
+            json!({"name": name, "version": version, "limitMs": *budget as f64 / 1000.0,
             "samples": group.total.len(), "coldStarts": group.cold, "timeouts": group.timeouts,
             "failures": group.failures, "uncertain": group.unknown, "replays": group.replays,
-            "budgetP95Percent": total["p95Ms"].as_f64().unwrap() * 100_000.0 / budget as f64,
+            "budgetP95Percent": total["p95Ms"].as_f64().unwrap() * 100_000.0 / *budget as f64,
             "total": total, "queue": percentiles(&mut group.queue),
             "initialization": percentiles(&mut group.initialization),
             "execution": percentiles(&mut group.execution), "lastAt": group.last_at,
-            "errorCounts": group.errors}) }).collect();
-    series.sort_by_key(|row| std::cmp::Reverse(row["lastAt"].as_i64().unwrap_or(0)));
-    let truncated = series.len() > MAX_SERIES;
-    series.truncate(MAX_SERIES);
-    Ok(
-        json!({"series": series, "maxSamples": MAX_SAMPLES, "seriesLimit": MAX_SERIES,
-        "seriesTruncated": truncated, "retainedOnly": true,
-        "prunedThrough": pruned, "retainedFrom": retained_from}),
-    )
+            "errorCounts": group.errors})
+        }).collect();
+    report["series"] = Value::Array(series);
+    report["seriesTruncated"] = truncated.into();
+    report["prunedThrough"] = pruned.into();
+    report["retainedFrom"] = retained_from.into();
+    Ok(report)
 }
 #[cfg(test)]
 mod tests {
@@ -416,6 +418,81 @@ mod tests {
             error_code: None,
             error_detail: None,
         }
+    }
+
+    #[test]
+    fn function_series_keep_the_newest_groups_and_break_ties_by_key() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        initialize(&db)?;
+        let mut tied = timing(30);
+        tied.version = "version-b".into();
+        let mut lower = timing(20);
+        lower.budget = Duration::from_millis(50);
+        write_timings(&db, &[(1, lower), (1, timing(10)), (1, tied)])?;
+        for i in 0..MAX_SERIES - 3 {
+            let mut sample = timing(40);
+            sample.name = format!("report{i}");
+            write_timings(&db, &[(2 + i as u64, sample)])?;
+        }
+        let full = read(Some(&db), 0, i64::MAX)?;
+        assert_eq!(full["seriesTruncated"], false);
+        let all = full["series"].as_array().unwrap();
+        assert_eq!(all.len(), MAX_SERIES);
+        assert_eq!(all[MAX_SERIES - 3]["limitMs"], 50.0);
+        assert_eq!(all[MAX_SERIES - 2]["limitMs"], 100.0);
+        assert_eq!(all[MAX_SERIES - 1]["version"], "version-b");
+
+        let mut newest = timing(50);
+        newest.name = "summary".into();
+        write_timings(&db, &[(500, newest)])?;
+        let capped = read(Some(&db), 0, i64::MAX)?;
+        assert_eq!(capped["seriesTruncated"], true);
+        let kept = capped["series"].as_array().unwrap();
+        assert_eq!(kept[0]["name"], "summary");
+        assert_eq!(&kept[1..], &all[..MAX_SERIES - 1]);
+
+        db.execute("UPDATE function_latency SET budget_us=0 WHERE version='version-b'", [])?;
+        assert_eq!(read(Some(&db), 0, i64::MAX).unwrap_err().to_string(), "Invalid function timing budget.");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_round7_latencyseries() -> Result<()> {
+        for (case, groups) in [
+            ("single", 1), ("limit", MAX_SERIES), ("over", MAX_SERIES + 1), ("many", 1000),
+        ] {
+            let db = Connection::open_in_memory()?;
+            initialize(&db)?;
+            let timings = (0..groups * 10).map(|i| {
+                let key = i % groups;
+                let mut sample = timing(5 + (i / groups) as u64);
+                sample.name = format!("orders{:02}", key % 20);
+                sample.version = format!("v{:02}", key / 20);
+                (i as u64 + 1, sample)
+            }).collect::<Vec<_>>();
+            write_timings(&db, &timings)?;
+            let mut samples = Vec::with_capacity(31);
+            for run in 0..36 {
+                let start = std::time::Instant::now();
+                let summary = read(Some(&db), 0, i64::MAX)?;
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(summary["seriesTruncated"], groups > MAX_SERIES);
+                let series = summary["series"].as_array().unwrap();
+                assert_eq!(series.len(), groups.min(MAX_SERIES));
+                for (i, group) in series.iter().enumerate() {
+                    assert_eq!(group["lastAt"], timings.len() - i);
+                    assert_eq!(group["samples"], 10);
+                    assert_eq!(group["total"]["p95Ms"], 14.0);
+                }
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("latencyseries case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
+        Ok(())
     }
 
     #[test]

@@ -222,7 +222,7 @@ export async function buildLocal(root: string, options: LocalBuildOptions, host:
     if (checksTypes && legacyDev) await writeBuildTypes(work, files, manifest);
     if (producers.pages === "konae") {
       const entries = await buildPageEntries({
-        root: work, source, development: options.development,
+        root: work, assetsRoot: root, deferAssets: options.managed || options.customBuild === false, source, development: options.development,
         runtime: sdk ? renderFunctionClientRuntime((await host.resources()).runtime, functions) : "", sdk,
         routing: settings?.manifest?.routing, tools, onExternalInput, tsconfig });
       await writeBuildEntries(output, entries);

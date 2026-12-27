@@ -235,17 +235,28 @@ impl AccountSummary {
             return Ok(self.totals);
         }
         let identity = read_optional(identity)?;
-        let email = |account: &str| -> Option<String> {
-            identity
-                .as_ref()?
-.query_row("SELECT email FROM app_users WHERE id = ?1", [account], |row| row.get(0)).ok() };
-        let display_name = |account: &str| -> Option<String> {
-            identity.as_ref()?.query_row("SELECT display_name FROM app_users WHERE id=?1", [account], |row| row.get(0)).ok()
-        };
-        self.totals["top"] = json!(self.most_active.into_iter().map(|account| json!({
-            "account": account.id, "email": email(&account.id), "displayName": display_name(&account.id), "opens": account.opens, "actions": account.actions,
-            "activeDays": account.days, "lastAt": account.last_at,
-        })).collect::<Vec<_>>());
+        let mut profiles = BTreeMap::new();
+        if let Some(db) = identity.as_ref() {
+            let slots = vec!["?"; self.most_active.len()].join(",");
+            let select = |columns: &str| {
+                query_rows(db, &format!("SELECT id, {columns} FROM app_users WHERE id IN ({slots})"),
+                    rusqlite::params_from_iter(self.most_active.iter().map(|a| &a.id)), |row| {
+                        Ok((row.get::<_, String>(0)?, (row.get::<_, String>(1).ok(), row.get::<_, String>(2).ok())))
+                    })
+            };
+            // Earlier identity stores have email but no display name.
+            if let Ok(rows) = select("email, display_name").or_else(|_| select("email, NULL")) {
+                profiles.extend(rows);
+            }
+        }
+        self.totals["top"] = Value::Array(self.most_active.into_iter().map(|account| {
+            let (email, display_name) = profiles.remove(&account.id).unwrap_or_default();
+            json!({
+                "account": account.id, "email": email, "displayName": display_name,
+                "opens": account.opens, "actions": account.actions,
+                "activeDays": account.days, "lastAt": account.last_at,
+            })
+        }).collect());
         Ok(self.totals)
     }
 }
@@ -448,6 +459,45 @@ pub(super) fn retained_states(
     Ok(json!({"states": states, "retainedOnly": true}))
 }
 
+#[cfg(test)]
+#[test]
+#[ignore]
+fn bench_round7_rowpage() -> Result<()> {
+    for (case, count) in [("empty", 0), ("one", 1), ("full", 100), ("more", 101)] {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE signals(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+                                  at INTEGER NOT NULL, properties TEXT NOT NULL);
+             CREATE INDEX signals_by_name ON signals(name, id);",
+        )?;
+        for id in 1..=count {
+            let properties = json!({"id": id, "sku": "sku-217", "quantity": 3, "paid": true});
+            db.execute(
+                "INSERT INTO signals(name, at, properties) VALUES ('order.placed', ?1, ?2)",
+                params![id, properties.to_string()],
+            )?;
+        }
+        let mut samples = Vec::with_capacity(31);
+        for run in 0..36 {
+            let start = std::time::Instant::now();
+            let page = read_signals_in(Some(&db), Some("order.placed"), i64::MAX)?;
+            let elapsed = start.elapsed().as_nanos();
+            let rows = page["signals"].as_array().unwrap();
+            assert_eq!(rows.len(), count.min(100) as usize);
+            if count > 0 {
+                assert_eq!(rows[0]["properties"]["id"], count);
+            }
+            assert_eq!(page["nextCursor"], if count > 100 { json!("2") } else { Value::Null });
+            if run >= 5 {
+                samples.push(elapsed);
+            }
+        }
+        samples.sort_unstable();
+        eprintln!("rowpage case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+    }
+    Ok(())
+}
+
 pub fn read_signals(path: &Path, name: Option<&str>, cursor: Option<&str>) -> Result<Value> {
     let before = crate::row_page::before(cursor)?;
     read_snapshot(path, |snapshot| read_signals_in(snapshot, name, before))
@@ -472,4 +522,69 @@ fn read_signals_in(
             Ok(json!({"name": name, "at": at, "properties": serde_json::from_str::<Value>(&properties).unwrap_or(json!({}))}))
         },
     )?)
+}
+
+#[cfg(test)]
+mod activity_lookup {
+    use super::*;
+
+    fn summary(count: i64) -> AccountSummary {
+        let mut page = AccountSummary::empty();
+        page.most_active = (0..count).rev().map(|i| ActiveAccount {
+            id: format!("u{i}"), opens: i, actions: i + 1, days: 1, last_at: 20 + i,
+        }).collect();
+        page
+    }
+
+    #[test]
+    fn activity_names_follow_the_ranked_ids_and_support_older_databases() -> Result<()> {
+        let root = crate::tests::TempRoot::new("activity-names");
+        std::fs::create_dir_all(&root)?;
+        let path = root.join("identity.sqlite");
+        let absent = summary(3).with_emails(&path)?;
+        assert_eq!(absent["top"][0]["account"], "u2");
+        assert!(absent["top"][0]["email"].is_null());
+        assert!(!path.exists());
+        let db = Connection::open(&path)?;
+        db.execute_batch("CREATE TABLE app_users(id TEXT PRIMARY KEY, email TEXT);
+            INSERT INTO app_users VALUES('u0','a@example.test'), ('u2',NULL);")?;
+        let old = summary(3).with_emails(&path)?;
+        assert_eq!(old["top"][2]["email"], "a@example.test");
+        assert!(old["top"][2]["displayName"].is_null());
+        db.execute_batch("ALTER TABLE app_users ADD COLUMN display_name TEXT;
+            UPDATE app_users SET display_name = 'Bo' WHERE id = 'u2';")?;
+        let page = summary(3).with_emails(&path)?;
+        assert_eq!(page["top"][0], json!({"account":"u2","email":null,"displayName":"Bo",
+            "opens":2,"actions":3,"activeDays":1,"lastAt":22}));
+        assert_eq!(page["top"][1]["account"], "u1");
+        assert!(page["top"][1]["displayName"].is_null());
+        assert_eq!(page["top"][2]["email"], "a@example.test");
+        assert_eq!(summary(0).with_emails(&path)?["top"], json!([]));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "manual benchmark of identity lookup and response assembly"]
+    fn bench_round2_activity() -> Result<()> {
+        let root = crate::tests::TempRoot::new("activity-page");
+        std::fs::create_dir_all(&root)?;
+        let path = root.join("identity.sqlite");
+        Connection::open(&path)?.execute_batch("CREATE TABLE app_users(id TEXT PRIMARY KEY, email TEXT, display_name TEXT);
+            WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<9999)
+            INSERT INTO app_users SELECT 'u'||i, i||'@example.test', 'Name '||i FROM n;")?;
+        for count in [1, ACCOUNTS_PAGE] {
+            let mut samples = Vec::new();
+            for run in 0..220 {
+                let page = summary(count);
+                let start = std::time::Instant::now();
+                let result = page.with_emails(&path)?;
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(result["top"][0]["displayName"], format!("Name {}", count - 1));
+                if run >= 20 { samples.push(elapsed); }
+            }
+            samples.sort_unstable();
+            eprintln!("activity accounts={count} n=200 p50={} p95={} ns", samples[99], samples[189]);
+        }
+        Ok(())
+    }
 }

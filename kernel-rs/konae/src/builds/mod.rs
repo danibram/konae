@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use crate::{Konae, now_ms, projects::build_identity};
 
 pub(crate) mod artifacts;
+pub(crate) mod assets;
 pub(crate) mod jobs;
 #[cfg(target_os = "linux")]
 pub(crate) mod worker;
@@ -44,6 +45,8 @@ pub(crate) fn forget_project(root: &Path, owner: &str, project: &str) -> Result<
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         artifacts::forget_project(&tx, owner, project)?;
         jobs::forget_project(&tx, owner, project)?;
+        let assets = assets::directory(root, project)?;
+        if assets.try_exists()? { std::fs::remove_dir_all(assets)?; }
         tx.commit()?;
     }
     Ok(())

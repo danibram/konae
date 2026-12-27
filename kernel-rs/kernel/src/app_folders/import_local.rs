@@ -232,6 +232,7 @@ impl LocalImport {
         let app = &self.previous.id;
         for path in [
             layout::sources(root, app),
+            layout::assets(root, app),
             layout::dist(root, app),
             layout::server(root, app),
         ] {

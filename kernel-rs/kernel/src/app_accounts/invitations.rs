@@ -114,8 +114,9 @@ pub async fn accept(
     let session = blocking(move || accept_in(&auth, &token, chosen, |email| {
         deployments
             .blocking_read()
-            .values()
-.find(|current| current.id == id).is_some_and(|current| !super::policy::passkeys_only(current) && current.signup_policy.allows_invitation(email)) })).await?;
+            .by_id(&id)
+            .is_some_and(|current| !super::policy::passkeys_only(current) && current.signup_policy.allows_invitation(email))
+    })).await?;
     crate::usage::count(&state.data_root, &deployment.id, crate::usage::Operation::Signup);
     Ok(session)
 }
@@ -274,6 +275,29 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
             off(move || Ok(auth.read(|db| list_users(db, account.as_deref(), filter.as_deref(), cursor.as_deref(), limit))?)).await
         }
         "app_invitations_list" => off(move || Ok(auth.read(|db| list_invitations(db, cursor.as_deref(), limit))?)).await,
+        "app_user_verify" => {
+            let current = crate::deployment_by_id(state, &deployment.id).await
+                .ok_or_else(|| anyhow::anyhow!("Deployment not found."))?;
+            crate::modules::require_on(&current.modules, "auth")?;
+            anyhow::ensure!(!super::policy::passkeys_only(&current), "This app uses passkeys only.");
+            let page = crate::domain::app_url(state, &current);
+            let user_id = text("userId");
+            let email = auth::normalize_email(&text("email"))?;
+            let replace = a["replaceSetupLink"] == true;
+            off(move || {
+                let setup = auth.verify_by_owner(&user_id, &email, &current.signup_policy, replace)?;
+                let mut result = json!({"userId":user_id,"email":email,"state":"active","verified":true});
+                if let Some(link) = setup {
+                    result["setupId"] = json!(accounts::verification_reference(&auth::hash_token(&link.token)));
+                    result["setupUrl"] = json!(format!("{page}/_konae/account/setup#setup={}", link.token));
+                    result["expiresAt"] = json!(link.expires_at);
+                }
+                Ok(result)
+            }).await
+        }
+        "app_user_send_verification" => {
+            accounts::send_verification(state, deployment, auth, text("userId"), text("email")).await
+        }
         "app_user_suspend" | "app_user_resume" => {
             let (user_id, suspend) = (text("userId"), name == "app_user_suspend");
             let root = state.data_root.clone();
@@ -633,45 +657,76 @@ fn list_users(
     cursor: Option<&str>,
     limit: usize,
 ) -> Result<Value, AuthError> {
-    let sql = "SELECT id, email, state, verified_at, created_at,
-             coalesce(display_name,(SELECT name FROM app_account_names WHERE user_id=app_users.id)) FROM app_users
-             WHERE (?4 IS NULL OR id = ?4) AND (?1 IS NULL OR state = ?1) AND (?2 IS NULL OR coalesce(email,id) COLLATE NOCASE > ?2)
-             ORDER BY coalesce(email,id) COLLATE NOCASE LIMIT ?3";
-    let mut users = crate::query_rows(db, sql, params![state, cursor, limit as i64 + 1, account], |row| {
+    let sql = "SELECT page.id, page.email, page.state, page.verified_at, page.created_at,
+                    coalesce(display_name, names.name), links.hash, links.expires,
+                    c.token_hash, i.id, page.owner_verified_at, coalesce(page.password_hash = 'unset', 0), setup.token_hash
+             FROM (
+                 SELECT id, email, state, verified_at, created_at, display_name, password_hash, owner_verified_at FROM app_users
+                 WHERE (?4 IS NULL OR id = ?4) AND (?1 IS NULL OR state = ?1)
+                   AND (?2 IS NULL OR coalesce(email,id) COLLATE NOCASE > ?2)
+                 ORDER BY coalesce(email,id) COLLATE NOCASE LIMIT ?3
+             ) AS page
+             LEFT JOIN app_account_names AS names ON names.user_id = page.id
+             LEFT JOIN passkey_links AS links ON links.user_id = page.id AND links.expires > ?5
+             LEFT JOIN account_challenges c ON c.user_id=page.id AND page.verified_at IS NULL
+               AND c.purpose=CASE page.state WHEN 'active' THEN 'recovery' WHEN 'pending' THEN 'verification' END
+               AND c.consumed_at IS NULL AND c.expires_at>?5
+             LEFT JOIN account_challenges setup ON setup.user_id=page.id AND setup.purpose='verification'
+               AND setup.scope LIKE 'setup:%' AND setup.consumed_at IS NULL AND setup.expires_at>?5
+             LEFT JOIN app_invitations i ON page.state='pending' AND i.email=page.email AND i.state='pending'
+             ORDER BY coalesce(page.email,page.id) COLLATE NOCASE";
+    let args = params![state, cursor, limit as i64 + 1, account, auth::now_seconds()];
+    let mut links = Vec::new();
+    let mut users = crate::query_rows(db, sql, args, |row| {
         let verified_at: Option<i64> = row.get(3)?;
+        let owner_verified_at: Option<i64> = row.get(10)?;
+        if links.len() < limit {
+            let expires: Option<i64> = row.get(7)?;
+            links.push(expires.map(|at| (at, row.get::<_, String>(6))));
+        }
         Ok(json!({
             "userId": row.get::<_, String>(0)?,
             "email": row.get::<_, Option<String>>(1)?,
             "displayName": row.get::<_, Option<String>>(5)?,
             "state": row.get::<_, String>(2)?,
-            "verified": verified_at.is_some(),
-            "verifiedAt": verified_at,
+            "verified": verified_at.is_some() || owner_verified_at.is_some(),
+            "verifiedAt": verified_at.or(owner_verified_at),
+            "emailVerified": verified_at.is_some(),
+            "ownerVerifiedAt": owner_verified_at,
+            "needsPassword": owner_verified_at.is_some() && row.get::<_, bool>(11)?,
+            "setupId": row.get::<_, Option<String>>(12)?.as_deref().map(accounts::verification_reference),
+            "verificationId": row.get::<_, Option<String>>(8)?.as_deref().map(accounts::verification_reference),
+            "pendingInvitationId": row.get::<_, Option<String>>(9)?,
             "createdAt": row.get::<_, i64>(4)?,
         }))
     })?;
-    let next = (users.len() > limit).then(|| {
+    let next = if users.len() > limit {
         users.truncate(limit);
         users.last().map(|user| {
-            if user["email"].is_null() {
-                user["userId"].clone()
-            } else {
-                user["email"].clone()
-            }
+            if user["email"].is_null() { user["userId"].clone() } else { user["email"].clone() }
         })
-    });
-    for user in &mut users {
+    } else {
+        None
+    };
+    let ids = users.iter().map(|user| user["userId"].as_str().unwrap_or_default());
+    let mut keys = super::passkeys::list_for_users(db, ids)?;
+    for (user, link) in users.iter_mut().zip(links) {
         let id = user["userId"].as_str().unwrap_or_default();
-        let credentials = super::passkeys::list(db, id)?;
-        let link = db.query_row("SELECT hash,expires FROM passkey_links WHERE user_id=?1 AND expires>?2",
-            params![id, auth::now_seconds()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))).optional()?;
-        user["enrollmentId"] = json!(link.as_ref().map(|(hash, _)| auth::hash_token(hash)));
-        user["enrollmentExpiresAt"] = json!(link.map(|(_, expires)| expires));
+        let credentials = keys.remove(id).unwrap_or_default();
+        let (enrollment, expires) = match link {
+            Some((at, hash)) if at > auth::now_seconds() => (Some(auth::hash_token(&hash?)), Some(at)),
+            _ => (None, None),
+        };
+        user["enrollmentId"] = enrollment.into();
+        user["enrollmentExpiresAt"] = expires.into();
         user["name"] = user["displayName"].as_str().map_or_else(|| user["email"].clone(), |name| json!(name));
         user["passkeys"] = Value::Array(credentials.iter().filter(|k| k["revoked"].is_null())
             .map(|k| json!({"id":k["id"], "rp":k["rp"], "createdAt":k["created"]})).collect());
         user["credentials"] = Value::Array(credentials);
     }
-    Ok(json!({"users": users, "nextCursor": next.flatten()}))
+    let mut page = json!({"users": null, "nextCursor": next});
+    page["users"] = Value::Array(users);
+    Ok(page)
 }
 
 fn list_invitations(db: &Connection, cursor: Option<&str>, limit: usize) -> Result<Value, AuthError> {
@@ -731,6 +786,114 @@ mod tests {
     const OTHER_HOST: &str = "invite-other.localhost";
     const OWNER: &str = "owner-1";
     const PASSWORD: &str = "correct horse battery";
+
+    fn user_page_db() -> Result<Connection> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE app_users(id TEXT PRIMARY KEY, email TEXT, password_hash TEXT,
+                created_at INTEGER, state TEXT, verified_at INTEGER);",
+        )?;
+        crate::passkeys::migrate(&db)?;
+        db.execute_batch("ALTER TABLE app_users ADD COLUMN owner_verified_at INTEGER;
+            CREATE TABLE account_challenges(user_id TEXT, purpose TEXT, scope TEXT, token_hash TEXT, consumed_at INTEGER, expires_at INTEGER);")?;
+        install(&db)?;
+        Ok(db)
+    }
+
+    #[test]
+    fn enrollment_errors_only_affect_the_page_that_shows_the_link() -> Result<()> {
+        let db = user_page_db()?;
+        db.execute_batch(
+            "INSERT INTO app_users(id,email,password_hash,created_at) VALUES
+                ('one','a@example.org','unset',1),('two','b@example.org','unset',2);
+             INSERT INTO passkey_links VALUES('link','two','origin','bad');",
+        )?;
+        let first = list_users(&db, None, None, None, 1)?;
+        assert_eq!(first["users"][0]["userId"], "one");
+        assert_eq!(first["nextCursor"], "a@example.org");
+        assert!(list_users(&db, None, None, first["nextCursor"].as_str(), 1).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn user_page_keeps_credentials_and_live_links_with_their_account() -> Result<()> {
+        let db = user_page_db()?;
+        db.execute_batch(
+            "INSERT INTO app_users(id,email,password_hash,created_at) VALUES
+                ('one','a@example.org','unset',1),('three','C@example.org','unset',2);
+             INSERT INTO app_users(id,display_name,handle,password_hash,created_at,state)
+                VALUES('b','Bea','handle','unset',3,'pending');
+             INSERT INTO passkeys VALUES
+                ('z','one','rp','{}',1,NULL,NULL),('c','one','rp','{}',2,NULL,NULL),
+                ('a','one','rp','{}',2,3,4),('other','three','rp','{}',1,NULL,NULL);
+             INSERT INTO passkey_links VALUES('expired','one','origin',1);",
+        )?;
+        let expires = auth::now_seconds() + 3600;
+        db.execute("INSERT INTO passkey_links VALUES('live','b','origin',?1)", [expires])?;
+
+        let page = list_users(&db, None, None, None, 2)?;
+        assert_eq!(page["nextCursor"], "b");
+        assert_eq!(page["users"].as_array().unwrap().len(), 2);
+        let one = &page["users"][0];
+        assert_eq!(one["userId"], "one");
+        assert_eq!(one["enrollmentId"], Value::Null);
+        assert_eq!(one["enrollmentExpiresAt"], Value::Null);
+        assert_eq!(one["credentials"], json!([
+            {"id":"z","rp":"rp","created":1,"used":null,"revoked":null},
+            {"id":"a","rp":"rp","created":2,"used":3,"revoked":4},
+            {"id":"c","rp":"rp","created":2,"used":null,"revoked":null}
+        ]));
+        assert_eq!(one["passkeys"], json!([
+            {"id":"z","rp":"rp","createdAt":1}, {"id":"c","rp":"rp","createdAt":2}
+        ]));
+        let bea = &page["users"][1];
+        assert_eq!(bea["name"], "Bea");
+        assert_eq!(bea["enrollmentId"], auth::hash_token("live"));
+        assert_eq!(bea["enrollmentExpiresAt"], expires);
+        assert_eq!(bea["credentials"], json!([]));
+        assert_eq!(bea["passkeys"], json!([]));
+
+        let last = list_users(&db, None, None, page["nextCursor"].as_str(), 2)?;
+        assert_eq!(last["nextCursor"], Value::Null);
+        assert_eq!(last["users"].as_array().unwrap().len(), 1);
+        assert_eq!(last["users"][0]["userId"], "three");
+        assert_eq!(last["users"][0]["credentials"][0]["id"], "other");
+        assert_eq!(last["users"][0]["enrollmentId"], Value::Null);
+        let filtered = list_users(&db, Some("one"), Some("pending"), None, 2)?;
+        assert_eq!(filtered, json!({"users":[], "nextCursor":null}));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "manual benchmark of list_users on an in-memory identity database"]
+    fn bench_user_page() -> Result<()> {
+        for count in [1, 50] {
+            let db = user_page_db()?;
+            for i in 0..count {
+                let id = format!("user{i:02}");
+                db.execute(
+                    "INSERT INTO app_users(id,email,password_hash,created_at)
+                     VALUES(?1,?1 || '@example.org','unset',1)",
+                    [&id],
+                )?;
+                db.execute("INSERT INTO passkeys VALUES(?1,?1,'rp','{}',1,NULL,NULL)", [&id])?;
+            }
+            let read = || list_users(&db, None, None, None, 50).unwrap();
+            assert_eq!(read()["users"].as_array().unwrap().len(), count);
+            for _ in 0..50 {
+                std::hint::black_box(read());
+            }
+            let mut samples = [0; 501];
+            for sample in &mut samples {
+                let start = std::time::Instant::now();
+                std::hint::black_box(read());
+                *sample = start.elapsed().as_nanos();
+            }
+            samples.sort_unstable();
+            eprintln!("list_users users={count} median_ns={}", samples[samples.len() / 2]);
+        }
+        Ok(())
+    }
 
     struct Fixture {
         state: AppState,
@@ -862,6 +1025,67 @@ mod tests {
             headers.insert(header::HOST, HeaderValue::from_static(APP_HOST));
             crate::signup(State(self.state.clone()), headers, request).await.status()
         }
+    }
+
+    #[tokio::test]
+    async fn owner_verification_needs_no_mail_and_does_not_override_the_allowlist_or_suspension() {
+        let mut f = fixture(SignupMode::Invitation);
+        let email = "approved@example.test";
+        f.invite(&[email], "invite-approved").await;
+        let old_token = f.last_token();
+        let users = f.call("app_users_list", json!({})).await.unwrap();
+        let user = &users["users"][0];
+        let target = json!({"userId":user["userId"],"email":email});
+        f.state.accounts.mail = None;
+        f.set_policy(SignupMode::Allowlist, &["other@example.test"]).await;
+        assert!(f.call("app_user_verify", target.clone()).await.is_err());
+        f.set_policy(SignupMode::Invitation, &[]).await;
+        let result = f.call("app_user_verify", target.clone()).await.unwrap();
+        let users = f.call("app_users_list", target.clone()).await.unwrap();
+        assert_eq!(users["users"][0]["verified"], true);
+        assert_eq!(users["users"][0]["emailVerified"], false);
+        assert_eq!(users["users"][0]["state"], "active");
+        assert_eq!(users["users"][0]["setupId"], result["setupId"]);
+        let token = result["setupUrl"].as_str().unwrap().split_once("#setup=").unwrap().1;
+        assert!(!users.to_string().contains(token));
+        assert_eq!(f.sent(), 1);
+        assert!(inspect(&f.state, &f.app(APP_HOST).await, &old_token).await.is_err());
+        f.call("app_user_suspend", target.clone()).await.unwrap();
+        assert!(f.call("app_user_verify", target.clone()).await.is_err());
+        f.call("app_user_resume", target).await.unwrap();
+        let auth = store(&f.state, &f.app(APP_HOST).await).unwrap();
+        assert!(matches!(auth.set_initial_password(token, NewPassword::prepare(PASSWORD).unwrap()),
+            Err(AuthError::InvalidChallenge)));
+    }
+
+    #[tokio::test]
+    async fn verification_keeps_the_link_private_and_respects_invitation_and_signup_rules() {
+        let f = fixture(SignupMode::Open);
+        let email = "test@example.test";
+        assert_eq!(f.signup(email).await, StatusCode::ACCEPTED);
+        let users = f.call("app_users_list", json!({})).await.unwrap();
+        let user = &users["users"][0];
+        let target = json!({"userId": user["userId"], "email": email});
+        let tool = "app_user_send_verification";
+        let result = f.call(tool, target.clone()).await.unwrap();
+        assert_eq!(result["delivery"], "queued");
+        assert!(result.get("url").is_none());
+        assert_ne!(user["verificationId"], result["verificationId"]);
+        let users = f.call("app_users_list", target.clone()).await.unwrap();
+        assert_eq!(users["users"][0]["verificationId"], result["verificationId"]);
+        assert_eq!(users["users"][0]["verified"], false);
+        assert!(f.call(tool, json!({"userId": user["userId"], "email":"other@example.test"})).await.is_err());
+        f.set_policy(SignupMode::Invitation, &[]).await;
+        assert!(f.call(tool, target.clone()).await.is_err());
+        assert_eq!(f.sent(), 2);
+        let invited = f.invite(&[email], "invite").await;
+        f.set_policy(SignupMode::Open, &[]).await;
+        let users = f.call("app_users_list", target.clone()).await.unwrap();
+        assert_eq!(users["users"][0]["pendingInvitationId"], invited["results"][0]["invitationId"]);
+        assert!(f.call(tool, target.clone()).await.unwrap_err().to_string().contains("pending invitation"));
+        f.call("app_user_suspend", target.clone()).await.unwrap();
+        assert!(f.call(tool, target).await.unwrap_err().to_string().contains("suspended"));
+        assert_eq!(f.sent(), 3);
     }
 
     fn has_cookie(response: &Response) -> bool {

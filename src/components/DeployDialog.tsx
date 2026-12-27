@@ -174,7 +174,7 @@ export function DeployDialog({ managedBuild, access, onAccess, project, deployme
           {paused && <Alert tone="danger" title="This app is in maintenance" action={onOpenSettings && <Button size="sm" onClick={() => onOpenSettings("general")}>Open General</Button>}>
             Konae refuses the deploy until you take the app out of maintenance.
           </Alert>}
-          {off.length > 0 && <Alert tone="danger" title={`${listTitles(off)} ${off.length === 1 ? "is" : "are"} off`} action={onOpenSettings && (off[0] === "auth" ? <Button size="sm" onClick={() => onOpenSettings("sign-in")}>Open Sign-in</Button> : <Button size="sm" onClick={() => onOpenSettings("features")}>Open Features</Button>)}>
+          {off.length > 0 && <Alert tone="danger" title={`${listTitles(off)} ${off.length === 1 ? "is" : "are"} off`} action={onOpenSettings && (off[0] === "auth" ? <Button size="sm" onClick={() => onOpenSettings("users")}>Open Users</Button> : <Button size="sm" onClick={() => onOpenSettings("features")}>Open Features</Button>)}>
             This version uses {off.length === 1 ? "it" : "them"}, so Konae refuses the deploy until you turn {off.length === 1 ? "it" : "them"} on.
           </Alert>}
           {refusal ? (

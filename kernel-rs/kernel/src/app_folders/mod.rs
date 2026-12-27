@@ -1,3 +1,4 @@
+pub mod assets;
 pub mod folder;
 pub mod import;
 pub mod layout;

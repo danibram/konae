@@ -133,12 +133,41 @@ describe("the docs site", () => {
     expect([...registered].filter((name) => !reference.includes(`\`${name}\``))).toEqual([]);
   });
 
+  test("the decision index links to every ADR in the docs app", () => {
+    const index = site.pages.find((page) => page.source === "adr/README.md")!;
+    const records = site.pages.filter((page) => /^adr\/\d+.*\.md$/.test(page.source));
+    const linked = new Set(links(index.markdown).map((link) => link.split("#")[0]));
+    expect(records.length).toBeGreaterThan(0);
+    expect(records.filter((page) => !linked.has(path.basename(page.source))).map((page) => page.source)).toEqual([]);
+  });
+
+  test("the operator table lists storage and copy settings named by the Kernel", () => {
+    const dir = path.join(repo, "kernel-rs/kernel/src");
+    const settings = new Set<string>();
+    for (const file of readdirSync(dir, { recursive: true }).filter((name) => name.endsWith(".rs"))) {
+      const rust = readFileSync(path.join(dir, file), "utf8");
+      for (const [, name] of rust.matchAll(/"(KONAE_(?:STORAGE|COPY)_[A-Z0-9_]*[A-Z0-9])"/g)) {
+        if (name !== "KONAE_STORAGE_S3") settings.add(name);
+      }
+    }
+    const guide = site.pages.find((page) => page.source === "operate.md")!;
+    const table = guide.markdown.split("\n").filter((line) => line.startsWith("| `KONAE_")).join("\n");
+    expect(settings.size).toBeGreaterThan(20);
+    expect([...settings].filter((name) => !table.includes("`" + name + "`"))).toEqual([]);
+  });
+
   test("the search rows open at headings and fit one owner SQL script each", () => {
     const rows = site.pages.flatMap(sections);
     expect(new Set(rows.map((row) => row.path)).size).toBe(rows.length);
     const capsule = site.pages.find((page) => page.source === "capsule.md")!;
     expect(sections(capsule).map((row) => row.path)).toContain("capsule#layout");
-    for (const statement of seedStatements(site)) expect(Buffer.byteLength(statement)).toBeLessThan(100_000);
+    const restore = rows.find((row) => row.path === "operate#restore-an-earlier-point");
+    expect(restore?.body).toContain("--verify-only");
+    const statements = seedStatements(site);
+    for (const statement of statements) expect(Buffer.byteLength(statement)).toBeLessThan(100_000);
+    const long = { ...capsule, markdown: "# Example\n\n## Long\n\n" + "a".repeat(21_000) + " searchable ending" };
+    expect(seedStatements({ ...site, pages: [long] }).join("")).toContain("searchable ending");
+    expect(() => seedStatements({ ...site, pages: [{ ...long, markdown: long.markdown + "a".repeat(80_000) }] })).toThrow("Split the docs section");
   });
 
   test("a diagram is a mermaid block with a paragraph under it, and search reads the paragraph only", () => {

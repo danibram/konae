@@ -74,7 +74,7 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
                     continue;
                 };
                 consumers_paused &= crate::maintenance::pause(data_root, app).is_some();
-                if let Err(error) = crate::calls::preflight_legacy_calls(data_root, deployment) {
+                if let Err(error) = crate::calls::check_pending_calls(&db, deployment) {
                     blockers.push(format!("App {app}: {error:#}"));
                 }
             }
@@ -87,16 +87,18 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
     let mut key_fingerprint = None;
     if mail_path.is_file() {
         let db = Connection::open_with_flags(&mail_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let user_tables: usize = db.query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+        let (user_tables, has_jobs): (usize, bool) = db.query_row(
+            "SELECT count(*), count(*) FILTER (WHERE name='jobs')
+             FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
             [],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         ensure!(
-            user_tables == 0 || table_exists(&db, "jobs")?,
+            user_tables == 0 || has_jobs,
             "mail.sqlite has tables but no supported jobs queue. Preserve it and use the Kernel release that owns its format."
         );
-        if table_exists(&db, "jobs")? {
+        if has_jobs {
+            let existing = crate::table_column_names(&db, "jobs")?;
             let columns = [
                 "id",
                 "purpose",
@@ -113,7 +115,7 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
             ];
             for column in columns {
                 ensure!(
-                    crate::table_has_column(&db, "jobs", column)?,
+                    existing.contains(column),
                     "mail.sqlite uses an unsupported jobs format (missing {column}). Preserve the backup and run the matching previous Kernel to drain or upgrade this queue."
                 );
             }
@@ -280,6 +282,80 @@ fn migration_secret(data_root: &Path) -> Result<String> {
 mod tests {
     use super::*;
 
+    fn legacy_queue(count: usize) -> Result<(PathBuf, Vec<Deployment>)> {
+        let root = std::env::temp_dir().join(format!("konae-preflight-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root)?;
+        let db = Connection::open(root.join(crate::calls::CALLS_DATABASE))?;
+        db.execute_batch(&format!(
+            include_str!("../integrations/calls.sql"),
+            table = "calls",
+            release_columns = ""
+        ))?;
+        let mut apps = Vec::new();
+        let tx = db.unchecked_transaction()?;
+        for i in 0..count {
+            let mut app = crate::accounts::tests::deployment("legacy.localhost");
+            app.id = format!("app-{i:04}");
+            app.actions = serde_json::json!({"version": 1, "actions": {
+                "hook.send": {"kind":"call","access":"anonymous","method":"POST",
+                              "url":"https://hooks.invalid/legacy","bindings":[]}
+            }}).to_string();
+            tx.execute(
+                "INSERT INTO calls(id,deployment,action,input,state,next_attempt_at,created_at,updated_at)
+                 VALUES (?1,?2,'hook.send','{}','pending',0,1,1)",
+                [format!("call-{i}"), app.id.clone()],
+            )?;
+            apps.push(app);
+        }
+        tx.commit()?;
+        Ok((root, apps))
+    }
+
+    #[test]
+    fn preflight_preserves_blockers_and_does_not_consume_calls() -> Result<()> {
+        let (root, mut apps) = legacy_queue(4)?;
+        apps[1].actions = "{}".into();
+        apps.remove(2);
+        let report = preflight(&root, &apps)?;
+        assert_eq!(report.calls_rows, 4);
+        assert_eq!(report.affected_apps, ["app-0000", "app-0001", "app-0002", "app-0003"]);
+        assert!(!report.consumers_paused);
+        assert_eq!(report.blockers.len(), 2);
+        assert!(report.blockers[0].contains("App app-0001: Cannot convert pending legacy Call call-1"));
+        assert!(report.blockers[1].contains("Legacy Calls references app app-0002"));
+        let db = Connection::open(root.join(crate::calls::CALLS_DATABASE))?;
+        let pending: usize = db.query_row("SELECT count(*) FROM calls WHERE state='pending'", [], |r| r.get(0))?;
+        assert_eq!(pending, 4);
+        drop(db);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "measures legacy Calls preflight across deployments"]
+    fn bench_round4_migration() -> Result<()> {
+        for (case, count) in [("single", 1), ("many", 200)] {
+            let (root, apps) = legacy_queue(count)?;
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let start = std::time::Instant::now();
+                let report = preflight(&root, &apps)?;
+                let elapsed = start.elapsed().as_nanos();
+                assert!(report.blockers.is_empty(), "{:?}", report.blockers);
+                assert_eq!(report.calls_rows, count);
+                assert_eq!(report.affected_apps.len(), count);
+                assert!(!report.consumers_paused);
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("migration case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+            std::fs::remove_dir_all(root)?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn corrupt_backup_is_rejected_before_any_database_is_replaced() {
         let root = std::env::temp_dir().join(format!("konae-queue-rollback-{}", uuid::Uuid::new_v4()));
@@ -295,5 +371,96 @@ mod tests {
         assert_eq!(std::fs::read(root.join("mail.sqlite")).unwrap(), b"mail after");
         assert_eq!(std::fs::read(root.join("calls.sqlite")).unwrap(), b"calls after");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn mail_root() -> Result<PathBuf> {
+        let root = std::env::temp_dir().join(format!("konae-mail-preflight-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root)?;
+        Ok(root)
+    }
+
+    fn install_jobs(db: &Connection, count: usize) -> Result<()> {
+        crate::mail::install(db)?;
+        db.execute(
+            "WITH RECURSIVE seq(i) AS (SELECT 1 WHERE ?1 > 0 UNION ALL SELECT i+1 FROM seq WHERE i < ?1)
+             INSERT INTO jobs(id,purpose,recipient,scope,app_name,token_hash,link_expires_at,state,
+                              next_attempt_at,created_at,updated_at)
+             SELECT 'job-' || i,'notify','reader@example.invalid','deployment:app','App','hash',0,
+                    'pending',i,i,i FROM seq",
+            [count],
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_requires_the_exact_jobs_table_and_reports_the_first_missing_column() -> Result<()> {
+        let root = mail_root()?;
+        let db = Connection::open(root.join("mail.sqlite"))?;
+        assert!(preflight(&root, &[])?.notes.is_empty());
+        db.execute_batch("CREATE TABLE Jobs(id TEXT)")?;
+        assert_eq!(
+            preflight(&root, &[]).err().unwrap().to_string(),
+            "mail.sqlite has tables but no supported jobs queue. Preserve it and use the Kernel release that owns its format."
+        );
+        db.execute_batch("DROP TABLE Jobs; CREATE TABLE jobs(id TEXT, Purpose TEXT)")?;
+        assert_eq!(
+            preflight(&root, &[]).err().unwrap().to_string(),
+            "mail.sqlite uses an unsupported jobs format (missing purpose). Preserve the backup and run the matching previous Kernel to drain or upgrade this queue."
+        );
+        db.execute_batch("DROP TABLE jobs")?;
+        install_jobs(&db, 0)?;
+        db.execute_batch("ALTER TABLE jobs RENAME COLUMN updated_at TO modified")?;
+        assert!(preflight(&root, &[]).err().unwrap().to_string().contains("missing updated_at"));
+        drop(db);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_counts_mail_and_still_checks_sealed_links() -> Result<()> {
+        let root = mail_root()?;
+        let db = Connection::open(root.join(crate::mail::MAIL_DATABASE))?;
+        install_jobs(&db, 2)?;
+        let report = preflight(&root, &[])?;
+        assert_eq!(report.mail_rows, 2);
+        assert_eq!(report.notes, ["mail.sqlite has no sealed links; no mail key was needed"]);
+        assert!(report.mail_key_fingerprint.is_none());
+
+        std::fs::write(root.join(crate::operator::MAIL_KEY_FILE), "test-key-for-mail-preflight")?;
+        db.execute("UPDATE jobs SET link_sealed=X'01' WHERE id='job-2'", [])?;
+        let error = preflight(&root, &[]).err().unwrap();
+        assert!(error.to_string().contains("job job-2 has incomplete encrypted link data"));
+        drop(db);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "measures mail queue preflight with no Calls database"]
+    fn bench_round6_mailcheck() -> Result<()> {
+        for (case, jobs) in [("no_tables", None), ("single", Some(1)), ("many", Some(10_000))] {
+            let root = mail_root()?;
+            let db = Connection::open(root.join(crate::mail::MAIL_DATABASE))?;
+            if let Some(count) = jobs {
+                install_jobs(&db, count)?;
+            }
+            drop(db);
+            let mut samples = Vec::with_capacity(31);
+            for run in 0..36 {
+                let start = std::time::Instant::now();
+                let report = preflight(&root, &[])?;
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(report.mail_rows, jobs.unwrap_or_default());
+                assert_eq!(report.notes.is_empty(), jobs.is_none());
+                assert!(report.blockers.is_empty());
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("mailcheck case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+            std::fs::remove_dir_all(root)?;
+        }
+        Ok(())
     }
 }
