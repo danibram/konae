@@ -49,6 +49,9 @@ thirtyftp = { path = "../vendor/thirtyftp" }
 tower.workspace = true
 uuid.workspace = true
 url.workspace = true
+html5ever = "0.40"
+cssparser = "0.38"
+percent-encoding = "2"
 wasmparser = "=0.245.1"
 webauthn-rs = { version = "0.6.3", features = ["conditional-ui", "danger-allow-state-serialisation"] }
 

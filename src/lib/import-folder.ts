@@ -10,6 +10,7 @@ export type ImportedFolder = {
   settings: AppSettings;
   sources: SourceFiles;
   dist: Record<string, Uint8Array>;
+  assets?: Record<string, Uint8Array>;
   server?: Record<string, Uint8Array>;
   data: Partial<Record<PackageComponentName, Uint8Array>>;
 };
@@ -36,7 +37,7 @@ export function readAppFolder(archive: Uint8Array): ImportedFolder {
       return { path: `${id}.blob`, contents: blob };
     })]);
   }
-  return { settings, sources, dist, data, server: Object.fromEntries(under("server")) };
+  return { settings, sources, dist, data, assets: Object.fromEntries(under("assets")), server: Object.fromEntries(under("server")) };
 }
 
 export function sourcesPayload(folder: ImportedFolder, project: { id: string; name: string; slug: string }, visibility: "public" | "private") {

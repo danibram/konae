@@ -126,6 +126,8 @@ fn validate_release_inner(
     artifact::check_paths(&input.artifact, &input.project.files, |path| {
         path.starts_with("_konae/") || matches!(path.split('/').next(), Some("server" | "functions")) })?;
     let artifact_files = artifact::decode(&input.artifact).map_err(anyhow::Error::msg)?;
+    let assets = crate::layout::assets(root, existing.map_or(input.project.id.as_str(), |d| &d.id));
+    crate::app_folders::assets::validate_references(artifact_files.iter().map(|(key, bytes)| (key.as_str(), bytes.as_slice())), &assets, input.assets.as_ref())?;
     let destinations = input.project.files.get(crate::files::DECLARATION_FILE).map(String::as_str);
     let uses_files = destinations.is_some() || crate::modules::artifact_uses_files(artifact_files.values().map(Vec::as_slice))
         || crate::modules::sources_use_files(input.project.files.values().map(String::as_bytes))

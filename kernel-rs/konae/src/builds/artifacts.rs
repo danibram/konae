@@ -18,7 +18,7 @@ mod validation;
 
 pub(crate) use validation::collect_dependencies;
 
-const TTL_MS: u64 = 24 * 60 * 60 * 1_000;
+const TTL_MS: u64 = super::jobs::RETENTION_MS;
 const MIB: u64 = 1_024 * 1_024;
 const PROJECT_BYTES: u64 = 128 * MIB;
 const OWNER_BYTES: u64 = 256 * MIB;
@@ -82,13 +82,20 @@ pub(crate) fn initialize(db: &Connection) -> Result<()> {
 }
 
 // The worker stops and reaps the only writers before passing its private output directory here.
-pub(crate) fn collect(lease: &Lease, root: &Path) -> Result<CollectedBuild> {
+pub(crate) fn collect(lease: &Lease, root: &Path, data_root: &Path) -> Result<CollectedBuild> {
     ensure!(
         lease.operation["kind"] == "build" && lease.operation["mode"] == "production",
         "Expected a production build.");
     check_candidate(&lease.owner, &lease.project, &lease.snapshot, &lease.modules, &lease.candidate_digest)?;
     let files = tree::collect(root)?;
     let paths = validation::static_paths(&lease.snapshot, &files)?;
+    let bundle = lease.snapshot["assetsBundle"].as_str().map(|hash| {
+        kernel::app_folders::assets::Upload::retained(&super::assets::directory(data_root, &lease.project)?, hash)
+    }).transpose()?;
+    kernel::app_folders::assets::validate_references(
+        files.iter().filter_map(|(path, bytes)| Some((path.strip_prefix("dist/")?, bytes.as_slice()))),
+        &kernel::layout::assets(data_root, &lease.project), bundle.as_ref(),
+    )?;
     validation::server_artifact(&lease.snapshot, &lease.modules, &files, &paths)?;
     let entries = inventory(&files);
     let observed_inventory = serde_json::to_value(&entries)?;

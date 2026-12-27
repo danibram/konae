@@ -35,7 +35,7 @@ fn paths(record: &DatabaseBackup, id: &str) -> Result<Vec<(String, bool)>> {
                     files.push((format!("{id}/{name}"), false));
                 }
             }
-            HOLDS_SOURCES => { files.push((format!("{id}/sources.json"), true)); files.push((format!("{id}/release.json"), false)); },
+            HOLDS_SOURCES => { files.push((format!("{id}/sources.json"), true)); files.push((format!("{id}/release.json"), false)); files.push((format!("{id}/assets.bin"), false)); },
             _ => bail!("Unknown internal backup scope."),
         }
     }

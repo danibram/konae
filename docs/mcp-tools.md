@@ -256,13 +256,40 @@ The owner tools require `manage_users`.
 
 Create and rotate return the password once. List, revoke and status never return it. Keep the password out of prompts, audit records, generated app files and conversation history. Read [Receive files over FTPS](./ftps.md) for the two destination kinds and their access rules.
 
+## Publish static assets
+
+Use [`assets/`](./cli.md#publish-static-assets) for media, fonts and other files that ship with a release. The owner needs `read` to inspect the project and `publish` to upload assets. Check `session_inspect` for both grants.
+
+Call `project_inspect` with the following arguments to get the published `assets` map. Each key is a path relative to `assets/` and each value is its lowercase SHA-256. Ordinary inspections omit the map.
+
+```json
+{"projectId":"my-app","includeAssets":true}
+```
+
+1. List the complete target set in a compact UTF-8 JSON array. For each file, include `path`, `size` in bytes and `sha256`. Add `reuse: true` only when the file at that path already has the same size and digest.
+2. Append one LF byte to the JSON, then append each file's raw bytes in index order. Skip bytes for reused entries. The index including LF can use 24 MiB. The files can total 256 MiB across 50,000 paths, including reused files.
+3. Start `transfer_begin` with `projectId`, `component: "assets"`, `size` and `sha256` for the entire bundle. Write the chunks with `transfer_write`, call `transfer_complete` and verify the checksum and size through `transfer_status`.
+4. Pass the transfer ID as `assetsTransferId` at the step that selects the files.
+
+| Workflow | Where to pass `assetsTransferId` |
+| --- | --- |
+| Local build | `release_plan` alongside the build upload |
+| Managed build | `project_build` before `project_build_review`. The build reference carries the files into `release_plan` |
+| Import into an existing app | `project_import` with `replace: "sources"` or `replace: "both"` |
+
+For a managed upload, include `assetsDigest` in the candidate identity. Sort the index by the UTF-8 bytes of each path. Serialize each entry with keys `path`, `size` and `sha256` in that order. Hash the compact UTF-8 JSON array with SHA-256, excluding the LF and any `reuse` flags. The review serves those files. Once the job is queued, you can cancel the upload. A managed `release_plan` refuses a replacement transfer.
+
+For a release, check `assets.files`, `assets.bytes` and `assets.sha256` on the plan. Call `release_apply` after confirmation, then `release_read` for the receipt. After a release or import, repeat the inspection to verify the published paths and hashes.
+
+Omitting the upload keeps the current assets. To clear them, upload `[]` followed by LF. The Kernel rejects a release that still references a removed asset in HTML or CSS.
+
 ## Transfer grants and cleanup
 
 A live transfer with a project ID needs that project's grant. A consumed transfer ID retained in a release plan still has a project mapping and needs the same grant.
 
 A scoped credential can act only on the existing project IDs it names and cannot create a project. It cannot cancel an active upload without a project ID, because Konae cannot check its grant. Only an unknown or missing ID with no retained project mapping takes the scope-only no-op path.
 
-After a successful `release_apply`, Konae cancels the release JSON upload, any separate source upload and the package component uploads named by the release. The plan stores those IDs. If cleanup fails after confirmation, Konae still returns the receipt. Replaying `release_apply` with the same plan ID returns that receipt and retries cleanup.
+After a successful `release_apply`, Konae cancels the release JSON upload, separate source and asset uploads and the package component uploads named by the release. The plan stores those IDs. If cleanup fails after confirmation, Konae still returns the receipt. Replaying `release_apply` with the same plan ID returns that receipt and retries cleanup.
 
 A failed apply or a plan awaiting schema confirmation leaves its uploads available. `release_plan` alone does not consume them.
 

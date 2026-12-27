@@ -382,7 +382,9 @@ pub async fn transfer_call(
         let component = a["component"].as_str().filter(|_| !runtime);
         match component {
             Some(component) => {
-                let limit = crate::package::component_limit(component, &state.files.limits)?;
+                let limit = if component == "assets" {
+                    crate::app_folders::assets::MAX_UPLOAD
+                } else { crate::package::component_limit(component, &state.files.limits)? };
                 anyhow::ensure!(
                     (1..=limit).contains(&size),
                     "Transfer size is outside the limit of {limit} bytes for the {component} component.");

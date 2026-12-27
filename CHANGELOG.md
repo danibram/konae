@@ -8,6 +8,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Added
 
+- Publish [static assets](./docs/cli.md#publish-static-assets) with the CLI or owner MCP. Each release can carry up to 256 MiB of media and other files alongside the 16 MiB build. Managed reviews serve the selected files, and Konae checks HTML and CSS references before publication.
+
 - Owners can [verify a user](./docs/guides/invite-people.md#verify-a-user) from the account row without sending email. For a pending account, the owner gets a one-time link to share privately so the person can choose a password. The list distinguishes owner approval from a confirmed email address.
 - Owners can also send a verification link from the account row when the person needs to confirm their email.
 

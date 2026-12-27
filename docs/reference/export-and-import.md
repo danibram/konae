@@ -31,7 +31,7 @@ Check that the person can open their original rows and files. Creating another a
 
 `project_export { projectId }` exports the published app and needs `export_data`. It hands over the app folder in two kinds of download:
 
-- `folder`, one ustar archive with `konae.json`, saved `app/`, published `dist/`, and `server/` when the release has Functions.
+- `folder`, one ustar archive with `konae.json`, saved `app/`, published `assets/` and `dist/`, and `server/` when the release has Functions.
 - One download per part of `data/`.
 
 The Kernel captures them under the app's locks, so no write lands halfway. Secrets, owners, agent credentials, sessions and `.konae/` never leave.
@@ -74,7 +74,7 @@ A package with pending notice intents requires the original app ID. If a pending
 
 ### Import into a new app
 
-These steps import an export into a new app on another installation.
+These steps import an export into a new app on another installation. If the archive contains `assets/`, prepare a [static asset upload](../mcp-tools.md#publish-static-assets) for the destination project. Pass `assetsTransferId` alongside `transferId` to `release_plan`. Keep it separate from `initialPackage.components`, which carries the app's data.
 
 1. **Create the project.** Call `project_create` on the destination with the same `projectId`.
 2. **Set the signing secrets.** Set every signing secret with `secret_set`. An export leaves them behind.
@@ -129,9 +129,11 @@ These steps import an export into a new app on another installation.
 
 | `replace` | Requires | Optional | What it does |
 | --- | --- | --- | --- |
-| `sources` | `transferId` | `sourcesTransferId` for files under `app/`, `artifactTransferId` for `dist/` | Publishes those inputs and makes the source files the editor opens |
+| `sources` | `transferId` | `sourcesTransferId` for files under `app/`, `artifactTransferId` for `dist/`, `assetsTransferId` for `assets/` | Publishes those inputs and makes the source files the editor opens |
 | `data` | `package { manifest, components }`, uploaded as for a new app | | Replaces the database, the accounts, the files and Usage. The database takes the live schema |
-| `both` | `transferId` and the data package | `sourcesTransferId` and `artifactTransferId`, to split the source and artifact uploads | Both of the above. The database takes the release's schema |
+| `both` | `transferId` and the data package | `sourcesTransferId`, `artifactTransferId` and `assetsTransferId` | Both of the above. The database takes the release's schema |
+
+[Static assets](../mcp-tools.md#publish-static-assets) travel with the sources. Omit `assetsTransferId` to preserve the published files. A data-only import keeps those files and rejects an asset upload. The `files` package component holds app user uploads.
 
 It never merges rows. It first writes a backup of what it replaces. `database_execute` operation `list-backups` lists that backup as `Before import`, with `holds` naming `data`, `sources` or both, and `restore-backup` brings it back. For an app with S3 storage protection, `restore-backup` accepts data backups. It refuses backups that include sources.
 
@@ -147,20 +149,22 @@ A schema change that loses data answers `{ imported: false, replace, schema }` a
 
 `konae pull` stages the saved sources, published artifacts, settings, and data in `.konae/pull/`. It records the observed source revision and digest for that installation and project.
 
-- A clean pull installs incoming `app/` and `konae.json`. It leaves `dist/` staged under `.konae/pull/dist/` and does not replace the local build.
-- If local source or settings digests differ, pull preserves them and stages the incoming `app/`, `dist/` and `konae.json`.
+- A clean pull installs incoming `app/`, `assets/` and `konae.json`. It leaves `dist/` staged under `.konae/pull/dist/` and does not replace the local build.
+- If local source, asset or settings digests differ, pull preserves them and stages the incoming `app/`, `assets/`, `dist/` and `konae.json`.
 
 The exported `app/` can contain draft sources ahead of the release. When the draft differs, importing the published snapshot into S3-protected storage also requires the published sources. `konae.json` carries the applied rules in its `released` snapshot (`konae.json.released`).
 
 ### Accept staged sources
 
-First preserve local work outside the app folder, including both `app/` and `konae.json`. From the app folder, back them up to a new sibling directory, copy the staged files in and pull again:
+First preserve local work outside the app folder, including `app/`, `assets/` and `konae.json`. From the app folder, back them up to a new sibling directory, copy the staged files in and pull again:
 
 ```sh
 mkdir ../my-app-before-pull
 mv app ../my-app-before-pull/app
+if [ -d assets ]; then mv assets ../my-app-before-pull/assets; fi
 cp konae.json ../my-app-before-pull/konae.json
 cp -R .konae/pull/app ./app
+if [ -d .konae/pull/assets ]; then cp -R .konae/pull/assets ./assets; fi
 cp .konae/pull/konae.json ./konae.json
 konae pull --dir .
 ```

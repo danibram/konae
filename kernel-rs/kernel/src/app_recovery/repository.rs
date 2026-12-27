@@ -676,7 +676,7 @@ fn copy_app_tree(source: &Path, target: &Path) -> Result<()> {
 }
 
 fn staged_build(name: &str) -> bool {
-    name.starts_with("dist-") || name.starts_with("server-")
+    name.starts_with("dist-") || name.starts_with("server-") || name.starts_with("assets-")
 }
 
 fn excluded_app_path(parts: &[&str]) -> bool {
@@ -1118,6 +1118,8 @@ mod tests {
         fs::create_dir_all(layout::private(root, app_id))?;
         fs::write(source_dir.join("index.html"), "synthetic source")?;
         fs::write(dist_dir.join("index.html"), "synthetic release")?;
+        fs::create_dir_all(layout::assets(root, app_id))?;
+        fs::write(layout::assets(root, app_id).join("sound.ogg"), b"audio")?;
         fs::write(data_files.join("index.json"), b"[]")?;
 
         let schema = "CREATE TABLE IF NOT EXISTS entries (id INTEGER PRIMARY KEY);";
@@ -1254,6 +1256,7 @@ mod tests {
         fs::create_dir_all(&installed_folder)?;
         install(&app_folder, &installed_folder)?;
         ensure!(installed_folder.join("dist/index.html").is_file());
+        ensure!(fs::read(installed_folder.join("assets/sound.ogg"))? == b"audio");
         ensure!(!app_folder.exists());
         let mut without_build = package.clone();
         without_build.metadata["buildsOmitted"] = json!(true);

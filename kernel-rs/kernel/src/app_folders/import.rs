@@ -544,6 +544,7 @@ async fn capture_backup(
             }
         }
         if holds.contains(&HOLDS_SOURCES) {
+            super::assets::backup(layout::assets(&state.data_root, &deployment.id), &folder).await?;
             let saved = sources::read(&state.data_root, &deployment.id).await?;
             tokio::fs::write(folder.join(SOURCES_FILE), serde_json::to_vec(&saved.unwrap_or(Value::Null))?).await?;
             let portable = crate::app_recovery::build::portable_build(state, &deployment).await?;
@@ -675,7 +676,7 @@ async fn restore_backup_held(
     }
     if let Some(saved) = saved.filter(|value| !value.is_null() || purpose == RestorePurpose::Rollback) {
         if let Some(publication) = publication {
-            restore_source_release(state, deployment, publication, &saved, purpose).await?;
+            restore_source_release(state, deployment, publication, &saved, &folder, purpose).await?;
         } else if !saved.is_null() {
             sources::write(&state.data_root, &deployment.id, &saved).await?;
         }
@@ -688,6 +689,7 @@ async fn restore_source_release(
     current: &Deployment,
     publication: PreparedSourceRestore,
     saved: &Value,
+    backup: &Path,
     purpose: RestorePurpose,
 ) -> Result<()> {
     let PreparedSourceRestore { release, server, functions } = publication;
@@ -742,6 +744,8 @@ async fn restore_source_release(
     let staged = sources::stage_release(&state.data_root, &current.id, &sources, directories).await?;
     let recorded = Recorded::read(&state.data_root, &current.id).await;
     let result = async {
+        let assets = crate::deployments::staged_assets(state, &current.id, &version);
+        super::assets::restore(backup, assets).await?;
         stage_local_artifact(state, &current.id, &version, &files).await?;
         crate::functions::stage(&staged_server(state, &current.id, &version), server.as_ref()).await?;
         if purpose == RestorePurpose::Rollback {

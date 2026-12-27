@@ -240,6 +240,14 @@ async fn open_review(state: &Konae, owner: &Owner, args: &Value) -> Result<Value
     let expires = valid_until.min(now_ms() + LIFETIME_MS);
     let root = Directory::create()?;
     kernel::private_dir_builder().create(root.0.join("cache"))?;
+    let live = kernel::layout::assets(&state.data_root, published.as_ref().map_or(project, |d| &d.id));
+    let target = kernel::layout::assets(&root.0, project);
+    if let Some(upload) = &input.assets {
+        tokio::fs::create_dir_all(target.parent().unwrap()).await?;
+        upload.stage(live, target).await?;
+    } else {
+        kernel::app_folders::assets::copy_tree(live, target).await?;
+    }
     let input = payload(input, published.as_ref());
     let path = root.0.join("input.json");
     tokio::fs::write(&path, serde_json::to_vec(&input)?).await?;
