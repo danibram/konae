@@ -197,9 +197,9 @@ impl AppTimers {
                 if *entry.get() <= deadline {
                     return;
                 }
-                let previous = entry.insert(deadline);
-                self.deadlines.remove(&(previous, entry.key().clone()));
-                self.deadlines.insert((deadline, entry.key().clone()));
+                let previous = (entry.insert(deadline), entry.key().clone());
+                self.deadlines.remove(&previous);
+                self.deadlines.insert((deadline, previous.1));
             }
             Entry::Vacant(entry) => {
                 self.deadlines.insert((deadline, entry.key().clone()));
@@ -235,20 +235,16 @@ impl AppTimers {
     }
 
     fn take_due(&mut self, now: Instant) -> Vec<String> {
+        let mut due = Vec::new();
         if self.deadlines.last().is_some_and(|(at, _)| *at <= now) {
             self.by_app.clear();
-            let mut due = std::mem::take(&mut self.deadlines)
-                .into_iter()
-                .map(|(_, app)| app)
-                .collect::<Vec<_>>();
-            due.sort_unstable();
-            return due;
-        }
-        let mut due = Vec::new();
-        while self.next_deadline().is_some_and(|at| at <= now) {
-            let (_, app) = self.deadlines.pop_first().unwrap();
-            self.by_app.remove(&app);
-            due.push(app);
+            due.extend(std::mem::take(&mut self.deadlines).into_iter().map(|(_, app)| app));
+        } else {
+            while self.next_deadline().is_some_and(|at| at <= now) {
+                let (_, app) = self.deadlines.pop_first().unwrap();
+                self.by_app.remove(&app);
+                due.push(app);
+            }
         }
         // Dispatch in app order even when several different deadlines have passed.
         due.sort_unstable();
