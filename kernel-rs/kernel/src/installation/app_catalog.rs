@@ -138,6 +138,17 @@ fn install(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+const ROUTE_HOLDER: &str = "SELECT app_id FROM installation_app_routes
+    WHERE kind=?1 AND address=?2 AND app_id<>?3 LIMIT 1";
+
+fn check_reservation(query: &mut rusqlite::Statement<'_>, kind: &str, address: &str, app: &str) -> Result<()> {
+    let holder: Option<String> = query.query_row(params![kind, address, app], |row| row.get(0)).optional()?;
+    if let Some(holder) = holder {
+        anyhow::bail!("Address {address} is already reserved by app {holder}.");
+    }
+    Ok(())
+}
+
 fn write_routes(
     db: &Connection,
     app: &str,
@@ -151,20 +162,10 @@ fn write_routes(
     if publication.routes.is_empty() {
         return Ok(());
     }
-    let mut reservation = db.prepare(
-        "SELECT app_id FROM installation_app_routes
-         WHERE kind=?1 AND address=?2 AND app_id<>?3 LIMIT 1",
-    )?;
+    let mut reservation = db.prepare(ROUTE_HOLDER)?;
     let mut insert = None;
     for ((kind, address), serves) in &publication.routes {
-        let holder: Option<String> = reservation
-            .query_row(params![kind, address, app], |row| row.get(0))
-            .optional()?;
-        ensure!(
-            holder.is_none(),
-            "Address {address} is already reserved by app {}.",
-            holder.unwrap_or_default()
-        );
+        check_reservation(&mut reservation, kind, address, app)?;
         let writer = match &mut insert {
             Some(statement) => statement,
             None => insert.insert(db.prepare(
@@ -263,19 +264,11 @@ pub(crate) fn check_import(tx: &Connection, root: &Path, app: &str) -> Result<()
         "App {app} cannot be restored while app {} has an unresolved catalog change.",
         pending.unwrap_or_default()
     );
-    for ((kind, address), _) in publication.routes {
-        let holder: Option<String> = tx
-            .query_row(
-                "SELECT app_id FROM installation_app_routes WHERE kind=?1 AND address=?2 AND app_id<>?3 LIMIT 1",
-                params![kind, address, app],
-                |row| row.get(0),
-            )
-            .optional()?;
-        ensure!(
-            holder.is_none(),
-            "Address {address} is already reserved by app {}.",
-            holder.unwrap_or_default()
-        );
+    if !publication.routes.is_empty() {
+        let mut reservation = tx.prepare(ROUTE_HOLDER)?;
+        for (kind, address) in publication.routes.keys() {
+            check_reservation(&mut reservation, kind, address, app)?;
+        }
     }
     Ok(())
 }
