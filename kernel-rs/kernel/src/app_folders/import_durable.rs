@@ -253,6 +253,13 @@ async fn replace_configured(
     let build = workspace.0.join("build");
     let prepared=async {
         stage_current(state,id,&stage).await?;
+        let live_assets = layout::assets(&state.data_root, id);
+        let assets = layout::assets(&stage, id);
+        if let Replacement::Publication(release) = &replacement && let Some(upload) = &release.input.assets {
+            upload.stage(live_assets, assets).await?;
+        } else {
+            crate::app_folders::assets::copy_tree(live_assets, assets).await?;
+        }
         let main=layout::database(&stage,id);
         let (schema, publication) = match &replacement {
             Replacement::Data(schema) => (*schema, Some(deployment)),
@@ -418,6 +425,9 @@ async fn apply(
             let source = sources::read(&root,id).await?;
             sources::materialize_version(&state.data_root, id, source.as_ref(), &settings, Some(&installed)).await?;
             write_atomic(&marker, br#"{"reason":"Rebuild the imported publication before serving."}"#).await?;
+            let assets = layout::assets(&state.data_root, id);
+            if assets.try_exists()? { fs::remove_dir_all(&assets)?; }
+            crate::app_folders::assets::copy_tree(layout::assets(&cut_root, id), assets).await?;
             for path in [layout::dist(&state.data_root,id), layout::server(&state.data_root,id)] {
                 if path.exists() { fs::remove_dir_all(path)?; }
             }

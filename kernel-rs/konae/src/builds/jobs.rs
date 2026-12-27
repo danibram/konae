@@ -16,7 +16,7 @@ pub(crate) use leases::{
 mod tests;
 
 const NOT_FOUND: &str = "Build not found or expired.";
-const RETENTION_MS: u64 = 24 * 60 * 60 * 1000;
+pub(super) const RETENTION_MS: u64 = 24 * 60 * 60 * 1000;
 const QUEUED_INSTALLATION: u64 = 8;
 const QUEUED_OWNER: u64 = 4;
 const QUEUED_PROJECT: u64 = 2;
@@ -32,6 +32,7 @@ pub(crate) struct Admission<'a> {
     pub base_revision: u64,
     pub candidate_digest: &'a str,
     pub input_digest: &'a str,
+    pub assets: Option<(&'a std::path::Path, &'a kernel::app_folders::assets::Upload)>,
     pub snapshot: &'a Value,
     pub modules: &'a Value,
     pub operation: &'a Value,
@@ -263,6 +264,9 @@ fn admit_with_budget(
         retained_bytes += MAX_DIFF_BYTES;
     }
     check_retained(&tx, input, retained, retained_bytes as u64)?;
+    if let Some((root, upload)) = input.assets {
+        super::assets::retain(&tx, root, input.project, upload)?;
+    }
     let id = Uuid::new_v4().to_string();
     tx.execute(
         "INSERT INTO build_jobs (

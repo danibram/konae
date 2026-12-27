@@ -248,7 +248,7 @@ async fn checked_build(
     let initial = &build.project["initialSettings"];
     anyhow::ensure!(initial.is_null() || deployment.is_none(),
         "Initial settings belong to a first release.");
-    let input = kernel::functions::parse_deploy_input(json!({
+    let mut input = kernel::functions::parse_deploy_input(json!({
         "project": build.project,
         "visibility": build.project["manifest"]["visibility"],
         "artifact": build.artifact,
@@ -258,6 +258,7 @@ async fn checked_build(
         "initialSignInMethods": initial["signInMethods"],
         "contactEmail": initial["contactEmail"],
     }))?;
+    input.assets = crate::builds::assets::resolve(state, project, &build.project).await?;
     Ok(ReviewedRelease {
         input,
         expires_at: build.expires_at,
@@ -289,6 +290,7 @@ pub(crate) async fn plan(
     let sources_id = a["sourcesTransferId"].as_str();
     let managed = a.get("buildRef").is_some();
     let project = if managed {
+        anyhow::ensure!(a.get("assetsTransferId").is_none(), "Attach assets to project_build before review.");
         anyhow::ensure!(transfer.is_none() && sources_id.is_none(), "A reviewed release takes only its build reference.");
         a["projectId"].as_str().context("A reviewed release needs projectId.")?.to_owned()
     } else {
@@ -329,27 +331,38 @@ pub(crate) async fn plan(
     if let Some(package) = input.initial_package.as_ref() {
         crate::package::verify(state, principal, &input.project.id, package).await?;
     }
+    let existing = find_project_deployment(&*state.deployments.read().await, &input.project.id);
+    let assets_id = a["assetsTransferId"].as_str();
+    if let Some(id) = assets_id {
+        input.assets = Some(kernel::app_folders::assets::Upload::from_transfer(state, principal, &project, id)?);
+    }
+    let assets = if let Some(upload) = &input.assets {
+        let app = existing.as_ref().map_or(project.as_str(), |d| d.id.as_str());
+        Some(upload.check(kernel::layout::assets(&state.data_root, app), input.artifact.files.keys().cloned().collect()).await?)
+    } else { None };
     let schema = validate_release(state, &input, None).await?;
     let _prepared_pin = kernel::functions::prepare_artifact(&state.kernel, input.server_artifact.as_ref()).await?;
-
-    let existing = find_project_deployment(&*state.deployments.read().await, &input.project.id);
     let (hostname, first_release) = match existing {
         Some(deployment) => (Some(deployment.hostname), false),
         None => (crate::hostname::planned(state, &input.project.slug, &input.project.id).await, true), };
     let url = hostname.as_deref().map(|hostname| deployment_url(&state.public_origin, hostname));
     let id = Uuid::new_v4().to_string();
     anyhow::ensure!(expires > now_ms(), "Build reference expired.");
-    let cleanup_uploads = match transfer {
+    let mut cleanup_uploads = match transfer {
         Some(id) => release_upload_ids(state, principal, id, sources_id).await?,
         None => Vec::new(),
     };
+    if let Some(id) = assets_id { cleanup_uploads.push(id.to_owned()); }
     let review_json = review.as_ref().map(serde_json::to_string).transpose()?;
     store(state)?.execute(
-        "INSERT INTO plans(id,owner,project,revision,transfer,expires,sources,source_revision,cleanup_uploads,package_id,reviewed_build,managed_policy)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-        params![id, owner.id, input.project.id, revision, transfer.unwrap_or(""), expires, sources_id, source_revision, serde_json::to_string(&cleanup_uploads)?, package_id, review_json, crate::builds::managed()],
+        "INSERT INTO plans(id,owner,project,revision,transfer,expires,sources,source_revision,cleanup_uploads,package_id,reviewed_build,managed_policy,assets_transfer)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+        params![id, owner.id, input.project.id, revision, transfer.unwrap_or(""), expires, sources_id, source_revision, serde_json::to_string(&cleanup_uploads)?, package_id, review_json, crate::builds::managed(), assets_id],
     )?;
     let mut plan = json!({"planId":id,"projectId":input.project.id,"expectedRevision":revision,"expectedSourcesRevision":source_revision,"artifactSha256":artifact_sha256,"visibility":input.visibility,"expiresAt":expires,"schema":schema.to_json(),"hostname":hostname,"url":url,"firstRelease":first_release});
+    if let Some(assets) = assets {
+        plan["assets"] = json!({"files":assets["files"], "bytes":assets["bytes"], "sha256":assets["sha256"]});
+    }
     if let Some(review) = review { review.identify(&mut plan); }
     Ok(plan)
 }
@@ -409,7 +422,7 @@ async fn apply_plan(
     confirmation: Option<&str>,
 ) -> Result<Value> {
     let plan = store(state)?.query_row(
-        "SELECT project, revision, transfer, expires, sources, source_revision, reviewed_build, managed_policy
+        "SELECT project, revision, transfer, expires, sources, source_revision, reviewed_build, managed_policy, assets_transfer
          FROM plans WHERE id=?1 AND owner=?2",
         params![id, owner.id],
         |r| Ok(ReleasePlan {
@@ -421,6 +434,7 @@ async fn apply_plan(
             source_revision: r.get(5)?,
             review_json: r.get(6)?,
             managed_policy: r.get(7)?,
+            assets_transfer: r.get(8)?,
         }),
     )?;
     mcp::owned_project(state, owner, &plan.project, "publish")?;
@@ -455,6 +469,10 @@ async fn apply_plan(
         input };
     anyhow::ensure!(input.project.id == plan.project, "Artifact belongs to another project.");
 
+    if let Some(id) = &plan.assets_transfer {
+        anyhow::ensure!(review.is_none(), "Attach assets to project_build before review.");
+        input.assets = Some(kernel::app_folders::assets::Upload::from_transfer(state, principal, &plan.project, id)?);
+    }
     prepare_publish(state, owner, confirmation, &mut input, &mut metadata).await?;
     let release = kernel::deployments::ProjectRelease {
         plan: id.to_owned(),
@@ -477,6 +495,7 @@ struct ReleasePlan {
     source_revision: u64,
     review_json: Option<String>,
     managed_policy: bool,
+    assets_transfer: Option<String>,
 }
 
 const IMPORT_REPLACE: &str = "replace must be sources, data or both.";
@@ -535,6 +554,8 @@ async fn import_into_catalogue(
     anyhow::ensure!(
         !a.get("artifactTransferId").is_some() || sources,
         "Pass artifactTransferId only when replace is sources or both.");
+    anyhow::ensure!(a.get("assetsTransferId").is_none() || sources,
+        "Pass assetsTransferId only when replace is sources or both.");
     let package: Option<crate::package::InitialPackage> = a
 .get("package").map(|value| serde_json::from_value(value.clone())).transpose()?;
     let confirmation = a["confirmSchema"].as_str();
@@ -562,6 +583,11 @@ async fn import_into_catalogue(
 ).await?;
             anyhow::ensure!(input.project.id == project, "The release belongs to another project.");
             kernel::runtime::keep_private(state, &mut input).await;
+            if let Some(id) = a["assetsTransferId"].as_str() {
+                let upload = kernel::app_folders::assets::Upload::from_transfer(state, principal, &project, id)?;
+                upload.check(kernel::layout::assets(&state.data_root, &deployment.id), input.artifact.files.keys().cloned().collect()).await?;
+                input.assets = Some(upload);
+            }
             let against = match &package {
                 Some(package) => package.database_path()?,
                 None => None,
@@ -586,11 +612,11 @@ async fn import_into_catalogue(
 
     if let Some((mut input, change)) = release {
         prepare_publish(state, owner, confirmation, &mut input, &mut metadata).await?;
-        let result = kernel::import::import_publication(
+        let result = Box::pin(kernel::import::import_publication(
             &locks, package.as_ref(), kernel::import::ImportRelease {
                 input, owner: owner.id.clone(), revision, metadata,
             },
-        ).await?;
+        )).await?;
         return Ok(match result {
             ImportPublication::Imported { backup, deployment } => ImportCatalogueOutcome::Answer(
                 json!({"imported":true, "replace":replace, "backup":backup, "schema":change.to_json(), "deployment":deployment}),

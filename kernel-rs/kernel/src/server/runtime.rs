@@ -544,9 +544,9 @@ pub fn transfer_tools(runtime: bool) -> Vec<Value> {
             if runtime {
                 "Start a size-bounded upload with an expected SHA-256 checksum. A file is at most the installation's per-file limit, which a refusal names."
             } else {
-                "Start a size-bounded upload with an expected SHA-256 checksum. An upload is at most 32 MiB unless it names a component of an export, which may be as large as that component's quota."
+                "Start a size-bounded upload with an expected SHA-256 checksum. An upload is at most 32 MiB unless it names an export component or the assets bundle for a release."
             },
-            json!({"size":{"type":"integer","minimum":1},"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"projectId":{"type":"string"},"component":{"type":"string","enum":crate::package::component_names()},"name":{"type":"string"},"type":{"type":"string"},"visibility":{"type":"string","enum":["private","public","app-users"]},"folder":{"type":"string"}}),
+            json!({"size":{"type":"integer","minimum":1},"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"projectId":{"type":"string"},"component":{"type":"string","enum":crate::package::component_names().into_iter().chain(["assets".to_owned()]).collect::<Vec<_>>()},"name":{"type":"string"},"type":{"type":"string"},"visibility":{"type":"string","enum":["private","public","app-users"]},"folder":{"type":"string"}}),
             &["size", "sha256"],
             false,
         ),

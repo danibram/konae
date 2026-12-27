@@ -61,7 +61,7 @@ pub fn copy_file_with_checksum(source: &Path, target: &Path) -> Result<(u64, Str
     Ok(measured)
 }
 
-fn checksum_copy(mut input: impl Read, mut output: impl Write) -> Result<(u64, String)> {
+pub fn checksum_copy(mut input: impl Read, mut output: impl Write) -> Result<(u64, String)> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 64 * 1024];
     let mut size = 0u64;

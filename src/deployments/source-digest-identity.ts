@@ -18,6 +18,7 @@ export async function sourceDigest(source: SourceFiles): Promise<string> {
 }
 
 export type CandidateProject = MiniAppProject & {
+  assetsDigest?: string;
   initialSettings?: Pick<AppSettings, "modules" | "signupPolicy" | "signInMethods" | "contactEmail">;
 };
 type CandidateScope = { ownerId: string; baseRevision: number; modules: NonNullable<MiniAppProject["modules"]> };
@@ -69,7 +70,7 @@ export async function freezeCandidate(project: CandidateProject, scope: Candidat
   const bytesDigest = await sourceDigest(frozen);
   const digest = await hashJson({
     v: 1, ownerId: snapshot.ownerId, projectId: frozen.id, name: frozen.name, slug: frozen.slug,
-    sourceDigest: bytesDigest, encodings: frozen.encodings ?? {},
+    sourceDigest: bytesDigest, assetsDigest: frozen.assetsDigest, encodings: frozen.encodings ?? {},
     directories: [...new Set(frozen.directories)].sort(byteOrder),
     manifest: frozen.manifest, modules: snapshot.modules, initialSettings: frozen.initialSettings });
   return freezeTree({ ...snapshot, projectId: frozen.id, sourceDigest: bytesDigest, candidateDigest: digest });

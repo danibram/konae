@@ -16,9 +16,9 @@ const { buildProjectInBrowser } = await import("../runtime/browser-build");
 const runtime = "window.miniapp = {};";
 const page = (title: string, body = "") => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title></head><body>${body}</body></html>`;
 
-function assemble(files: Record<string, string | Uint8Array>, options: { routing?: unknown; runtime?: string; sdk?: boolean; bundle?: (path: string) => { script: string; styles: string } } = {}) {
+function assemble(files: Record<string, string | Uint8Array>, options: { assets?: string[]; routing?: unknown; runtime?: string; sdk?: boolean; bundle?: (path: string) => { script: string; styles: string } } = {}) {
   return assembleStaticArtifact({
-    paths: Object.keys(files),
+    paths: Object.keys(files), hasAsset: path => options.assets?.includes(path) ?? false,
     read: async (file) => files[file],
     compile: async () => ({ styles: typeof files["styles.css"] === "string" ? files["styles.css"] : "", script: "console.log('app')" }),
     bundle: async (file) => options.bundle?.(file) ?? { script: `/* bundled ${file} */`, styles: "" },
@@ -26,6 +26,16 @@ function assemble(files: Record<string, string | Uint8Array>, options: { routing
 }
 
 describe("page path assets", () => {
+  test("a page can refer to published media without putting it in dist", async () => {
+    const artifact = await assemble({ "index.html": page("Listen", '<audio src="/assets/audio/hello.mp3"></audio><img src="/assets/images/cover.png">') },
+      { assets: ["audio/hello.mp3", "images/cover.png"] });
+    await expect(assemble({ "index.html": page("Missing", '<img src="/assets/missing.jpg">') })).rejects.toThrow("no assets/missing.jpg");
+    await expect(assemble({ "index.html": page("Missing", '<link rel="stylesheet" href="page.css">'), "page.css": "a { background: url(assets/missing.png) }" })).rejects.toThrow("no assets/missing.png");
+    expect(artifact.files["index.html"]).toContain("/assets/audio/hello.mp3");
+    expect(artifact.files["assets/audio/hello.mp3"]).toBeUndefined();
+    await expect(assemble({ "index.html": page("Code", '<script src="/assets/app.js"></script>') })).rejects.toThrow("no assets/app.js");
+  });
+
   test("a static document does not receive the SDK or runtime.js", async () => {
     const artifact = await assemble({ "index.html": page("Home") }, { sdk: false });
     expect(artifact.files["index.html"]).not.toContain("/runtime.js");

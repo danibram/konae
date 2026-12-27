@@ -73,7 +73,7 @@ async function register(kernel: Kernel, output?: string, buildId?: string) {
   if (await command.exited !== 0 || !result.includes("1 passed")) throw Error(result);
 }
 
-export async function reviewed(kernel: Kernel, project: CandidateProject) {
+export async function reviewed(kernel: Kernel, project: CandidateProject, assets?: Uint8Array) {
   const session = await kernel.owner.call<{ ownerId: string }>("session_inspect");
   expect(session).toMatchObject({ managedBuilds: true, can: { projectBuild: true, projectBuildRead: true, publish: true } });
   const current = await inspect(kernel, project.id);
@@ -84,7 +84,7 @@ export async function reviewed(kernel: Kernel, project: CandidateProject) {
   }
   const candidate = await freezeCandidate(project, { ownerId: session.ownerId, modules, baseRevision: current.sourcesRevision });
   await register(kernel);
-  let run = await startProjectBuild(kernel.owner, { projectId: project.id, snapshot: project, baseRevision: current.sourcesRevision,
+  let run = await startProjectBuild(kernel.owner, { projectId: project.id, snapshot: project, assets, baseRevision: current.sourcesRevision,
     candidateDigest: candidate.candidateDigest, requestId: crypto.randomUUID() });
   expect(run.inputDigest).toBe(await inputDigest(candidate, identityCase.profile));
   const output = await mkdtemp(path.join(path.dirname(kernel.data), "fixture-output-"));

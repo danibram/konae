@@ -170,6 +170,7 @@ pub fn initialize_store(root: &Path) -> Result<()> {
             ("package_id", "TEXT"),
             ("reviewed_build", "TEXT"),
             ("managed_policy", "INTEGER NOT NULL DEFAULT 0"),
+            ("assets_transfer", "TEXT"),
         ],
     )?;
 
@@ -218,6 +219,7 @@ mod tests {
             ("plans", "package_id"),
             ("plans", "reviewed_build"),
             ("plans", "managed_policy"),
+            ("plans", "assets_transfer"),
         ] { assert!(table_columns(&db, table).unwrap().contains(expected), "{table}.{expected}");
         }
         let sources: i64 = db.query_row("SELECT sources FROM projects WHERE id='legacy-app'", [], |row| row.get(0)).unwrap();

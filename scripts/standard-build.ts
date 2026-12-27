@@ -1,5 +1,6 @@
 import { withScratchDirectory } from "./build-scratch";
 import { ignoreMissingFile } from "./optional-file";
+import { lstatSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -116,14 +117,19 @@ export function typeConfigDigest(root: string, files: Map<string, string | undef
 }
 
 export async function buildPageEntries(options: {
-  root: string; source: SourceTree; sdk: boolean; runtime: string;
+  root: string; assetsRoot: string; deferAssets?: boolean; source: SourceTree; sdk: boolean; runtime: string;
   development?: boolean; routing?: AppSettings["manifest"]["routing"]; tools: StandardTools; onExternalInput?: () => void; tsconfig?: string;
 }) {
   const { root, source, sdk, routing, runtime, development, tools, onExternalInput, tsconfig } = options;
+  const assets = path.join(options.assetsRoot, "assets");
+  const hasAsset = (key: string) => {
+    if (options.deferAssets && !lstatSync(assets, { throwIfNoEntry: false })) return true;
+    return lstatSync(path.join(assets, key), { throwIfNoEntry: false })?.isFile() ?? false;
+  };
   const artifact = await tools.buildStandardPages({
     app: path.join(root, "app"), paths: Object.keys(source.files), read: async (file: string) => sourceContents(source, file),
     development, runtime, sdk, routing, warn: (message: string) => console.warn(`Warning: ${message}`),
-    assembleStaticArtifact: tools.assembleStaticArtifact, appEntry: tools.appEntry, onExternalInput, tsconfig });
+    assembleStaticArtifact: input => tools.assembleStaticArtifact({ ...input, hasAsset }), appEntry: tools.appEntry, onExternalInput, tsconfig });
   return folderFileEntries(artifact, "dist", contents => Buffer.from(contents, "base64"));
 }
 
@@ -159,7 +165,7 @@ export async function runGeneratedBuild(root: string, options: {
     let externalInputs = false;
     const onExternalInput = direct ? undefined : () => { externalInputs = true; };
     const entries = await buildPageEntries({
-      root: work, source, sdk, runtime: pageRuntime, development, routing: settings.manifest?.routing, tools, onExternalInput, tsconfig,
+      root: work, assetsRoot: root, source, sdk, runtime: pageRuntime, development, routing: settings.manifest?.routing, tools, onExternalInput, tsconfig,
     });
     if (!pagesOnly) {
       if (functions) validateFunctions(functions, { ...context, staticPaths: entries.map(entry => entry.path.slice(5)) });

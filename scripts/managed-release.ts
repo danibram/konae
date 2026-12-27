@@ -8,16 +8,17 @@ import { normalizeManifest } from "../src/deployments/manifest";
 import { SETTINGS_FILE, SOURCES_FOLDER, type AppSettings } from "../src/lib/app-folder";
 import { McpError, type McpClient } from "../src/mcp/client";
 import { settingsDigest } from "./settings-digest";
+import { readAssets } from "./project-assets";
 import { matchesSourceRevisionScope, sourceRevisionScope } from "./source-revision";
 import { exportDirectories, readSourceTree, fingerprintSourceTree, type SourceTree } from "./source-tree";
 
 type Client = Pick<McpClient, "call">;
 
-type Inspection = { project: { id: string }; sourcesRevision: number; savedCandidateDigest?: string | null; deployment: { id: string } | null };
+type Inspection = { assets?: Record<string, string>; project: { id: string }; sourcesRevision: number; savedCandidateDigest?: string | null; deployment: { id: string } | null };
 
-async function inspectManagedProject(client: Client, project: { id: string; name: string; slug: string; manifest: CandidateProject["manifest"] }, allowCreate: boolean, signal?: AbortSignal) {
+async function inspectManagedProject(client: Client, project: { id: string; name: string; slug: string; manifest: CandidateProject["manifest"] }, allowCreate: boolean, includeAssets: boolean, signal?: AbortSignal) {
   const projectId = project.id;
-  const inspect = () => client.call<Inspection>("project_inspect", { projectId, includeSavedCandidate: true }, signal);
+  const inspect = () => client.call<Inspection>("project_inspect", { projectId, includeSavedCandidate: true, ...(includeAssets && { includeAssets }) }, signal);
   try {
     return await inspect();
   } catch (error) {
@@ -36,7 +37,7 @@ async function inspectManagedProject(client: Client, project: { id: string; name
 
 export async function readManagedCandidate(
   root: string, client: Client, projectId: string | undefined, ownerId: string,
-  options: { allowCreate?: boolean; signal?: AbortSignal; checkSources?: (source: SourceTree) => Promise<void>; installation?: string } = {},
+  options: { uploadAssets?: boolean; allowCreate?: boolean; signal?: AbortSignal; checkSources?: (source: SourceTree) => Promise<void>; installation?: string } = {},
 ) {
   const { installation } = options;
   const marker = installation ? readSourceRevision(path.join(root, ".konae/source-revision.json")) : undefined;
@@ -48,7 +49,8 @@ export async function readManagedCandidate(
   await options.checkSources?.(source);
   const observed = installation ? markerRevision(marker, installation, id) : undefined;
   const allowCreate = options.allowCreate === true && (observed === undefined || observed === -1);
-  const inspected = await inspectManagedProject(client, { id, name, slug, manifest }, allowCreate, options.signal);
+  const assets = await readAssets(root);
+  const inspected = await inspectManagedProject(client, { id, name, slug, manifest }, allowCreate, !!assets && !!options.uploadAssets, options.signal);
   if (inspected.project?.id !== id || inspected.deployment === undefined) throw Error("The project inspection returned a different project or omitted its Deployment.");
   const matches = observed === undefined || observed === inspected.sourcesRevision || observed === -1 && inspected.sourcesRevision === 0 && !inspected.deployment;
   let modules: NonNullable<CandidateProject["modules"]> = {};
@@ -66,7 +68,8 @@ export async function readManagedCandidate(
   const project: CandidateProject = {
     id, name, slug, updatedAt: 0, manifest,
     ...source, directories: exportDirectories(settings.directories, source) ?? [],
-...(carriesInitialSettings ? { initialSettings } : {}) };
+    ...(assets && { assetsDigest: assets.digest }),
+    ...(carriesInitialSettings ? { initialSettings } : {}) };
   const candidate = await freezeCandidate(project, { ownerId, baseRevision: inspected.sourcesRevision, modules });
   if (!matches && inspected.savedCandidateDigest !== candidate.candidateDigest) {
     const mismatch = observed === -1 ? "This folder has no source revision for this installation and project."
@@ -75,7 +78,7 @@ export async function readManagedCandidate(
       : "Open the saved draft in the editor and reconcile the changes there before the first publication.";
     throw Error(`${mismatch} ${recovery}`);
   }
-  return { candidate, settings, source };
+  return { candidate, settings, source, assets, publishedAssets: inspected.assets };
 }
 
 
@@ -85,7 +88,7 @@ type LocalRequest = {
   warn: (message: string) => void; confirm: ConfirmSchema; planOnly?: boolean;
   productionRequirements?: (root: string, confirmation?: string | null) => Promise<string[]>;
 };
-type SourceMarker = ReturnType<typeof sourceRevisionScope> & Awaited<ReturnType<typeof fingerprintSourceTree>> & { settingsDigest: string };
+type SourceMarker = ReturnType<typeof sourceRevisionScope> & Awaited<ReturnType<typeof fingerprintSourceTree>> & { settingsDigest: string; assetsDigest?: string };
 type Pending = { plan: ReviewedReleasePlan; marker: SourceMarker };
 
 function saveJson(file: string, value: unknown) {
@@ -129,12 +132,12 @@ export async function publishManagedLocal({ root, installation, projectId, clien
   };
   const prepare = async () => {
     requirePublish();
-    const { candidate, settings, source } = await readFolder();
+    const { candidate, settings, source, assets } = await readFolder();
     const { candidateDigest, baseRevision: observedSourcesRevision } = candidate;
     const plan = await planReviewedProject(client, {
       projectId, review: { buildRef: review.buildRef, artifactDigest: review.reviewedArtifactDigest, candidateDigest },
       readCurrent: async () => ({ candidateDigest, observedSourcesRevision }) });
-    const marker = { ...scope, ...await fingerprintSourceTree(source), settingsDigest: settingsDigest(settings) };
+    const marker = { ...scope, assetsDigest: assets?.digest, ...await fingerprintSourceTree(source), settingsDigest: settingsDigest(settings) };
     return { plan, marker, projectName: candidate.project.name };
   };
   if (planOnly) {

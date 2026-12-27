@@ -63,6 +63,9 @@ pub(crate) fn candidate_digest(owner_id: &str, project: &Value, modules: &Value)
         ensure!(settings.is_object(), "Invalid initial build settings.");
         identity["initialSettings"] = settings.clone();
     }
+    if let Some(digest) = project.get("assetsDigest") {
+        identity["assetsDigest"] = digest.clone();
+    }
     digest_json(identity)
 }
 

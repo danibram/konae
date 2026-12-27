@@ -66,6 +66,7 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         Some(recovered) } else { settings.released.clone() };
     let dist = read_dist(&layout::dist(root, id))
         .with_context(|| format!("apps/{id}/dist/ is missing or not readable. Build it with npm run build"))?;
+    super::assets::validate_references(dist.iter().map(|(key, bytes)| (key.as_str(), bytes.as_slice())), &layout::assets(root, id), None)?;
     let dist_digest = version_of(&dist);
     let server_artifact = crate::functions::read_artifact(&layout::server(root, id))?;
     let server = crate::functions::validate_artifact(server_artifact.as_ref().map(|a| &a.manifest), server_artifact.as_ref())?;
@@ -166,6 +167,7 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         initial_sign_in_methods: Some(settings.sign_in_methods.clone()),
         initial_modules: Some(settings.modules.clone()),
         initial_package: None,
+        assets: None,
         contact_email: settings.contact_email.clone().or_else(|| released.as_ref().and_then(|snapshot| snapshot.contact_email.clone())),
         schema_confirmation: None,
     };

@@ -498,3 +498,28 @@ test.skipIf(!wasm)("a Wasm initialization failure preserves the previous deploym
   expect(handler.status).toBe(200);
   expect(await handler.text()).toBe("original handler");
 }, 180_000);
+
+test("a reviewed release binds its static assets to the confirmed plan", async () => {
+  const project = projectFixture("managed_assets", "asset release");
+  project.files["index.html"] += '<link rel="preload" href="/assets/data/series.json" as="fetch">';
+  await create(source, project);
+  const data = Buffer.from("[1,2]");
+  const index = [{ path: "data/series.json", size: data.length, sha256: await checksum(data) }];
+  const bundle = Buffer.concat([Buffer.from(JSON.stringify(index) + "\n"), data]);
+  const build = await reviewed(source, { ...project, assetsDigest: await checksum(Buffer.from(JSON.stringify(index))) }, bundle);
+  const review = await openReview(build);
+  expect(await (await appFetch(source, review.hostname, "/assets/data/series.json")).text()).toBe("[1,2]");
+  const upload = await source.owner.upload(Buffer.from("[]\n"), project.id, "assets");
+  await expect(source.owner.call("release_plan", { ...build.args, assetsTransferId: upload.transferId })).rejects.toThrow("before review");
+  await source.owner.cancel(upload.transferId);
+  const planned = await source.owner.call<Plan>("release_plan", build.args);
+  expect(planned).toMatchObject({ ...build.identity, assets: { files: 1, bytes: data.length, sha256: await checksum(bundle) } });
+  const receipt = await apply(source, planned.planId);
+  expect((await readReceipt(source, project.id, planned.planId)).receipt).toEqual(receipt);
+  expect(await (await appFetch(source, receipt.hostname, "/assets/data/series.json")).text()).toBe("[1,2]");
+  await expect(source.owner.call("transfer_status", { transferId: upload.transferId })).rejects.toThrow();
+  const { initialSettings: _, ...next } = project;
+  const inherited = await reviewed(source, next);
+  const inheritedUrl = await openReview(inherited);
+  expect(await (await appFetch(source, inheritedUrl.hostname, "/assets/data/series.json")).text()).toBe("[1,2]");
+}, 120_000);
