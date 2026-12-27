@@ -518,28 +518,6 @@ pub(crate) async fn serve_page_path(
     let canonical = address.as_ref().and_then(|address| {
         page.get("path")
 .and_then(Value::as_str).map(|pattern| seo::page_path_canonical(&address.url, pattern, &params)) });
-    let description = row.get("description").and_then(Value::as_str).unwrap_or("");
-    let image = row.get("image").and_then(Value::as_str).map(|image| {
-        if image.starts_with("http://") || image.starts_with("https://") {
-            image.to_owned()
-        } else {
-            format!(
-                "{}/{}",
-                address
-                    .as_ref()
-                    .map_or(deployment.url.as_str(), |address| address.url.as_str())
-                    .trim_end_matches('/'),
-                image.trim_start_matches('/')) } });
-    let title = row.get("title").and_then(Value::as_str).filter(|title| !title.is_empty());
-    let html = if let Some(title) = title {
-        seo::page_html(
-            &bytes,
-            &Value::Object(params),
-            title,
-            description,
-            image.as_deref(),
-            canonical.as_deref(),
-) } else { seo::page_params_html(&bytes, &Value::Object(params)) };
     let row_bytes = serde_json::to_vec(row).unwrap_or_default();
     let seo_state = serde_json::to_vec(&deployment.modules["seo"]).unwrap_or_default();
     let digest = sha2::Sha256::digest(
@@ -551,8 +529,27 @@ pub(crate) async fn serve_page_path(
         ].concat());
     let etag = format!("\"{}-{}\"", deployment.artifact_version, hex::encode(digest));
     count_page_view(state, deployment, headers, file).await;
+    let title = row.get("title").and_then(Value::as_str).filter(|title| !title.is_empty());
     let mut response = if crate::etag_matches(headers, &etag) {
-        StatusCode::NOT_MODIFIED.into_response() } else { artifact_response(html, file) };
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        let params = Value::Object(params);
+        let html = if let Some(title) = title {
+            let description = row.get("description").and_then(Value::as_str).unwrap_or("");
+            let image = row.get("image").and_then(Value::as_str).map(|image| {
+                if image.starts_with("http://") || image.starts_with("https://") {
+                    image.to_owned()
+                } else {
+                    let base = address.as_ref().map_or(deployment.url.as_str(), |a| a.url.as_str());
+                    format!("{}/{}", base.trim_end_matches('/'), image.trim_start_matches('/'))
+                }
+            });
+            seo::page_html(&bytes, &params, title, description, image.as_deref(), canonical.as_deref())
+        } else {
+            seo::page_params_html(&bytes, &params)
+        };
+        artifact_response(html, file)
+    };
     response.headers_mut().insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
     response.headers_mut().insert(
         header::CACHE_CONTROL,
