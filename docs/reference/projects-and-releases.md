@@ -31,7 +31,7 @@ Read `platform_guide` with `{"topic":"design"}` for component markup and design 
 
 The template is `tasks`, `notes` (the default), `members`, `form`, `webhook`, `digest` or `gallery`. Without a `manifest` the project takes the template's visibility.
 
-`project_inspect` returns the project, its Deployment and `sourcesRevision`. The revision advances when Konae accepts source changes through project creation, source saves, releases, imports or a source backup restore.
+`project_inspect` returns the project, its Deployment and `sourcesRevision`. Set `includeAssets: true` for the [published asset paths and checksums](../mcp-tools.md#publish-static-assets). The revision advances when Konae accepts source changes through project creation, source saves, releases, imports or a source backup restore.
 
 The editor uploads a new app's sources without a `projectId`, then calls `project_create` with `sourcesTransferId`. Konae checks the files and saves the project and its sources in one transaction, answering `sourcesRevision: 1`. A failed upload leaves no project. Repeating the same files returns the saved revision. Other files cannot replace a save through `project_create`.
 
@@ -102,6 +102,8 @@ With managed builds enabled, the editor, CLI and agent compile the candidate on 
 
 The review Kernel generates temporary credentials for signed routes and authenticated Calls. Planning and applying the release check the credentials configured on the destination installation.
 
+When replacing [static assets](../mcp-tools.md#publish-static-assets), pass `assetsTransferId` to `project_build` with a `publish` grant. The review serves those files. If you change them, build and review again. A release with no upload keeps the published assets.
+
 The managed result fixes both artifact trees. If sources, settings or permissions change, plan and apply check whether the reviewed candidate still matches. Imports and restores continue to validate the artifacts in their app folders.
 
 ### Propose a dependency edit
@@ -143,7 +145,7 @@ Use `release_read { projectId, planId }` with a current `read` grant for that pr
 
 The CLI and editor send the source revision they observed. `release_plan` and `release_apply` both refuse if the sources changed, including a save made after planning. A stale refusal names `sources.revision-conflict`. Pull before publishing again.
 
-A successful release advances the revision and stores the files of `app/` beside `dist/`. Repeating an applied plan returns its receipt. A republish keeps the address and the database, and stops serving files the new artifact lacks.
+A successful release advances the revision and stores `app/`, `dist/` and any [static assets](../cli.md#publish-static-assets) together. Repeating an applied plan returns its receipt. A republish keeps the address and the database, and stops serving files the new artifact lacks.
 
 ### Source and artifact uploads
 
@@ -154,6 +156,7 @@ The source upload carries every file of `app/`, with binary files encoded as bas
 | Decoded sources | 20 MiB across at most 1000 files, with paths up to 240 bytes |
 | Serialized source upload | 32 MiB |
 | Build Artifact | 16 MiB decoded and 1000 files |
+| Static assets in `assets/` | 256 MiB across 50,000 files, plus a 24 MiB index |
 
 The editor and CLI apply the same source path, file-count and decoded-size rules. Source files may be binary, and base64 encodings keep their bytes.
 

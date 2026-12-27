@@ -135,8 +135,11 @@ The source byte limit counts decoded bytes. JSON escaping can make the upload la
 | Owner transfers | Expire after one hour, eight at a time per owner, 128 per installation |
 | App user transfers | Expire after 10 minutes, two at a time per app user, 32 per Deployment |
 | Visitor transfers | Two at a time per client address, 16 per public Deployment |
-| Owner transfer size | Up to 32 MiB, or an export component's limit |
+| Owner transfer size | Up to 32 MiB by default. Export components and asset bundles have separate limits |
 | Artifact | At most 1000 files and 16 MiB after base64 is decoded |
+| [Static assets](./cli.md#publish-static-assets) | 50,000 files totaling 256 MiB per release, including files reused from the previous release |
+| [Asset bundle](./mcp-tools.md#publish-static-assets) | 24 MiB for the JSON index including its final LF, plus the bytes of new or changed files |
+| Asset paths | Up to 512 UTF-8 bytes relative to `assets/`, 32 path segments and 255 bytes per segment |
 | Export components | Database 256 MiB, accounts 64 MiB, Usage 128 MiB, files within the destination's quota |
 
 ## Usage store
