@@ -40,7 +40,7 @@ pub fn validate_action(name: &str, action: &ActionDefinition) -> Result<(), crat
 }
 
 pub fn check_program(program: &ActionProgram) -> Result<(), crate::refusal::Refusal> {
-    let mut paths: Vec<(String, String)> = Vec::new();
+    let mut paths: Vec<(&str, &str)> = Vec::new();
     let mut files = std::collections::HashMap::<&str, (&str, usize)>::new();
     let mut names = program.actions.keys().collect::<Vec<_>>();
     names.sort();
@@ -62,7 +62,7 @@ pub fn check_program(program: &ActionProgram) -> Result<(), crate::refusal::Refu
         if let Some((earlier, _)) = paths.iter().find(|(_, prior)| page_paths_overlap(prior, path)) {
             return Err(crate::refusal::refuse("page.duplicate", format!("Actions {earlier} and {name} both bind page path {path}.")));
         }
-        paths.push((name.to_string(), path.to_owned()));
+        paths.push((name.as_str(), path));
     }
     for (name, action) in &program.actions {
         let Some(list) = action.page.as_ref().and_then(|page| page.get("list")).and_then(Value::as_str) else { continue };
