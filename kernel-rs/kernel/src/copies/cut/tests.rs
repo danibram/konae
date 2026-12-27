@@ -780,7 +780,7 @@ async fn confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_
     crate::copies::restore_portable_app_history(
         &portable,
         app,
-        &restore_storage,
+        crate::copies::RestoreSource::Copy(&restore_storage),
         &draft,
         &released,
     )
@@ -909,7 +909,7 @@ async fn confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_
         &source, repository_id, Some(copy_key.as_ref()), Some(&copy_id), &state.installation, &complete,
     ).await?;
     crate::copies::validation::check_materialized(&complete, &full.files)?;
-    crate::copies::portable::restore(&complete, &full.files, Some(&storage)).await?;
+    crate::copies::portable::restore(&complete, &full.files, Some(crate::copies::RestoreSource::Copy(&storage))).await?;
     assert!(layout::database(&complete, app).is_file());
     for kind in [Kind::Identity, Kind::Usage, Kind::Secrets] {
         assert!(auxiliary::path(&complete, app, kind)?.is_file());
@@ -930,7 +930,7 @@ async fn confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_
     crate::copies::restore_portable_app_history(
         &signed_restore,
         app,
-        &storage,
+        crate::copies::RestoreSource::Copy(&storage),
         &app_reference.source_draft,
         &app_reference.source_released,
     )
