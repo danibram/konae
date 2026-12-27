@@ -22,11 +22,16 @@ const INSTANCES: usize = 8;
 const ADMISSION: usize = 64;
 const DEPLOYMENT_ADMISSION: usize = 8;
 
+#[cfg(test)]
+type TestHandler = fn(&dyn RequestBody, &mut dyn FnMut(&str, Value) -> Result<Value, String>) -> Output;
+
 #[derive(Clone)]
 struct Config {
     executable: PathBuf,
     policy: MemoryPolicy,
     wasm: bool,
+    #[cfg(test)]
+    handler: Option<TestHandler>,
 }
 
 struct Slot {
@@ -139,6 +144,20 @@ pub(crate) struct Admission {
 }
 
 impl Runtime {
+    #[cfg(test)]
+    pub(crate) fn with_test_handler(handler: TestHandler) -> Self {
+        Self::new(
+            Some(Config {
+                executable: PathBuf::new(),
+                policy: MemoryPolicy::Wasm,
+                wasm: true,
+                handler: Some(handler),
+            }),
+            Duration::from_secs(5),
+            Duration::from_secs(60),
+        )
+    }
+
     pub fn disabled() -> Self {
         Self::new(None, Duration::from_millis(1000), Duration::from_secs(60))
     }
@@ -155,6 +174,8 @@ impl Runtime {
                 executable,
                 policy,
                 wasm,
+                #[cfg(test)]
+                handler: None,
             }),
             deadline,
             idle,
@@ -484,6 +505,15 @@ impl Lease {
         budget: &Budget,
         callback: &mut dyn FnMut(&str, Value) -> Result<Value, String>,
     ) -> RunResult {
+        #[cfg(test)]
+        if let Some(handler) = self.config.handler {
+            return RunResult {
+                output: Ok(handler(body.as_ref(), callback)),
+                initialization: Duration::ZERO,
+                execution: Duration::ZERO,
+                cold: true,
+            };
+        }
         self.run_inner(
             function,
             bundles,
@@ -734,6 +764,8 @@ mod kernel_environment {
                 executable,
                 policy,
                 wasm,
+                #[cfg(test)]
+                handler: None,
             }),
             deadline,
             idle,

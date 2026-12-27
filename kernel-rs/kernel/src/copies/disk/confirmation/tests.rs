@@ -1,14 +1,13 @@
 use super::*;
 use crate::{
     AppState, Deployment,
-    functions::{invocation::{self, Admission, InvocationConfig}, tests::{publish, release}},
+    functions::{runtime::Runtime, tests::{publish, release}},
     tests::{TempRoot, body_json},
 };
 use axum::{body::Body, extract::Request, http::StatusCode};
 use futures_util::FutureExt;
-use konae_functions_executor::{Budget, Output};
+use konae_functions_executor::Output;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use tower::ServiceExt;
 
@@ -159,7 +158,7 @@ async fn critical_signal_waits_for_usage_before_requesting_a_cut() -> Result<()>
     };
     let answer = body_json(response).await;
     assert_eq!(answer["result"]["isError"], true, "{answer}");
-    assert!(state.copies.replica.pending.lock().unwrap().is_none());
+    assert_eq!(answer["result"]["content"][0]["text"], "Could not confirm the Signal in Usage.");
 
     db.execute_batch("DROP TRIGGER reject_signal")?;
     let reply = waiting(&state, request(&deployment, "order.placed")).await;
@@ -171,31 +170,24 @@ async fn critical_signal_waits_for_usage_before_requesting_a_cut() -> Result<()>
 }
 
 #[tokio::test]
-async fn http_function_replay_waits_for_a_new_cut_without_running_sql_again() -> Result<()> {
+async fn http_function_post_and_replay_wait_for_new_cuts_without_repeating_sql() -> Result<()> {
     tokio::time::timeout(Duration::from_secs(5), async {
         let root = TempRoot::new("konae-durable-function");
-        let (state, deployment) = fixture(&root, Replica::parse("orders/orders.save", true, "all")?).await;
-        let config = InvocationConfig {
-            app_id: APP.into(), release_id: deployment.artifact_version.clone(),
-            database: Some(crate::layout::database(&root, APP)),
-            program: crate::actions::checked_program(&root, &deployment)?,
-            function_name: APP.into(),
-            function: deployment.server.as_ref().unwrap().manifest.functions[APP].clone(),
-            actor: None, method: "POST".into(), path: PATH.into(), body_len: 0,
-            fingerprint: invocation::request_fingerprint_v3("POST", PATH, 0, &Sha256::digest([]).into(), &[])?,
-            headers: vec![], idempotency_key: Some("once".into()),
-        };
-        let Admission::Run(mut run) = invocation::admit(config, Budget::new(Duration::from_secs(5)))? else {
-            panic!("Expected a new invocation");
-        };
-        run.action("orders.save", &json!({}))?;
-        run.finish(Output { status: 204, headers: vec![], body: String::new() })?;
+        let (mut state, deployment) = fixture(&root, Replica::parse("orders/orders.save", true, "all")?).await;
+        state.functions = Arc::new(Runtime::with_test_handler(|body, call| {
+            assert!(body.read_chunk(1024).unwrap().done);
+            call("action", json!({"name": "orders.save", "input": {}})).unwrap();
+            Output { status: 204, headers: vec![], body: String::new() }
+        }));
         let post = || Request::post(PATH).header("host", &deployment.hostname)
             .header("idempotency-key","once").body(Body::empty()).unwrap();
-        let retry = waiting(&state, post()).await;
-        let failure: Result<()> = state.copies.replica.attempt(async { anyhow::bail!("offline") }).await;
-        assert!(failure.is_err());
-        assert_eq!(retry.await?.status(), StatusCode::SERVICE_UNAVAILABLE);
+        for _ in 0..2 {
+            let reply = waiting(&state, post()).await;
+            assert_eq!(count(&root), 1);
+            let failure: Result<()> = state.copies.replica.attempt(async { anyhow::bail!("offline") }).await;
+            assert!(failure.is_err());
+            assert_eq!(reply.await?.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
         let retry = waiting(&state, post()).await;
         state.copies.replica.attempt(async { Ok(()) }).await?;
         let response = retry.await?;
