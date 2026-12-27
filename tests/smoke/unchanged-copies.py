@@ -117,17 +117,16 @@ def trial(binary, previous, gate, root):
     assert weekly["GET history app-data"], "The weekly check read no stored file"
     assert weekly["GET copy app-data"] or not previous, "The weekly check read no copied file"
     assert not weekly["PUT copy app-data"], "The weekly check uploaded files again"
-    if previous:
-        with installation.server(previous, dict(env, **settings)) as (port, _):
-            copy(port, final)
     drill = dict(env, **settings, KONAE_DATA_DIR=str(root / "drill"), KONAE_STORAGE_S3_BUCKET="konae-restore-drill")
     subprocess.run(["mc", "mb", "--quiet", "lab/konae-restore-drill"], check=True, capture_output=True)
     remote = f"s3://{bucket}/copies/"
-    points = [(copies, point["directory"])]
+    points = [(binary, copies, point["directory"])]
     if previous:
-        points += [(remote, final["s3"]), (copies, earlier["directory"]), (remote, earlier["s3"])]
-    for source, selected in points:
-        result = subprocess.run([binary, "restore", "--verify-only", "--copy", selected, "--from", source],
+        points += [(binary, remote, final["s3"]), (binary, copies, earlier["directory"]),
+                   (binary, remote, earlier["s3"]), (previous, copies, final["directory"]),
+                   (previous, remote, final["s3"])]
+    for reader, source, selected in points:
+        result = subprocess.run([reader, "restore", "--verify-only", "--copy", selected, "--from", source],
                                 env=drill, capture_output=True, text=True, timeout=90)
         assert result.returncode == 0, result.stderr[-2000:]
         assert json.loads(result.stdout.splitlines()[-1])["verified"]

@@ -15,4 +15,4 @@ for name in BIND DOMAIN HOST_SUFFIX PUBLIC_ORIGIN SETUP_KEY MAIL_TRANSPORT COPY_
   args+=(-e "KONAE_$name")
 done
 exec docker run --rm --network host --user "$(id -u):$(id -g)" \
-  -v "$KONAE_DATA_DIR:/data" -e RUST_MIN_STACK "${args[@]}" "$image"
+  -v "$KONAE_DATA_DIR:/data" -e RUST_MIN_STACK "${args[@]}" "$image" "$@"

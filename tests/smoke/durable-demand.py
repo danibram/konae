@@ -88,19 +88,22 @@ def main(binary):
             _, session = app.app_login(port, host, app.ACCOUNTS[1])
             print("identity recovered while the sibling stayed available", flush=True)
 
+            write("armed")
+            expected = sorted(expected + ["armed"])
             offset = len(gate.observe())
-            gate.arm(lambda p: f"/apps/{name}/data/segments/" in p, "unavailable")
+            gate.arm(lambda p: f"/apps/{name}/data/head" in p, "unavailable", method=None)
             try:
                 refused(lambda: write("lost"))
-                assert any(e.get("status") == 503 for e in gate.observe()[offset:])
+                assert any(e["method"] == "PUT" and e.get("status") == 503 for e in gate.observe()[offset:])
             finally:
                 gate.open()
             installation.wait(lambda: any(e["method"] == "GET" and f"/apps/{name}/data/snapshots/" in e["path"]
                                         for e in gate.observe()[offset:]), "no background recovery", 20)
             assert read() == expected
+            write("fresh")
+            expected = sorted(expected + ["fresh"])
             offset = len(gate.observe())
-            gate.arm(lambda p: f"/apps/{name}/data/head" in p and not gate.reached.is_set(), "before",
-                     after_puts=(f"/apps/{name}/data/segments/",))
+            gate.arm(lambda p: f"/apps/{name}/data/head" in p and not gate.reached.is_set(), "before")
             try:
                 refused(lambda: write("late"))
                 assert gate.reached.is_set()
@@ -113,8 +116,7 @@ def main(binary):
             write("recovered")
             assert read() == expected + ["recovered"]
             offset = len(gate.observe())
-            gate.arm(lambda p: f"/apps/{name}/data/head" in p, "after", method=None,
-                     after_puts=(f"/apps/{name}/data/segments/",))
+            gate.arm(lambda p: f"/apps/{name}/data/head" in p, "after", method=None)
             with ThreadPoolExecutor(1) as pool:
                 waiting = pool.submit(refused, lambda: write("saved"))
                 try:

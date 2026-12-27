@@ -216,10 +216,17 @@ def publish(port, owner):
         smoke.call(port, OWNER_HOST, "transfer_cancel", {"transferId": transfer}, owner, owner=True)
 
 
-def crash_live_request(gate, port, process, pool, at, invoke, root, resource, log_path):
+def gate_commit(gate, stage, root, sql, value):
+    # The lease claim also writes the head. Wait for the local transaction to commit.
+    def committed(path):
+        return (path.split("?")[0].endswith(f"/apps/{APP}/data/head")
+                and not gate.reached.is_set() and bool(rows(app_db(root), sql, (value,))))
+    gate.arm(committed, stage)
+
+
+def crash_live_request(gate, port, process, pool, at, invoke, root, resource, log_path, sql, value):
     event_start = len(gate.observe())
-    gate.arm(lambda path: path.split("?")[0].endswith(f"/apps/{APP}/data/head"), at,
-             after_puts=(f"/apps/{APP}/data/segments/",))
+    gate_commit(gate, at, root, sql, value)
     request = pool.submit(invoke)
     if not gate.reached.wait(20):
         if request.done():
@@ -234,7 +241,7 @@ def crash_live_request(gate, port, process, pool, at, invoke, root, resource, lo
                     if e["method"] == "PUT" and f"/apps/{APP}/data/segments/" in e["path"]]
     app_heads = [(e["method"], e["path"], e.get("status"), e.get("response_dropped")) for e in observed
                  if e["method"] == "PUT" and e["path"].split("?")[0].endswith(f"/apps/{APP}/data/head")]
-    if not app_segments or not app_heads:
+    if not app_heads:
         raise AssertionError(f"uncorrelated {resource} cut: appSegments={app_segments}, appHeads={app_heads}")
     process.send_signal(signal.SIGKILL)
     process.wait(timeout=10)
@@ -265,7 +272,7 @@ def start_notice_case(binary, env, root, gate, host, member_cookie, phase, evide
             crash_events = crash_live_request(
                 gate, port, process, pool, phase,
                 lambda: rpc(port, "actions_invoke", {"name": "notices.create", "input": {"id": marker}}, member_cookie, host=host),
-                root, "notices", crash_log)
+                root, "notices", crash_log, "SELECT 1 FROM notices WHERE id=?", marker)
     with installation.server(binary, env, log_path=restart_log) as (port, _):
         # The Kernel can rotate a deployment cookie while recovering app identity.
         # Log in over the same public route used by the synthetic app client.
@@ -300,7 +307,7 @@ def start_document_case(binary, env, root, gate, host, member_cookie, phase, evi
             crash_events = crash_live_request(
                 gate, port, process, pool, phase,
                 lambda: rpc(port, "actions_invoke", {"name": "invoices.issue", "input": {"id": invoice}}, member_cookie, host=host),
-                root, "documents", crash_log)
+                root, "documents", crash_log, "SELECT 1 FROM invoices WHERE id=? AND issued=1", invoice)
     with installation.server(binary, env, log_path=restart_log) as (port, _):
         member_cookie = smoke.app_login(port, host, MEMBER_EMAIL)[1]
         if phase == "before":
@@ -328,8 +335,7 @@ def run_intake(binary, env, root, gate, phase):
     child_env = dict(env, KONAE_EXECUTION_MODE="test")
     command = [str(binary), "test", "intake", "camera", "--path", f"{phase}.bin", "--file", str(staged), "--app", APP]
     event_start = len(gate.observe())
-    gate.arm(lambda path: path.split("?")[0].endswith(f"/apps/{APP}/data/head"), phase,
-             after_puts=(f"/apps/{APP}/data/segments/",))
+    gate_commit(gate, phase, root, "SELECT 1 FROM __konae_intake_versions WHERE path=?", f"{phase}.bin")
     with log.open("w+b") as output:
         process = subprocess.Popen(command, env=child_env, stdout=output, stderr=subprocess.STDOUT)
         if not gate.reached.wait(30):
@@ -354,7 +360,7 @@ def run_intake(binary, env, root, gate, phase):
                         if e["method"] == "PUT" and f"/apps/{APP}/data/segments/" in e["path"]]
         app_heads = [(e["method"], e["path"], e.get("status"), e.get("response_dropped")) for e in observed
                      if e["method"] == "PUT" and e["path"].split("?")[0].endswith(f"/apps/{APP}/data/head")]
-        if not app_segments or not app_heads:
+        if not app_heads or len(versions_at_head) != 1 or jobs_at_head != [("pending", 0)]:
             process.send_signal(signal.SIGKILL); process.wait(timeout=10); gate.abort(); gate.open()
             raise AssertionError(f"uncorrelated File intake cut: appSegments={app_segments}, appHeads={app_heads}")
         process.send_signal(signal.SIGKILL)
@@ -558,8 +564,7 @@ def start_cron_cases(binary, kernel_binary, env, root, gate, host, member_cookie
         align_after_minute()
         slot = int(time.time() // 60)
         event_start = len(gate.observe())
-        gate.arm(lambda path: path.split("?")[0].endswith(f"/apps/{APP}/data/head"), stage,
-                 after_puts=(f"/apps/{APP}/data/segments/",))
+        gate_commit(gate, stage, root, "SELECT 1 FROM cron_runs WHERE slot=?", slot)
         label = f"cron-{stage}-head"
         with installation.server(binary, env, log_path=root.parent / f"{label}-crash.log") as (port, process):
             wait_for_copy_idle(port)
@@ -577,7 +582,7 @@ def start_cron_cases(binary, kernel_binary, env, root, gate, host, member_cookie
                             if e["method"] == "PUT" and f"/apps/{APP}/data/segments/" in e["path"]]
             app_heads = [(e["method"], e["path"], e.get("status"), e.get("response_dropped")) for e in observed
                          if e["method"] == "PUT" and e["path"].split("?")[0].endswith(f"/apps/{APP}/data/head")]
-            if not app_segments or not app_heads:
+            if not app_heads:
                 process.send_signal(signal.SIGKILL); process.wait(timeout=10); gate.abort(); gate.open()
                 raise AssertionError(f"uncorrelated cron cut: appSegments={app_segments}, appHeads={app_heads}")
             claim_at_gate = cron_claim_state(root)

@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 
 from support import app, assertions, fixtures, installation
+from support.history import cli
 
 HERE = Path(__file__).resolve().parent
 HOST, OTHER = fixtures.HOST, fixtures.SLEEPER
@@ -60,6 +61,14 @@ def probes(port, pages):
         for host, digest in pages.items()]
 
 
+def next_point(port, previous=None):
+    def fresh():
+        reports = installation.complete(port) or []
+        return next((r["lastCopyId"] for r in reports
+                     if r["kind"] == "points" and r["lastCopyId"] != previous), None)
+    return installation.wait(fresh, "no new restore point", 60)
+
+
 def scenario(args, work, report):
     data = work / "data"
     data.mkdir()
@@ -94,6 +103,11 @@ def scenario(args, work, report):
                     pages[host] = sha(body)
                 for email in app.ACCOUNTS:
                     app.app_account(port, HOST, email)
+                reply, _ = installation.request(port, "/_konae/mcp", {
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize"}, {"Host": HOST})
+                version = reply["result"]["serverInfo"]["version"]
+                result["version"] = version
+                restore_before_rollback = args.previous != args.candidate and (version.startswith("0.30.") or version == "0.31.0")
             if rows:
                 try:
                     preserved = assertions.entries(port, session)
@@ -138,17 +152,25 @@ def scenario(args, work, report):
         result["shutdownMs"] = round((time.monotonic() - stop) * 1000)
         if phase == "candidate":
             result["restartPreserved"] = False
-            with installation.server(binary, env) as (port, _):
+            restart = dict(env, KONAE_COPY_INTERVAL_SECONDS="2") if restore_before_rollback else env
+            with installation.server(binary, restart) as (port, _):
                 assert assertions.entries(port, session) == rows
                 assert assertions.entries(port, second) == []
                 assert app.app_request(port, HOST, "/_konae/files/" + private, cookie=session)[0] == b"private"
                 result["restartPreserved"] = True
+                if restore_before_rollback:
+                    point = next_point(port, next_point(port))
+            if restore_before_rollback:
+                cli(binary, env, "restore", "--verify-only", "--copy", point)
+                cli(binary, env, "restore", "--copy", point)
+                result["rollbackPoint"] = point
         result["ok"] = True
     report["requiresSignIn"] = [step["phase"] for step in report["steps"]
                                 if step.get("sessionPreserved") is False]
     if not args.image:
         dist = data / "apps/startup_idle_alpha/dist"
-        dist.rename(work / "withheld")
+        if dist.exists():
+            dist.rename(work / "withheld")
         with installation.server(args.previous, env) as (port, _):
             # From 0.30 on, a new installation serves a missing build from the bucket.
             enrollment = json.loads((data / ".s3-storage-enrollment").read_text())
