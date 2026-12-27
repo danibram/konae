@@ -185,7 +185,7 @@ For a small write to the business database, a writer with a lease normally sends
 
 Existing buckets, copies and points need no conversion. Version 0.31.0 cannot open a live head containing WAL pages, even after shutdown. Before rolling back, stop writes and confirm that a complete point or independent copy includes the last changes. With the new Kernel, [verify and restore that state](#restore-an-earlier-point) before starting the previous release. Restoring drops later changes and ends active sessions. Rehearse the rollback on a disposable installation first.
 
-A full restore also seals the last WAL segment of each deleted project in the restored catalog so 0.31.0 can sweep its files. If the Kernel prints `Do not roll back to 0.31.0`, it can still restore the active apps. Keep the new Kernel, resolve the reported storage or lease error and repeat the restore before switching versions.
+A full restore also seals the last WAL segment of each deleted project in the restored catalog so 0.31.0 can sweep its files. Check standard error for `Do not roll back to 0.31.0`. The command can still exit successfully because it restored the active apps. Keep the new Kernel, resolve the reported storage or lease error and repeat the restore before switching versions.
 
 The installation keeps the routing catalog, deadlines and shared services available. A request, an owner operation or due work can open an app. Its four stores have independent heads. S3 confirms protected writes before success is reported. Closing the app releases resources without deferring durability until shutdown.
 
