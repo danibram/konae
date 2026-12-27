@@ -40,6 +40,8 @@ pub(super) const READ_BACK: &[(&str, &str)] = &[
     ("app_invitations_create", "app_invitations_list"),
     ("app_invitation_resend", "app_invitations_list"),
     ("app_invitation_revoke", "app_invitations_list"),
+    ("app_user_verify", "app_users_list"),
+    ("app_user_send_verification", "app_users_list"),
     ("app_user_suspend", "app_users_list"),
     ("app_user_resume", "app_users_list"),
     ("app_user_enter", "auth_session"),
@@ -217,9 +219,9 @@ pub(super) fn topic(name: &str) -> Result<Value> {
                 "builds": "Starting or cancelling a build needs write or publish. Reading a build needs read, write or publish. Editing dependencies needs write. Each operation checks projectIds.",
                 "module_set": "Changes a module whose registry permission is held by the credential",
                 "modules_read": "Reads module state and options; requires read",
-                "manage_users": "module_set for auth, app_users_list, app_user_suspend, app_user_resume, app_user_enter from the owner's browser session, app_invitations tools, ftps_credentials_list, ftps_device_create, ftps_device_rotate and ftps_credential_revoke",
+                "manage_users": "module_set for auth, app_users_list, app_user_suspend, app_user_resume, app_user_enter, app_user_verify and app_user_send_verification from the owner's browser session, app_invitations tools, ftps_credentials_list, ftps_device_create, ftps_device_rotate and ftps_credential_revoke",
                 "export_data": "project_export and reading its downloads",
-                "ownerSession": "tokens_list, token_create, token_revoke and app_user_enter"
+                "ownerSession": "tokens_list, token_create, token_revoke, app_user_enter, app_user_verify and app_user_send_verification"
             },
             "refusals": "A tool outside this credential's list answers 'Unknown tool or insufficient permission.' and includes a remedy when available. Run konae login --browser --url <installation URL> --dir <folder> with any scope flags the operation needs. KONAE_MCP_TOKEN takes precedence over the saved CLI credential. Use session_inspect.can and projectIds from the client that will make the call. An expired token answers 401 with its expiry time and offers recovery steps for that credential."
         }),

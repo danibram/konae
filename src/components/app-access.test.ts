@@ -81,7 +81,7 @@ describe("signup policy copy", () => {
   });
 
   test("a republish says the policy stays and where to change it", () => {
-    expect(republishAccessNote({ visibility: "private", mode: "invitation" }, "private")).toContain("Settings > Access > Sign-in");
+    expect(republishAccessNote({ visibility: "private", mode: "invitation" }, "private")).toContain("Settings > Access > Users");
     expect(republishAccessNote({ visibility: "public", mode: "open" }, "private")).toContain("Open signup becomes Invitation only");
     expect(republishAccessNote({ visibility: "public", mode: "invitation" }, "private")).not.toContain("Open signup");
   });

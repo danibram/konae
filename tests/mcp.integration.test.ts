@@ -916,6 +916,63 @@ describe("authenticated MCP", () => {
     await expect(scoped.call("projects_list")).rejects.toThrow("Sign in");
   });
 
+  test("manual owner verification preserves active access and rejects delegation, stale targets and suspension", async () => {
+    const { receipt } = await release("owner_verify");
+    const email = "approved@owner.test";
+    const member = await appUser(receipt.hostname, email);
+    const { userId } = await member.call<{ userId: string }>("auth_session");
+    const projectId = receipt.id;
+    const target = { projectId, userId, email };
+    const tool = "app_user_verify";
+    const { token } = await alice.call<{ token: string }>("token_create", { scopes: ["manage_users"], projectIds: [projectId], ttlSeconds: 60 });
+    await expect(new McpClient(`${url}/mcp`, { token }).call(tool, target)).rejects.toThrow("browser session");
+    await expect(bob.call(tool, target)).rejects.toThrow("access denied");
+    await expect(alice.call(tool, { ...target, email: "wrong@owner.test" })).rejects.toThrow("account ID");
+    const result = await alice.call(tool, target);
+    expect(result).toMatchObject({ verified: true, state: "active", userId });
+    expect(result).not.toHaveProperty("setupUrl");
+    const read = async () => (await alice.call<{ users: object[] }>("app_users_list", { projectId, userId })).users[0];
+    expect(await read()).toMatchObject({ verified: true, emailVerified: false, needsPassword: false, userId });
+    expect(await member.call("auth_session")).toMatchObject({ userId });
+    await expect(alice.call(tool, target)).rejects.toThrow("already verified");
+    await expect(alice.call(tool, { ...target, replaceSetupLink: true })).rejects.toThrow("without a password");
+    await alice.call("app_user_suspend", { projectId, userId });
+    await expect(alice.call(tool, target)).rejects.toThrow("suspended");
+    expect(await read()).toMatchObject({ state: "suspended" });
+    const db = new Database(path.join(root, "konae.sqlite"), { readwrite: true });
+    try {
+      expect(db.query("SELECT detail FROM audit WHERE target=?1 AND tool='app_user_verify' AND ok=1").all(projectId)).toEqual([{ detail: userId }]);
+    } finally { db.close(); }
+  });
+
+  test("an owner requests verification for an active account without trusting its existing password", async () => {
+    const { receipt } = await release("verify_active");
+    const email = "local@verify.test";
+    const member = await appUser(receipt.hostname, email);
+    const { userId } = await member.call<{ userId: string }>("auth_session");
+    const target = { projectId: receipt.id, userId };
+    const read = async () => (await alice.call<{ users: object[] }>("app_users_list", target)).users[0];
+    expect(await read()).toMatchObject({ verified: false, state: "active" });
+    const args = { ...target, email };
+    const tool = "app_user_send_verification";
+    await expect(bob.call(tool, args)).rejects.toThrow();
+    const { token } = await alice.call<{ token: string }>("token_create", { scopes: ["manage_users"], projectIds: [receipt.id], ttlSeconds: 60 });
+    const delegated = new McpClient(`${url}/mcp`, { token });
+    await expect(delegated.call(tool, args)).rejects.toThrow("browser session");
+    const result = await alice.call<{ url: string; verificationId: string }>(tool, args);
+    expect(result).toMatchObject({ delivery: "local-mailbox", purpose: "recovery" });
+    expect(await read()).toMatchObject({ verified: false, verificationId: result.verificationId });
+    const reset = () => fetch(`${url}/_konae/auth/reset`, {
+      method: "POST", headers: { host: receipt.hostname, "content-type": "application/json" },
+      body: JSON.stringify({ token: new URL(result.url).hash.slice("#recovery=".length), password: "my new password" }),
+    });
+    expect((await reset()).status).toBe(200);
+    expect((await reset()).status).toBe(410);
+    expect(await read()).toMatchObject({ verified: true, verificationId: null, userId });
+    expect(await member.call("auth_session")).toMatchObject({ role: "anonymous" });
+    await expect(alice.call(tool, args)).rejects.toThrow("unverified email");
+  });
+
   test("owner discovery, can maps and project grants match each credential scope", async () => {
     const projectId = "owner_scope_proof";
     const otherProjectId = "owner_scope_other";
@@ -1622,6 +1679,53 @@ describe("app accounts under required verification", () => {
     strictKernel?.kill();
     if (strictKernel) await strictKernel.exited;
     if (strictRoot) await rm(strictRoot, { recursive: true, force: true });
+  });
+
+  test("manual owner verification activates a pending user before password setup and keeps email proof separate", async () => {
+    const projectId = "strict_app";
+    const email = "approved@strict.test";
+    expect((await appPost("/_konae/auth/signup", { email })).status).toBe(202);
+    const previous = await token(email, "verification");
+    const users = await owner.call<{ users: { email: string; userId: string }[] }>("app_users_list", { projectId });
+    const userId = users.users.find((u) => u.email === email)!.userId;
+    const read = async () => (await owner.call<{ users: object[] }>("app_users_list", { projectId, userId })).users[0];
+    const verify = (replaceSetupLink = false) => owner.call<{ setupUrl: string; setupId: string }>(
+      "app_user_verify", { projectId, userId, email, replaceSetupLink });
+    const first = await verify();
+    expect(await read()).toMatchObject({ verified: true, emailVerified: false, state: "active", setupId: first.setupId, needsPassword: true });
+    expect((await appPost("/_konae/auth/verify", { token: previous, password })).status).toBe(410);
+    const second = await verify(true);
+    expect(await read()).toMatchObject({ setupId: second.setupId });
+    const use = (link: string, route = "setup") => appPost(`/_konae/auth/${route}`, { token: new URL(link).hash.slice("#setup=".length), password });
+    expect((await use(first.setupUrl)).status).toBe(410);
+    expect((await use(second.setupUrl, "verify")).status).toBe(410);
+    expect((await use(second.setupUrl, "reset")).status).toBe(410);
+    expect((await use(second.setupUrl)).status).toBe(200);
+    expect((await use(second.setupUrl)).status).toBe(410);
+    expect(await read()).toMatchObject({ userId, state: "active", verified: true, needsPassword: false, emailVerified: false, setupId: null });
+    await expect(verify(true)).rejects.toThrow("without a password");
+    expect((await appPost("/_konae/auth/login", { email, password })).status).toBe(200);
+    expect((await mailbox()).filter((message) => message.to === email)).toHaveLength(1);
+    await owner.call("app_user_suspend", { projectId, userId });
+    await owner.call("app_user_resume", { projectId, userId });
+    expect(await read()).toMatchObject({ state: "active", verified: true });
+  });
+
+  test("an owner requests verification for a pending signup and only the newest link activates it", async () => {
+    const email = "pending@strict.test";
+    const projectId = "strict_app";
+    expect((await appPost("/_konae/auth/signup", { email })).status).toBe(202);
+    const first = await token(email, "verification");
+    const users = await owner.call<{ users: { email: string; userId: string }[] }>("app_users_list", { projectId });
+    const userId = users.users.find((u) => u.email === email)!.userId;
+    const link = await owner.call<{ url: string; verificationId: string }>("app_user_send_verification", { projectId, userId, email });
+    expect(link).toMatchObject({ purpose: "verification", delivery: "local-mailbox" });
+    const read = async () => (await owner.call<{ users: object[] }>("app_users_list", { projectId, userId })).users[0];
+    expect(await read()).toMatchObject({ state: "pending", verified: false, verificationId: link.verificationId });
+    expect((await appPost("/_konae/auth/verify", { token: first, password })).status).toBe(410);
+    const latest = new URLSearchParams(new URL(link.url).hash.slice(1)).get("verification");
+    expect((await appPost("/_konae/auth/verify", { token: latest, password })).status).toBe(200);
+    expect(await read()).toMatchObject({ state: "active", verified: true, verificationId: null, userId });
   });
 
   test("a sign-in before the link hints only in the browser that asked for it", async () => {

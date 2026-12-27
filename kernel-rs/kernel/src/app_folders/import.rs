@@ -900,11 +900,17 @@ fn carry_access(incoming: &Path, live: &Path) -> Result<()> {
         [], |row| row.get(0),
     )?;
     anyhow::ensure!(!mismatch, "An account ID belongs to a different email in this app. Check the source of the import.");
+    crate::ensure_table_columns(&connection, "app_users", &[("owner_verified_at", "INTEGER")])?;
+    let owner_proof = if crate::table_has_column(&live_fence, "app_users", "owner_verified_at")? {
+        "current.owner_verified_at"
+    } else {
+        "NULL"
+    };
     connection.execute(
-        "UPDATE main.app_users AS incoming SET
-           password_hash=current.password_hash, verified_at=current.verified_at,
+        &format!("UPDATE main.app_users AS incoming SET
+           password_hash=current.password_hash, verified_at=current.verified_at, owner_verified_at={owner_proof},
            state=CASE WHEN incoming.state='suspended' THEN 'suspended' ELSE current.state END
-         FROM live.app_users AS current WHERE current.id=incoming.id", [],
+         FROM live.app_users AS current WHERE current.id=incoming.id"), [],
     )?;
     connection.execute("DELETE FROM main.passkeys WHERE user_id IN (SELECT id FROM live.app_users)", [])?;
     if crate::table_exists(&live_fence, "passkeys")? {
@@ -963,6 +969,31 @@ async fn forget_unlisted(state: &AppState, deployment: &Deployment) -> Result<()
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn importing_an_older_folder_keeps_owner_verification_without_claiming_email_proof() -> Result<()> {
+        let root = temp_root("import-owner-verification");
+        std::fs::create_dir_all(&root)?;
+        let live = root.join("live.sqlite");
+        let incoming = root.join("incoming.sqlite");
+        for path in [&live, &incoming] {
+            crate::auth::AuthService::open_in(path, &crate::auth::deployment_scope("shop"), crate::auth::Verification::Required)?;
+            Connection::open(path)?.execute_batch(
+                "INSERT INTO app_users (id,email,password_hash,state,created_at)
+                 VALUES ('u','ana@example.test','unset','pending',0);"
+            )?;
+        }
+        Connection::open(&incoming)?.execute_batch("ALTER TABLE app_users DROP COLUMN owner_verified_at")?;
+        Connection::open(&live)?.execute_batch("UPDATE app_users SET owner_verified_at=456, state='active'")?;
+        carry_access(&incoming, &live)?;
+        let proof: (String, i64, Option<i64>) = Connection::open(&incoming)?.query_row(
+            "SELECT state,owner_verified_at,verified_at FROM app_users", [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        assert_eq!(proof, ("active".into(), 456, None));
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     fn temp_root(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!("konae-{label}-{}", Uuid::new_v4()))

@@ -159,7 +159,7 @@ export async function fromMore(page: Page, item: "Export" | "Settings" | "Start 
   await page.getByRole("menuitem", { name: item, exact: true }).click();
 }
 
-type SettingsPlace = "General" | "Rules" | "Sign-in" | "Users" | "Addresses" | "Features" | "Connections" | "Move the app";
+type SettingsPlace = "General" | "Rules" | "Users" | "Addresses" | "Features" | "Connections" | "Move the app";
 
 export async function openSettings(page: Page, place: SettingsPlace) {
   await fromMore(page, "Settings");
