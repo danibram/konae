@@ -139,20 +139,34 @@ pub async fn owner_files(
         cursor.split_once('.').and_then(|(created, id)| Some((created.parse::<u64>().ok()?, id)))
             .ok_or_else(|| anyhow::anyhow!("Pass nextCursor from the previous page as cursor."))
     }).transpose()?;
-    let mut files = {
+    let files = {
         let _index = lock_published_index(state, &deployment.id).await?;
         read_file_index(&crate::layout::files(&state.data_root, &deployment.id)).await
             .map_err(|_| anyhow::anyhow!("The app's file list could not be read."))?
     };
-    fn position(file: &Value) -> (u64, &str) {
-        (file["createdAt"].as_u64().unwrap_or(0), file["id"].as_str().unwrap_or(""))
-    }
     let total = files.len();
-    let bytes = files.iter().filter_map(|file| file["size"].as_u64()).sum::<u64>();
-    files.sort_by(|a, b| position(b).cmp(&position(a)));
-    let mut rest = files.iter().filter(|file| after.is_none_or(|after| position(file) < after));
-    let page = rest.by_ref().take(limit.clamp(1, OWNER_FILES_PAGE)).collect::<Vec<_>>();
-    let next = rest.next().and(page.last()).map(|file| { let (created, id) = position(file); format!("{created}.{id}") });
+    let mut bytes = 0_u64;
+    let mut page = Vec::with_capacity(total);
+    for (index, file) in files.iter().enumerate() {
+        bytes += file["size"].as_u64().unwrap_or(0);
+        let position = (file["createdAt"].as_u64().unwrap_or(0), file["id"].as_str().unwrap_or(""));
+        if after.is_none_or(|cursor| position < cursor) {
+            // The original index preserves file order when two positions match.
+            page.push((std::cmp::Reverse(position), index));
+        }
+    }
+    let limit = limit.clamp(1, OWNER_FILES_PAGE);
+    let more = page.len() > limit;
+    if more {
+        page.select_nth_unstable(limit);
+        page.truncate(limit);
+    }
+    page.sort_unstable();
+    let next = more.then(|| {
+        let (std::cmp::Reverse((created, id)), _) = page[limit - 1];
+        format!("{created}.{id}")
+    });
+    let page = page.into_iter().map(|(_, index)| &files[index]).collect::<Vec<_>>();
     let emails = if with_emails {
         let owners = page.iter().filter_map(|file| file_owner(file)).map(str::to_owned).collect();
         crate::invitations::emails(state, deployment, owners).await?
@@ -352,6 +366,83 @@ pub(super) async fn check_file_room(
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[tokio::test]
+    async fn owner_file_pages_keep_index_order_for_equal_keys_and_count_every_file() -> anyhow::Result<()> {
+        let root = crate::tests::TempRoot::new("konae-file-pages");
+        let (state, _) = crate::tests::login_test_state(&root, "private").await;
+        let deployment = state.deployments.read().await.values().next().cloned().unwrap();
+        let directory = crate::layout::files(&root, &deployment.id);
+        tokio::fs::create_dir_all(&directory).await?;
+        let index = json!([
+            {"id":"a","createdAt":7,"size":1,"name":"first","visibility":"public"},
+            {"size":2,"name":"legacy"},
+            {"id":"b","createdAt":7,"size":3,"name":"second","fileDestination":{"id":"inbox"}},
+            {"id":"a","createdAt":7,"size":4,"name":"later","ownerOnly":true,"visibility":"public"},
+            {"id":"z","createdAt":8,"size":5,"name":"newest"}
+        ]);
+        tokio::fs::write(directory.join("index.json"), index.to_string()).await?;
+
+        let first = owner_files(&state, &deployment, 0, None, false).await?;
+        assert_eq!(first["files"].as_array().unwrap().len(), 1);
+        assert_eq!(first["nextCursor"], "8.z");
+        let page = owner_files(&state, &deployment, 3, first["nextCursor"].as_str(), false).await?;
+        assert_eq!(page["files"][0]["destination"], "inbox");
+        assert_eq!(page["files"][1]["name"], "first");
+        assert_eq!(page["files"][1]["visibility"], "public");
+        assert_eq!(page["files"][2]["name"], "later");
+        assert_eq!(page["files"][2]["visibility"], "private");
+        assert_eq!(page["nextCursor"], "7.a");
+        let last = owner_files(&state, &deployment, 1, page["nextCursor"].as_str(), false).await?;
+        assert_eq!(last["files"][0]["name"], "legacy");
+        assert!(last["nextCursor"].is_null());
+        let end = owner_files(&state, &deployment, 1, Some("0."), false).await?;
+        assert_eq!(end, json!({"files": [], "total":5, "totalBytes":15, "nextCursor":null}));
+        let split = owner_files(&state, &deployment, 1, Some("7.b"), false).await?;
+        assert_eq!(split["files"][0]["name"], "first");
+        assert_eq!(split["nextCursor"], "7.a");
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "manual benchmark, run with --release and --nocapture"]
+    async fn bench_round3_filepage() -> anyhow::Result<()> {
+        let root = crate::tests::TempRoot::new("konae-bench-file-page");
+        let (state, _) = crate::tests::login_test_state(&root, "private").await;
+        let deployment = state.deployments.read().await.values().next().cloned().unwrap();
+        let directory = crate::layout::files(&root, &deployment.id);
+        tokio::fs::create_dir_all(&directory).await?;
+        let id = |i: usize| format!("00000000-0000-4000-8000-{i:012x}");
+        let cursor = |i: usize| format!("{}.{}", i / 8, id(i));
+        for (case, count, skip) in [("small", 32, 0), ("first", MAX_FILES, 0), ("deep", MAX_FILES, 9_000)] {
+            let rows = (0..count).map(|i| {
+                let key = i * 7919 % count;
+                json!({"id":id(key),"createdAt":key / 8,"size":key + 1,"name":format!("file-{key}"),
+                    "type":"text/plain","ownerId":"alice","visibility":"private"})
+            }).collect::<Vec<_>>();
+            tokio::fs::write(directory.join("index.json"), serde_json::to_vec_pretty(&rows)?).await?;
+            let upper = count - skip;
+            let lower = upper.saturating_sub(OWNER_FILES_PAGE);
+            let after = (skip != 0).then(|| cursor(upper));
+            let expected = (lower..upper).rev().map(id).collect::<Vec<_>>();
+            let next = json!((lower != 0).then(|| cursor(lower)));
+            let mut samples = Vec::new();
+            for run in 0..35 {
+                let start = Instant::now();
+                let page = owner_files(&state, &deployment, 200, after.as_deref(), false).await?;
+                let elapsed = start.elapsed().as_nanos();
+                if run >= 4 { samples.push(elapsed); }
+                assert_eq!(page["total"], count);
+                assert_eq!(page["totalBytes"], count * (count + 1) / 2);
+                assert_eq!(page["nextCursor"], next);
+                let actual = page["files"].as_array().unwrap().iter().map(|f| f["id"].as_str().unwrap());
+                assert!(actual.eq(expected.iter().map(String::as_str)));
+            }
+            samples.sort_unstable();
+            eprintln!("filepage case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn hot_metadata_reads_use_the_cached_index() {
