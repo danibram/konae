@@ -545,6 +545,20 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
     ]));
     groups.push((BrowserSessionWithScope("manage_users"), vec![
         tool(
+            "app_user_verify",
+            "Verify an app account as its owner without sending email. For a pending user, privately share the one-time setupUrl. Use replaceSetupLink only while needsPassword is true. Read back with app_users_list.",
+            json!({"projectId":text,"userId":text,"email":text,"replaceSetupLink":{"type":"boolean"}}),
+            &["projectId", "userId", "email"],
+            false,
+        ),
+        tool(
+            "app_user_send_verification",
+            "Send a link so an unverified app user can choose a password. Active accounts use password recovery. A development mailbox returns the link once. Read verificationId and verified with app_users_list.",
+            json!({"projectId":text,"userId":text,"email":text}),
+            &["projectId", "userId", "email"],
+            false,
+        ),
+        tool(
             "app_user_enter",
             "Enter a deployment as one of its active app accounts. Returns a link on the app's own address that works once, for two minutes, and signs the browser that opens it in as that account. The owner's audit log records who entered as whom, and Usage and Signals do not count what that session does. Needs manage_users and the owner's own browser session; a delegated token cannot call it.",
             json!({"projectId":text,"userId":text}),
@@ -640,7 +654,7 @@ fn invitations_tools() -> Vec<Value> {
     vec![
         tool(
             "app_users_list",
-            "List a deployment's app accounts with their state and whether they verified their email, ordered by email or by account ID for passkey users. Pass nextCursor back as cursor for the next page.",
+            "List a deployment's app accounts with their state and email verification and owner approval, ordered by email or by account ID for passkey users. Pass nextCursor back as cursor for the next page.",
             json!({"projectId": text, "userId": text, "limit": page, "cursor": text, "state": {"type": "string", "enum": ["pending", "active", "suspended"]}}),
             &["projectId"],
             true,
@@ -789,6 +803,9 @@ async fn admin(State(state): State<Konae>, request: Request) -> Result<Response,
         "x-konae-execution-call",
     ];
     let any_execution = execution_headers.iter().any(|name| headers.contains_key(*name));
+    if any_execution && matches!(name, "app_user_verify" | "app_user_send_verification") {
+        return Err(rpc_error(id, -32000, "Verify users from the owner's Users view."));
+    }
     if any_execution && matches!(name, "ftps_device_create" | "ftps_device_rotate") {
         return Err(rpc_error(id, -32000, "Issue FTPS device passwords from Integrations or a direct owner MCP client."));
     }
@@ -1367,6 +1384,9 @@ async fn admin_app(
     a: &Value,
 ) -> Result<Option<String>> {
     let Some((access, _)) = owner_tool(name) else { return Ok(None) };
+    if matches!(name, "app_user_verify" | "app_user_send_verification") {
+        anyhow::ensure!(owner.session, "Verifying users requires the owner's browser session.");
+    }
     if name == "app_user_enter" {
         anyhow::ensure!(owner.session, "app_user_enter signs a browser in to the app, so it takes the owner's own browser session. A delegated token cannot call it.");
     }
@@ -1440,7 +1460,7 @@ fn protected_write(name: &str, a: &Value) -> Option<ProtectedWrite> {
             _ => Cut,
         },
         "secret_set" | "secret_delete" | "api_keys_create" | "api_keys_revoke"
-        | "app_user_enter" | "app_user_suspend" | "app_user_resume" | "app_invitations_create"
+        | "app_user_verify" | "app_user_send_verification" | "app_user_enter" | "app_user_suspend" | "app_user_resume" | "app_invitations_create"
         | "app_invitation_resend" | "app_invitation_revoke" => Store,
         _ => return None,
     })
@@ -1456,7 +1476,7 @@ mod recovery_write_tests {
         for tool in ["release_apply", "project_import", "module_set", "project_sources_save"] {
             assert!(matches!(protected_write(tool, &json!({})), Some(ProtectedWrite::Available)), "{tool}");
         }
-        for tool in ["secret_set", "app_user_suspend"] {
+        for tool in ["secret_set", "app_user_suspend", "app_user_verify", "app_user_send_verification"] {
             assert!(matches!(protected_write(tool, &json!({})), Some(ProtectedWrite::Store)), "{tool}");
         }
         assert!(matches!(protected_write("database_execute", &json!({"operation":"sql"})), Some(ProtectedWrite::Store)));

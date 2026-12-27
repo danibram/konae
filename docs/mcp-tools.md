@@ -78,12 +78,12 @@ A call to a tool outside the credential's list answers `Unknown tool or insuffic
 | `publish` | `release_plan`, `release_apply`, `secret_set`, `secret_delete`, `api_keys_create`, `api_keys_revoke`, `hostname_set`, `domain_set`, `domain_clear`, `path_set`, `path_clear`, `maintenance_set`, `contact_email_set`, `module_set`, `project_import`, and `initialSignupPolicy` on a first release |
 | `write` or `publish` | `project_build` and `project_build_cancel` |
 | `read`, `write` or `publish` | `project_build_read` and `project_build_review` |
-| `manage_users` | `module_set` for `auth`, `app_users_list`, `app_user_suspend`, `app_user_resume`, `app_user_enter` from the owner's browser session, the `app_invitations` tools, and `ftps_credentials_list`, `ftps_device_create`, `ftps_device_rotate` and `ftps_credential_revoke` |
+| `manage_users` | `module_set` for `auth`, `app_users_list`, `app_user_suspend`, `app_user_resume`, `app_user_enter`, `app_user_verify` and `app_user_send_verification` from the owner's browser session, the `app_invitations` tools, and `ftps_credentials_list`, `ftps_device_create`, `ftps_device_rotate` and `ftps_credential_revoke` |
 | `export_data` | `project_export` and reading its downloads |
 | `write` or `publish` | `project_build`, `project_build_cancel` |
 | `read`, `write` or `publish` | `project_build_read`, `project_build_review` |
 | `write` | `project_dependencies_edit` |
-| The owner's browser session | `tokens_list`, `token_create`, `token_revoke` and `app_user_enter` |
+| The owner's browser session | `tokens_list`, `token_create`, `token_revoke`, `app_user_enter`, `app_user_verify` and `app_user_send_verification` |
 
 | Transfer tool | Needs |
 | --- | --- |
@@ -118,7 +118,7 @@ A delegated token cannot create tokens or add permissions to itself. Run `konae 
 | Modules | `modules_read`, `module_set` |
 | Usage and Signals | `usage_summary`, `signals_read`, `usage_overview` |
 | Calls and notices | `calls_read`, `notices_read` |
-| App users and invitations | `app_users_list`, `app_user_suspend`, `app_user_resume`, `app_user_enter`, `app_invitations_create`, `app_invitations_list`, `app_invitation_resend`, `app_invitation_revoke` |
+| App users and invitations | `app_users_list`, `app_user_suspend`, `app_user_resume`, `app_user_enter`, `app_user_verify`, `app_user_send_verification`, `app_invitations_create`, `app_invitations_list`, `app_invitation_resend`, `app_invitation_revoke` |
 | Transfers | `transfer_begin`, `transfer_status`, `transfer_write`, `transfer_complete`, `transfer_read`, `transfer_cancel` |
 | Function preparation | `function_candidate_check` |
 | Credentials, owner session only | `tokens_list`, `token_create`, `token_revoke` |
@@ -210,6 +210,8 @@ After `transfer_cancel`, `transfer_status` answers `Transfer not found or expire
 | `app_invitation_revoke` | `app_invitations_list` |
 | `app_user_suspend` | `app_users_list` |
 | `app_user_resume` | `app_users_list` |
+| `app_user_verify` | `app_users_list` |
+| `app_user_send_verification` | `app_users_list` |
 | `app_user_enter` | `auth_session` |
 | `hostname_set` | `project_inspect` |
 | `domain_set` | `domain_read` |

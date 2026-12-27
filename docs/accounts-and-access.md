@@ -105,7 +105,7 @@ Every new Deployment starts with Invitation only, public or private. On a public
 
 Konae 0.28.0 and earlier also had `closed`. It is read as `invitation`.
 
-The owner changes it in **Settings > Access > Sign-in**, or with `module_set` on `auth`, which needs the `manage_users` permission. An app folder published with the CLI takes its first release's policy from `signupPolicy` in `konae.json`.
+The owner changes it in **Settings > Access > Users**, or with `module_set` on `auth`, which needs the `manage_users` permission. An app folder published with the CLI takes its first release's policy from `signupPolicy` in `konae.json`.
 
 In local verification mode, Konae does not verify email addresses. Whoever signs up first with a listed address gets that account. Use Invitation only for apps that hold private data, or require verification.
 
@@ -113,7 +113,7 @@ In local verification mode, Konae does not verify email addresses. Whoever signs
 
 By default, the owner creates each account that has no email. To let anyone create their own:
 
-1. Open **Settings > Access > Sign-in** on a published app.
+1. Open **Settings > Access > Users** on a published app.
 2. Set **Who can create an app account** to **Open**.
 3. Turn on **Let people create an account with only a passkey** and save. This also turns on passkeys.
 
@@ -145,7 +145,7 @@ The first passkey adds a button to the sign-in page. It keeps existing sign-in m
 
 For a family app, select **Private** and **Passkeys only**. After deployment, choose **Create my account and enter** to make your own app account. This leaves your editor login separate. In **Settings > Access > Users**, enter a display name and choose **Invite without email**. Each person scans their own QR code or opens their link and confirms on their device. **Invite another person** keeps previous links active. To withdraw one, open **Passkeys** beside that account and choose **Cancel link**.
 
-Choose **Passkeys only** on the first deployment to keep passwords and Google sign-in off. For an empty app, choose **Use passkeys only** in **Settings > Access > Sign-in**. You can also invite people by email if the installation sends mail. Their link creates a passkey and never asks for a password. Signup is then either **Invitation only**, where you choose each person, or **Open**, where anyone creates an account with a passkey. The Kernel refuses to remove password sign-in while any account or unexpired pending invitation exists. An account without email cannot use passwords, Google or **Open as**, even when other people in the app use them.
+Choose **Passkeys only** on the first deployment to keep passwords and Google sign-in off. For an empty app, choose **Use passkeys only** in **Settings > Access > Users**. You can also invite people by email if the installation sends mail. Their link creates a passkey and never asks for a password. Signup is then either **Invitation only**, where you choose each person, or **Open**, where anyone creates an account with a passkey. The Kernel refuses to remove password sign-in while any account or unexpired pending invitation exists. An account without email cannot use passwords, Google or **Open as**, even when other people in the app use them.
 
 ### Keep a second way in
 

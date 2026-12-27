@@ -14,7 +14,7 @@ To add uploads to an app you already have, ask for them in **Describe** or write
 
 ## Before you start
 
-- **The `files` module on.** It needs `auth` on, and the row needs `actions`. **Settings > Features** in the editor lists `files` and `actions`, **Settings > Access > Sign-in** has the `auth` switch, and `module_set` turns each on. Both the Gate and the Kernel refuse a Capsule that uses `miniapp.files` while `files` is off.
+- **The `files` module on.** It needs `auth` on, and the row needs `actions`. **Settings > Features** in the editor lists `files` and `actions`, **Settings > Access > Users** has the `auth` switch, and `module_set` turns each on. Both the Gate and the Kernel refuse a Capsule that uses `miniapp.files` while `files` is off.
 - **A signed-in app user to try it.** An upload needs an app session.
 
 ## Steps

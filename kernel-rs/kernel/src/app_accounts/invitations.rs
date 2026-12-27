@@ -275,6 +275,29 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
             off(move || Ok(auth.read(|db| list_users(db, account.as_deref(), filter.as_deref(), cursor.as_deref(), limit))?)).await
         }
         "app_invitations_list" => off(move || Ok(auth.read(|db| list_invitations(db, cursor.as_deref(), limit))?)).await,
+        "app_user_verify" => {
+            let current = crate::deployment_by_id(state, &deployment.id).await
+                .ok_or_else(|| anyhow::anyhow!("Deployment not found."))?;
+            crate::modules::require_on(&current.modules, "auth")?;
+            anyhow::ensure!(!super::policy::passkeys_only(&current), "This app uses passkeys only.");
+            let page = crate::domain::app_url(state, &current);
+            let user_id = text("userId");
+            let email = auth::normalize_email(&text("email"))?;
+            let replace = a["replaceSetupLink"] == true;
+            off(move || {
+                let setup = auth.verify_by_owner(&user_id, &email, &current.signup_policy, replace)?;
+                let mut result = json!({"userId":user_id,"email":email,"state":"active","verified":true});
+                if let Some(link) = setup {
+                    result["setupId"] = json!(accounts::verification_reference(&auth::hash_token(&link.token)));
+                    result["setupUrl"] = json!(format!("{page}/_konae/account/setup#setup={}", link.token));
+                    result["expiresAt"] = json!(link.expires_at);
+                }
+                Ok(result)
+            }).await
+        }
+        "app_user_send_verification" => {
+            accounts::send_verification(state, deployment, auth, text("userId"), text("email")).await
+        }
         "app_user_suspend" | "app_user_resume" => {
             let (user_id, suspend) = (text("userId"), name == "app_user_suspend");
             let root = state.data_root.clone();
@@ -634,21 +657,29 @@ fn list_users(
     cursor: Option<&str>,
     limit: usize,
 ) -> Result<Value, AuthError> {
-    let sql = "SELECT page.id, email, state, verified_at, created_at,
-                    coalesce(display_name, names.name), links.hash, links.expires
+    let sql = "SELECT page.id, page.email, page.state, page.verified_at, page.created_at,
+                    coalesce(display_name, names.name), links.hash, links.expires,
+                    c.token_hash, i.id, page.owner_verified_at, coalesce(page.password_hash = 'unset', 0), setup.token_hash
              FROM (
-                 SELECT id, email, state, verified_at, created_at, display_name FROM app_users
+                 SELECT id, email, state, verified_at, created_at, display_name, password_hash, owner_verified_at FROM app_users
                  WHERE (?4 IS NULL OR id = ?4) AND (?1 IS NULL OR state = ?1)
                    AND (?2 IS NULL OR coalesce(email,id) COLLATE NOCASE > ?2)
                  ORDER BY coalesce(email,id) COLLATE NOCASE LIMIT ?3
              ) AS page
              LEFT JOIN app_account_names AS names ON names.user_id = page.id
              LEFT JOIN passkey_links AS links ON links.user_id = page.id AND links.expires > ?5
-             ORDER BY coalesce(email,page.id) COLLATE NOCASE";
+             LEFT JOIN account_challenges c ON c.user_id=page.id AND page.verified_at IS NULL
+               AND c.purpose=CASE page.state WHEN 'active' THEN 'recovery' WHEN 'pending' THEN 'verification' END
+               AND c.consumed_at IS NULL AND c.expires_at>?5
+             LEFT JOIN account_challenges setup ON setup.user_id=page.id AND setup.purpose='verification'
+               AND setup.scope LIKE 'setup:%' AND setup.consumed_at IS NULL AND setup.expires_at>?5
+             LEFT JOIN app_invitations i ON page.state='pending' AND i.email=page.email AND i.state='pending'
+             ORDER BY coalesce(page.email,page.id) COLLATE NOCASE";
     let args = params![state, cursor, limit as i64 + 1, account, auth::now_seconds()];
     let mut links = Vec::new();
     let mut users = crate::query_rows(db, sql, args, |row| {
         let verified_at: Option<i64> = row.get(3)?;
+        let owner_verified_at: Option<i64> = row.get(10)?;
         if links.len() < limit {
             let expires: Option<i64> = row.get(7)?;
             links.push(expires.map(|at| (at, row.get::<_, String>(6))));
@@ -658,8 +689,14 @@ fn list_users(
             "email": row.get::<_, Option<String>>(1)?,
             "displayName": row.get::<_, Option<String>>(5)?,
             "state": row.get::<_, String>(2)?,
-            "verified": verified_at.is_some(),
-            "verifiedAt": verified_at,
+            "verified": verified_at.is_some() || owner_verified_at.is_some(),
+            "verifiedAt": verified_at.or(owner_verified_at),
+            "emailVerified": verified_at.is_some(),
+            "ownerVerifiedAt": owner_verified_at,
+            "needsPassword": owner_verified_at.is_some() && row.get::<_, bool>(11)?,
+            "setupId": row.get::<_, Option<String>>(12)?.as_deref().map(accounts::verification_reference),
+            "verificationId": row.get::<_, Option<String>>(8)?.as_deref().map(accounts::verification_reference),
+            "pendingInvitationId": row.get::<_, Option<String>>(9)?,
             "createdAt": row.get::<_, i64>(4)?,
         }))
     })?;
@@ -757,6 +794,8 @@ mod tests {
                 created_at INTEGER, state TEXT, verified_at INTEGER);",
         )?;
         crate::passkeys::migrate(&db)?;
+        db.execute_batch("ALTER TABLE app_users ADD COLUMN owner_verified_at INTEGER;
+            CREATE TABLE account_challenges(user_id TEXT, purpose TEXT, scope TEXT, token_hash TEXT, consumed_at INTEGER, expires_at INTEGER);")?;
         install(&db)?;
         Ok(db)
     }
@@ -986,6 +1025,67 @@ mod tests {
             headers.insert(header::HOST, HeaderValue::from_static(APP_HOST));
             crate::signup(State(self.state.clone()), headers, request).await.status()
         }
+    }
+
+    #[tokio::test]
+    async fn owner_verification_needs_no_mail_and_does_not_override_the_allowlist_or_suspension() {
+        let mut f = fixture(SignupMode::Invitation);
+        let email = "approved@example.test";
+        f.invite(&[email], "invite-approved").await;
+        let old_token = f.last_token();
+        let users = f.call("app_users_list", json!({})).await.unwrap();
+        let user = &users["users"][0];
+        let target = json!({"userId":user["userId"],"email":email});
+        f.state.accounts.mail = None;
+        f.set_policy(SignupMode::Allowlist, &["other@example.test"]).await;
+        assert!(f.call("app_user_verify", target.clone()).await.is_err());
+        f.set_policy(SignupMode::Invitation, &[]).await;
+        let result = f.call("app_user_verify", target.clone()).await.unwrap();
+        let users = f.call("app_users_list", target.clone()).await.unwrap();
+        assert_eq!(users["users"][0]["verified"], true);
+        assert_eq!(users["users"][0]["emailVerified"], false);
+        assert_eq!(users["users"][0]["state"], "active");
+        assert_eq!(users["users"][0]["setupId"], result["setupId"]);
+        let token = result["setupUrl"].as_str().unwrap().split_once("#setup=").unwrap().1;
+        assert!(!users.to_string().contains(token));
+        assert_eq!(f.sent(), 1);
+        assert!(inspect(&f.state, &f.app(APP_HOST).await, &old_token).await.is_err());
+        f.call("app_user_suspend", target.clone()).await.unwrap();
+        assert!(f.call("app_user_verify", target.clone()).await.is_err());
+        f.call("app_user_resume", target).await.unwrap();
+        let auth = store(&f.state, &f.app(APP_HOST).await).unwrap();
+        assert!(matches!(auth.set_initial_password(token, NewPassword::prepare(PASSWORD).unwrap()),
+            Err(AuthError::InvalidChallenge)));
+    }
+
+    #[tokio::test]
+    async fn verification_keeps_the_link_private_and_respects_invitation_and_signup_rules() {
+        let f = fixture(SignupMode::Open);
+        let email = "test@example.test";
+        assert_eq!(f.signup(email).await, StatusCode::ACCEPTED);
+        let users = f.call("app_users_list", json!({})).await.unwrap();
+        let user = &users["users"][0];
+        let target = json!({"userId": user["userId"], "email": email});
+        let tool = "app_user_send_verification";
+        let result = f.call(tool, target.clone()).await.unwrap();
+        assert_eq!(result["delivery"], "queued");
+        assert!(result.get("url").is_none());
+        assert_ne!(user["verificationId"], result["verificationId"]);
+        let users = f.call("app_users_list", target.clone()).await.unwrap();
+        assert_eq!(users["users"][0]["verificationId"], result["verificationId"]);
+        assert_eq!(users["users"][0]["verified"], false);
+        assert!(f.call(tool, json!({"userId": user["userId"], "email":"other@example.test"})).await.is_err());
+        f.set_policy(SignupMode::Invitation, &[]).await;
+        assert!(f.call(tool, target.clone()).await.is_err());
+        assert_eq!(f.sent(), 2);
+        let invited = f.invite(&[email], "invite").await;
+        f.set_policy(SignupMode::Open, &[]).await;
+        let users = f.call("app_users_list", target.clone()).await.unwrap();
+        assert_eq!(users["users"][0]["pendingInvitationId"], invited["results"][0]["invitationId"]);
+        assert!(f.call(tool, target.clone()).await.unwrap_err().to_string().contains("pending invitation"));
+        f.call("app_user_suspend", target.clone()).await.unwrap();
+        assert!(f.call(tool, target).await.unwrap_err().to_string().contains("suspended"));
+        assert_eq!(f.sent(), 3);
     }
 
     fn has_cookie(response: &Response) -> bool {

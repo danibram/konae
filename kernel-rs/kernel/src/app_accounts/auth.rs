@@ -518,6 +518,108 @@ impl AuthService {
         self.commit_challenge(transaction, &user_id, &email, purpose, outbox).map(Some)
     }
 
+    pub(super) fn verify_by_owner(
+        &self,
+        user_id: &str,
+        email: &str,
+        policy: &super::SignupPolicy,
+        replace_link: bool,
+    ) -> anyhow::Result<Option<IssuedChallenge>> {
+        use anyhow::ensure;
+        ensure!(self.scope.starts_with("deployment:"), "Choose an app account.");
+        self.change(|db| {
+            let (state, verified, approved, unset): (String, bool, bool, bool) = db.query_row(
+                "SELECT state, verified_at IS NOT NULL, owner_verified_at IS NOT NULL, password_hash = ?3
+                 FROM app_users WHERE id = ?1 AND email = ?2",
+                params![user_id, email, NO_PASSWORD],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            ).optional()?.ok_or_else(|| anyhow::anyhow!("Check the account ID and email in this app."))?;
+            ensure!(state != "suspended", AuthError::AccountSuspended);
+            ensure!(!verified, "This email is already verified.");
+            if replace_link {
+                ensure!(approved && unset && state == "active", "Only an approved account without a password needs a setup link.");
+            } else {
+                ensure!(!approved, "The owner already verified this account.");
+                let pending = state == "pending";
+                if pending {
+                    let invited: bool = db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM app_invitations WHERE email=?1 AND state='pending')",
+                        [email], |row| row.get(0),
+                    )?;
+                    ensure!(policy.allows(email) || (invited && policy.allows_invitation(email)), AuthError::SignupClosed);
+                    db.execute(
+                        "UPDATE app_invitations SET state='revoked', revoked_at=?2, token_hash=NULL
+                         WHERE email=?1 AND state='pending'", params![email, now_seconds()],
+                    )?;
+                    delete_user_sessions(db, user_id)?;
+                }
+                delete_pending_challenges(db, user_id)?;
+                db.execute(
+                    "UPDATE app_users SET state='active', owner_verified_at=?2,
+                     password_hash=CASE WHEN state='pending' THEN ?3 ELSE password_hash END WHERE id=?1",
+                    params![user_id, now_seconds(), NO_PASSWORD],
+                )?;
+                if !pending && !unset {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(Self::issue_in(db, user_id, email, Purpose::Verification,
+                &format!("setup:{}", self.scope), RECOVERY_TTL_SECONDS)?))
+        })
+    }
+
+    pub(super) fn set_initial_password(&self, token: &str, password: NewPassword) -> Result<AuthSession, AuthError> {
+        let hash = hash_token(token);
+        let now = now_seconds();
+        self.transaction(|tx| {
+            let (id, email): (String, String) = tx.query_row(
+                "SELECT u.id, u.email FROM account_challenges c JOIN app_users u ON u.id=c.user_id
+                 WHERE c.token_hash=?1 AND c.scope=?2 AND c.purpose='verification'
+                   AND c.consumed_at IS NULL AND c.expires_at>?3 AND u.email=c.email
+                   AND u.state='active' AND u.owner_verified_at IS NOT NULL AND u.password_hash=?4",
+                params![hash, format!("setup:{}", self.scope), now, NO_PASSWORD],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).optional()?.ok_or(AuthError::InvalidChallenge)?;
+            consume_challenge(tx, &hash, now)?;
+            tx.execute("UPDATE app_users SET password_hash=?2 WHERE id=?1", params![id, password.hash])?;
+            issue_session_after_challenge(tx, id, email)
+        })
+    }
+
+    pub(super) fn request_app_verification(
+        &self,
+        user_id: &str,
+        email: &str,
+        policy: &super::SignupPolicy,
+        outbox: Option<&dyn ChallengeOutbox>,
+    ) -> Result<IssuedChallenge, AuthError> {
+        let mut connection = self.connection_with(outbox)?;
+        let tx = immediate(&mut connection)?;
+        let state: Option<String> = tx.query_row(
+            "SELECT state FROM app_users WHERE id = ?1 AND email = ?2 AND verified_at IS NULL",
+            params![user_id, email], |row| row.get(0),
+        ).optional()?;
+        let purpose = match state.as_deref() {
+            Some("pending") => {
+                let invited: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM app_invitations WHERE email = ?1 AND state = 'pending')",
+                    [email], |row| row.get(0),
+                )?;
+                if invited {
+                    return Err(AuthError::AdmissionRefused("Resend the pending invitation to verify this address."));
+                }
+                if !policy.allows(email) {
+                    return Err(AuthError::SignupClosed);
+                }
+                Purpose::Verification
+            }
+            Some("active") => Purpose::Recovery,
+            Some("suspended") => return Err(AuthError::AccountSuspended),
+            _ => return Err(AuthError::AdmissionRefused("Choose an app account with an unverified email address.")),
+        };
+        self.commit_challenge(tx, user_id, email, purpose, outbox)
+    }
+
     fn commit_challenge(
         &self,
         transaction: rusqlite::Transaction<'_>,
@@ -631,12 +733,14 @@ impl AuthService {
                     [&email],
                     |row| row.get(0),
 ).optional()?.ok_or(AuthError::InvalidCredentials)?;
-            transaction
-                .execute(
+            let approved = self.scope.starts_with("deployment:") && transaction.query_row(
+                "SELECT owner_verified_at IS NOT NULL FROM app_users WHERE id=?1", [&user_id], |r| r.get::<_, bool>(0),
+            )?;
+            transaction.execute(
                     "UPDATE app_users SET state = CASE
-                       WHEN verified_at IS NOT NULL OR (?2 AND password_hash <> ?3) THEN 'active' ELSE 'pending' END
+                       WHEN verified_at IS NOT NULL OR ?4 OR (?2 AND password_hash <> ?3) THEN 'active' ELSE 'pending' END
                      WHERE id = ?1",
-                    params![user_id, self.verification == Verification::Local, NO_PASSWORD],
+                    params![user_id, self.verification == Verification::Local, NO_PASSWORD, approved],
                 )?;
             let state: String = transaction
                 .query_row("SELECT state FROM app_users WHERE id = ?1", [&user_id], |row| row.get(0))?;
@@ -768,12 +872,23 @@ impl AuthService {
         if self.scope.is_empty() {
             return Err(AuthError::InvalidChallenge);
         }
-        let now = now_seconds();
         let ttl = match purpose {
             Purpose::Verification => VERIFICATION_TTL_SECONDS,
             Purpose::Invitation => INVITATION_TTL_SECONDS,
             Purpose::Recovery => RECOVERY_TTL_SECONDS,
         };
+        Self::issue_in(transaction, user_id, email, purpose, &self.scope, ttl)
+    }
+
+    fn issue_in(
+        transaction: &Connection,
+        user_id: &str,
+        email: &str,
+        purpose: Purpose,
+        scope: &str,
+        ttl: i64,
+    ) -> Result<IssuedChallenge, AuthError> {
+        let now = now_seconds();
         transaction
             .execute(
                 "DELETE FROM account_challenges
@@ -786,14 +901,14 @@ impl AuthService {
             .execute(
                 "INSERT INTO account_challenges (token_hash, user_id, email, purpose, scope, created_at, expires_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![hash_token(&token), user_id, email, purpose.as_str(), self.scope, now, expires_at],
+                params![hash_token(&token), user_id, email, purpose.as_str(), scope, now, expires_at],
             )?;
         Ok(IssuedChallenge {
             user_id: user_id.to_owned(),
             token,
             email: email.to_owned(),
             purpose,
-            scope: self.scope.clone(),
+            scope: scope.to_owned(),
             expires_at,
         })
     }
@@ -971,7 +1086,8 @@ fn migrate(connection: &mut Connection, verification: Option<Verification>, app:
     let current: bool = connection
         .query_row(
             "SELECT (SELECT COUNT(*) FROM pragma_table_info('app_users') WHERE name IN ('state', 'verified_at', 'display_name')) = 3
-               AND (?2 = 0 OR (EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='passkeys')
+               AND (?2 = 0 OR (EXISTS(SELECT 1 FROM pragma_table_info('app_users') WHERE name='owner_verified_at')
+                   AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='passkeys')
                    AND EXISTS(SELECT 1 FROM pragma_table_info('app_sessions') WHERE name='confirmed_at')))
                AND EXISTS(SELECT 1 FROM pragma_table_info('app_sessions') WHERE name = 'entered_by')
                AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'account_meta')
@@ -998,6 +1114,7 @@ fn migrate(connection: &mut Connection, verification: Option<Verification>, app:
     if app {
         crate::ensure_table_columns(&transaction, "app_sessions", &[("confirmed_at", "INTEGER")])?;
         super::passkeys::migrate(&transaction)?;
+        crate::ensure_table_columns(&transaction, "app_users", &[("owner_verified_at", "INTEGER")])?;
     }
     transaction
         .execute_batch(
@@ -1021,8 +1138,11 @@ fn migrate(connection: &mut Connection, verification: Option<Verification>, app:
 .query_row("SELECT value FROM account_meta WHERE key = 'verification'", [], |row| row.get(0)).optional()?;
     if recorded.as_deref() != Some(verification.as_str()) {
         if verification == Verification::Required {
-            transaction
-.execute("UPDATE app_users SET state = 'pending' WHERE state = 'active' AND verified_at IS NULL AND email IS NOT NULL", [])?;
+            transaction.execute(if app {
+                "UPDATE app_users SET state='pending' WHERE state='active' AND verified_at IS NULL AND owner_verified_at IS NULL AND email IS NOT NULL"
+            } else {
+                "UPDATE app_users SET state='pending' WHERE state='active' AND verified_at IS NULL AND email IS NOT NULL"
+            }, [])?;
             transaction
 .execute("DELETE FROM app_sessions WHERE user_id IN (SELECT id FROM app_users WHERE state <> 'active')", [])?;
         }

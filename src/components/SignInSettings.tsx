@@ -1,9 +1,8 @@
 import { TriangleAlert } from "lucide-react";
-import { useEffect, useState } from "react";
-import { GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, listAppUsers, readModules, setGoogleClientPart, setModule, signupModes, type SignInMethod, type SignupMode } from "../deployments/client";
+import { useState } from "react";
+import { GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, readModules, setGoogleClientPart, setModule, signupModes, type SignInMethod, type SignupMode } from "../deployments/client";
 import type { DeploymentVisibility } from "../deployments/manifest";
 import { accessEffect, accountChoice, googleClientIdProblem, googleRefusal, methodLabel, redirectUriLabel, signInFacts, signupModeCopy, type GoogleField, type InitialAccess } from "./app-access";
-import { observeRequest } from "./access-requests";
 import { CopyLine } from "./IntegrationsView";
 import { sameJson } from "../lib/same-json";
 import { listTitles, neededBy } from "./module-needs";
@@ -14,10 +13,10 @@ import { Badge, Button, Card, Field, Input, LoadingBlock, Select, Switch, Textar
 import { useModuleWrite, type PublishedModules } from "./use-published-modules";
 import "./app-access.css";
 
-type Published = { shown: boolean; projectId: string; deploymentId: string; visibility: DeploymentVisibility; url: string; modules: PublishedModules };
-type Props = Omit<Published, "deploymentId"> & { deploymentId?: string; proposed?: InitialAccess; onDeploy: () => void; onOpenUsers: () => void };
+type Published = { occupied?: boolean; projectId: string; deploymentId: string; visibility: DeploymentVisibility; url: string; modules: PublishedModules };
+type Props = Omit<Published, "deploymentId"> & { deploymentId?: string; proposed?: InitialAccess; onDeploy: () => void };
 
-export function SignInSettings({ deploymentId, proposed, onDeploy, onOpenUsers, ...app }: Props) {
+export function SignInSettings({ deploymentId, proposed, onDeploy, ...app }: Props) {
   if (!deploymentId) return <Card className="access-card" role="group" aria-label="First deploy">
     <h3>You choose this when you deploy</h3>
     {proposed ? <dl className="settings-facts">
@@ -34,21 +33,21 @@ export function SignInSettings({ deploymentId, proposed, onDeploy, onOpenUsers, 
     : <LoadingBlock label="Reading sign-in settings" rows={4} />;
   const published = { ...app, deploymentId };
   const { personal } = signInFacts(auth);
-  return <div className="access-view" role="region" aria-label="Sign-in">
+  return <Card className="access-card signup-settings" role="group" aria-label="Signup and sign-in">
     <AccountsSwitch {...published} />
     {auth.state.on && <>
-      <SignupPolicyControl {...published} onOpenUsers={onOpenUsers} />
-      <Card className="access-card" role="group" aria-label="How people sign in">
+      <SignupPolicyControl {...published} />
+      <div role="group" aria-label="How people sign in">
         <h3>How people sign in</h3>
         <ul className="feature-list">
           <PasswordMethod personal={personal} />
           <PasskeyMethod {...published} />
           {!personal && <GoogleMethod {...published} />}
         </ul>
-      </Card>
+      </div>
       <PasskeysOnly {...published} />
     </>}
-  </div>;
+  </Card>;
 }
 
 function useAuthWrite({ deploymentId, modules }: Published, key: string) {
@@ -70,23 +69,23 @@ function AccountsSwitch(app: Published) {
   const states = app.modules.view!.modules;
   const on = states.auth.state.on;
   const dependents = on ? neededBy("auth", Object.fromEntries(Object.entries(states).map(([name, module]) => [name, module.state]))) : [];
-  return <Card className="access-card" role="group" aria-label="App accounts">
+  return <>
     <header className="access-card-head">
-      <div><h3>App accounts</h3><p className="access-note">{on ? "People can have an account in this app." : "Nobody can sign in. Everyone sees the same app."}</p></div>
+      <div><h3>Signup and sign-in</h3><p className="access-note">{on ? "People can have an account in this app." : "Nobody can sign in. Everyone sees the same app."}</p></div>
       <Switch label="App accounts" state={on ? "On" : "Off"} checked={on} disabled={disabled || dependents.length > 0} describedBy={dependents.length ? "accounts-needed" : undefined} onChange={(next) => void set(undefined, next, next ? "App accounts are on in the live app." : "App accounts are off in the live app.")} />
     </header>
     {dependents.length > 0 && <p id="accounts-needed" className="feature-needs">{listTitles(dependents)} {dependents.length > 1 ? "need" : "needs"} accounts, so they stay on. {settingsPath("features")} has the switch.</p>}
     <SettingResult error={error} notice={notice} />
-  </Card>;
+  </>;
 }
 
 type SignupDraft = { mode: SignupMode; entries: string; passkeys: boolean };
 
-function SignupPolicyControl({ onOpenUsers, ...app }: Published & { onOpenUsers: () => void }) {
+function SignupPolicyControl(app: Published) {
   const { error, notice, saving, disabled, set, clear } = useAuthWrite(app, "policy");
   const { policy, methods, personal } = signInFacts(app.modules.view!.modules.auth);
   const live: SignupDraft = { mode: policy?.mode ?? "invitation", entries: (policy?.allowlist ?? []).join("\n"), passkeys: policy?.passkeys === true };
-  const [draft, setDraft] = useSettingsDraft<SignupDraft>(app.projectId, "sign-in", "policy");
+  const [draft, setDraft] = useSettingsDraft<SignupDraft>(app.projectId, "users", "policy");
   const { mode, entries } = draft ?? live;
   const passkeys = mode === "open" && (personal || (draft ?? live).passkeys);
   const listOf = (text: string) => [...new Set(text.split(/[\n,]/).map((entry) => entry.trim().toLowerCase()).filter(Boolean))];
@@ -103,7 +102,7 @@ function SignupPolicyControl({ onOpenUsers, ...app }: Published & { onOpenUsers:
     if (saved) setDraft(undefined);
   };
 
-  return <Card className="access-card" role="group" aria-label="Who can join">
+  return <div role="group" aria-label="Who can join">
     <Field label="Who can create an app account" help={accessEffect(app.visibility, { mode, passkeys }, personal)}>
       <Select value={mode} disabled={disabled} onChange={(event) => change({ mode: event.target.value as SignupMode, entries, passkeys })}>
         {signupModes.filter((value) => personal ? value === "open" || value === "invitation" : !signupModeCopy[value].advanced).map((value) => <option key={value} value={value}>{signupModeCopy[value].label}</option>)}
@@ -126,8 +125,8 @@ function SignupPolicyControl({ onOpenUsers, ...app }: Published & { onOpenUsers:
       <span>Not saved yet</span>
     </div>}
     <SettingResult error={error} notice={notice} />
-    <p className="access-note">{personal ? "Accounts" : "Accounts and pending invitations"} stay as they are when you change this. {mode === "invitation" && <button type="button" className="link-button" onClick={onOpenUsers}>Invite people</button>}</p>
-  </Card>;
+    <p className="access-note">{personal ? "Accounts" : "Accounts and pending invitations"} stay as they are when you change this.</p>
+  </div>;
 }
 
 function PasswordMethod({ personal }: { personal: boolean }) {
@@ -166,8 +165,8 @@ function GoogleMethod(app: Published) {
   const { methods, googleClient, redirectUris, notice: warning } = signInFacts(modules.view!.modules.auth);
   const toggle = useAuthWrite(app, "google");
   const client = useModuleWrite(modules, "auth-google-client");
-  const [clientId, setClientId] = useTextDraft(projectId, "sign-in", "google-id");
-  const [clientSecret, setClientSecret] = useTextDraft(projectId, "sign-in", "google-secret");
+  const [clientId, setClientId] = useTextDraft(projectId, "users", "google-id");
+  const [clientSecret, setClientSecret] = useTextDraft(projectId, "users", "google-secret");
   const [refusedField, setRefusedField] = useState<GoogleField>();
   const { clientIdSet, clientSecretSet } = googleClient;
   const ready = clientIdSet && clientSecretSet;
@@ -235,21 +234,19 @@ function GoogleMethod(app: Published) {
 
 function PasskeysOnly(app: Published) {
   const { error, notice, saving, disabled, set } = useAuthWrite(app, "personal");
-  const [occupied, setOccupied] = useState(false);
-  const [, setPolicyDraft] = useSettingsDraft<SignupDraft>(app.projectId, "sign-in", "policy");
-  const { deploymentId, modules, shown } = app;
-  useEffect(() => shown ? observeRequest(listAppUsers(deploymentId, { limit: 1 }), ({ users }) => setOccupied(users.length > 0), () => setOccupied(false)) : undefined, [deploymentId, modules.view, shown]);
+  const { occupied } = app;
+  const [, setPolicyDraft] = useSettingsDraft<SignupDraft>(app.projectId, "users", "policy");
   const { personal, policy } = signInFacts(app.modules.view!.modules.auth);
   const signup = policy?.passkeys === true;
   const withoutSignup = { mode: policy?.mode ?? "invitation", allowlist: policy?.allowlist ?? [] };
-  return <Card className="access-card" role="group" aria-label="Passkeys only">
+  return <div role="group" aria-label="Passkeys only">
     <h3>{personal ? "Go back to email and password" : "Use passkeys only"}</h3>
     <p className="access-note">{personal
       ? "People then sign in with an email and a password. You can change this only before the app has its first account, because an account without email always needs passkeys."
       : (signup ? "People create their account with a passkey, without email or password. This turns off Google." : "Only people you invite get an account, and they sign in with a passkey. This turns off Google.") + " You can change it only while the app has no accounts and no pending invitations, on its own HTTPS address or a localhost subdomain."}</p>
-    <div className="settings-actions"><Button loading={saving} disabled={disabled || occupied} aria-describedby={occupied ? "personal-occupied" : undefined} onClick={async () => { if (await (personal
+    <div className="settings-actions"><Button loading={saving} disabled={disabled || occupied !== false} aria-describedby={occupied ? "personal-occupied" : undefined} onClick={async () => { if (await (personal
       ? set({ signInMethods: ["password"], ...(signup ? { signupPolicy: withoutSignup } : {}) }, undefined, "People now sign in with email and password.")
       : set({ signInMethods: ["passkey"], signupPolicy: signup ? policy : { mode: "invitation", allowlist: [] } }, undefined, "Passkeys are now the only way to sign in."))) setPolicyDraft(undefined); }}>{personal ? "Use email and password" : "Use passkeys only"}</Button>{occupied && <span id="personal-occupied">Off, because this app already has accounts.</span>}</div>
     <SettingResult error={error} notice={notice} />
-  </Card>;
+  </div>;
 }

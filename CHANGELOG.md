@@ -6,14 +6,21 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Added
+
+- Owners can [verify a user](./docs/guides/invite-people.md#verify-a-user) from the account row without sending email. For a pending account, the owner gets a one-time link to share privately so the person can choose a password. The list distinguishes owner approval from a confirmed email address.
+- Owners can also send a verification link from the account row when the person needs to confirm their email.
+
 ### Changed
 
+- Settings > Access > Users brings accounts, invitations, signup rules, passkeys and Google sign-in together. Old Sign-in bookmarks open Users.
 - Apps with many published pages spend less time matching requests to routes, serving static files and building sitemaps. The Kernel also does less work when reopening apps and resuming queued tasks after a restart.
 - The Kernel loads account details in batches, sorts only the files on the requested page and calculates latency percentiles only for the series shown in Usage. The database editor can reuse one SQL statement for several edits in the same column.
 - The Kernel checks upload quotas and clears expired transfers using indexed lookups. Restoring a backup uses less memory, and repeated blocks take fewer reads.
 
 ### Fixed
 
+- The editor stops showing an invitation link when you replace or revoke it, or verify the account yourself.
 - In a passkeys-only app, owners can now [reset access](./docs/accounts-and-access.md#recover-a-lost-passkey) for people who accepted an invitation by email. A replacement passkey keeps the same account, rows and files.
 
 ## [0.30.3] - 2026-12-25

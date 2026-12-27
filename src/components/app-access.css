@@ -108,3 +108,6 @@
 .published-uploads-head { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-3); }
 .published-uploads-head p { margin: 0; }
 .published-upload-name { max-width: 32ch; overflow-wrap: anywhere; }
+
+.account-list .access-table td.access-row-actions { white-space: normal; min-width: 140px; }
+.signup-settings > [role="group"] { display: grid; min-width: 0; gap: var(--ds-space-3); padding-top: var(--ds-space-3); border-top: 1px solid var(--ds-border); }

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "playwright/test";
-import { createProject, mcpClientFor, openSettings, showSection, signupOwner, waitForKernelSave } from "./helpers";
+import { createProject, mcpClientFor, openSettings, showSection, signInApp, signupOwner, waitForKernelSave } from "./helpers";
 
 test.beforeEach(async ({ page }) => {
   const client = `198.51.100.${1 + Math.floor(Math.random() * 254)}`;
@@ -80,7 +80,7 @@ test("a public app accepts visitors while customers need an invitation and can a
   await expect(visitor.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "Invite people" }).click();
   await expect(page.getByRole("region", { name: "App users" }).getByLabel("Email addresses")).toBeFocused();
-  const signIn = await openSettings(page, "Sign-in");
+  const signIn = await openSettings(page, "Users");
   await expect(signIn.getByLabel("Who can create an app account")).toHaveValue("invitation");
   const passkeys = signIn.getByRole("switch", { name: "Passkeys", exact: true });
   await passkeys.click();
@@ -190,6 +190,30 @@ test("the first account in a public form only sees messages after the owner gran
   await expect(visitor.locator("#inbox")).toBeHidden();
 });
 
+test("Users keeps accounts, invitations and signup together across settings changes", async ({ page }) => {
+  await createProject(page, "Unified settings", "notes");
+  const users = await openSettings(page, "Users");
+  await expect(users.getByRole("group", { name: "First deploy" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Sign-in" })).toHaveCount(0);
+  await users.getByRole("button", { name: "Deploy", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Who can create an app account").selectOption("invitation");
+  await dialog.getByRole("button", { name: "Deploy private", exact: true }).click();
+  await dialog.getByRole("button", { name: "Invite people", exact: true }).click();
+  await expect(users.getByRole("group", { name: "App accounts", exact: true })).toBeVisible();
+  await expect(users.getByRole("group", { name: "Invitations", exact: true }).getByLabel("Email addresses")).toBeVisible();
+  await users.getByRole("button", { name: "Signup and sign-in" }).click();
+  const signup = users.getByRole("group", { name: "Signup and sign-in" });
+  await signup.getByLabel("Who can create an app account").selectOption("allowlist");
+  await signup.getByLabel("Allowed emails and domains").fill("@example.test");
+  await openSettings(page, "Rules");
+  await openSettings(page, "Users");
+  await expect(signup.getByLabel("Allowed emails and domains")).toHaveValue("@example.test");
+  await signup.getByRole("button", { name: "Save changes" }).click();
+  await expect(signup.getByText("Saved. The live app uses it now.")).toBeVisible();
+  expect(await liveAccounts(page)).toMatchObject({ signupPolicy: { mode: "allowlist", allowlist: ["@example.test"] } });
+});
+
 test("the owner lets people create an account with only a passkey", async ({ page, context }) => {
   await createProject(page, "Open notes", "notes");
   const dialog = await deployDialog(page);
@@ -198,7 +222,7 @@ test("the owner lets people create an account with only a passkey", async ({ pag
   await dialog.getByRole("button", { name: "Deploy public", exact: true }).click();
   const url = (await dialog.locator("a.published-url").getAttribute("href"))!;
   await dialog.getByRole("button", { name: "Done" }).click();
-  const signIn = await openSettings(page, "Sign-in");
+  const signIn = await openSettings(page, "Users");
   const option = signIn.getByRole("switch", { name: "Let people create an account with only a passkey" });
   await expect(option).toHaveAttribute("aria-checked", "false");
   await option.click();
@@ -239,8 +263,9 @@ test("the owner lets people create an account with only a passkey", async ({ pag
   await visitor.getByLabel("Your name").fill("Ana");
   await visitor.getByRole("button", { name: "Create account with a passkey" }).click();
   await expect(visitor.getByPlaceholder("Keep a thought…")).toBeVisible();
-  await openSettings(page, "Users");
-  await expect(page.getByRole("row", { name: /Ana/ })).toContainText("Active");
+  await signIn.getByRole("button", { name: "Refresh app accounts" }).click();
+  await expect(signIn.getByRole("row", { name: /Ana/ })).toContainText("Active");
+  await expect(signIn.getByRole("button", { name: "Use email and password" })).toBeDisabled();
 
   const again = await deployDialog(page);
   await expect(again).toContainText("Anyone can create an account with a name and a passkey");
@@ -425,4 +450,89 @@ test("a verified domain needs a separate decision to move passkey sign-in", asyn
   await expect(addresses).toContainText("Passkey sign-in now uses https://family.example.org");
   await expect(addresses.getByRole("button", { name: "Remove domain" })).toBeDisabled();
   expect(calls.slice(-2)).toEqual(["domain_set", "domain_read"]);
+});
+
+test("the owner can send verification and see the same account after the customer confirms", async ({ page, context }) => {
+  await createProject(page, "Email confirmation", "notes");
+  const dialog = await deployDialog(page);
+  await dialog.getByRole("radio", { name: /^Public/ }).check();
+  await dialog.getByLabel("Who can create an app account").selectOption("open");
+  await dialog.getByRole("button", { name: "Deploy public", exact: true }).click();
+  const url = await dialog.locator("a.published-url").getAttribute("href");
+  const visitor = await context.newPage();
+  await visitor.goto(url!);
+  await visitor.getByRole("button", { name: "Sign in", exact: true }).click();
+  await signInApp(visitor);
+  await expect(visitor).toHaveURL(url!);
+  await dialog.getByRole("button", { name: "Manage users" }).click();
+  const accounts = page.getByRole("group", { name: "App accounts", exact: true });
+  const row = accounts.getByRole("row", { name: /@example.test/ });
+  await expect(row).toContainText("Email not verified");
+  const id = await row.locator(".access-user-id").innerText();
+  await row.getByRole("button", { name: /Send verification/ }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Create link" }).click();
+  const link = accounts.locator(".access-copy code");
+  await expect(link).toContainText("#recovery=");
+  await visitor.goto(await link.innerText());
+  await visitor.getByLabel("New password").fill("Updated-app-password-2026");
+  await visitor.getByRole("button", { name: "Confirm" }).click();
+  await expect(visitor).toHaveURL(url!);
+  await accounts.getByRole("button", { name: "Refresh app accounts" }).click();
+  await expect(row).toContainText("Email verified");
+  await expect(row).toContainText(id);
+  await expect(row.getByRole("button", { name: /Send verification/ })).toHaveCount(0);
+});
+
+test("resending an invitation shows the new link in a development mailbox", async ({ page }) => {
+  await createProject(page, "Invited users", "notes");
+  const dialog = await deployDialog(page);
+  await dialog.getByLabel("Who can create an app account").selectOption("invitation");
+  await dialog.getByRole("button", { name: "Deploy private", exact: true }).click();
+  await dialog.getByRole("button", { name: "Invite people", exact: true }).click();
+  const users = page.getByRole("region", { name: "App users" });
+  const email = "invited@example.test";
+  await users.getByLabel("Email addresses").fill(email);
+  await users.getByRole("button", { name: "Send invitation", exact: true }).click();
+  const accounts = users.getByRole("group", { name: "App accounts", exact: true });
+  await expect(accounts).toContainText("Invitation pending");
+  await expect(accounts.getByRole("button", { name: /Send verification/ })).toHaveCount(0);
+  await users.getByRole("button", { name: `Resend invitation to ${email}` }).click();
+  const invitations = users.getByRole("group", { name: "Invitations", exact: true });
+  await expect(invitations.locator(".access-copy code")).toContainText("#invitation=");
+  await expect(invitations).toContainText("No email left this server");
+  await expect(invitations.getByRole("list", { name: "Invitation results" })).toHaveCount(0);
+  await invitations.getByRole("button", { name: `Revoke invitation to ${email}` }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Revoke invitation", exact: true }).click();
+  await expect(invitations).toContainText("Revoked");
+  await expect(invitations).not.toContainText("#invitation=");
+});
+
+test("the owner verifies a user in the existing accounts list before the user chooses a password", async ({ page, context }) => {
+  await createProject(page, "Owner approval", "notes");
+  const dialog = await deployDialog(page);
+  await dialog.getByLabel("Who can create an app account").selectOption("invitation");
+  await dialog.getByRole("button", { name: "Deploy private", exact: true }).click();
+  const url = await dialog.locator("a.published-url").getAttribute("href");
+  await dialog.getByRole("button", { name: "Invite people", exact: true }).click();
+  const email = "approved@example.test";
+  await page.getByLabel("Email addresses").fill(email);
+  await page.getByRole("button", { name: "Send invitation", exact: true }).click();
+  const accounts = page.getByRole("group", { name: "App accounts", exact: true });
+  const row = accounts.getByRole("row", { name: /approved@example.test/ });
+  await expect(row).toContainText("Invitation pending");
+  await row.getByRole("button", { name: `Verify user ${email}` }).click();
+  await page.getByRole("dialog", { name: "Verify this user now?" }).getByRole("button", { name: "Verify user", exact: true }).click();
+  await expect(row).toContainText("Verified by owner");
+  await expect(row).toContainText("Active");
+  await expect(page.getByRole("group", { name: "Invitations", exact: true })).not.toContainText("#invitation=");
+  const link = accounts.locator(".access-copy code");
+  await expect(link).toContainText("#setup=");
+  const app = await context.newPage();
+  await app.goto(await link.innerText());
+  await app.getByLabel("New password").fill("My-first-app-password");
+  await app.getByRole("button", { name: "Confirm" }).click();
+  await expect(app).toHaveURL(url!);
+  await accounts.getByRole("button", { name: "Refresh app accounts" }).click();
+  await expect(row).not.toContainText("Needs a password");
+  await expect(row).toContainText("Verified by owner");
 });
