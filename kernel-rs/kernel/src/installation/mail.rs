@@ -593,13 +593,14 @@ impl MailQueue {
         let smtp = self.transport.name() == "smtp";
         Ok(connection.query_row(
             "SELECT EXISTS(
-                SELECT 1 FROM jobs
-                WHERE state = 'pending'
-                  AND scope NOT IN (SELECT value FROM json_each(?2))
-                  AND (
-                      (next_attempt_at <= ?1 AND (leased_until IS NULL OR leased_until < ?1))
-                      OR (?3 = 1 AND purpose = 'notify' AND leased_until IS NOT NULL AND leased_until < ?1)
-                  )
+                SELECT 1 FROM (
+                    SELECT scope FROM jobs
+                    WHERE state='pending' AND next_attempt_at <= ?1
+                      AND (leased_until IS NULL OR leased_until < ?1)
+                    UNION ALL
+                    SELECT scope FROM jobs
+                    WHERE ?3=1 AND state='pending' AND purpose='notify' AND leased_until < ?1
+                ) WHERE scope NOT IN (SELECT value FROM json_each(?2))
             )",
             params![at, protected_scopes, i64::from(smtp)],
             |row| row.get(0),
@@ -1150,6 +1151,8 @@ fn jobs_table(name: &str) -> String {
 }
 
 const JOB_INDEXES: &str = "CREATE INDEX IF NOT EXISTS jobs_due ON jobs(state, next_attempt_at);
+     CREATE INDEX IF NOT EXISTS jobs_notice_leases ON jobs(state, leased_until)
+       WHERE state='pending' AND purpose='notify' AND leased_until IS NOT NULL;
      CREATE INDEX IF NOT EXISTS jobs_created ON jobs(created_at);
      CREATE INDEX IF NOT EXISTS jobs_recipient ON jobs(scope, recipient, purpose, state);";
 
@@ -2685,6 +2688,93 @@ mod tests {
         assert_eq!(missing_reflection, None, "a failed app mirror must remain recoverable");
     }
 
+    fn pending_notices(db: &Connection, count: usize, next_attempt_at: i64) -> Result<()> {
+        db.execute(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < ?1)
+             INSERT INTO jobs(id, purpose, recipient, scope, app_name, token_hash, link_expires_at,
+                              state, next_attempt_at, created_at, updated_at)
+             SELECT 'job-' || i, 'notify', 'owner@example.test', 'deployment:a', 'Tasks', '', 0,
+                    'pending', ?2, 1, 1 FROM n",
+            params![count, next_attempt_at],
+        )?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn due_mail_respects_protected_scopes_and_expired_smtp_leases() -> Result<()> {
+        let fixture = fixture(Scripted::new()).await;
+        let db = fixture.db();
+        let other = fixture.queue();
+        let smtp = queue_in(&fixture.root, scripted_as(Scripted::new(), "smtp"), Limits::default());
+        let protected = r#"["deployment:a"]"#;
+        pending_notices(&db, 1, 100)?;
+        assert!(!other.has_due_jobs(99, "[]")?);
+        assert!(other.has_due_jobs(100, "[]")?);
+        assert!(!other.has_due_jobs(100, protected)?);
+        db.execute("UPDATE jobs SET leased_until=120", [])?;
+        assert!(!smtp.has_due_jobs(120, "[]")?);
+        assert!(other.has_due_jobs(121, "[]")?);
+        db.execute("UPDATE jobs SET next_attempt_at=200", [])?;
+        assert!(!other.has_due_jobs(121, "[]")?);
+        assert!(smtp.has_due_jobs(121, "[]")?);
+        assert!(!smtp.has_due_jobs(121, protected)?);
+        db.execute("UPDATE jobs SET purpose='invitation'", [])?;
+        assert!(!smtp.has_due_jobs(121, "[]")?);
+        db.execute("UPDATE jobs SET purpose='notify', state='failed'", [])?;
+        assert!(!smtp.has_due_jobs(201, "[]")?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "measures mail queue polling and lease writes"]
+    async fn bench_round5_maildue() -> Result<()> {
+        let protected = r#"["deployment:other"]"#;
+        for (case, transport, count, due) in [
+            ("small", "scripted", 8, false),
+            ("future_10000", "scripted", 10_000, false),
+            ("smtp_future_10000", "smtp", 10_000, false),
+            ("smtp_due_10000", "smtp", 10_000, true),
+        ] {
+            let fixture = fixture(scripted_as(Scripted::new(), transport)).await;
+            let queue = fixture.queue();
+            let at = now();
+            pending_notices(&fixture.db(), count, at + DAY_MS)?;
+            if due {
+                fixture.db().execute("UPDATE jobs SET next_attempt_at=?1 WHERE id='job-1'", [at])?;
+            }
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let start = std::time::Instant::now();
+                let ready = queue.has_due_jobs(at, protected)?;
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(ready, due);
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("maildue case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
+
+        let fixture = fixture(Scripted::new()).await;
+        let queue = fixture.queue();
+        pending_notices(&fixture.db(), BATCH as usize, 0)?;
+        let mut samples = Vec::new();
+        for run in 0..36 {
+            fixture.db().execute("UPDATE jobs SET leased_until=NULL, attempts=0", [])?;
+            let start = std::time::Instant::now();
+            let claimed = queue.claim(protected)?;
+            let elapsed = start.elapsed().as_nanos();
+            assert_eq!(claimed.len(), BATCH as usize);
+            if run >= 5 {
+                samples.push(elapsed);
+            }
+        }
+        samples.sort_unstable();
+        eprintln!("maildue case=claim_20 n=31 p50={} p95={} ns", samples[15], samples[29]);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_restarted_smtp_worker_keeps_an_expired_inflight_notice_uncertain() {
         let transport = Scripted::new();
@@ -2922,6 +3012,6 @@ mod tests {
         db.execute("INSERT INTO jobs (id, purpose, recipient, scope, app_name, token_hash, link_expires_at, state, next_attempt_at, created_at, updated_at, action) VALUES ('n', 'notify', 'a', 's', 'T', '', 1, 'pending', 1, 1, 1, 'alerts.raise')", []).unwrap();
         assert!(db.execute("INSERT INTO jobs (id, purpose, recipient, scope, app_name, token_hash, link_expires_at, state, next_attempt_at, created_at, updated_at) VALUES ('x', 'marketing', 'a', 's', 'T', '', 1, 'pending', 1, 1, 1)", []).is_err());
         let indexes: i64 = db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name LIKE 'jobs_%'", [], |row| row.get(0)).unwrap();
-        assert_eq!(indexes, 3);
+        assert_eq!(indexes, 4);
     }
 }
