@@ -17,6 +17,7 @@ mod layout_retirement;
 mod local_only;
 mod validation;
 mod portable;
+use portable::RestoreSource;
 #[cfg(test)]
 mod history_tests;
 
@@ -557,7 +558,7 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
             ensure!(parse_copy_id(&selected).is_some(), "Specify a valid installation copy ID.");
             let staging = Staging(std::env::temp_dir().join(format!("konae-verify-{}", uuid::Uuid::new_v4())));
             let summary = restore_with_witness(
-                &source, Some(&selected), &staging.0, Some(&key), installation, None, Some(&config),
+                &source, Some(&selected), &staging.0, Some(&key), installation, None, Some(RestoreSource::Copy(&config)),
             ).await?;
             ensure!(summary.reconciled.is_ok(), "Cannot verify the revocation record.");
             println!("{}", serde_json::json!({"installationPoint":summary.copy_id, "verified":true,
@@ -594,7 +595,7 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
         let staging = destination.join(format!(".historical-restore-{}", uuid::Uuid::new_v4()));
         let summary = restore_with_witness(
             &source, copy.as_deref(), &staging, CopyKey::from_env()?.as_ref(),
-            installation, witness.as_deref(), Some(&storage_config),
+            installation, witness.as_deref(), Some(RestoreSource::Copy(&storage_config)),
         ).await?;
         ensure!(summary.reconciled.is_ok(), "Historical restore requires a reconciled revocation record: {:?}", summary.reconciled);
         let kept = if storage_config.has_points() {
@@ -727,7 +728,7 @@ async fn restore_exported(
     let name = points::export(storage, installation, copy, &exported.0, key).await?;
     crate::private_dir_builder().recursive(true).create(destination)?;
     let summary = restore_with_witness(
-        &Source::Directory(exported.0.clone()), Some(&name), destination, None, installation, witness, Some(storage),
+        &Source::Directory(exported.0.clone()), Some(&name), destination, None, installation, witness, Some(RestoreSource::Point(storage)),
     ).await?;
     ensure!(summary.reconciled.is_ok(), "The restore needs a reconciled revocation record: {:?}", summary.reconciled);
     Ok(summary)
@@ -746,7 +747,7 @@ async fn stage_app_restore(
     ensure!(parse_copy_id(at).is_some(), "Invalid restore point {at}.");
     crate::private_dir_builder().recursive(true).create(&layout::apps(staging))?;
     let (point, sources) = points::stage_app(storage, at, app, staging).await?;
-    check_staged_app(storage, staging, app, installation, &sources.draft, &sources.released).await
+    check_staged_app(RestoreSource::Point(storage), staging, app, installation, &sources.draft, &sources.released).await
         .with_context(|| format!("Point {point} of app {app} is not complete."))?;
     let record = points::revocations(storage, key).await?;
     clear_staged_sessions(record, staging, installation, app)?;
@@ -838,14 +839,14 @@ async fn stage_app_point(
         .await
         .with_context(|| format!("Could not restore app {app} from exact point {}.", app_reference.point))?;
     validation::check_materialized(staging, &inventory.files)?;
-    check_staged_app(storage_config, staging, app, installation, &app_reference.source_draft, &app_reference.source_released).await
+    check_staged_app(RestoreSource::Copy(storage_config), staging, app, installation, &app_reference.source_draft, &app_reference.source_released).await
         .with_context(|| format!("Point {} of app {app} does not match installation point {selected}.", app_reference.point))?;
     Ok(app_reference)
 }
 
 /// Rebuilds the databases of one staged app and checks it against its sources.
 async fn check_staged_app(
-    storage: &crate::app_recovery::StorageConfig, staging: &Path, app: &str, installation: &Installation,
+    storage: RestoreSource<'_>, staging: &Path, app: &str, installation: &Installation,
     draft: &str, released: &str,
 ) -> Result<()> {
     let rebuild = restore_portable_app_history(staging, app, storage, draft, released).await?;
@@ -856,7 +857,7 @@ async fn check_staged_app(
     );
     validation::check_app(staging, app, rebuild)?;
     check_databases(staging, installation)?;
-    crate::installation::source_objects::stage_draft(storage, staging, app, draft, released).await
+    crate::installation::source_objects::stage_draft(storage.storage(), staging, app, draft, released).await
         .context("The saved sources differ from the published ones.")
 }
 
@@ -893,11 +894,12 @@ pub(crate) async fn verify_app_point(
 async fn restore_portable_app_history(
     root: &Path,
     app: &str,
-    storage_config: &crate::app_recovery::StorageConfig,
+    source: RestoreSource<'_>,
     expected_draft: &str,
     expected_released: &str,
 ) -> Result<bool> {
     use crate::copies::cut::{PortableAppHistory, PortableSources};
+    let storage_config = source.storage();
     let app_root = layout::folder(root, app);
     let metadata_path = app_root.join(".konae/copy-v3-durable-history.json");
     if !metadata_path.is_file() {
@@ -962,7 +964,6 @@ async fn restore_portable_app_history(
             sources.objects.keys().cloned().collect::<std::collections::BTreeSet<_>>() == expected,
             "Durable source object references are incomplete."
         );
-        let repository = storage_config.sources(app)?;
         for (reference, relative) in &sources.objects {
             ensure!(
                 crate::is_lower_sha256(reference)
@@ -971,10 +972,7 @@ async fn restore_portable_app_history(
                 "Durable source object path is invalid."
             );
             let bytes = std::fs::read(app_root.join(relative))?;
-            ensure!(
-                repository.put_source_object(&bytes).await? == *reference,
-                "Restored source object digest differs from its signed reference."
-            );
+            source.restore_source(app, reference, &bytes).await?;
         }
     }
 
@@ -1196,7 +1194,7 @@ async fn restore_with_witness(
     key: Option<&CopyKey>,
     installation: &Installation,
     witness: Option<&str>,
-    storage: Option<&crate::app_recovery::StorageConfig>,
+    storage: Option<RestoreSource<'_>>,
 ) -> Result<RestoreSummary> {
     let volume = crate::file_store::hold_while_stopped(destination, "restore")?;
     ensure_empty(destination)?;
@@ -1243,7 +1241,7 @@ async fn restore_with_witness(
             invalidate_sessions(&root, &stores) }).await??;
         let mut record = read_source_record(source, key).await;
         // A copy made before the points began does not hold what was revoked since.
-        if let (Ok(Some(entries)), Some(storage)) = (&mut record, storage.filter(|storage| storage.has_points())) {
+        if let (Ok(Some(entries)), Some(storage)) = (&mut record, storage.map(RestoreSource::storage).filter(|storage| storage.has_points())) {
             entries.extend(points::revocations(storage, CopyKey::from_env()?.as_ref()).await?.unwrap_or_default());
         }
         let witness = witness.map(str::to_owned);

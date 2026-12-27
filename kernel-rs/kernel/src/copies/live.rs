@@ -220,9 +220,12 @@ async fn activate(
     );
     // A copy takes its own per-app barrier. Compare the four history identities
     // and source versions again after admission and publication are exclusive.
-    let previous = cut::confirmed_app_histories(state, app)
-        .await?
-        .fingerprint()?;
+    ensure!(
+        crate::app_recovery::storage::confirmed_apps_for_copy(&state.data_root)?
+            .iter().any(|id| id == app),
+        "App {app} is missing from the confirmed catalog."
+    );
+    let previous = cut::capture_heads(state, app, &storage, None).await?;
     let safety = run_copy_locked(state, state.copies.ledger_targets(), &mut worker)
         .await
         .context("The safety copy failed.")?;
@@ -253,9 +256,9 @@ async fn activate(
         tokio::task::spawn_blocking(crate::usage::drain).await?,
         "Cannot drain pending Usage."
     );
-    let latest = cut::capture_histories(state, app, &storage, Some(&barrier)).await?;
+    let latest = cut::capture_heads(state, app, &storage, Some(&barrier)).await?;
     ensure!(
-        latest.fingerprint()? == previous,
+        latest.sources == previous.sources && latest.contents()? == previous.contents()?,
         "App changed during the safety copy. No restore was applied."
     );
     verify_staged_sessions(source, key, &staged.0, &state.installation, app).await?;
