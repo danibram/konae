@@ -154,6 +154,8 @@ async fn download(
     if !allowed {
         return Err(document_missing());
     }
+    // Other actions need this lock. An issued PDF never changes, so its download does not.
+    drop(app_lock);
 
     let blob = state.files.store.get(&deployment.id, &file, None).await
         .ok().flatten().ok_or_else(document_missing)?;

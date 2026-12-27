@@ -15,6 +15,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 
 from support import app as smoke
 from support import installation
@@ -133,7 +134,22 @@ def verify_scope(port, host, route, owner, other, expected):
         raise AssertionError("A second account downloaded a private blob.")
 
 
-def verify_restore(kind, kept, root, port, host, ticket, render_gate, live_bucket):
+def query_during_download(root, port, host, member, files):
+    blob = query(root, "SELECT pdf_blob FROM __konae_documents")[0][0]
+    files.arm(lambda path: urlsplit(path).path.endswith("/" + blob), "before", method="GET")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        download = pool.submit(smoke.app_request, port, host, "/_konae/documents/invoice", cookie=member)
+        try:
+            assert files.reached.wait(20), "The PDF download did not reach S3."
+            started = time.monotonic()
+            rows = smoke.call(port, host, "actions_invoke", {"name": "invoices.read", "input": {"issueKey": "invoice"}}, member)
+            assert rows == [{"id": "invoice"}] and time.monotonic() - started < 5, rows
+        finally:
+            files.open()
+        assert download.result(timeout=20)[0].startswith(b"%PDF-")
+
+
+def verify_restore(kind, kept, root, port, host, ticket, render_gate, live_bucket, files):
     _, owner = smoke.app_login(port, host, smoke.ACCOUNTS[0])
     _, other = smoke.app_login(port, host, smoke.ACCOUNTS[1])
     app = root / "apps" / APP / "data"
@@ -149,6 +165,8 @@ def verify_restore(kind, kept, root, port, host, ticket, render_gate, live_bucke
             "Recovered document did not finish its render.",
         )
         verify_scope(port, host, "/_konae/documents/invoice", owner, other, lambda data: data.startswith(b"%PDF-"))
+        if live_bucket:
+            query_during_download(root, port, host, owner, files)
     elif kind == "ftps-member":
         files = json.loads((app / "files/index.json").read_text())
         assert len(files) == int(kept), files
@@ -272,9 +290,12 @@ def run_case(args, env, root, source, host, owner, kind, phase, typst):
         recovery = active_files(recovery, f"{bucket}-replacement")
     if kind == "documents":
         recovery["KONAE_DOCUMENTS_TYPST_BIN"] = str(wrapper)
-    with smoke.start_after_takeover(args.binary, recovery, recovered) as (port, _):
-        verify_restore(kind, phase == "after", recovered, port, host, ticket, render_gate,
-                       recovery.get("KONAE_S3_BUCKET"))
+    with S3Gate(base["KONAE_TEST_S3_ENDPOINT"]) as files:
+        if args.s3_files:
+            recovery["KONAE_S3_ENDPOINT"] = files.endpoint
+        with smoke.start_after_takeover(args.binary, recovery, recovered) as (port, _):
+            verify_restore(kind, phase == "after", recovered, port, host, ticket, render_gate,
+                           recovery.get("KONAE_S3_BUCKET"), files)
     return {"module": kind, "cut": phase, "recovered": phase == "after", "activeFiles": "s3" if args.s3_files else "disk"}
 
 
