@@ -189,10 +189,19 @@ pub(crate) async fn finish_migration(state: &AppState, resource: WorkResource) -
     Ok(())
 }
 
-pub(crate) fn backfill_batches<'a>(apps: &'a mut [String], after: Option<&str>) -> std::slice::Chunks<'a, String> {
+pub(crate) fn backfill_batches<'a>(apps: &'a mut [String], after: Option<&str>) -> impl Iterator<Item = &'a [String]> + use<'a> {
     apps.sort_unstable();
     let start = after.map_or(0, |last| apps.partition_point(|id| id.as_str() <= last));
-    apps[start..].chunks(8)
+    let mut remaining = &apps[start..];
+    std::iter::from_fn(move || {
+        let (batch, rest) = remaining.split_at(remaining.len().min(8));
+        let last = batch.last()?;
+        remaining = rest;
+        while remaining.first() == Some(last) {
+            remaining = &remaining[1..];
+        }
+        Some(batch)
+    })
 }
 
 /// Last durably inspected app for an interrupted legacy queue backfill.
@@ -305,12 +314,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn backfill_skips_duplicate_ids_only_across_batch_boundaries() {
+        let mut apps = ["a", "a", "b", "c", "d", "e", "f", "g", "g", "h"].map(String::from);
+        let mut batches = backfill_batches(&mut apps, None);
+        assert_eq!(batches.next().unwrap(), ["a", "a", "b", "c", "d", "e", "f", "g"]);
+        assert_eq!(batches.next().unwrap(), ["h"]);
+        assert_eq!(batches.count(), 0);
+    }
+
+    #[test]
     fn backfill_resumes_after_the_saved_id_even_if_it_disappeared() {
         let mut apps = (0..20).rev().map(|n| format!("id{n:02}")).collect::<Vec<_>>();
         let mut batches = backfill_batches(&mut apps, Some("id10"));
         assert_eq!(batches.next().unwrap().len(), 8);
         assert_eq!(batches.next().unwrap(), ["id19"]);
-        assert!(batches.next().is_none());
+        assert_eq!(batches.count(), 0);
         apps.remove(10);
         assert_eq!(backfill_batches(&mut apps, Some("id10")).flatten().next().unwrap(), "id11");
         assert_eq!(backfill_batches(&mut apps, Some("id19")).count(), 0);
