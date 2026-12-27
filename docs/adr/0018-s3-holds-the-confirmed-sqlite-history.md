@@ -41,11 +41,13 @@ The Kernel reuses bounded SQLite connections and prepared statements. It attache
 
 ### Keep the active WAL tail in the head
 
-Every new app database commit ends in the encrypted S3 head. The writer fills immutable segments with earlier pages and keeps the final pages in the head, even for a large transaction. The head publishes the entire commit atomically. Until its conditional PUT succeeds, readers see the previous commit. Closing an app leaves the same representation in place.
+For an app's business database under installation storage, every commit ends in the encrypted head. The conditional PUT publishes all its pages together. Closing an app leaves the tail in place. The installation database, auxiliary stores and legacy single-app storage keep their existing publication rules.
 
-A small write under an existing lease takes one PUT. The writer starts immediately. [The latency trials](../plans/evidence/confirmed-writes-2026-12-27.md) showed why saving a round trip matters and why we rejected a fixed batching delay.
+A writer with a lease sends one PUT when the new pages fit in the active tail. It starts immediately. [The latency trials](../plans/evidence/confirmed-writes-2026-12-27.md) measured the cost of the second round trip and of waiting for more requests.
 
-This is the decision for the next implementation. Version 0.31.0 stores the tail separately. Compatibility belongs in the reader. It opens existing histories, [copies](0021-historical-copies-run-per-app-in-object-storage.md#capture-a-complete-point) and [restore points](0028-a-restore-point-names-what-the-bucket-already-holds.md#the-sweep). The writer has one publication path. Operators have no setting to choose and no conversion command to run.
+The writer extends the tail while its encoded segment fits in 128 KiB and compresses to at most 16 KiB with Zstandard. When the next commit would cross a limit, the writer seals the earlier segment under its reserved immutable key. If the incoming segment alone exceeds a limit, S3 holds its prefix under a separate key and the head contains its final 12 KiB, compressed. Recovery checks the prefix and the entire segment against their digests before replay. A cached image ending inside an extended tail must match the earlier commits and their predecessor before the Kernel applies the remaining commits.
+
+Version 2 of the head identifies the embedded tail on either bucket layout. The reader accepts version 1, so upgrading needs no conversion. [Copies](0021-historical-copies-run-per-app-in-object-storage.md#capture-a-complete-point) and [restore points](0028-a-restore-point-names-what-the-bucket-already-holds.md#the-sweep) keep their existing references to complete immutable segments.
 
 ### Claim each database head on write
 

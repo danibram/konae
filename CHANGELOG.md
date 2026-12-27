@@ -6,9 +6,14 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
-### Documentation
+### Changed
 
-- Explain [what a confirmed SQLite write waits for](./docs/operate.md#installation-storage-in-s3) and record the [S3 latency experiments and recovery checks](./docs/plans/evidence/confirmed-writes-2026-12-27.md). [ADR 0018](./docs/adr/0018-s3-holds-the-confirmed-sqlite-history.md#keep-the-active-wal-tail-in-the-head) records the decision to keep the active WAL tail in the head. This documentation change leaves the running Kernel unchanged.
+- Small writes to an app's business database in [S3 installation storage](./docs/operate.md#installation-storage-in-s3) now usually take one conditional PUT once the writer holds its lease. Existing buckets, historical copies and restore points need no conversion. Before rolling back to 0.31.0, use the new Kernel to restore a verified point or copy. The older Kernel cannot open the new live WAL tail.
+
+### Fixed
+
+- Verifying a restore point no longer uploads sources to the bucket.
+- The sweep checks the exact WAL links before deleting objects. An older copy occupying the same sequence range can no longer hide a missing segment.
 
 ## [0.31.0] - 2026-12-27
 
