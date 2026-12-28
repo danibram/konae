@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { slug } from "../examples/site/slug.js";
 import { descriptionOf, renderMarkdown } from "../examples/site/render.js";
-import { docsRoot, readSite, renderPage, sections, seedStatements } from "./docs-site";
+import { docsRoot, llms, readSite, renderPage, sections, seedStatements } from "./docs-site";
 
 const repo = path.resolve(import.meta.dir, "..");
 const site = await readSite();
@@ -28,6 +28,26 @@ function links(markdown: string) {
 }
 
 describe("the docs site", () => {
+  test("llms.txt links to the API, discovery files and published guides", () => {
+    const siteRoot = path.join(repo, "examples/site");
+    const resources = links(llms(site));
+    const routes = new Set(site.pages.map(page => page.route));
+    const spec = JSON.parse(readFileSync(path.join(siteRoot, "public/openapi.json"), "utf8"));
+    expect(resources).toContain(`${spec.servers[0].url}/openapi.json`);
+    for (const route of ["index", "mcp-tools", "sdk", "cli"]) {
+      expect(routes.has(route)).toBe(true);
+      expect(resources).toContain(route === "index" ? "docs/" : "docs/" + route);
+    }
+    for (const resource of ["api-catalog", "ai-catalog", "agent-skills/index"]) {
+      const file = `discovery/${resource}.json`;
+      expect(resources).toContain(file);
+      expect(existsSync(path.join(siteRoot, "public", file))).toBe(true);
+    }
+    for (const link of resources) {
+      if (link.startsWith("docs/content/")) expect(routes.has(link.slice("docs/content/".length, -3))).toBe(true);
+    }
+  });
+
   test("the pieces page and AGENTS use the same module setup rows", () => {
     const needs = [
       "Another service calls this app", "This app calls another host", "Issue a private PDF",
