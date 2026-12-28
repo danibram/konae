@@ -134,10 +134,8 @@ def verify_scope(port, host, route, owner, other, expected):
         raise AssertionError("A second account downloaded a private blob.")
 
 
-def query_during_download(root, port, host, member, files):
-    blob = query(root, "SELECT pdf_blob FROM __konae_documents")[0][0]
-
-    def is_pdf(path):
+def query_during_download(port, host, member, files, blob, route, expected, headers=None):
+    def is_blob(path):
         return urlsplit(path).path.endswith("/" + blob)
 
     def read_issue():
@@ -145,20 +143,30 @@ def query_during_download(root, port, host, member, files):
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         for stage, waits in (("before", True), ("halfway", False)):
-            files.arm(is_pdf, stage, method="GET")
-            download = pool.submit(smoke.app_request, port, host, "/_konae/documents/invoice", cookie=member)
+            files.arm(is_blob, stage, method="GET")
+            download = pool.submit(smoke.app_request, port, host, route, cookie=member, extra_headers=headers)
             try:
-                assert files.reached.wait(20), "The PDF download did not reach S3."
+                assert files.reached.wait(20), f"{route} did not reach S3."
                 rows = pool.submit(read_issue)
                 if waits:
                     time.sleep(.5)
-                    assert not rows.done(), "The PDF could be replaced before its download opened it."
+                    assert not rows.done(), f"{route} could be replaced before its download opened it."
                 else:
                     assert rows.result(timeout=5) == [{"id": "invoice"}]
             finally:
                 files.open()
             assert rows.result(timeout=20) == [{"id": "invoice"}]
-            assert download.result(timeout=20)[0].startswith(b"%PDF-")
+            assert expected(download.result(timeout=20)[0])
+
+
+def queries_during_downloads(root, port, host, member, files):
+    pdf = query(root, "SELECT pdf_blob FROM __konae_documents")[0][0]
+    query_during_download(port, host, member, files, pdf, "/_konae/documents/invoice",
+                          lambda data: data.startswith(b"%PDF-"))
+    contents = os.urandom(200_000)
+    photo = smoke.upload_private(port, host, member, "photo.bin", contents)
+    query_during_download(port, host, member, files, photo, f"/_konae/files/{photo}",
+                          lambda data: data == contents[:10], {"Range": "bytes=0-9"})
 
 
 def verify_restore(kind, kept, root, port, host, ticket, render_gate, live_bucket, files):
@@ -178,7 +186,7 @@ def verify_restore(kind, kept, root, port, host, ticket, render_gate, live_bucke
         )
         verify_scope(port, host, "/_konae/documents/invoice", owner, other, lambda data: data.startswith(b"%PDF-"))
         if live_bucket:
-            query_during_download(root, port, host, owner, files)
+            queries_during_downloads(root, port, host, owner, files)
     elif kind == "ftps-member":
         files = json.loads((app / "files/index.json").read_text())
         assert len(files) == int(kept), files

@@ -200,6 +200,15 @@ impl S3Store {
         }
     }
 
+    async fn confirm_same_upload(&self, deployment: &str, file: &str, source: &Path) -> Result<()> {
+        let source = source.to_owned();
+        let expected = tokio::task::spawn_blocking(move || crate::copies::checksum_file(&source)).await??;
+        let (stored, _) = self.read_object(deployment, file, None).await?
+            .with_context(|| format!("File {file} left the store while it was being stored."))?;
+        ensure!(super::blob_digest(stored).await? == expected, "File {file} already holds other contents.");
+        Ok(())
+    }
+
     fn version_proof(&self, deployment: &str, file: &str, version: Option<&str>) -> Option<String> {
         use sha2::Digest;
         let version = immutable_version(version)?;
@@ -384,12 +393,17 @@ impl FileStore for S3Store {
                 let head = self.mapped_head(deployment, file).await?;
                 let etag = head.as_ref().map(|head| head.e_tag().context("Mapped S3 object lacks an ETag.")).transpose()?;
                 request = konae_backup::put_if_current(request, etag);
+            } else if self.keeps_uploads_for_cuts() {
+                request = request.if_none_match("*");
             }
-            request.send().await.with_context(|| {
-                format!(
-                    "Storing file {file} in s3://{} failed",
-                    self.settings.bucket) })?;
-            Ok(())
+            match request.send().await {
+                Ok(_) => Ok(()),
+                Err(error) if self.keeps_uploads_for_cuts() && konae_backup::s3_status(&error) == Some(412) => {
+                    self.confirm_same_upload(deployment, file, source).await
+                }
+                Err(error) => Err(anyhow::Error::new(error)
+                    .context(format!("Storing file {file} in s3://{} failed", self.settings.bucket))),
+            }
         }
 
         async fn get<'a>(

@@ -182,7 +182,7 @@ struct AuthorizedFile<'a> {
     _index: UntilOpened<Option<NamedLockGuard>>,
 }
 
-impl AuthorizedFile<'_> {
+impl<'a> AuthorizedFile<'a> {
     fn id(&self) -> &str {
         self.metadata["id"]
             .as_str()
@@ -199,32 +199,21 @@ impl AuthorizedFile<'_> {
             .unwrap_or("application/octet-stream")
     }
 
-    async fn verify_recovery(&self) -> Result<(), FileReadError> {
-        self.state
-            .app_recovery
-            .verify_available(self.deployment)
-            .await
-            .map_err(|failure| FileReadError::Unavailable(failure.to_string()))
-    }
-
-    fn is_streamed(&self) -> bool {
-        self.size() > RESPONSE_CHUNK as u64 && self.state.app_recovery.protects(self.deployment)
-    }
-
-    async fn open_stream(self) -> Result<Blob, FileReadError> {
-        self.verified_blob().await
+    fn verifies_while_sending(&self, range: Option<&Range<u64>>) -> bool {
+        range.is_none() && self.size() > RESPONSE_CHUNK as u64 && self.state.app_recovery.protects(self.deployment)
     }
 
     async fn open(self, range: Option<Range<u64>>) -> Result<Blob, FileReadError> {
-        if !self.state.app_recovery.protects(self.deployment) {
+        let (state, deployment) = (self.state, self.deployment);
+        if !state.app_recovery.protects(deployment) {
             return self.stored_blob(range).await;
         }
-        let mut blob = self.verified_blob().await?;
+        let mut blob = self.open_verified().await?;
         let mut bytes = Vec::with_capacity(blob.length as usize);
         blob.reader.read_to_end(&mut bytes).await.map_err(|failure| {
             FileReadError::Unavailable(format!("Protected file could not be read: {failure}"))
         })?;
-        self.verify_recovery().await?;
+        verify_recovery(state, deployment).await?;
         let mut bytes = axum::body::Bytes::from(bytes);
         if let Some(range) = range {
             let start = usize::try_from(range.start).unwrap_or(usize::MAX);
@@ -244,16 +233,19 @@ impl AuthorizedFile<'_> {
 
     async fn stored_blob(&self, range: Option<Range<u64>>) -> Result<Blob, FileReadError> {
         let id = self.id();
-        self.state.files.store.get(self.deployment, id, range).await
+        let blob = self.state.files.store.get(self.deployment, id, range).await
             .map_err(|failure| {
                 eprintln!("konae: could not read file {id}: {failure:#}");
                 FileReadError::Store
             })?
-            .ok_or(FileReadError::BlobMissing)
+            .ok_or(FileReadError::BlobMissing)?;
+        let published = find_file_metadata(self.state, self.deployment, id).await.map_err(|_| FileReadError::Index)?;
+        let same_upload = |now: Value| ["size", "sha256", "createdAt"].iter().all(|field| now[field] == self.metadata[field]);
+        published.is_some_and(same_upload).then_some(blob).ok_or(FileReadError::BlobMissing)
     }
 
-    async fn verified_blob(&self) -> Result<Blob, FileReadError> {
-        self.verify_recovery().await?;
+    async fn open_verified(self) -> Result<Blob, FileReadError> {
+        verify_recovery(self.state, self.deployment).await?;
         let expected = match self.metadata["sha256"].as_str() {
             Some(sha256) => Some(sha256.to_owned()),
             None => self.state.app_recovery.confirmed_blob_digest(self.deployment, self.id(), self.size()).await
@@ -273,28 +265,33 @@ impl AuthorizedFile<'_> {
     }
 }
 
+async fn verify_recovery(state: &AppState, deployment: &str) -> Result<(), FileReadError> {
+    state.app_recovery.verify_available(deployment).await
+        .map_err(|failure| FileReadError::Unavailable(failure.to_string()))
+}
+
 fn file_not_found() -> Response {
     error(StatusCode::NOT_FOUND, "File not found.")
 }
 
 enum Validator {
-    Resumable(HeaderValue),
-    WholeFileOnly(HeaderValue),
+    Strong(HeaderValue),
+    Weak(HeaderValue),
 }
 
 impl Validator {
     fn of(file: &AuthorizedFile<'_>) -> Option<Self> {
         let tag = format!("\"{}-{}\"", file.id(), file.size());
-        Some(if file.is_streamed() {
-            Self::WholeFileOnly(HeaderValue::from_str(&format!("W/{tag}")).ok()?)
+        Some(if file.verifies_while_sending(None) {
+            Self::Weak(HeaderValue::from_str(&format!("W/{tag}")).ok()?)
         } else {
-            Self::Resumable(HeaderValue::from_str(&tag).ok()?)
+            Self::Strong(HeaderValue::from_str(&tag).ok()?)
         })
     }
 
     fn header(&self) -> &HeaderValue {
         match self {
-            Self::Resumable(tag) | Self::WholeFileOnly(tag) => tag,
+            Self::Strong(tag) | Self::Weak(tag) => tag,
         }
     }
 
@@ -305,7 +302,7 @@ impl Validator {
     fn accepts_range_of(&self, headers: &HeaderMap) -> bool {
         match headers.get(header::IF_RANGE) {
             None => true,
-            Some(held) => matches!(self, Self::Resumable(tag) if tag == held),
+            Some(held) => matches!(self, Self::Strong(tag) if tag == held),
         }
     }
 }
@@ -366,8 +363,8 @@ async fn file_response(file: AuthorizedFile<'_>, headers: &HeaderMap) -> Respons
         "image/webp",
         "image/avif",
     ].contains(&content_type.as_str());
-    let streamed = range.is_none() && file.is_streamed();
-    let opened = if streamed { file.open_stream().await } else { file.open(range.clone()).await };
+    let streamed = file.verifies_while_sending(range.as_ref());
+    let opened = if streamed { file.open_verified().await } else { file.open(range.clone()).await };
     let blob = match opened { Ok(v) => v, Err(failure) => return failure.into_response() };
     let length = blob.length;
     let sending = tokio_util::io::ReaderStream::with_capacity(blob.reader, RESPONSE_CHUNK);
@@ -452,8 +449,8 @@ mod tests {
     #[test]
     fn only_a_resumable_file_continues_a_download_that_stopped() {
         let sent = |name, value: &str| HeaderMap::from_iter([(name, HeaderValue::from_str(value).unwrap())]);
-        let resumable = Validator::Resumable(HeaderValue::from_static("\"a-9\""));
-        let whole = Validator::WholeFileOnly(HeaderValue::from_static("W/\"a-9\""));
+        let resumable = Validator::Strong(HeaderValue::from_static("\"a-9\""));
+        let whole = Validator::Weak(HeaderValue::from_static("W/\"a-9\""));
         for (validator, held, resumes) in [
             (&resumable, "\"a-9\"", true),
             (&resumable, "W/\"a-9\"", false),
