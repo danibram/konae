@@ -58,5 +58,5 @@ Since 0.32.0 an app's business database keeps its WAL tail in the head. [ADR 001
 
 Two checks are still open.
 
-- Take a point, revoke an access and restore the point on an empty volume. The access must stay revoked. The tests above don't cover it.
+- Take a restore point in the bucket, suspend an account and restore the point on an empty volume. The account must stay suspended. `tests/copy-restore.integration.test.ts` and `a_restore_applies_the_revocation_record_or_holds_without_it` check this for copies. No test checks it for a point.
 - Run release builds of 0.31.0 and a later version against the same S3 provider, host, region and bucket layout. Record PUT counts and p50 and p95 latency for single writes and bursts.
