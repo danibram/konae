@@ -21,6 +21,8 @@ use aws_sdk_s3::{
     config::{retry::RetryConfig, timeout::TimeoutConfig},
     operation::head_object::builders::HeadObjectFluentBuilder,
 };
+use axum::http::Uri;
+use hyper_util::client::proxy::matcher::Matcher;
 
 use konae_backup::database_log::BucketLayout;
 
@@ -136,7 +138,7 @@ impl S3Store {
             layout: tokio::sync::OnceCell::new(),
             discover_layout: false,
             client: s3_client(&settings),
-            file_reads: shared_client(&settings, Connections::OnePerRequest),
+            file_reads: shared_client(&settings, Connections::for_file_reads(&settings)),
             settings,
             key_prefix: String::new(),
         }
@@ -175,7 +177,7 @@ impl S3Store {
             layout: tokio::sync::OnceCell::new(),
             discover_layout: false,
             client: build_s3_client(&settings, Connections::Shared),
-            file_reads: build_s3_client(&settings, Connections::OnePerRequest),
+            file_reads: build_s3_client(&settings, Connections::for_file_reads(&settings)),
             settings,
             key_prefix,
         }
@@ -308,6 +310,14 @@ impl S3Store {
 enum Connections {
     Shared,
     OnePerRequest,
+    OnePerRequestThroughProxy,
+}
+
+impl Connections {
+    fn for_file_reads(settings: &S3Settings) -> Self {
+        let proxied = settings.endpoint.parse::<Uri>().is_ok_and(|endpoint| Matcher::from_env().intercept(&endpoint).is_some());
+        if proxied { Self::OnePerRequestThroughProxy } else { Self::OnePerRequest }
+    }
 }
 
 pub fn s3_client(settings: &S3Settings) -> S3Client {
@@ -352,7 +362,7 @@ fn build_s3_client(settings: &S3Settings, connections: Connections) -> S3Client 
         .request_checksum_calculation(aws_sdk_s3::config::RequestChecksumCalculation::WhenRequired)
         .response_checksum_validation(aws_sdk_s3::config::ResponseChecksumValidation::WhenRequired);
     S3Client::from_conf(match connections {
-        Connections::Shared => config.build(),
+        Connections::Shared | Connections::OnePerRequestThroughProxy => config.build(),
         Connections::OnePerRequest => config.http_client(OwnConnectionPerRequest::new(CONNECT_TIMEOUT)).build(),
     })
 }

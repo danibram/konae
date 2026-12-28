@@ -8,7 +8,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Fixed
 
-- With [S3 installation storage](./docs/operate.md#installation-storage-in-s3) on a provider that offers HTTP/2, paused downloads no longer hold back other apps. In 0.34.0 and 0.34.1, every S3 request shared one connection. Three paused downloads of large files could fill it, and then saves, uploads and other downloads failed in all apps until the clients read again. Each download now has its own connection to S3. If you run 0.34.0 or 0.34.1 with S3 storage, upgrade.
+- With an S3 provider that offers HTTP/2, paused downloads no longer hold back other apps. Every S3 request shared one connection, and three paused downloads of large files could fill it. Saves, uploads and other downloads could then fail in all apps until the clients read again. Each download now has its own connection to S3. If you use [S3 installation storage](./docs/operate.md#installation-storage-in-s3), upgrade from 0.34.0 or 0.34.1. If you keep only files in S3, earlier versions also have this problem.
 
 ## [0.34.1] - 2026-12-28
 

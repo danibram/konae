@@ -10,6 +10,7 @@ use konae_backup::database_log::BucketLayout;
 
 const PHOTO: usize = 11_000_000;
 const CERTIFICATE_FOLDER: &str = "KONAE_TEST_CERTIFICATE_FOLDER";
+const PROXY_PORT: &str = "KONAE_TEST_PROXY_PORT";
 
 type Versions = Arc<Mutex<Vec<(String, Version)>>>;
 
@@ -45,6 +46,18 @@ async fn storage_that_offers_http2(folder: &std::path::Path) -> (String, Version
     (endpoint, seen)
 }
 
+fn settings(endpoint: String) -> S3Settings {
+    S3Settings {
+        endpoint,
+        region: "us-east-1".into(),
+        bucket: "konae-test".into(),
+        access_key: "konae".into(),
+        secret_key: "konae-secret".into(),
+        path_style: true,
+        layout: BucketLayout::V1,
+    }
+}
+
 fn in_time<'a, T>(what: &'static str, work: impl Future<Output = T> + Send + 'a) -> BoxFuture<'a, T> {
     Box::pin(async move { tokio::time::timeout(Duration::from_secs(5), work).await.unwrap_or_else(|_| panic!("{what} waited for the paused downloads")) })
 }
@@ -57,15 +70,7 @@ async fn whole_photo(store: &S3Store) -> usize {
 
 async fn paused_downloads_scenario(folder: &std::path::Path) {
     let (endpoint, seen) = storage_that_offers_http2(folder).await;
-    let settings = S3Settings {
-        endpoint,
-        region: "us-east-1".into(),
-        bucket: "konae-test".into(),
-        access_key: "konae".into(),
-        secret_key: "konae-secret".into(),
-        path_style: true,
-        layout: BucketLayout::V1,
-    };
+    let settings = settings(endpoint);
     let store = S3Store::new(settings.clone());
     let mut paused = Vec::new();
     for _ in 0..8 {
@@ -83,6 +88,7 @@ async fn paused_downloads_scenario(folder: &std::path::Path) {
     assert_eq!(head.into_bytes().len(), 100);
     assert_eq!(seen.lock().unwrap().last().unwrap(), &("app/head".to_owned(), Version::HTTP_2));
     assert_eq!(in_time("Another visitor's photo", whole_photo(&store)).await, PHOTO);
+    assert!(seen.lock().unwrap().iter().all(|(key, version)| key == "app/head" || *version == Version::HTTP_11));
 
     for mut photo in paused {
         let mut rest = Vec::new();
@@ -102,9 +108,42 @@ fn paused_downloads_do_not_hold_back_other_s3_requests() {
             "-addext", "subjectAltName=DNS:localhost", "-addext", "basicConstraints=critical,CA:FALSE",
             "-keyout", "key.pem", "-out", "cert.pem"]).output().unwrap();
     assert!(certificate.status.success(), "{}", String::from_utf8_lossy(&certificate.stderr));
+    run_alone("paused_downloads_do_not_hold_back_other_s3_requests", &[
+        (CERTIFICATE_FOLDER, folder.0.as_os_str()), ("SSL_CERT_FILE", folder.0.join("cert.pem").as_os_str()),
+    ]);
+}
+
+fn run_alone(test: &str, environment: &[(&str, &std::ffi::OsStr)]) {
     let run = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "file_store::paused_reads_tests::paused_downloads_do_not_hold_back_other_s3_requests", "--nocapture"])
-        .env(CERTIFICATE_FOLDER, &folder.0).env("SSL_CERT_FILE", folder.0.join("cert.pem"))
-        .output().unwrap();
+        .args(["--exact", &format!("file_store::paused_reads_tests::{test}"), "--nocapture"])
+        .envs(environment.iter().copied()).output().unwrap();
     assert!(run.status.success(), "{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+}
+
+async fn proxied_read_scenario(proxy: std::net::TcpListener) {
+    proxy.set_nonblocking(true).unwrap();
+    let proxy = tokio::net::TcpListener::from_std(proxy).unwrap();
+    let store = S3Store::new(settings("https://storage.invalid".into()));
+    let read = tokio::spawn(async move { store.get("app", "photo", None).await.map(drop) });
+    let asked = in_time("The proxy", async {
+        let (mut client, _) = proxy.accept().await.unwrap();
+        let mut asked = [0; 31];
+        client.read_exact(&mut asked).await.unwrap();
+        asked
+    }).await;
+    read.abort();
+    assert_eq!(asked, *b"CONNECT storage.invalid:443 HTT");
+}
+
+#[test]
+fn a_file_read_goes_through_the_configured_proxy() {
+    if let Some(port) = std::env::var_os(PROXY_PORT) {
+        let proxy = std::net::TcpListener::bind(format!("127.0.0.1:{}", port.to_str().unwrap())).unwrap();
+        tokio::runtime::Runtime::new().unwrap().block_on(proxied_read_scenario(proxy));
+        return;
+    }
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    run_alone("a_file_read_goes_through_the_configured_proxy", &[
+        (PROXY_PORT, port.as_ref()), ("HTTPS_PROXY", format!("http://127.0.0.1:{port}").as_ref()), ("NO_PROXY", "".as_ref()), ("no_proxy", "".as_ref()),
+    ]);
 }

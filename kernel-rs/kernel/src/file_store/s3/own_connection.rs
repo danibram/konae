@@ -7,26 +7,33 @@ use aws_smithy_runtime_api::client::{
     runtime_components::RuntimeComponents,
 };
 use aws_smithy_types::body::SdkBody;
-use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
+use axum::http::Uri;
+use hyper_rustls::{HttpsConnectorBuilder, MaybeHttpsStream};
 use hyper_util::{
     client::legacy::{Client, connect::HttpConnector as TcpConnector},
-    rt::{TokioExecutor, TokioTimer},
+    rt::{TokioExecutor, TokioIo, TokioTimer},
 };
 use rustls::{ClientConfig, RootCertStore};
+use tokio::net::TcpStream;
+use tower::{BoxError, timeout::Timeout, util::BoxCloneSyncService};
+
+const IDLE_CONNECTIONS: usize = 16;
+
+type Http1Client = Client<BoxCloneSyncService<Uri, MaybeHttpsStream<TokioIo<TcpStream>>, BoxError>, SdkBody>;
 
 static TLS: LazyLock<ClientConfig> = LazyLock::new(|| {
     let mut roots = RootCertStore::empty();
     roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-    ClientConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
+    ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
         .with_safe_default_protocol_versions()
-        .expect("ring supports the default TLS versions")
+        .expect("aws-lc supports the default TLS versions")
         .with_root_certificates(roots)
         .with_no_client_auth()
 });
 
 #[derive(Clone, Debug)]
 pub(super) struct OwnConnectionPerRequest {
-    http1: Client<HttpsConnector<TcpConnector>, SdkBody>,
+    http1: Http1Client,
 }
 
 impl OwnConnectionPerRequest {
@@ -34,9 +41,13 @@ impl OwnConnectionPerRequest {
         let mut tcp = TcpConnector::new();
         tcp.enforce_http(false);
         tcp.set_nodelay(true);
-        tcp.set_connect_timeout(Some(connect_timeout));
-        let connector = HttpsConnectorBuilder::new().with_tls_config(TLS.clone()).https_or_http().enable_http1().wrap_connector(tcp);
-        Self { http1: Client::builder(TokioExecutor::new()).pool_timer(TokioTimer::new()).build(connector) }
+        let https = HttpsConnectorBuilder::new().with_tls_config(TLS.clone()).https_or_http().enable_http1().wrap_connector(tcp);
+        let connector = BoxCloneSyncService::new(Timeout::new(https, connect_timeout));
+        let http1 = Client::builder(TokioExecutor::new())
+            .pool_timer(TokioTimer::new())
+            .pool_max_idle_per_host(IDLE_CONNECTIONS)
+            .build(connector);
+        Self { http1 }
     }
 }
 
@@ -48,7 +59,7 @@ impl HttpClient for OwnConnectionPerRequest {
 
 #[derive(Debug)]
 struct Http1Connector {
-    http1: Client<HttpsConnector<TcpConnector>, SdkBody>,
+    http1: Http1Client,
     headers_timeout: Option<Duration>,
 }
 
