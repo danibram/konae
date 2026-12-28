@@ -24,6 +24,7 @@ GAMMA, GAMMA_HOST = "startup_idle_gamma", "startup-idle-gamma.localhost"
 PRIVATE = b"kept by a restore point"
 DELETED = os.urandom(300_000)
 RETRIED = os.urandom(100_000)
+SWEEP_SECONDS = 3
 UNUSED = f"apps/{ALPHA}/data/sources/{'0' * 64}"
 
 
@@ -103,6 +104,7 @@ def retried_upload_survives_a_sweep(port, gate, data, session):
         assert gate.reached.wait(60), "no sweep listed the uploads again"
         app.app_request(port, HOST, transfer["uploadUrl"], body=RETRIED, cookie=session,
                         method="PUT", content_type="application/octet-stream")
+        time.sleep(SWEEP_SECONDS + 1)
     finally:
         gate.open()
     installation.wait(lambda: file not in condemned.read_text(), "the sweep did not end", 60)
@@ -122,7 +124,7 @@ def scenario(binary, root):
     with S3Gate(os.environ["KONAE_TEST_S3_ENDPOINT"]) as gate:
         env = fixtures.storage(data, gate.endpoint)
         env.update(KONAE_COPY_SECRET="synthetic secret for restore points", KONAE_COPY_INTERVAL_SECONDS="1",
-                   KONAE_STORAGE_SWEEP_SECONDS="3", KONAE_STORAGE_LEASE_SECONDS="15", KONAE_APP_IDLE_SECONDS="2")
+                   KONAE_STORAGE_SWEEP_SECONDS=str(SWEEP_SECONDS), KONAE_STORAGE_LEASE_SECONDS="15", KONAE_APP_IDLE_SECONDS="2")
 
         def restore(*args, refuse=False):
             done = subprocess.run([binary, "restore", *args], env=env, capture_output=True, text=True, timeout=90)
