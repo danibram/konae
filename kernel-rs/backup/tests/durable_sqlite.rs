@@ -1155,6 +1155,11 @@ async fn a_sweep_keeps_what_the_head_and_the_points_can_restore() -> Result<()> 
     repository.put_point(point, serde_json::to_vec(&earlier)?).await?;
     let unused = repository.put_source_object(b"an unused source").await?;
     let again = repository.put_source_object(b"a source saved again").await?;
+    let objects = listed().await?;
+    repository.require_enforced_conditions().await?;
+    assert_eq!(listed().await?, objects, "The check removes its temporary object");
+    let abandoned = "condition-probes/abandoned";
+    client.put_object().bucket(&bucket).key(format!("{folder}/{abandoned}")).body(Vec::new().into()).send().await?;
     writer.write(|tx| add(tx, 102)).await?;
     writer.snapshot().await?;
     writer.write(|tx| add(tx, 103)).await?;
@@ -1179,7 +1184,7 @@ async fn a_sweep_keeps_what_the_head_and_the_points_can_restore() -> Result<()> 
     let second = repository.sweep(&roots, &first.condemned, Duration::from_secs(1), &owner).await?;
     let after = listed().await?;
     assert_eq!(second.removed, before.len() - after.len());
-    assert!(!after.contains(&format!("sources/{unused}")));
+    assert!(!after.contains(&format!("sources/{unused}")) && !after.contains(abandoned));
     assert!(after.contains(&format!("sources/{again}")), "A save that names the source again keeps it");
     let inventory = repository.inventory_confirmed_head(&kept).await?;
     assert!(!inventory.snapshot.blocks.is_empty(), "The point still reads its own history");

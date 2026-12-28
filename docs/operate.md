@@ -172,7 +172,7 @@ Rollback checks every backup checksum before it restores databases and sidecars.
 
 ### Installation storage in S3
 
-Set `KONAE_DATA_DIR` and configure one private S3 bucket that supports conditional writes with ETags. The bucket holds confirmed installation and app state, saved drafts, published sources and uploads. Read `version` in `$KONAE_DATA_DIR/.s3-storage-enrollment` to identify the layout.
+Set `KONAE_DATA_DIR` and configure one private S3 bucket on a [store that enforces conditional writes](#stores-that-enforce-conditional-writes). The bucket holds confirmed installation and app state, saved drafts, published sources and uploads. Read `version` in `$KONAE_DATA_DIR/.s3-storage-enrollment` to identify the layout.
 
 | Version | Published builds | Scheduled protection in this bucket |
 | --- | --- | --- |
@@ -281,6 +281,40 @@ Retry after that lease expires. Keep the data directory's `kernel.lock`
 on the original volume so a restart retains its node identity. A replacement
 volume receives its own identity. Stop the current version completely
 before rolling back to a version with unconditional startup takeover.
+
+#### Stores that enforce conditional writes
+
+Each database has a `head` object in the bucket. A Kernel replaces it only if no other Kernel has changed it, using `If-Match` and `If-None-Match`. On a store that ignores those headers, a replaced Kernel can overwrite saves that the new one already confirmed.
+
+Before opening databases in installation storage or `KONAE_DURABILITY_*` app recovery, the Kernel tries conflicting writes on a temporary object under `installation/condition-probes/` or the equivalent folder of the older layout. If the store accepts a write that it had to reject, the Kernel exits with this error and leaves the installation unchanged:
+
+```text
+The S3 store of bucket konae accepted a conditional write that it had to reject.
+```
+
+The check does not run for `disk-async`, for separate copy targets or for a bucket that only holds files.
+
+| Store | Version tested | Result |
+| --- | --- | --- |
+| MinIO | 2025-09-07 | Starts |
+| RustFS | Image `ed9210d6411d` | Starts |
+| SeaweedFS | 4.59 | Starts |
+| Versity Gateway on a local folder | 1.12.0 | Starts |
+| Garage | 2.4.1 | Refused. It replaces the object in both cases. |
+
+The check cannot prove that a store is safe in every failure. Test other stores before you keep data in them.
+
+If the Kernel exits because it could not check the bucket, read the cause below that line. The store may be unreachable or limiting requests, or the credentials may not allow reading, writing and deleting objects in that folder.
+
+If the Kernel refuses a store that already holds your installation:
+
+1. Leave the Kernel stopped. Keep the bucket and the data directory.
+2. Copy every object, with its key and metadata, to a new private bucket on a store that enforces conditional writes.
+3. Point the settings at the new bucket and keep the same encryption secret.
+   - For installation storage, change `KONAE_STORAGE_S3_*` and start on an empty `KONAE_DATA_DIR` with `KONAE_STORAGE_BOOTSTRAP` unset. The original directory stays bound to the original bucket.
+   - For `KONAE_DURABILITY_*`, change `KONAE_DURABILITY_S3_*` and start on the original `KONAE_DATA_DIR` with `KONAE_DURABILITY_BOOTSTRAP` unset. That bucket holds one app. The accounts of the owners and the other apps are only in that directory.
+4. If an app waits for its published build, [rebuild the publication](#rebuild-a-recovered-publication).
+5. Check a known row and a private file before routing traffic.
 
 #### Recover the latest confirmed state
 

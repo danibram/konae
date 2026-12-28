@@ -450,6 +450,7 @@ async fn bootstrap(startup: &crate::Startup, installation: &Installation) -> Res
         conversion.check_source_unchanged(&config).await?;
     }
     let claim = layout_conversion::Claim::take(&config, conversion.is_some()).await?;
+    config.require_enforced_conditions().await?;
     file_store::upload_again(root, &config.s3).await?;
     deleted_projects::store(&config, root).await?;
     saved_sources::store(&config, root).await?;

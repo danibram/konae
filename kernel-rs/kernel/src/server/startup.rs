@@ -216,6 +216,12 @@ async fn state_from_configuration(
     }
     if conversion.is_none() {
         crate::app_recovery::storage::validate_admission(&data_root, storage.as_ref())?;
+        if let Some(config) = &storage {
+            config.require_enforced_conditions().await?;
+        }
+        if let Some(config) = &durability {
+            config.repository()?.require_enforced_conditions().await?;
+        }
     }
     let app_recovery = crate::app_recovery::AppRecovery::default();
     if storage.is_some() && conversion.is_none() {
@@ -433,6 +439,7 @@ pub(crate) async fn convert_storage(startup: &Startup, installation: installatio
     ensure!(!legacy.bootstrap, "Unset KONAE_DURABILITY_BOOTSTRAP before converting.");
     let target = StorageConfig { bootstrap: false, s3: legacy.s3.clone(), key: legacy.key.clone(), copy_objects: None };
     heap::limit_from_env()?;
+    target.require_enforced_conditions().await?;
     if storage::begin_conversion(root, &target, &legacy.app_id).await? { return Ok(()); }
 
     if target.repository(crate::app_recovery::Store::Installation)?.has_head().await? {
