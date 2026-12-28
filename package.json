@@ -1,7 +1,7 @@
 {
   "name": "konae",
   "private": true,
-  "version": "0.31.0",
+  "version": "0.34.2",
   "type": "module",
   "bin": {
     "konae": "scripts/konae.ts"
@@ -13,6 +13,7 @@
     "build": "tsc -b && vite build --config vite.config.ts",
     "build:bun": "bun check -b && bun scripts/build-editor.ts",
     "test": "bun test --timeout 30000",
+    "test:contracts": "bash scripts/test-contracts.sh",
     "test:e2e": "playwright test",
     "test:durable-mvp": "VITE_KONAE_DURABLE_STAGING=true bun run build && RUSTUP_TOOLCHAIN=1.91.0 cargo build --locked --manifest-path kernel-rs/Cargo.toml --bin konae && playwright test --config tests/durable-mvp/playwright.config.ts",
     "test:durable-mvp:access": "bun tests/durable-mvp/history-access.mjs \"$PWD\" \"$PWD/kernel-rs/target/debug/konae\"",
@@ -70,6 +71,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "esbuild": "0.25.12",
     "events": "3.3.0",
+    "hono": "4.13.13",
     "playwright": "1.62.1",
     "readable-stream": "4.7.0",
     "typescript": "5.9.3",

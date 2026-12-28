@@ -55,6 +55,19 @@ pub(super) fn skipped(stage: &Path) -> Result<Vec<String>> {
         .filter(|app| !layout::database(&volume, app).is_file()).collect())
 }
 
+/// Konae 0.31.0 sweeps deleted projects but cannot read a head that holds WAL pages.
+/// A project that cannot be sealed must not hold back the restore of the others.
+pub(crate) async fn seal_heads(config: &StorageConfig, stage: &Path) -> Result<()> {
+    let deleted = list(&Connection::open(crate::installation::database::path(stage))?)?;
+    for app in deleted {
+        let sealed = async { config.repository(Store::App(&app))?.seal_tail().await }.await;
+        if let Err(error) = sealed {
+            eprintln!("Do not roll back to 0.31.0. Could not seal deleted project {app} for the sweep: {error:#}");
+        }
+    }
+    Ok(())
+}
+
 /// Writes every deleted project of the volume into its folder of the bucket.
 pub(super) async fn store(config: &StorageConfig, root: &Path) -> Result<()> {
     let volume = volume(root);

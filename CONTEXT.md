@@ -4,7 +4,7 @@ Konae is the guardrail that lets a person who does not write code, and a person 
 
 ## Language
 
-Read "Words an app author uses" to make an app, edit its files or take it elsewhere. Read "Words for running an installation" only to operate a Kernel or a Konae installation. Each entry gives the meaning now and the words to avoid; the decision records in `docs/adr/` hold the rules.
+Read "Words an app author uses" to make an app, edit its files or take it elsewhere. Read "Words for running an installation" only to operate a Kernel or a Konae installation. Each entry gives the current meaning and the words to avoid. The [decision records](docs/adr/README.md) explain the rules. The [domain map](docs/architecture.md#domain-map) links to the code and tests that enforce them.
 
 Each term below is capitalized in its heading. In a sentence, in docs, in the editor and in Kernel messages, these terms are written in lowercase, because that is how the editor and the Kernel say them: API key, signing secret, guard, callers, app folder, copy, restore point, maintenance, revocation record, invitation, invitation code, email job, sender preflight, setup key, custom domain, path address, notice, schedule, signature scheme, call action, outbox, SDK module, sign-in methods, Google client, file store, app user, contact email, schema change, module and module state. Usage, Signal and Action Contract keep their capitals.
 

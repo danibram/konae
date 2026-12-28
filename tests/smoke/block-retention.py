@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from readonly_replica import mirror
+from support.readonly_replica import mirror
 
 REPO = "0123456789abcdef0123456789abcdef"
 PREFIX = f"lab/konae-test/copies-v3/{REPO}/"

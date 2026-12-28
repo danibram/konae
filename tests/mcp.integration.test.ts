@@ -1,3 +1,8 @@
+import { buildKernel, release as releaseProject, setSignupPolicy } from "./kernel-harness";
+import { waitForKernel } from "../examples/replay-support";
+import initSqlJs from "sql.js";
+import { createCapsuleValidator } from "../src/agent/gate";
+import { renderCapsuleDocument } from "../src/lib/static-artifact.js";
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { Database } from "bun:sqlite";
@@ -26,12 +31,6 @@ setDefaultTimeout(30_000);
 let nextClient = 0;
 const freshClient = () => { nextClient++; return `198.18.${Math.floor(nextClient / 250)}.${nextClient % 250 + 1}`; };
 
-async function setPolicy(client: McpClient, projectId: string, policy: { mode: string; allowlist: string[] }) {
-  const before = await client.call<any>("modules_read", { projectId });
-  const after = await client.call<any>("module_set", { projectId, module: "auth", options: { signupPolicy: policy }, expected: before.modules.auth.state });
-  return after.state.signupPolicy;
-}
-
 function invitationCode() {
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_"))), KONAE_DATA_DIR: root };
   const created = Bun.spawnSync(["kernel-rs/target/debug/konae", "owner-code-create"], { env });
@@ -51,8 +50,7 @@ async function owner(email: string, admission: { setupKey: string } | { code: st
 }
 
 beforeAll(async () => {
-  const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], { stdout: "ignore", stderr: "inherit" });
-  expect(await build.exited).toBe(0);
+  await buildKernel();
   root = await mkdtemp(path.join(tmpdir(), "konae-mcp-"));
   port = Number(process.env.KONAE_MCP_TEST_PORT) || 19300 + Math.floor(Math.random() * 90);
   url = `http://127.0.0.1:${port}`;
@@ -66,15 +64,11 @@ beforeAll(async () => {
 }, 120_000);
 
 async function startKernel() {
-  kernel = Bun.spawn(["kernel-rs/target/debug/konae"], {
+  const child = Bun.spawn(["kernel-rs/target/debug/konae"], {
     env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_S3_"))), KONAE_FUNCTIONS_RUNNER_KIND: process.env.KONAE_FUNCTIONS_RUNNER_KIND ?? "deno", KONAE_DATA_DIR: root, KONAE_KERNEL_PORT: String(port), KONAE_BIND: "127.0.0.1", KONAE_SETUP_KEY: setupKey, KONAE_PUBLIC_ORIGIN: url, KONAE_HOST_SUFFIX: "localhost", KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development" },
-    stdout: "ignore", stderr: "inherit" });
-  for (let attempt = 0; attempt < 100; attempt++) {
-    try { if ((await fetch(`${url}/_konae/health`)).ok) return; } catch {}
-    if (kernel.exitCode !== null) throw Error("MCP test Kernel stopped.");
-    await Bun.sleep(100);
-  }
-  throw Error("MCP test Kernel did not start.");
+    stdout: "pipe", stderr: "inherit" });
+  kernel = child;
+  await waitForKernel(child, url, 100, "MCP");
 }
 
 afterAll(async () => { kernel?.kill(); if (kernel) await kernel.exited; if (root) await rm(root, { recursive: true, force: true }); });
@@ -94,16 +88,13 @@ function payload(id: string, visibility: "public" | "private" = "public") {
 
 async function release(id: string, visibility: "public" | "private" = "public", initialModules?: Record<string, unknown>, files?: Record<string, string>) {
   await alice.call("project_create", { projectId: id, name: "MCP proof" });
-  const request = payload(id, visibility);
-  if (initialModules) request.initialModules = initialModules;
-  if (files) request.project.files = files;
-  if ((await alice.call<any>("project_inspect", { projectId: id })).deployment) { delete (request as any).initialModules; delete (request as any).initialSignupPolicy; }
-  const transfer = await alice.upload(new TextEncoder().encode(JSON.stringify(request)), id);
-  const observed = await alice.call<{ sourcesRevision: number }>("project_inspect", { projectId: id });
-  const plan = await alice.call<{ planId: string }>("release_plan", { transferId: transfer.transferId, observedSourcesRevision: observed.sourcesRevision });
-  const receipt = await alice.call<{ id: string; hostname: string; url: string }>("release_apply", { planId: plan.planId });
-  await alice.cancel(transfer.transferId);
-  return { receipt, plan };
+  const { initialModules: defaults, initialSignupPolicy, project, ...contents } = payload(id, visibility);
+  const { deployment } = await alice.call<{ deployment: unknown }>("project_inspect", { projectId: id });
+  return releaseProject(alice, {
+    ...contents,
+    project: { ...project, files: files ?? project.files },
+    ...(!deployment ? { initialModules: initialModules ?? defaults, initialSignupPolicy } : {}),
+  }, id);
 }
 
 function signup(hostname: string, email: string) {
@@ -794,13 +785,13 @@ describe("authenticated MCP", () => {
   });
 
   test("an export carries invitation and allowlist signup policies", async () => {
-    for (const mode of ["invitation", "allowlist"]) {
+    for (const mode of ["invitation", "allowlist"] as const) {
       const sourceId = `policy_source_${mode}`;
       const { receipt: source } = await release(sourceId);
       const member = await appUser(source.hostname, "existing@app.test");
       await member.call("actions_invoke", { name: "notes.create", input: { title: `Kept ${mode}` } });
       const policy = { mode, allowlist: mode === "allowlist" ? ["allowed@app.test"] : [] };
-      await setPolicy(alice, source.id, policy);
+      await setSignupPolicy(alice, source.id, policy);
       const exported = await exportApp(source.id);
       expect(exported.manifest.signupPolicy).toEqual(policy);
       expect(exported.manifest.visibility).toBe("public");
@@ -1036,7 +1027,7 @@ describe("authenticated MCP", () => {
     const { receipt: privateReceipt } = await release("private_action_session_proof", "private");
     const visitor = runtimeClient(privateReceipt.hostname);
     await expect(visitor.call("actions_invoke", { name: "notes.list" })).rejects.toThrow("Sign in to use Konae MCP.");
-    await setPolicy(alice, privateReceipt.id, { mode: "open", allowlist: [] });
+    await setSignupPolicy(alice, privateReceipt.id, { mode: "open", allowlist: [] });
     const privateMember = await appUser(privateReceipt.hostname, "private-session@app.test");
     await privateMember.call("actions_invoke", { name: "notes.create", input: { title: "Session required" } });
     expect(await privateMember.call("actions_invoke", { name: "notes.list" })).toMatchObject([{ title: "Session required" }]);
@@ -1129,6 +1120,83 @@ describe("authenticated MCP", () => {
     await expect(scoped.cancel(elsewhere.transferId)).rejects.toThrow("outside this token's grants");
     await expect(alice.call("transfer_status", { transferId: elsewhere.transferId })).resolves.toMatchObject({ complete: true });
     await alice.cancel(elsewhere.transferId);
+  });
+
+  test("module_set keeps the published state after invalid options or disabling a module in use", async () => {
+    const projectId = "refused_modules";
+    await release(projectId);
+    const read = async () => (await alice.call<{ modules: Record<string, { state: unknown }> }>("modules_read", { projectId })).modules;
+    const before = await read();
+    await expect(alice.call("module_set", {
+      projectId, module: "seo", options: { canonical: ["domain"] }, expected: before.seo.state,
+    })).rejects.toMatchObject({ refusal: { code: "module.option-invalid" } });
+    expect((await read()).seo.state).toEqual(before.seo.state);
+    await expect(alice.call("module_set", {
+      projectId, module: "actions", on: false, expected: before.actions.state,
+    })).rejects.toMatchObject({ refusal: { code: "module.in-use", message: expect.stringContaining("actions.json") } });
+    expect((await read()).actions.state).toEqual(before.actions.state);
+  });
+
+  test("the Gate and a new release of an existing app agree when Files is off", async () => {
+    const id = "files_gate";
+    await release(id, "public", { auth: { on: true }, files: { on: false } });
+    const request = payload(id);
+    const files = { ...request.project.files, "index.html": "<main>Files</main>", "app.js": "await miniapp.files.list();" };
+    const html = renderCapsuleDocument({
+      body: files["index.html"], script: files["app.js"], styles: "", runtime: await Bun.file("src/mcp/runtime.js").text(),
+    });
+    const publish = () => publishProject(alice, {
+      project: request.project,
+      prepare: async () => ({
+        sources: { files }, visibility: "public",
+        artifact: { version: 1, entrypoint: "index.html", files: { "index.html": html } },
+        observedSourcesRevision: (await alice.call<{ sourcesRevision: number }>("project_inspect", { projectId: id })).sourcesRevision,
+      }),
+      confirm: async () => true,
+    });
+    const gate = createCapsuleValidator(() => initSqlJs());
+    const read = () => alice.call<{ modules: { files: { state: { on: boolean } } } }>("modules_read", { projectId: id });
+    const validate = (state: { on: boolean }) => gate.validate(files, { state: "absent" }, { modules: { files: state } });
+    const before = (await read()).modules.files.state;
+    expect(before.on).toBe(false);
+    const { code, message } = (await validate(before)).errors[0];
+    expect(code).toBe("module.off");
+    await expect(publish()).rejects.toMatchObject({ refusal: { code, message } });
+    await alice.call("module_set", { projectId: id, module: "files", on: true, expected: before });
+    const after = (await read()).modules.files.state;
+    expect(after.on).toBe(true);
+    expect((await validate(after)).errors).toEqual([]);
+    const { plan } = await publish();
+    expect(await alice.call("project_inspect", { projectId: id })).toMatchObject({ revision: plan.expectedRevision + 1 });
+  });
+
+  test("a lost release_apply response recovers the active revision without a second apply", async () => {
+    const request = payload("lost_release");
+    const calls: string[] = [];
+    const client = {
+      upload: alice.upload.bind(alice),
+      cancel: alice.cancel.bind(alice),
+      async call<T>(name: string, args: object) {
+        if (name.startsWith("release_")) calls.push(name);
+        const response = await alice.call<T>(name, args);
+        if (name === "release_apply") throw new TypeError("Connection closed after commit");
+        return response;
+      },
+    };
+    const { plan, receipt, sourcesRevision } = await publishProject<{ id: string; hostname: string; artifactVersion: string }>(client, {
+      project: request.project,
+      prepare: () => ({ ...request, sources: request.project, observedSourcesRevision: 0 }),
+      confirm: async () => true,
+    });
+    expect(calls).toEqual(["release_plan", "release_apply", "release_read"]);
+    expect(sourcesRevision).toBe(plan.expectedSourcesRevision + 1);
+    expect(await alice.call("project_inspect", { projectId: plan.projectId })).toMatchObject({
+      revision: plan.expectedRevision + 1, sourcesRevision,
+      deployment: { id: receipt.id, artifactVersion: receipt.artifactVersion },
+    });
+    const page = await fetch(url, { headers: { host: receipt.hostname } });
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain("<main>MCP proof</main>");
   });
 
   test("publishes, rejects stale plans, and returns the same receipt on retry", async () => {
@@ -1257,21 +1325,21 @@ describe("authenticated MCP", () => {
     const member = await appUser(receipt.hostname, "first@app.test");
     expect(await loginPage(receipt.hostname)).toContain("/_konae/auth/signup");
 
-    await setPolicy(alice, receipt.id, { mode: "invitation", allowlist: [] });
+    await setSignupPolicy(alice, receipt.id, { mode: "invitation", allowlist: [] });
     expect(await alice.call<any>("project_inspect", { projectId: receipt.id })).toMatchObject({ deployment: { signupPolicy: { mode: "invitation" } } });
     expect((await signup(receipt.hostname, "late@app.test")).status).toBe(403);
     const closedPage = await loginPage(receipt.hostname);
     expect(closedPage).not.toContain("/_konae/auth/signup");
     expect(closedPage).not.toContain("Account creation is open");
 
-    const policy = await setPolicy(alice, receipt.id, { mode: "allowlist", allowlist: ["Carol@Example.test", "@Team.test"] });
+    const policy = await setSignupPolicy(alice, receipt.id, { mode: "allowlist", allowlist: ["Carol@Example.test", "@Team.test"] });
     expect(policy).toMatchObject({ mode: "allowlist", allowlist: ["carol@example.test", "@team.test"] });
     expect(await alice.call<any>("project_inspect", { projectId: receipt.id })).toMatchObject({ deployment: { signupPolicy: { mode: "allowlist", allowlist: ["carol@example.test", "@team.test"] } } });
     expect((await signup(receipt.hostname, "carol@EXAMPLE.TEST")).status).toBe(200);
     expect((await signup(receipt.hostname, "anyone@team.test")).status).toBe(200);
     expect((await signup(receipt.hostname, "dave@example.test")).status).toBe(403);
     expect((await signup(receipt.hostname, "anyone@sub.team.test")).status).toBe(403);
-    await expect(setPolicy(alice, receipt.id, { mode: "allowlist", allowlist: ["not an email"] })).rejects.toThrow("not an email address");
+    await expect(setSignupPolicy(alice, receipt.id, { mode: "allowlist", allowlist: ["not an email"] })).rejects.toThrow("not an email address");
 
     await expect(member.call("signup_policy_set", { projectId: receipt.id, mode: "open" })).rejects.toThrow("Unknown tool");
     await expect(member.call("project_inspect", { projectId: receipt.id })).rejects.toThrow("Unknown tool");
@@ -1367,7 +1435,7 @@ describe("authenticated MCP", () => {
     expect((await manager.call<{ invitations: Array<{ status: string }> }>("app_invitations_list", { projectId: receipt.id })).invitations[0].status).toBe("accepted");
     await manager.call("app_user_suspend", { projectId: receipt.id, userId: users.users[0].userId });
     await expect(member.call("auth_session")).rejects.toThrow();
-    expect(await setPolicy(manager, receipt.id, { mode: "invitation", allowlist: [] })).toMatchObject({ mode: "invitation" });
+    expect(await setSignupPolicy(manager, receipt.id, { mode: "invitation", allowlist: [] })).toMatchObject({ mode: "invitation" });
 
     const audit = new Database(path.join(root, "konae.sqlite"), { readwrite: true });
     const rows = audit.query("SELECT tool, target, ok FROM audit WHERE tool LIKE 'app_%' AND target = ?1").all(receipt.id) as Array<{ tool: string; ok: number }>;
@@ -1411,7 +1479,7 @@ describe("authenticated MCP", () => {
     const anonymous = await fetch(`${url}/_konae/mcp`, { method: "POST", headers: { host: receipt.hostname, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
     expect(anonymous.status).toBe(401);
     await expect(runtimeClient(receipt.hostname).call("actions_invoke", { name: "notes.count" })).rejects.toThrow("Sign in");
-    await setPolicy(alice, receipt.id, { mode: "allowlist", allowlist: ["visitor@app.test"] });
+    await setSignupPolicy(alice, receipt.id, { mode: "allowlist", allowlist: ["visitor@app.test"] });
     const visitor = await appUser(receipt.hostname, "visitor@app.test");
     expect(await visitor.call("actions_invoke", { name: "notes.count" })).toEqual([{ total: 0 }]);
   });
@@ -1426,7 +1494,7 @@ describe("authenticated MCP", () => {
 
   test("signup answers the same for uninvited and unlisted addresses", async () => {
     const { receipt } = await release("signup_oracle_proof");
-    await setPolicy(alice, receipt.id, { mode: "allowlist", allowlist: ["listed@app.test"] });
+    await setSignupPolicy(alice, receipt.id, { mode: "allowlist", allowlist: ["listed@app.test"] });
     const attempt = async (email: string, pw: string) => {
       const response = await fetch(`${url}/_konae/auth/signup`, { method: "POST", headers: { host: receipt.hostname, "content-type": "application/json", "x-forwarded-for": freshClient() }, body: JSON.stringify({ email, password: pw }) });
       return { status: response.status, body: await response.json() };
@@ -1436,7 +1504,7 @@ describe("authenticated MCP", () => {
     expect(await attempt("unlisted@app.test", "x")).toEqual(listedWeak);
     const unlisted = await attempt("unlisted@app.test", password);
     expect(unlisted.status).toBe(403);
-    await setPolicy(alice, receipt.id, { mode: "invitation", allowlist: [] });
+    await setSignupPolicy(alice, receipt.id, { mode: "invitation", allowlist: [] });
     expect(await attempt("listed@app.test", password)).toEqual(unlisted);
   });
 
@@ -1536,7 +1604,7 @@ describe("authenticated MCP", () => {
 
   test("the signup policy survives a Kernel restart", async () => {
     const { receipt } = await release("restart_proof");
-    await setPolicy(alice, receipt.id, { mode: "allowlist", allowlist: ["@kept.test"] });
+    await setSignupPolicy(alice, receipt.id, { mode: "allowlist", allowlist: ["@kept.test"] });
     kernel.kill();
     await kernel.exited;
     await startKernel();
@@ -1672,7 +1740,7 @@ describe("app accounts under required verification", () => {
     const plan = await owner.call<{ planId: string }>("release_plan", { transferId: transfer.transferId, observedSourcesRevision: observed.sourcesRevision });
     const receipt = await owner.call<{ id: string; hostname: string }>("release_apply", { planId: plan.planId });
     host = receipt.hostname;
-    await setPolicy(owner, receipt.id, { mode: "open", allowlist: [] });
+    await setSignupPolicy(owner, receipt.id, { mode: "open", allowlist: [] });
   }, 60_000);
 
   afterAll(async () => {
@@ -1776,7 +1844,7 @@ describe("app accounts under required verification", () => {
     await owner.cancel(transfer.transferId);
     const inspected = await owner.call<{ deployment: { contactEmail?: string } }>("project_inspect", { projectId: id });
     expect(inspected.deployment.contactEmail).toBe(ownerEmail);
-    await setPolicy(owner, receipt.id, { mode: "open", allowlist: [] });
+    await setSignupPolicy(owner, receipt.id, { mode: "open", allowlist: [] });
     const at = (route: string, body: unknown, cookie?: string) => post(route, body, { host: receipt.hostname, ...(cookie ? { cookie } : {}) });
     const runtimeAs = (cookie?: string) => new McpClient(`${strictUrl}/_konae/mcp`, { fetch: (input, init) => {
       const headers = new Headers(init?.headers); headers.set("host", receipt.hostname); headers.set("x-forwarded-for", freshClient()); if (cookie) headers.set("cookie", cookie);

@@ -1,3 +1,4 @@
+import { sqlText } from "../../src/lib/sql-literal";
 import assert from "node:assert/strict";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -5,11 +6,11 @@ import path from "node:path";
 import { chromium } from "playwright";
 import { McpClient } from "../../src/mcp/client";
 import { signRoute } from "../../src/lib/route-signature";
-import { appDir, buildLocal, publishLocal } from "../../scripts/konae";
+import { appDir, buildLocal, publishLocal, setSecret } from "../../scripts/konae";
 import { kernelTarget } from "../../scripts/conform";
 import { generateActionContract } from "../../src/lib/action-contract";
 import { formatConformanceReport, runConformance } from "../../src/lib/action-conformance";
-import { buildKernel, clientWithHeaders, ownerSession, spawnCli as cli, setSignupPolicy, spawnKernel, waitForKernel } from "../replay-support";
+import { buildKernel, clientWithHeaders, ownerSession, publishFixture, setSignupPolicy, spawnCli as cli, spawnKernel, waitForKernel } from "../replay-support";
 
 const scratch = await mkdtemp(path.join(tmpdir(), "konae-product-fit-"));
 const port = Number(process.env.KONAE_PRODUCT_FIT_PORT ?? 19410);
@@ -41,12 +42,11 @@ try {
     await cp(path.join(import.meta.dir, name), appDir(root), { recursive: true });
     const project = { id: `product_fit_${name}`, name, slug: name, manifest: { version: 1, visibility: name === "board" ? "private" : "public" } };
     await owner.call("project_create", { projectId: project.id, name: project.name, slug: project.slug, manifest: project.manifest });
-    if (name === "feed") await owner.call("secret_set", { projectId: project.id, name: "pings_webhook", value: pingsSecret });
+    if (name === "feed") await setSecret(owner, project.id, "pings_webhook", pingsSecret);
     const compiled = await buildLocal(root);
     const upload = await owner.upload(bytes({ project: { ...project, files: compiled.files }, visibility: project.manifest.visibility, artifact: compiled.artifact, initialSignupPolicy: { mode: "open", allowlist: [] } }), project.id);
     try {
-      const plan = await owner.call<{ planId: string }>("release_plan", { transferId: upload.transferId });
-      receipts[name] = await owner.call("release_apply", { planId: plan.planId });
+      receipts[name] = await publishFixture(owner, project.id, upload.transferId);
     } finally { await owner.cancel(upload.transferId); }
   }
   check("Publish eight examples", "All builds pass MCP release planning and apply on an empty Kernel.");
@@ -67,7 +67,7 @@ try {
   };
   const publicBadge = await uploadFile("public");
   const privateBadge = await uploadFile("private");
-  await owner.call("database_execute", { projectId: receipts.feed.id, operation: "sql", input: { sql: `INSERT INTO badge(file_id) VALUES('${publicBadge.id}')` } });
+  await owner.call("database_execute", { projectId: receipts.feed.id, operation: "sql", input: { sql: `INSERT INTO badge(file_id) VALUES(${sqlText(publicBadge.id)})` } });
 
   if (process.env.KONAE_PRODUCT_FIT_BROWSER !== "0") {
     const browser = await chromium.launch({ channel: "chrome" });

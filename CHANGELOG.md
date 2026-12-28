@@ -6,9 +6,52 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
-### Documentation
+## [0.34.2] - 2026-12-28
 
-- Explain [what a confirmed SQLite write waits for](./docs/operate.md#installation-storage-in-s3) and record the [S3 latency experiments and recovery checks](./docs/plans/evidence/confirmed-writes-2026-12-27.md). [ADR 0018](./docs/adr/0018-s3-holds-the-confirmed-sqlite-history.md#keep-the-active-wal-tail-in-the-head) records the decision to keep the active WAL tail in the head. This documentation change leaves the running Kernel unchanged.
+### Fixed
+
+- With an S3 provider that offers HTTP/2, paused downloads no longer hold back other apps. Every S3 request shared one connection, and three paused downloads of large files could fill it. Saves, uploads and other downloads could then fail in all apps until the clients read again. Each download now has its own connection to S3. The Kernel also no longer gives the connection of a paused download to another file, which could happen with any S3 provider. If you use [S3 installation storage](./docs/operate.md#installation-storage-in-s3), upgrade from 0.34.0 or 0.34.1. If you keep only files in S3, earlier versions also have this problem.
+
+## [0.34.1] - 2026-12-28
+
+### Fixed
+
+- With [S3 installation storage](./docs/operate.md#installation-storage-in-s3), a large download now finishes after a long pause. In 0.34.0, S3 could close the connection while the client was paused, and the client received an incomplete file. The Kernel now asks S3 for the remaining bytes of the same object. If the object changed, the download still ends as incomplete.
+
+## [0.34.0] - 2026-12-28
+
+### Changed
+
+- With [S3 installation storage](./docs/operate.md#installation-storage-in-s3), the Kernel now reads large downloads at the client's pace. When a client pauses a full download over 64 KiB, the Kernel no longer queues the rest of the file in memory. Range requests still verify the whole file before sending any bytes.
+
+## [0.33.0] - 2026-12-28
+
+### Changed
+
+- With [S3 installation storage](./docs/operate.md#installation-storage-in-s3), browsers receive files over 64 KiB while S3 sends them. Before, the Kernel read the whole file into memory first. If the stored bytes do not match their SHA-256, the Kernel closes the connection before the last byte and the browser reports an incomplete download. A file over 64 KiB carries a weak `ETag` in every answer, so a browser starts an interrupted download again. A client that resumes with `Range` and no `If-Range` can keep damaged bytes. Smaller files and range requests still answer HTTP 503.
+- After a pause, the Kernel starts to check the app in S3 while it checks the installation. This covers an app's hostname and its custom domain. A path address keeps the old order. If S3 does not answer the early check, the request runs its own check.
+- A small write whose lease expired claims it with the request that saves the data. Before, the claim took two more S3 requests.
+
+### Fixed
+
+- The Kernel no longer starts with installation storage or app recovery on an S3 store that ignores conditional writes. Two Kernels could overwrite each other's confirmed saves there. Garage 2.4.1 is one of those stores. If yours is refused after the upgrade, [move the bucket to another store](./docs/operate.md#stores-that-enforce-conditional-writes).
+- Downloading a file or an issued PDF from S3 no longer makes the app's other queries and writes wait until the download ends.
+- With one folder per app in the bucket, S3 refuses an upload that would replace a stored file with other contents.
+- A `HEAD` request and a request for an empty file ignore `Range`.
+
+## [0.32.0] - 2026-12-27
+
+### Changed
+
+- Small writes to an app's business database in [S3 installation storage](./docs/operate.md#installation-storage-in-s3) normally take one conditional PUT while the writer holds its lease. Existing buckets, historical copies and restore points need no conversion.
+- Before returning to 0.31.0, use the new Kernel to [verify and restore the whole installation](./docs/operate.md#return-to-0310). The older Kernel cannot open a live head that contains WAL pages.
+
+### Fixed
+
+- A small write after a large transaction can now finish even when transferring the WAL takes longer than one lease. The writer renews its lease during the transfer and stops if another Kernel takes over.
+- A full restore now seals the last WAL segment of deleted apps so 0.31.0 can sweep them after rollback. If sealing fails, the Kernel warns the operator to stay on the new version.
+- Verifying a restore point no longer uploads sources to the bucket.
+- The sweep checks the exact WAL links before deleting objects. An older copy occupying the same sequence range can no longer hide a missing segment.
 
 ## [0.31.0] - 2026-12-27
 

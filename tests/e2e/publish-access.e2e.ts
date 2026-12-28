@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "playwright/test";
-import { createProject, mcpClientFor, openSettings, showSection, signInApp, signupOwner, waitForKernelSave } from "./helpers";
+import { createProject, mcpClientFor, openSettings, showSection, signInApp, signupOwner, confirmProjectCreation, expectSavedSources, saveFixtureSources } from "./helpers";
 
 test.beforeEach(async ({ page }) => {
   const client = `198.51.100.${1 + Math.floor(Math.random() * 254)}`;
@@ -102,7 +102,7 @@ test("a public app accepts visitors while customers need an invitation and can a
   await expect(status).toHaveText("Private");
   await visitor.reload();
   await expect(visitor.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
-  await waitForKernelSave(page);
+  await expectSavedSources(page, { manifest: { visibility: "private" } });
   await deployDialog(page);
   await expect(dialog).toContainText("Private");
   await page.keyboard.press("Escape");
@@ -118,14 +118,11 @@ test("a public page without sign-in deploys without enabling app accounts", asyn
   const client = await mcpClientFor(page);
   const projectId = `hours-${crypto.randomUUID()}`;
   const project = {
-    id: projectId, name: "Hours", slug: projectId, manifest: { version: 1, visibility: "public" },
+    id: projectId, name: "Hours", slug: projectId, manifest: { version: 1, visibility: "public" } as const,
     directories: [], updatedAt: Date.now(), files: { "index.html": "<main>Open daily</main>" },
   };
   await client.call("project_create", { projectId, name: project.name, slug: project.slug, manifest: project.manifest });
-  const upload = await client.upload(new TextEncoder().encode(JSON.stringify(project)), projectId);
-  try {
-    await client.call("project_sources_save", { projectId, transferId: upload.transferId, expectedRevision: 0 });
-  } finally { await client.cancel(upload.transferId); }
+  await saveFixtureSources(page, { ...project, revision: 0 });
   await page.goto(`/app/${projectId}`);
   const dialog = await deployDialog(page);
   await expect(dialog.getByLabel("Who can create an app account")).toHaveCount(0);
@@ -155,9 +152,7 @@ test("the first account in a public form only sees messages after the owner gran
   await page.getByRole("button", { name: "Public form", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText(/Anyone can send a message.*inbox/);
-  await dialog.getByRole("button", { name: /^Create/ }).click();
-  await expect(page).toHaveURL(/\/app\/[^/]+$/);
-  await waitForKernelSave(page);
+  await confirmProjectCreation(page);
   await deployDialog(page);
   await dialog.getByRole("button", { name: "Deploy public", exact: true }).click();
   const url = await dialog.locator("a.published-url").getAttribute("href");

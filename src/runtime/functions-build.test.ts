@@ -1,5 +1,7 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import * as esbuild from "esbuild";
+import initSqlJs from "sql.js";
+import { createCapsuleValidator } from "../agent/gate";
 import { mkdtemp, mkdir, writeFile, readFile, rm, symlink } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,12 +27,48 @@ const cronFiles = {
   "functions.json": JSON.stringify({ version: 1, functions: { orders: { entry: "functions/orders.ts", access: "scheduled" } } }),
   "crons.json": JSON.stringify({ version: 1, crons }) };
 
-async function folder() {
+async function runFolderBuild(cwd: string) {
+  const child = Bun.spawn(["node", "scripts/build.mjs"], { cwd, stdout: "ignore", stderr: "pipe" });
+  const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  return { code, stderr };
+}
+
+async function expectFolderBuild(cwd: string) {
+  const { code, stderr } = await runFolderBuild(cwd);
+  expect(code, stderr).toBe(0);
+}
+
+async function folder(sources: Record<string, string> = files) {
   const root = await mkdtemp(path.join(tmpdir(), "konae-functions-")); roots.push(root);
-  for (const [name, source] of Object.entries(files)) { await mkdir(path.dirname(path.join(root, "app", name)), { recursive: true }); await writeFile(path.join(root, "app", name), source); }
+  for (const [name, source] of Object.entries(sources)) { await mkdir(path.dirname(path.join(root, "app", name)), { recursive: true }); await writeFile(path.join(root, "app", name), source); }
   await writeFile(path.join(root, "konae.json"), JSON.stringify({ id: project.id, name: project.name, slug: project.slug, kernel: "0.12.1", manifest: {}, visibility: "public", modules: project.modules }));
   return root;
 }
+
+test("the cron guide builds with the scheduled Action and rejects an undeclared call", async () => {
+  const guide = await readFile("docs/functions.md", "utf8");
+  const section = guide.split("## Run a function on a cron schedule")[1].split("\n## ")[0];
+  const recipe = Object.fromEntries([...section.matchAll(/^```\w+ app\/(\S+)\n([\s\S]*?)^```$/gm)]
+    .map(([, file, source]) => [file, source]));
+  expect(Object.keys(recipe).sort()).toEqual(["actions.json", "crons.json", "functions.json", "functions/cleanup.ts", "schema.sql"]);
+  const sources = { "index.html": "<main>Bookings</main>", ...recipe };
+  const gate = createCapsuleValidator(() => initSqlJs());
+  const validation = await gate.validate(sources, { state: "absent" }, { modules: {} });
+  expect(validation.errors).toEqual([]);
+
+  const root = await folder(sources);
+  await writeFile(path.join(root, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, target: "ES2022" } }));
+  const local = await buildLocal(root);
+  const browser = await buildProjectInBrowser({ ...project, files: sources });
+  for (const artifact of [local.serverArtifact, browser.serverArtifact]) {
+    expect(artifact?.manifest.crons?.["weekday-cleanup"]).toEqual({ cron: "0 8 * * 1-5", function: "cleanup" });
+    expect(artifact?.manifest.functions.cleanup).toMatchObject({ access: "scheduled", actions: ["holds.expire"] });
+  }
+
+  const handler = "functions/cleanup.ts";
+  await writeFile(path.join(root, "app", handler), recipe[handler].replace("holds.expire", "holds.reset"));
+  await expect(buildLocal(root)).rejects.toThrow(/TS2345.*holds\.reset/);
+});
 
 test("editor builds separate ESM bytes and preview never imports server entry", async () => {
   const built = await buildProjectInBrowser(project);
@@ -70,9 +108,7 @@ test("local and refreshed folder builds validate candidate server bundles", asyn
   await symlink(path.resolve("node_modules/esbuild"), path.join(root, "node_modules/esbuild"));
   await symlink(path.resolve("node_modules/typescript"), path.join(root, "node_modules/typescript"));
   await writeFile(path.join(root, "app/functions/orders.ts"), '// @ts-ignore Node compatibility is covered by the bundler test below.\nimport { EventEmitter } from "node:events"; export const handle = () => new Response(String(new EventEmitter().listenerCount("ready")));');
-  const process = Bun.spawn(["node", "scripts/build.mjs"], { cwd: root, stdout: "pipe", stderr: "pipe" });
-  const stderr = await new Response(process.stderr).text();
-  expect({ exitCode: await process.exited, stderr }).toEqual({ exitCode: 0, stderr: "" });
+  await expectFolderBuild(root);
   expect(await readFile(path.join(root, "server/orders.mjs"), "utf8")).toContain("listenerCount");
   const published = JSON.parse(await readFile(path.join(root, "server/manifest.json"), "utf8"));
   expect(published.manifest.crons).toEqual(crons);
@@ -82,16 +118,14 @@ test("local and refreshed folder builds validate candidate server bundles", asyn
   await writeFile(path.join(root, "scripts/local-builder.mjs"), `export async function buildStandardPages() { return { files: { "index.html": "<main>Orders</main>" } }; }
 export async function bundleFunctions(app, manifest) { return { version: 1, abi: "konae-functions/1", manifest, bundles: { orders: 'if (false) import("dep"); export const handle = () => null;' } }; }
 `);
-  const malformed = Bun.spawn(["node", "scripts/build.mjs"], { cwd: root, stdout: "pipe", stderr: "pipe" });
-  const [malformedCode, malformedError] = await Promise.all([malformed.exited, new Response(malformed.stderr).text()]);
+  const { code: malformedCode, stderr: malformedError } = await runFolderBuild(root);
   expect(malformedCode).not.toBe(0);
   expect(malformedError).toContain("Function orders bundle must be a self-contained ESM module exporting handle.");
   expect(await readFile(path.join(root, "server/orders.mjs"), "utf8")).toContain("listenerCount");
   await writeFile(path.join(root, "scripts/local-builder.mjs"), generatedBuilder);
 
   await writeFile(path.join(root, "app/functions/orders.ts"), "export default () => null;");
-  const invalid = Bun.spawn(["node", "scripts/build.mjs"], { cwd: root, stdout: "pipe", stderr: "pipe" });
-  const [code, error] = await Promise.all([invalid.exited, new Response(invalid.stderr).text()]);
+  const { code, stderr: error } = await runFolderBuild(root);
   expect(code).not.toBe(0);
   expect(error).toContain("Function orders bundle must be a self-contained ESM module exporting handle.");
   expect(await readFile(path.join(root, "server/orders.mjs"), "utf8")).toContain("listenerCount");
@@ -109,19 +143,14 @@ test("CLI and folder builds check imports of a declared Function without relying
   await exportLocal(root, output);
   await symlink(path.resolve("node_modules"), path.join(output, "node_modules"));
   await rm(path.join(output, "tsconfig.json"));
-  const build = async () => {
-    const run = Bun.spawn(["node", "scripts/build.mjs"], { cwd: output, stdout: "pipe", stderr: "pipe" });
-    const [code, stderr] = await Promise.all([run.exited, new Response(run.stderr).text()]);
-    return { code, stderr };
-  };
-  expect(await build()).toEqual({ code: 0, stderr: "" });
+  await expectFolderBuild(output);
   await writeFile(path.join(output, "app/functions/score.ts"), "export const score: number = 'wrong';");
-  const missingConfig = await build();
+  const missingConfig = await runFolderBuild(output);
   expect(missingConfig.code).toBe(1);
   expect(missingConfig.stderr).toContain("TS2322");
 
   await writeFile(path.join(output, "tsconfig.json"), JSON.stringify({ include: ["app/src"] }));
-  const narrowConfig = await build();
+  const narrowConfig = await runFolderBuild(output);
   expect(narrowConfig.code).toBe(1);
   expect(narrowConfig.stderr).toContain("TS2322");
 });
@@ -159,12 +188,7 @@ test("all builders accept the canonical type and the legacy helper and preserve 
   const output = path.join(root, "export");
   await exportLocal(root, output);
   await symlink(path.resolve("node_modules"), path.join(output, "node_modules"));
-  const build = async () => {
-    const process = Bun.spawn(["node", "scripts/build.mjs"], { cwd: output, stdout: "pipe", stderr: "pipe" });
-    const [code, stderr] = await Promise.all([process.exited, new Response(process.stderr).text()]);
-    return { code, stderr };
-  };
-  expect(await build()).toEqual({ code: 0, stderr: "" });
+  await expectFolderBuild(output);
   const serverManifest = path.join(output, "server/manifest.json");
   const published = await readFile(serverManifest, "utf8");
   expect(JSON.parse(published)).toMatchObject({
@@ -172,14 +196,14 @@ test("all builders accept the canonical type and the legacy helper and preserve 
 
   const unauthorized = handler.replace("const file = await legacy.files.open", "const file = await legacy.files.save");
   await writeFile(path.join(output, "app/functions/orders.ts"), unauthorized);
-  const denied = await build();
+  const denied = await runFolderBuild(output);
   expect(denied.code).toBe(1);
   expect(denied.stderr).toContain("Property 'save' does not exist");
   await writeFile(path.join(output, "app/functions/orders.ts"), handler);
 
   settings.modules.files.on = false;
   await writeFile(path.join(output, "konae.json"), JSON.stringify(settings));
-  const disabled = await build();
+  const disabled = await runFolderBuild(output);
   expect(disabled.code).not.toBe(0);
   expect(disabled.stderr).toContain("Module functions requires files, which is off. Turn files on first.");
   expect(await readFile(serverManifest, "utf8")).toBe(published);
@@ -214,12 +238,7 @@ test("the browser, CLI and exported folder build the same typed Function client"
   const output = path.join(root, "export");
   await exportLocal(root, output);
   await symlink(path.resolve("node_modules"), path.join(output, "node_modules"));
-  const build = async () => {
-    const child = Bun.spawn(["node", "scripts/build.mjs"], { cwd: output, stdout: "pipe", stderr: "pipe" });
-    const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
-    return { code, stderr };
-  };
-  expect(await build()).toEqual({ code: 0, stderr: "" });
+  await expectFolderBuild(output);
   expect(await readFile(path.join(output, "dist/index.html"), "utf8")).toContain('"orders":{"mount":"/api/orders","method":"POST"');
 
   const invalid = page.replace('{ id: "document" }', '{ documentId: "document" }')
@@ -227,14 +246,14 @@ test("the browser, CLI and exported folder build the same typed Function client"
   await writeFile(path.join(root, "app/src/main.ts"), invalid);
   await expect(buildLocal(root)).rejects.toThrow(/TS2353[\s\S]*TS2339/);
   await writeFile(path.join(output, "app/src/main.ts"), invalid);
-  const refusal = await build();
+  const refusal = await runFolderBuild(output);
   expect(refusal.code).toBe(1);
   expect(refusal.stderr).toMatch(/TS2353[\s\S]*TS2339/);
 
   await writeFile(path.join(output, "app/src/main.ts"), page);
   orders.client.responses[200] = { title: "string", fileId: "string" };
   await writeFile(path.join(output, "app/functions.json"), JSON.stringify(declaration));
-  const changed = await build();
+  const changed = await runFolderBuild(output);
   expect(changed.code).toBe(1);
   expect(changed.stderr).toContain("Property 'path' does not exist");
   expect(await readFile(path.join(output, "function-client.d.ts"), "utf8")).toContain('"title": string');
@@ -350,8 +369,8 @@ test("both builders preserve aliased handle and extra exports", async () => {
   expect(browser.serverArtifact?.bundles.orders).toMatch(/export\s*\{[^}]*handle/);
 });
 
-const honoModules = path.resolve("spikes/functions-runtime/app/node_modules");
-test.skipIf(!existsSync(path.join(honoModules, "hono/package.json")))("optional Hono is bundled into one ESM file without evaluation", async () => {
+test("Hono is bundled into one ESM file without evaluation", async () => {
+  const honoModules = path.resolve("node_modules");
   const root = await folder();
   const hono = JSON.parse(await readFile(path.join(honoModules, "hono/package.json"), "utf8"));
   await writeFile(path.join(root, "app/package.json"), JSON.stringify({ dependencies: { hono: hono.version } }));

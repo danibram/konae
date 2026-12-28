@@ -63,10 +63,32 @@ pub(super) fn check_draft(id: &str, reference: &str, bytes: &[u8]) -> Result<()>
     source_objects::validate_unpublished(id, bytes)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum RestoreSource<'a> {
+    Point(&'a StorageConfig),
+    Copy(&'a StorageConfig),
+}
+
+impl<'a> RestoreSource<'a> {
+    pub(super) fn storage(self) -> &'a StorageConfig {
+        match self {
+            Self::Point(storage) | Self::Copy(storage) => storage,
+        }
+    }
+
+    pub(super) async fn restore_source(self, app: &str, reference: &str, bytes: &[u8]) -> Result<()> {
+        ensure!(crate::digest(bytes) == reference, "Restored source object digest differs from its signed reference.");
+        if let Self::Copy(storage) = self {
+            storage.sources(app)?.put_source_object(bytes).await?;
+        }
+        Ok(())
+    }
+}
+
 pub(super) async fn restore(
     root: &Path,
     files: &[ManifestFile],
-    config: Option<&StorageConfig>,
+    config: Option<RestoreSource<'_>>,
 ) -> Result<BTreeSet<String>> {
     let mut rebuild = BTreeSet::new();
     let mut histories = BTreeSet::new();
@@ -116,14 +138,7 @@ pub(super) async fn restore(
         let bytes = fs::read(root.join(draft_path(reference)))?;
         check_draft(id, reference, &bytes)?;
         source_objects::restore_unpublished(root, id, &bytes).await?;
-        ensure!(
-            config
-                .sources(id)?
-                .put_source_object(&bytes)
-                .await?
-                == *reference,
-            "Restored draft digest differs for project {id}."
-        );
+        config.restore_source(id, reference, &bytes).await?;
     }
     if !objects.is_empty() {
         fs::remove_dir_all(root.join(DRAFTS))?;

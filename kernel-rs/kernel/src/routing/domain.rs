@@ -154,8 +154,16 @@ fn update_index(index: &mut Index, id: &str, previous: Option<Record>, record: O
 }
 
 pub fn serving(state: &AppState, host: &str) -> Option<String> {
+    RECORDS.with_index(state, |index| verified_holder(index, host))
+}
+
+pub(super) fn serving_if_loaded(state: &AppState, host: &str) -> Option<String> {
+    RECORDS.loaded_index(state, |index| verified_holder(index, host)).flatten()
+}
+
+fn verified_holder(index: &Index, host: &str) -> Option<String> {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    RECORDS.with_index(state, |index| index.get(&host).filter(|(_, verified)| *verified).map(|(id, _)| id.clone()))
+    index.get(&host).filter(|(_, verified)| *verified).map(|(id, _)| id.clone())
 }
 
 pub fn claimed(state: &AppState, host: &str) -> bool {

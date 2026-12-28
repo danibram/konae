@@ -192,11 +192,13 @@ impl WalCursor {
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct Page {
     number: u32,
     content: Vec<u8>,
 }
 
+#[derive(PartialEq, Eq)]
 struct Commit {
     database_pages: u32,
     pages: Vec<Page>,
@@ -212,13 +214,41 @@ impl Segment {
         self.commits.len() as u32
     }
 
-    pub(super) fn encode(&self) -> Vec<u8> {
+    pub(super) fn encoded_len(&self) -> usize {
         let frames = self.commits.iter().map(|commit| commit.pages.len() as u32).sum();
-        let mut bytes = Vec::with_capacity(encoded_bytes(self.page_size, frames, self.commits.len()) as usize);
+        encoded_bytes(self.page_size, frames, self.commits.len()) as usize
+    }
+
+    pub(super) fn encode(&self) -> Vec<u8> {
+        self.encode_commits(&[])
+    }
+
+    pub(super) fn remove_prefix(&mut self, prefix: &Self) -> Result<()> {
+        ensure!(
+            self.page_size == prefix.page_size
+                && self.commits.len() > prefix.commits.len()
+                && self.commits.starts_with(&prefix.commits),
+            "Cached WAL commits differ from the remote segment."
+        );
+        self.commits.drain(..prefix.commits.len());
+        Ok(())
+    }
+
+    pub(super) fn encode_with(&self, next: &Self, limit: usize) -> Result<Option<Vec<u8>>> {
+        ensure!(self.page_size == next.page_size, "WAL page sizes differ.");
+        let size = self.encoded_len() + next.encoded_len() - SEGMENT_HEADER_BYTES as usize;
+        Ok((size <= limit.min(MAX_SEGMENT_BYTES)).then(|| self.encode_commits(&next.commits)))
+    }
+
+    fn encode_commits(&self, more: &[Commit]) -> Vec<u8> {
+        let commits = self.commits.iter().chain(more);
+        let frames = commits.clone().map(|commit| commit.pages.len() as u32).sum();
+        let count = self.commits.len() + more.len();
+        let mut bytes = Vec::with_capacity(encoded_bytes(self.page_size, frames, count) as usize);
         bytes.extend(MAGIC);
         bytes.extend(self.page_size.to_be_bytes());
-        bytes.extend(self.commit_count().to_be_bytes());
-        for commit in &self.commits {
+        bytes.extend((count as u32).to_be_bytes());
+        for commit in commits {
             bytes.extend(commit.database_pages.to_be_bytes());
             bytes.extend((commit.pages.len() as u32).to_be_bytes());
             for page in &commit.pages {
@@ -364,6 +394,11 @@ mod tests {
         assert!(reader.capture_commits(&mut wal, &[second_boundary, third_boundary + 1]).is_err());
         let next = reader.capture_commits(&mut wal, &[second_boundary, third_boundary])?;
         assert_eq!(next.commit_count(), 2);
+        assert!(first.encode_with(&next, first.encoded_len())?.is_none());
+        let mut joined = Segment::decode(&first.encode_with(&next, MAX_SEGMENT_BYTES)?.unwrap())?;
+        assert!(joined.remove_prefix(&next).is_err());
+        joined.remove_prefix(&first)?;
+        assert_eq!(joined.encode(), next.encode());
         assert_eq!(next.encode().len() as u64, encoded_bytes(reader.page_size, third_boundary - frames, 2));
         db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         db.execute("INSERT INTO items VALUES (123)", [])?;

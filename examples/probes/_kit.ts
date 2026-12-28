@@ -4,20 +4,20 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import initSqlJs from "sql.js";
 import { McpClient } from "../../src/mcp/client";
-import { appDir, buildLocal } from "../../scripts/konae";
+import type { AppSettings, SignupPolicy } from "../../src/lib/app-folder";
+import { appDir, buildLocal, setSecret } from "../../scripts/konae";
+import { buildKernel, clientWithHeaders, ownerSession, publishFixture, spawnKernel, waitForKernel } from "../replay-support";
 import { createCapsuleValidator } from "../../src/agent/gate";
 
-const repo = path.resolve(import.meta.dir, "../..");
-
 export type Receipt = { id: string; hostname: string; url: string };
-export type Published = { receipt: Receipt; host: string; deploymentId: string };
+export type Published = { receipt: Receipt; host: string; projectId: string };
 
 export type Kit = {
   url: string;
   dataDir: string;
   owner: McpClient;
   pass(flow: string, result: string): void;
-  publish(dir: string, options: { projectId: string; visibility: "public" | "private"; signup?: { mode: string; allowlist?: string[] }; files?: Record<string, string>; secrets?: Record<string, string>; initialPackage?: unknown; manifest?: Record<string, unknown> }): Promise<Published>;
+  publish(dir: string, options: { projectId: string; visibility: "public" | "private"; signup?: SignupPolicy; initialModules?: AppSettings["modules"]; files?: Record<string, string>; secrets?: Record<string, string>; manifest?: Record<string, unknown> }): Promise<Published>;
   planRefusal(dir: string, projectId: string, files: Record<string, string>): Promise<string>;
   gateRefusal(files: { "schema.sql": string; "actions.json": string }): Promise<{ message: string; detail?: string }>;
   appFetch(host: string, options?: { cookie?: string; address?: string }): typeof fetch;
@@ -34,7 +34,7 @@ export async function probe(name: string, defaultPort: number, body: (kit: Kit) 
   const scratch = await mkdtemp(path.join(tmpdir(), `konae-probe-${name}-`));
   const dataDir = path.join(scratch, "data");
   const setupKey = crypto.randomUUID();
-  let kernel: ReturnType<typeof Bun.spawn> | undefined;
+  let kernel: ReturnType<typeof spawnKernel> | undefined;
   let counter = 0;
   const address = () => { counter += 1; return `198.18.${Math.floor(counter / 250)}.${(counter % 250) + 1}`; };
   const errorText = async (promise: Promise<unknown>) => {
@@ -42,43 +42,14 @@ export async function probe(name: string, defaultPort: number, body: (kit: Kit) 
     throw Error("Expected a refusal, but the call succeeded.");
   };
   try {
-    try { await fetch(`${url}/_konae/health`); throw Error(`Something already answers on port ${port}. Set KONAE_PROBE_PORT.`); }
-    catch (error) { if (error instanceof Error && error.message.startsWith("Something")) throw error; }
-    const binary = process.env.KONAE_BIN ?? path.join(repo, "kernel-rs/target/debug/konae");
-    if (!process.env.KONAE_BIN) {
-      const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], { cwd: repo, stdout: "ignore", stderr: "inherit" });
-      assert.equal(await build.exited, 0, "The Kernel must compile.");
-    }
-    kernel = Bun.spawn([binary], {
-      cwd: repo,
-      env: {
-        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_") && !key.startsWith("VITE_"))),
-        KONAE_BIND: "127.0.0.1", KONAE_KERNEL_PORT: String(port), KONAE_PUBLIC_ORIGIN: url,
-        KONAE_HOST_SUFFIX: "localhost", KONAE_DATA_DIR: dataDir, KONAE_SETUP_KEY: setupKey,
-        KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development",
-        ...(process.env.KONAE_SCHEDULE_MIN_SECONDS ? { KONAE_SCHEDULE_MIN_SECONDS: process.env.KONAE_SCHEDULE_MIN_SECONDS } : {}),
-        ...options.env,
-      },
-      stdout: "ignore", stderr: "inherit",
-    });
-    let ready = false;
-    for (let attempt = 0; attempt < 100 && !ready; attempt++) {
-      assert.equal(kernel.exitCode, null, "The Kernel stopped before startup. Is the port taken?");
-      try { ready = (await fetch(`${url}/_konae/health`)).ok; } catch {}
-      if (!ready) await Bun.sleep(100);
-    }
-    assert(ready, "The Kernel did not start.");
-
-    const signup = await fetch(`${url}/_konae/owner/signup`, {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email: "owner@probe.example", password: crypto.randomUUID(), setupKey }),
-    });
-    assert.equal(signup.status, 200, await signup.clone().text());
-    const ownerCookie = signup.headers.get("set-cookie")!.split(";")[0];
-    const owner = new McpClient(`${url}/mcp`, { fetch: (input, init) => {
-      const headers = new Headers(init?.headers); headers.set("cookie", ownerCookie);
-      return fetch(input, { ...init, headers });
-    } });
+    if (!process.env.KONAE_BIN) await buildKernel();
+    kernel = spawnKernel(url, dataDir, setupKey, {
+      ...(process.env.KONAE_SCHEDULE_MIN_SECONDS ? { KONAE_SCHEDULE_MIN_SECONDS: process.env.KONAE_SCHEDULE_MIN_SECONDS } : {}),
+      ...options.env,
+    }, process.env.KONAE_BIN);
+    await waitForKernel(kernel, url, 100, name);
+    const cookie = await ownerSession(url, "owner@probe.example", crypto.randomUUID(), setupKey);
+    const owner = clientWithHeaders(`${url}/mcp`, { cookie });
 
     const capsule = async (dir: string, files: Record<string, string> = {}) => {
       const copy = await mkdtemp(path.join(scratch, "capsule-"));
@@ -97,13 +68,12 @@ export async function probe(name: string, defaultPort: number, body: (kit: Kit) 
         await owner.call("project_create", { projectId, name: project.name, slug: project.slug, manifest: project.manifest });
         created.add(projectId);
       }
-      for (const [name, value] of Object.entries(secrets)) await owner.call("secret_set", { projectId, name, value });
+      for (const [name, value] of Object.entries(secrets)) await setSecret(owner, projectId, name, value);
       const { artifact, sources } = await capsule(dir, files);
       const bytes = new TextEncoder().encode(JSON.stringify({ project: { ...project, files: sources }, visibility, artifact, ...extra }));
       const upload = await owner.upload(bytes, projectId);
       try {
-        const plan = await owner.call<{ planId: string }>("release_plan", { transferId: upload.transferId });
-        return await owner.call<Receipt>("release_apply", { planId: plan.planId });
+        return await publishFixture(owner, projectId, upload.transferId);
       } finally { await owner.cancel(upload.transferId).catch(() => {}); }
     };
     const gate = createCapsuleValidator(() => initSqlJs());
@@ -120,14 +90,14 @@ export async function probe(name: string, defaultPort: number, body: (kit: Kit) 
       pass: (flow, result) => console.log(`PASS ${flow}. ${result}`),
       async publish(dir, options) {
         const receipt = await release(dir, options.projectId, options.visibility, options.files ?? {}, {
-          ...(options.signup ? { initialSignupPolicy: { mode: options.signup.mode, allowlist: options.signup.allowlist ?? [] } } : {}),
-          ...(options.initialPackage ? { initialPackage: options.initialPackage } : {}),
+          ...(options.signup ? { initialSignupPolicy: { ...options.signup, allowlist: options.signup.allowlist ?? [] } } : {}),
+          ...(options.initialModules ? { initialModules: options.initialModules } : {}),
         }, options.secrets, options.manifest);
-        return { receipt, host: receipt.hostname, deploymentId: receipt.id };
+        return { receipt, host: receipt.hostname, projectId: options.projectId };
       },
       planRefusal: (dir, projectId, files) => errorText(release(dir, projectId, "public", files)),
       async gateRefusal(files) {
-        const result = await gate.validate(files as never);
+        const result = await gate.validate(files);
         assert.equal(result.ok, false, "The Validation Gate passed sources it should refuse.");
         return { message: result.errors[0].message, detail: result.errors[0].detail };
       },

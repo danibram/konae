@@ -11,9 +11,9 @@ mod declaration;
 mod outbox;
 
 pub use outbox::{IntentEffect, MutationContext, spawn_worker};
-pub(crate) use outbox::{TransferHold, pause_exported_intents, prepare_transfer, record_delivery_result, resume_imported_intents, validate_imported_intents, wake_for_commit};
+pub(crate) use outbox::{TransferHold, pause_exported_intents, prepare_transfer, record_delivery_result, resume_imported_intents, validate_imported_intents, handle_intent, wake_for_commit};
 #[cfg(test)]
-pub(crate) use outbox::{handle_intent, wake_pending};
+pub(crate) use outbox::wake_pending;
 #[cfg(test)]
 use outbox::ensure_intent_schema;
 

@@ -1,6 +1,6 @@
 # Architecture decisions
 
-Update the existing record when a decision changes. Git keeps the previous text. Give a new question the next unused number. Keep retired numbers reserved.
+Update the existing record when a decision changes. Git keeps the previous text. Give a new question the next unused number. Keep retired numbers reserved. Use the [domain map](../architecture.md#domain-map) to find the implementation and tests for a decision.
 
 ## App folder and access
 
