@@ -6,6 +6,14 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+
+- After an import that replaces the data of an app with passkeys, the editor names the address where those passkeys work and says how people can sign in if the hostname changed. `project_import` returns the same text as [`passkeyNotice`](./docs/reference/export-and-import.md#import-into-an-existing-app).
+
+### Fixed
+
+- `konae dev` and `konae rehearse` now wait until the Kernel accepts HTTP requests. With SMTP intake configured, they could take its startup message for the Kernel's and stop too early.
+
 ## [0.34.1] - 2026-12-28
 
 ### Fixed
