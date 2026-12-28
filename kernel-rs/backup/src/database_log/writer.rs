@@ -320,10 +320,8 @@ impl Writer {
     }
 
     pub(super) fn confirmed_read_revision(&self) -> Result<super::ReadRevision> {
-        Ok(super::ReadRevision {
-            sequence: self.confirmed_sequence()?,
-            snapshot_sha256: self.lease.snapshot_sha256().into(),
-        })
+        self.require_ready()?;
+        Ok(self.lease.read_revision())
     }
 
     pub(super) fn store_label(&self) -> &str {
