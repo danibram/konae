@@ -9,10 +9,12 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 ### Changed
 
 - With [S3 installation storage](./docs/operate.md#installation-storage-in-s3), publishing many changed files takes less time. The Kernel stores up to eight at once, where it stored one after another. In a local test with simulated S3 delays, a release with 951 changed files went from 64 to 11 seconds.
+- After an import that replaces the data of an app with passkeys, the editor names the address where those passkeys work and says how people can sign in if the hostname changed. `project_import` returns the same text as [`passkeyNotice`](./docs/reference/export-and-import.md#import-into-an-existing-app).
 - With [S3 installation storage](./docs/operate.md#installation-storage-in-s3), a query no longer waits while S3 confirms another account's save. It reads the last confirmed rows.
 
 ### Fixed
 
+- `konae dev` and `konae rehearse` now wait until the Kernel accepts HTTP requests. With SMTP intake configured, they could take its startup message for the Kernel's and stop too early.
 - A signed-in person who reads before their own save is confirmed now waits for it. If S3 was still confirming another person's save, that read could return the rows without their change.
 
 ## [0.34.2] - 2026-12-28
