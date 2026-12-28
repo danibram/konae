@@ -44,9 +44,19 @@ Keep the writer's recovery state, lease state and transaction guard transitions 
 
 ### Reduce the cost of a confirmed write
 
-[ADR 0018](../adr/0018-s3-holds-the-confirmed-sqlite-history.md#keep-the-active-wal-tail-in-the-head) settles the write path. These checks cover the parts that [the prototype](evidence/confirmed-writes-2026-12-27.md) did not prove.
+Since 0.32.0 an app's business database keeps its WAL tail in the head. [ADR 0018](../adr/0018-s3-holds-the-confirmed-sqlite-history.md#keep-the-active-wal-tail-in-the-head) describes the write path, and [the prototype measurements](evidence/confirmed-writes-2026-12-27.md) explain the choice. These tests cover what the prototype left open.
 
-1. With the lease held, assert that a small commit takes one conditional PUT. Cross a segment boundary with one large transaction. Kill the writer before and after the head PUT and drop its reply. Recovery must show the entire transaction or none of it.
-2. Open an existing bucket and restore historical copies and points without conversion. Verify a new point with read-only credentials. Restore independent classic and v3 copies with the source bucket offline.
-3. Keep a point, extend the WAL, rotate the snapshot and run two sweeps. Restore the point on an empty volume and compare rows, accounts, files and revocations. Replace a middle segment with an orphan ending at the same sequence. The sweep must stop before deleting anything.
-4. Compare release builds against 0.31.0 on the same host, region and layout. Record PUT counts and p50 and p95 latency for single writes and bursts.
+| What must hold | Test |
+| --- | --- |
+| With an active lease, a small commit sends one conditional PUT. Its row survives a killed Kernel. | `tests/smoke/inline-history.py` |
+| A commit larger than the tail recovers whole. The next small commit also recovers if S3 loses the reply to a segment or head PUT. | `a_small_commit_after_a_split_one_keeps_its_lease_during_slow_transfers` |
+| If the process stalls past its lease after uploading a segment, the database keeps the previous commit. | `a_writer_that_stalls_during_an_upload_never_names_that_segment` |
+| Either the delayed head PUT wins or the recovery does. The app never shows a row that S3 refused. | `tests/smoke/durable-demand.py` and `a_delayed_claiming_put_and_its_recovery_agree_on_one_history` |
+| Buckets created by 0.29.1 and 0.31.0 open without conversion. Classic and v3 copies verify without a request to the live bucket. Verifying a point sends only GET and HEAD requests. | `tests/smoke/inline-history.py` with `--reader` and `--layout1` |
+| A point restores its rows and private files on an empty volume after later writes and two sweeps. | `tests/smoke/inline-history.py` and `inline_point_survives_sweeps_snapshot_and_restart` |
+| A sweep deletes nothing if a WAL segment is missing, even when an older copy covers part of its range. | `old_inline_tail_cannot_hide_a_missing_middle_segment` |
+
+Two checks are still open.
+
+- Take a restore point in the bucket, suspend an account and restore the point on an empty volume. The account must stay suspended. `tests/copy-restore.integration.test.ts` and `a_restore_applies_the_revocation_record_or_holds_without_it` check this for copies. No test checks it for a point.
+- Run release builds of 0.31.0 and a later version against the same S3 provider, host, region and bucket layout. Record PUT counts and p50 and p95 latency for single writes and bursts.

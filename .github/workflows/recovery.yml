@@ -247,7 +247,8 @@ jobs:
       - name: Check reads during S3 publication and after recovery
         if: matrix.shard == 'b'
         run: |
-          scripts/ci-test.sh kernel 3 actions::confirmed::tests::
+          scripts/ci-test.sh kernel 5 actions::confirmed::tests:: \
+            an_account_finds_its_latest_save_until_the_save_settles only_a_write_in_line_counts_as_waiting
           python3 tests/smoke/with-minio.py scripts/ci-test.sh kernel 2 --ignored --test-threads=1 \
             protected_actions_reply_after_publication_and_fence_reads_on_failure \
             protected_search_reuses_and_invalidates_after_a_confirmed_commit

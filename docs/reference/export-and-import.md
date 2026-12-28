@@ -141,6 +141,8 @@ The app keeps its sign-in methods, addresses, secrets and existing API keys. Ses
 
 A schema change that loses data answers `{ imported: false, replace, schema }` and changes nothing. Once the owner agrees, call again with `schema.confirmation` as `confirmSchema`. Otherwise the answer is `{ imported: true, replace, backup, schema }`.
 
+An import of `sources` or `both` also returns `deployment`. For an app that offers passkeys, `data` and `both` add `passkeyNotice`. It names the address where passkeys work and says how people can sign in if the hostname changed. The editor shows it after the import. See [Moving passkeys](#moving-passkeys).
+
 `project_import` works while the app is in maintenance. In the editor, **Settings > Move the app** has an Import section that reads the `.tar` that Export downloads.
 
 ## Export and pull with the CLI
