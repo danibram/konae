@@ -158,19 +158,28 @@ async fn a_transaction_without_changes_leaves_an_expired_lease_free() -> Result<
 
 #[tokio::test]
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
-async fn a_takeover_during_the_transaction_refuses_the_late_commit() -> Result<()> {
-    for late in ["INSERT INTO writes VALUES(2)", "CREATE TABLE payload AS SELECT randomblob(262144) AS bytes"] {
+async fn a_takeover_before_or_during_the_transaction_refuses_the_late_commit() -> Result<()> {
+    let small = "INSERT INTO writes VALUES(2)";
+    let large = "CREATE TABLE payload AS SELECT randomblob(262144) AS bytes";
+    for (late, taken_before) in [(small, true), (small, false), (large, true), (large, false)] {
         let mut lab = Lab::expired().await?;
-        lab.writer.begin_external_commit().await?;
-        let frames = lab.execute(late)?;
-
+        let mut frames = 0;
+        if !taken_before {
+            lab.writer.begin_external_commit().await?;
+            frames = lab.execute(late)?;
+        }
         let successor = open(lab.another_volume()?, &lab.root.0.join("successor.sqlite")).await?;
         insert(&successor, 99).await?;
+        if taken_before {
+            lab.writer.begin_external_commit().await?;
+            frames = lab.execute(late)?;
+        }
         lab.requests.take();
 
         assert!(lab.writer.confirm_external_commit(frames, None).await.is_err());
         assert!(!lab.requests.take().contains(&"PUT segment".to_owned()), "the replaced writer uploaded a segment");
-        assert!(lab.writer.read(|_| Ok(())).is_err(), "the replaced writer still serves its unconfirmed row");
+        let refused = lab.writer.read(|_| Ok(())).unwrap_err().to_string();
+        assert!(refused.contains("needs recovery"), "the replaced writer still serves its unconfirmed row: {refused}");
         assert_eq!(lab.confirmed().await?, [1, 99]);
         insert(&successor, 100).await?;
         assert_eq!(lab.confirmed().await?, [1, 99, 100]);
