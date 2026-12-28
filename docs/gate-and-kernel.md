@@ -95,7 +95,7 @@ This part is for people who change Konae itself.
 | Validation Gate | `src/agent/gate.ts`, with the parser in `src/kernel/actions.ts` | Before a change is applied to the project |
 | Kernel | `kernel-rs/kernel/src/deployments/validation.rs`, `kernel-rs/kernel/src/actions/` and `kernel-rs/kernel/src/app_folders/folder.rs` | When planning or applying a release and when validating a new or rebuilt app folder |
 
-The schema change lives in `kernel-rs/kernel/src/app_data/schema_change.rs`. The query bound is `src/lib/query-bound.ts` on one side, where `unboundedQueryReason` writes the refusal's reason, and its port in `kernel-rs/kernel/src/actions/sql.rs` on the other (ADR-0004).
+The schema change lives in `kernel-rs/kernel/src/app_data/schema_change.rs`. Both doors use `unbounded_query_reason` in `kernel-rs/kernel/src/actions/sql.rs`. Run `bash scripts/render-sql-checks.sh` to rebuild the editor version. The editor calls it through `src/lib/sql-checks.ts`.
 
 Both sides parse the same case files in `kernel-rs/kernel/src`:
 
