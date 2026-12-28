@@ -6,15 +6,18 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-29
+
 ### Changed
 
 - With [S3 installation storage](./docs/operate.md#installation-storage-in-s3), publishing many changed files takes less time. The Kernel stores up to eight at once, where it stored one after another. In a local test with simulated S3 delays, a release with 951 changed files went from 64 to 11 seconds.
 - After an import that replaces the data of an app with passkeys, the editor names the address where those passkeys work and says how people can sign in if the hostname changed. `project_import` returns the same text as [`passkeyNotice`](./docs/reference/export-and-import.md#import-into-an-existing-app).
-- With [S3 installation storage](./docs/operate.md#installation-storage-in-s3), a query no longer waits while S3 confirms another account's save. It reads the last confirmed rows.
+- With [S3 installation storage](./docs/operate.md#installation-storage-in-s3), a Server Action query from an app page can answer while S3 confirms another account's save. It reads the last confirmed rows. Search queries still wait, and every query waits when an upload, a Function or an action with a Signal or notice is next in line.
 
 ### Fixed
 
 - `konae dev` and `konae rehearse` now wait until the Kernel accepts HTTP requests. With SMTP intake configured, they could take its startup message for the Kernel's and stop too early.
+- `konae test schedule` now hands over the notice of the run at once, so `konae events` lists it without restarting `konae dev`.
 - When a signed-in person's page runs a query before their own save is confirmed, the query now waits for that save. If S3 was still confirming another person's save, that read could return the rows without their change.
 
 ## [0.34.2] - 2026-12-28
