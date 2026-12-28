@@ -1,6 +1,6 @@
-use std::{process::Command, sync::{Arc, Mutex}, time::Duration};
+use std::{process::Command, sync::{Arc, LazyLock, Mutex}, time::Duration};
 
-use axum::{Router, body::Body, extract::{ConnectInfo, Path, State}, http::{Response, StatusCode, Version, header}, routing::get};
+use axum::{Router, body::{Body, Bytes}, extract::{ConnectInfo, Path, State}, http::{Response, StatusCode, Version, header}, routing::get};
 use hyper_util::{rt::{TokioExecutor, TokioIo}, server::conn::auto, service::TowerToHyperService};
 use rustls::{ServerConfig, pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject}};
 use tokio::io::AsyncReadExt;
@@ -9,13 +9,16 @@ use super::{BoxFuture, FileStore, S3Settings, S3Store, s3_client};
 use konae_backup::database_log::BucketLayout;
 
 const PHOTO: usize = 11_000_000;
+const PAUSED_DOWNLOADS: usize = 40;
 const CERTIFICATE_FOLDER: &str = "KONAE_TEST_CERTIFICATE_FOLDER";
 const PROXIED: &str = "KONAE_TEST_PROXIED";
+
+static PHOTO_BYTES: LazyLock<Bytes> = LazyLock::new(|| vec![7; PHOTO].into());
 
 type Versions = Arc<Mutex<Vec<(String, Version)>>>;
 
 async fn object(State(seen): State<Versions>, Path((_, key)): Path<(String, String)>, version: Version) -> Response<Body> {
-    let bytes = if key.ends_with("head") { vec![1; 100] } else { vec![7; PHOTO] };
+    let bytes = if key.ends_with("head") { Bytes::from_static(&[1; 100]) } else { PHOTO_BYTES.clone() };
     seen.lock().unwrap().push((key, version));
     Response::builder().header(header::ETAG, "\"one\"").header(header::CONTENT_LENGTH, bytes.len()).body(Body::from(bytes)).unwrap()
 }
@@ -73,7 +76,7 @@ async fn paused_downloads_scenario(folder: &std::path::Path) {
     let settings = settings(endpoint);
     let store = S3Store::new(settings.clone());
     let mut paused = Vec::new();
-    for _ in 0..8 {
+    for _ in 0..PAUSED_DOWNLOADS {
         paused.push(in_time("A new download", async {
             let mut photo = store.get("app", "photo", None).await.unwrap().unwrap();
             photo.reader.read_exact(&mut [0; 1000]).await.unwrap();
