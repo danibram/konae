@@ -30,6 +30,10 @@ impl<R: Serialize + DeserializeOwned, I> Store<R, I> {
         f(indexes.entry(root.clone()).or_insert_with(|| (self.load)(root)))
     }
 
+    pub(super) fn loaded_index<T>(&self, state: &AppState, f: impl FnOnce(&I) -> T) -> Option<T> {
+        self.indexes.get()?.try_lock().ok()?.get(&state.data_root).map(f)
+    }
+
     fn path(&self, root: &Path, id: &str) -> PathBuf {
         layout::private(root, id).join(self.filename)
     }
