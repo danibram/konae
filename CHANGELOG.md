@@ -6,9 +6,18 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+
+- With [S3 installation storage](./docs/operate.md#installation-storage-in-s3), browsers receive files over 64 KiB while S3 sends them. Before, the Kernel read the whole file into memory first. If the stored bytes do not match their SHA-256, the Kernel closes the connection before the last byte and the browser reports an incomplete download. A file over 64 KiB carries a weak `ETag` in every answer, so a browser starts an interrupted download again. A client that resumes with `Range` and no `If-Range` can keep damaged bytes. Smaller files and range requests still answer HTTP 503.
+- After a pause, the Kernel starts to check the app in S3 while it checks the installation. This covers an app's hostname and its custom domain. A path address keeps the old order. If S3 does not answer the early check, the request runs its own check.
+- A small write whose lease expired claims it with the request that saves the data. Before, the claim took two more S3 requests.
+
 ### Fixed
 
 - The Kernel no longer starts with installation storage or app recovery on an S3 store that ignores conditional writes. Two Kernels could overwrite each other's confirmed saves there. Garage 2.4.1 is one of those stores. If yours is refused after the upgrade, [move the bucket to another store](./docs/operate.md#stores-that-enforce-conditional-writes).
+- Downloading a file or an issued PDF from S3 no longer makes the app's other queries and writes wait until the download ends.
+- With one folder per app in the bucket, S3 refuses an upload that would replace a stored file with other contents.
+- A `HEAD` request and a request for an empty file ignore `Range`.
 
 ## [0.32.0] - 2026-12-27
 

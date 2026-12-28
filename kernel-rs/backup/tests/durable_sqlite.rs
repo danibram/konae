@@ -1283,7 +1283,7 @@ async fn an_app_cut_names_an_upload_where_the_app_serves_it() -> Result<()> {
     assert!(listed().await?.contains(&upload), "A point still names the deleted upload");
     let roots = repository.roots(&[]).await?;
     let condemned = repository.sweep(&roots, &Default::default(), quiet, &owner).await?.condemned;
-    drop(repository.write_upload(&file).await);
+    repository.spare_upload(&file).await;
     repository.sweep(&roots, &condemned, Duration::from_secs(1), &owner).await?;
     assert!(listed().await?.contains(&upload), "An import brings the upload back while the sweep runs");
     tokio::time::sleep(Duration::from_millis(1200)).await;
@@ -2117,6 +2117,8 @@ fn write_app_marker(root: &Path, app_id: &str, marker: &str) -> Result<()> {
 mod cache;
 #[path = "durable_sqlite/inline.rs"]
 mod inline;
+#[path = "durable_sqlite/commit_claim.rs"]
+mod commit_claim;
 
 #[tokio::test]
 #[ignore = "requires an empty bucket from tests/smoke/with-minio.py"]

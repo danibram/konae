@@ -18,6 +18,36 @@ impl std::fmt::Debug for InlineWal {
     }
 }
 
+pub(super) enum PlannedHead {
+    Embedded(EmbeddedHead),
+    Uploads(HeadWithUploads),
+}
+
+pub(super) struct EmbeddedHead(Head);
+
+impl EmbeddedHead {
+    pub(super) fn into_head(self) -> Head {
+        self.0
+    }
+}
+
+pub(super) struct HeadWithUploads {
+    head: Head,
+    uploads: Vec<SegmentUpload>,
+}
+
+enum SegmentUpload {
+    EmbeddedTail(SegmentRef, Vec<u8>),
+    New(String, Vec<u8>),
+}
+
+impl SegmentUpload {
+    fn new(key: String, bytes: Vec<u8>) -> (Object, Self) {
+        let object = Object { key: key.clone(), sha256: hex::encode(Sha256::digest(&bytes)) };
+        (object, Self::New(key, bytes))
+    }
+}
+
 impl InlineWal {
     fn pack(payload: &[u8]) -> Result<Option<String>> {
         if payload.len() <= MAX_PAYLOAD {
@@ -174,18 +204,14 @@ impl Repository {
         Ok((metadata, segment, payload))
     }
 
-    pub(super) async fn append_tail(
-        &self,
-        head: &mut Head,
-        segment: &Segment,
-        last: u64,
-        key: String,
-    ) -> Result<()> {
+    pub(super) async fn plan_tail(&self, mut head: Head, segment: &Segment, last: u64) -> Result<PlannedHead> {
+        let key = format!("segments/{last:020}-{}", id());
+        let mut uploads = Vec::new();
         let business = self.app_read_window.is_some() && head.app_cut.is_some();
         let mut joined = None;
         if let Some(inline) = head.inline.take() {
             let tail = head.tail.as_ref().context("Missing inline WAL tail.")?;
-            let (metadata, prior, payload) = self.open_inline(head, &inline, tail).await?;
+            let (metadata, prior, payload) = self.open_inline(&head, &inline, tail).await?;
             if inline.prefix.is_none()
                 && let Some(bytes) = prior.encode_with(segment, MAX_PAYLOAD)?
             {
@@ -199,7 +225,7 @@ impl Repository {
                 }
             }
             if joined.is_none() {
-                self.store_inline_segment(tail, payload).await?;
+                uploads.push(SegmentUpload::EmbeddedTail(tail.clone(), payload));
             }
         }
         let (first, size, payload, packed) = match joined {
@@ -230,9 +256,8 @@ impl Repository {
                 (None, suffix)
             } else {
                 let (prefix, suffix) = payload.split_at(payload.len() - SUFFIX_BYTES);
-                let object = self
-                    .put_named(format!("segments/{last:020}-{}", id()), prefix.to_vec())
-                    .await?;
+                let (object, upload) = SegmentUpload::new(format!("segments/{last:020}-{}", id()), prefix.to_vec());
+                uploads.push(upload);
                 (
                     Some(object),
                     STANDARD.encode(zstd::bulk::compress(suffix, 1)?),
@@ -246,7 +271,9 @@ impl Repository {
             }
         } else {
             head.format = FORMAT;
-            self.put_named(key, payload).await?
+            let (object, upload) = SegmentUpload::new(key, payload);
+            uploads.push(upload);
+            object
         };
         head.sequence = last;
         head.tail = Some(SegmentRef {
@@ -254,7 +281,25 @@ impl Repository {
             last,
             object,
         });
-        Ok(())
+        Ok(if uploads.is_empty() {
+            PlannedHead::Embedded(EmbeddedHead(head))
+        } else {
+            PlannedHead::Uploads(HeadWithUploads { head, uploads })
+        })
+    }
+
+    pub(super) async fn upload(&self, planned: PlannedHead) -> Result<Head> {
+        let HeadWithUploads { head, uploads } = match planned {
+            PlannedHead::Embedded(head) => return Ok(head.into_head()),
+            PlannedHead::Uploads(planned) => planned,
+        };
+        for upload in uploads {
+            match upload {
+                SegmentUpload::EmbeddedTail(tail, payload) => self.store_inline_segment(&tail, payload).await?,
+                SegmentUpload::New(key, payload) => self.put_immutable(&key, payload).await?,
+            }
+        }
+        Ok(head)
     }
 
     /// Prepare the captured head for inventory without changing the live head.
