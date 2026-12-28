@@ -42,7 +42,7 @@ def main(binary):
     with tempfile.TemporaryDirectory() as tmp, S3Gate(os.environ["KONAE_TEST_S3_ENDPOINT"]) as gate:
         env = fixtures.storage(Path(tmp), gate.endpoint)
         env.update(KONAE_STORAGE_BOOTSTRAP="1", KONAE_APP_IDLE_SECONDS="0",
-                   KONAE_STORAGE_REVALIDATE_SECONDS="1")
+                   KONAE_STORAGE_REVALIDATE_SECONDS="2")
         with installation.server(binary, env) as (port, _), ThreadPoolExecutor(8) as pool:
             fixtures.seed_apps(port, fixtures.create_owner(port), [fixtures.APPS[0]], record_attempts=True,
                                extra_actions=ACTIONS)
@@ -86,14 +86,17 @@ def main(binary):
                     events = gate.observe()[start:]
                     assert any(data_head(e["path"]) and app.conditional_put(e) for e in events)
                     own = pool.submit(read)
+                    own_public = pool.submit(everyone, alice)
                     for reader in [pool.submit(everyone, user) for user in [bob, None, bob]]:
                         assert reader.result(timeout=2) == sorted(expected + ["b"])
                     assert not own.done(), "An account read past its own pending save"
+                    assert not own_public.done(), "A public query read past the account's pending save"
                     assert not writer.done(), "The write returned before S3 confirmation"
                     if key == "committed":
                         gate.open()
                         writer.result(timeout=15)
                         assert own.result(timeout=15) == sorted(expected + [key])
+                        assert key in own_public.result(timeout=15)
                     else:
                         gate.abort()
                         unavailable(lambda: writer.result(timeout=20))
@@ -121,7 +124,7 @@ def main(binary):
                     first = pool.submit(save, "before-" + key, bob)
                     assert gate.reached.wait(10)
                     second = pool.submit(entry, name, key, account)
-                    time.sleep(.1)
+                    time.sleep(.3)
                     own = pool.submit(everyone, account)
                     time.sleep(.15)
                     assert not own.done(), f"A read passed the save of {name} waiting for its turn"
@@ -138,7 +141,7 @@ def main(binary):
                 first = pool.submit(save, "first", bob)
                 assert gate.reached.wait(10)
                 second = pool.submit(save, "queued")
-                time.sleep(.1)
+                time.sleep(.3)
                 own = pool.submit(read)
                 assert "queued" not in pool.submit(everyone, carol).result(timeout=2)
                 assert not own.done(), "A read passed its own save queued behind another account"
@@ -155,7 +158,7 @@ def main(binary):
             try:
                 writer = pool.submit(save, "expired")
                 assert gate.reached.wait(10)
-                time.sleep(1.15)
+                time.sleep(2.15)
                 reader = pool.submit(everyone, bob)
                 time.sleep(.15)
                 assert not reader.done(), "An expired snapshot answered a query"
