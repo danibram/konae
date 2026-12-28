@@ -666,6 +666,27 @@ fn a_schema_value_and_an_action_pattern_are_bounded_and_no_trigger_or_view_gets_
 }
 
 #[tokio::test]
+async fn only_a_write_in_line_counts_as_waiting() {
+    use futures_util::FutureExt;
+    let root = TempRoot::new("konae-write-waits");
+    let state = test_state(&root);
+    let waits = || crate::app_data::write_waits(&state, "app");
+    let held = database_lock(&state, "app").await;
+    assert!(!waits());
+    let mut read = Box::pin(named_lock(&state, "app", true));
+    assert!((&mut read).now_or_never().is_none());
+    assert!(!waits());
+    let mut write = Box::pin(database_lock(&state, "app"));
+    assert!((&mut write).now_or_never().is_none());
+    assert!(waits());
+    drop(write);
+    assert!(!waits());
+    drop(held);
+    drop(read.await);
+    assert!(state.db_locks.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn named_locks_leave_no_entry_once_released() {
     let root = TempRoot::new("konae-locks");
     let state = test_state(&root);
@@ -678,7 +699,7 @@ async fn named_locks_leave_no_entry_once_released() {
     let first = database_lock(&state, "shared").await;
     let waiter = { let state = state.clone(); tokio::spawn(async move { let _second = database_lock(&state, "shared").await; }) };
     tokio::task::yield_now().await;
-    assert_eq!(count(&state), 1);
+    assert_eq!(count(&state), 2, "the holder and the waiting write");
     drop(first);
     waiter.await.unwrap();
     assert_eq!(count(&state), 0, "the last holder removes the entry");

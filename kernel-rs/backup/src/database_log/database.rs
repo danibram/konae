@@ -56,6 +56,7 @@ pub struct Database {
 pub struct ReadRevision {
     pub sequence: u64,
     pub snapshot_sha256: String,
+    pub tail_sha256: Option<String>,
 }
 
 pub struct ExternalCommitGuard {
@@ -197,6 +198,10 @@ impl Database {
 
     pub fn is_ready_for_read(&self) -> bool {
         !self.requests.is_closed() && self.external.ready()
+    }
+
+    pub fn can_read_precommit_snapshot(&self) -> bool {
+        !self.requests.is_closed() && self.external.active.load(Ordering::Acquire) && self.external.fresh()
     }
 
     pub fn needs_restore(&self) -> bool {

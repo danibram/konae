@@ -357,13 +357,13 @@ mod tests {
     }
 
     #[test]
-    fn protected_cache_uses_the_sequence_and_snapshot_digest() -> Result<()> {
+    fn protected_cache_tracks_the_snapshot_and_wal_tail() -> Result<()> {
         let source = Connection::open_in_memory()?;
         notes(&source)?;
         let (search, _) = read(&notes_action(), "notes.search")?.unwrap();
         let generation = uuid::Uuid::new_v4();
         let cache = cache_slot(generation);
-        let found = |sequence, snapshot: &str| {
+        let found = |sequence, snapshot: &str, tail: Option<&str>| {
             cached_matches(
                 generation,
                 &source,
@@ -371,21 +371,24 @@ mod tests {
                 Revision::Protected(ReadRevision {
                     sequence,
                     snapshot_sha256: snapshot.into(),
+                    tail_sha256: tail.map(str::to_owned),
                 }),
                 "\"apple\"",
                 Instant::now() + Duration::from_secs(2),
 ) };
-        assert_eq!(found(10, "a")?, "[1,2]");
+        assert_eq!(found(10, "a", None)?, "[1,2]");
         cache.lock().unwrap().as_ref().unwrap().index.execute_batch("PRAGMA user_version=1")?;
-        assert_eq!(found(10, "a")?, "[1,2]");
+        assert_eq!(found(10, "a", None)?, "[1,2]");
         let marker = || {
             cache.lock().unwrap().as_ref().unwrap().index.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)) };
         assert_eq!(marker()?, 1);
         source.execute("UPDATE notes SET body='Pear' WHERE id=1", [])?;
-        assert_eq!(found(11, "a")?, "[2]");
+        assert_eq!(found(11, "a", Some("wal"))?, "[2]");
         assert_eq!(marker()?, 0);
         source.execute("UPDATE notes SET body='Apple' WHERE id=1", [])?;
-        assert_eq!(found(11, "b")?, "[1,2]");
+        assert_eq!(found(11, "a", None)?, "[1,2]");
+        source.execute("UPDATE notes SET body='Pear' WHERE id=2", [])?;
+        assert_eq!(found(11, "b", None)?, "[1]");
         Ok(())
     }
 
@@ -459,7 +462,8 @@ mod tests {
         database.replace_image(replacement).await?;
         let ((_, replaced), alice) = search("alice")?;
         assert_eq!(replaced.sequence, updated.sequence);
-        assert_ne!(replaced.snapshot_sha256, updated.snapshot_sha256);
+        assert!(updated.tail_sha256.is_some());
+        assert!(replaced.tail_sha256.is_none());
         assert_eq!(alice, vec![json!({ "id": 1 })]);
         drop(database);
         let root = state.data_root.clone();

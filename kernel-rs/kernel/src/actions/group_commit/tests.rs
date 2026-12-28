@@ -114,17 +114,17 @@ async fn queue_refuses_overflow_and_drops_cancelled_and_stale_jobs() {
     let lock = action_lock(&state, &observed.id, "mutation").await;
     let mut replies = Vec::new();
     for _ in 0..MAX_QUEUED {
-        let mut response = Box::pin(submit(&state, &observed, &action, vec![], admit(&state).await));
+        let mut response = Box::pin(submit(&state, &observed, &action, vec![], None, admit(&state).await));
         assert!((&mut response).now_or_never().is_none());
         replies.push(response);
     }
-    let busy = submit(&state, &observed, &action, vec![], admit(&state).await).await.err().unwrap();
+    let busy = submit(&state, &observed, &action, vec![], None, admit(&state).await).await.err().unwrap();
     assert!(matches!(busy, ActionFailure::Busy(_)));
 
     drop(replies.pop());
     let cancelled = admit(&state).await;
     let cancellation = cancelled.cancellation.clone();
-    let mut response = Box::pin(submit(&state, &observed, &action, vec![], cancelled));
+    let mut response = Box::pin(submit(&state, &observed, &action, vec![], None, cancelled));
     assert!((&mut response).now_or_never().is_none());
     cancellation.cancel();
     drop(lock);
@@ -139,6 +139,33 @@ async fn queue_refuses_overflow_and_drops_cancelled_and_stale_jobs() {
         }
     }).await.unwrap();
     assert!(state.copies.operations.try_write().is_ok());
+}
+
+#[tokio::test]
+async fn an_account_finds_its_latest_save_until_the_save_settles() {
+    let directory = Directory::new();
+    let state = AppState::for_test(&directory.0);
+    let app = deployment();
+    let action = mutation("INSERT INTO items (id) VALUES (1)");
+    let commits = &state.guards.action_commits;
+    let lock = action_lock(&state, &app.id, "mutation").await;
+    let mut saves = Vec::new();
+    for account in [Some("ana"), None, Some("ana")] {
+        let mut save = Box::pin(submit(&state, &app, &action, vec![], account, admit(&state).await));
+        assert!((&mut save).now_or_never().is_none());
+        saves.push(save);
+    }
+    assert!(commits.latest_save(&app.id, Some("bea")).is_none());
+    assert!(commits.latest_save("another-app", Some("ana")).is_none());
+    assert!(commits.latest_save(&app.id, None).is_some());
+    let mut settled = commits.latest_save(&app.id, Some("ana")).unwrap();
+    assert!(settled.changed().now_or_never().is_none());
+
+    drop(lock);
+    assert!(timeout(Duration::from_secs(2), settled.changed()).await.unwrap().is_err());
+    for save in saves {
+        assert!(matches!(save.now_or_never(), Some(Err(ActionFailure::Conflict(_)))));
+    }
 }
 
 #[derive(Debug, Default)]
@@ -269,13 +296,13 @@ async fn protected_actions_reply_after_publication_and_fence_reads_on_failure() 
     let cancelled = mutation("INSERT INTO items (id) VALUES (3)");
     let mut replies = Vec::new();
     for action in [&first, &failed, &second] {
-        let mut response = Box::pin(submit(&state, &deployment, action, vec![], admit(&state).await));
+        let mut response = Box::pin(submit(&state, &deployment, action, vec![], None, admit(&state).await));
         assert!((&mut response).now_or_never().is_none());
         replies.push(response);
     }
     let request = admit(&state).await;
     request.cancellation.cancel();
-    let mut cancelled = Box::pin(submit(&state, &deployment, &cancelled, vec![], request));
+    let mut cancelled = Box::pin(submit(&state, &deployment, &cancelled, vec![], None, request));
     assert!((&mut cancelled).now_or_never().is_none());
 
     let (resume, wait) = mpsc::channel();
@@ -300,7 +327,7 @@ async fn protected_actions_reply_after_publication_and_fence_reads_on_failure() 
     let action = mutation("INSERT INTO items (id) VALUES (4)");
     let (resume, wait) = mpsc::channel();
     *publication.pause.lock().unwrap() = Some(wait);
-    let mut response = Box::pin(submit(&state, &deployment, &action, vec![], admit(&state).await));
+    let mut response = Box::pin(submit(&state, &deployment, &action, vec![], None, admit(&state).await));
     assert!((&mut response).now_or_never().is_none());
     timeout(Duration::from_secs(5), publication.entered.notified()).await?;
     resume.send(false)?;

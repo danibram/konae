@@ -157,10 +157,14 @@ async fn invoke(
             .batch
             .filter(|_| super::group_commit::supports_batch(state, deployment, action))
         {
-            match super::group_commit::submit(state, deployment, action, params, request).await {
+            match super::group_commit::submit(state, deployment, action, params, authorized.account_id(), request).await {
                 Ok(result) => result,
                 Err(failure) => return Err(failure),
             }
+        } else if verify_read_response
+            && let Some(result) = super::confirmed::try_query(state, deployment, action, &params, authorized.account_id()).await?
+        {
+            result
         } else {
             let lock = action_lock(state, &deployment.id, &action.kind).await;
             let permit = state.guards.statement_permit(&deployment.id).await.map_err(ActionFailure::Busy)?;
