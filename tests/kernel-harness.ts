@@ -1,18 +1,14 @@
 import { open, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { McpClient, encodeBase64, type Transfer } from "../src/mcp/client";
+import { clientWithHeaders, kernelBinary, kernelEnvironment, ownerSession, publishTransfer, waitForKernel } from "../examples/replay-support";
 import type { PackageManifest } from "../src/lib/portable-package";
 
-const repo = path.resolve(import.meta.dir, "..");
-export const kernelBinary = path.join(repo, "kernel-rs/target/debug/konae");
+export { buildKernel, kernelBinary, setSignupPolicy, type Deployment } from "../examples/replay-support";
+
 export const password = "kernel-harness-password";
 let nextClient = 0;
 export const freshClient = () => { nextClient++; return `198.18.${Math.floor(nextClient / 250) % 250}.${nextClient % 250 + 1}`; };
-
-export async function buildKernel() {
-  const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", path.join(repo, "kernel-rs/Cargo.toml")], { stdout: "ignore", stderr: "inherit" });
-  if (await build.exited !== 0) throw Error("cargo build failed.");
-}
 
 export type Kernel = {
   url: string;
@@ -27,36 +23,25 @@ export type Kernel = {
 
 export async function startKernel(options: { port: number; data: string; setupKey: string; ownerEmail: string; env?: Record<string, string>; signIn?: boolean }): Promise<Kernel> {
   const url = `http://127.0.0.1:${options.port}`;
-  const env = {
-    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_") && !key.startsWith("VITE_"))) as Record<string, string>,
+  const env = kernelEnvironment(url, options.data, options.setupKey, {
     RUST_MIN_STACK: process.env.RUST_MIN_STACK ?? "16777216",
-    KONAE_DATA_DIR: options.data, KONAE_KERNEL_PORT: String(options.port), KONAE_BIND: "127.0.0.1",
-    KONAE_SETUP_KEY: options.setupKey, KONAE_PUBLIC_ORIGIN: url, KONAE_HOST_SUFFIX: "localhost",
-    KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development",
     ...options.env,
-  };
+  }) as Record<string, string>;
   let child: ReturnType<typeof Bun.spawn> | undefined;
   const start = async () => {
-    child = Bun.spawn([kernelBinary], { env, stdout: "ignore", stderr: "inherit" });
-    for (let attempt = 0; attempt < 150; attempt++) {
-      try { if ((await fetch(`${url}/_konae/health`)).ok) return; } catch {}
-      if (child.exitCode !== null) throw Error(`The Kernel on ${url} stopped during startup.`);
-      await Bun.sleep(100);
-    }
-    throw Error(`The Kernel on ${url} did not start.`);
+    const instance = Bun.spawn([kernelBinary], { env, stdout: "pipe", stderr: "inherit" });
+    child = instance;
+    await waitForKernel(instance, url, 150);
   };
   const stop = async () => { if (child && child.exitCode === null) { child.kill(); await child.exited; } };
   await start();
-  const response = await fetch(`${url}/_konae/owner/${options.signIn ? "login" : "signup"}`, {
-    method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": freshClient() },
-    body: JSON.stringify(options.signIn ? { email: options.ownerEmail, password } : { email: options.ownerEmail, password, setupKey: options.setupKey }),
+  const ownerCookie = await ownerSession(
+    url, options.ownerEmail, password, options.signIn ? undefined : options.setupKey, freshClient(),
+  ).catch(async error => {
+    await stop();
+    throw error;
   });
-  if (response.status !== 200) throw Error(`Owner ${options.signIn ? "sign-in" : "signup"} on ${url} failed: ${response.status} ${await response.text()}`);
-  const ownerCookie = response.headers.get("set-cookie")!.split(";")[0];
-  const owner = new McpClient(`${url}/mcp`, { fetch: (input, init) => {
-    const headers = new Headers(init?.headers); headers.set("cookie", ownerCookie);
-    return fetch(input, { ...init, headers });
-  } });
+  const owner = clientWithHeaders(`${url}/mcp`, { cookie: ownerCookie });
   const mailbox = async () => (await Bun.file(path.join(options.data, "mailbox.jsonl")).text().catch(() => ""))
     .trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
   return { url, data: options.data, env, owner, ownerCookie, stop, start, mailbox };
@@ -68,12 +53,6 @@ export function runtime(kernel: Kernel, hostname: string, cookie?: string) {
     if (cookie) headers.set("cookie", cookie);
     return fetch(input, { ...init, headers });
   } });
-}
-
-export async function setSignupPolicy(owner: McpClient, projectId: string, policy: { mode: string; allowlist?: string[] }) {
-  const before = await owner.call<any>("modules_read", { projectId });
-  const next = await owner.call<any>("module_set", { projectId, module: "auth", options: { signupPolicy: { mode: policy.mode, allowlist: policy.mode === "allowlist" ? policy.allowlist ?? [] : [] } }, expected: before.modules.auth.state });
-  return next.state.signupPolicy;
 }
 
 export function appFetch(kernel: Kernel, hostname: string, route: string, init: RequestInit = {}) {
@@ -91,22 +70,11 @@ export async function account(kernel: Kernel, hostname: string, route: "signup" 
 }
 
 export async function release(client: McpClient, payload: object, projectId: string) {
-  const request = payload as { project?: { files?: Record<string, string> }; artifact?: { files?: Record<string, string> } };
-  const files = [...Object.values(request.project?.files ?? {}), ...Object.values(request.artifact?.files ?? {})];
-  const initialModules = files.some((source) => /miniapp\s*\.\s*files/.test(source))
-    ? { files: { on: true } }
-    : undefined;
-  const body = initialModules ? { ...(payload as object), initialModules } : payload;
-  const upload = await client.upload(new TextEncoder().encode(JSON.stringify(body)), projectId);
+  const upload = await client.upload(new TextEncoder().encode(JSON.stringify(payload)), projectId);
   try {
-    const observed = await client.call<{ sourcesRevision: number }>("project_inspect", { projectId });
-    const plan = await client.call<{ planId: string; applied?: boolean; receipt?: Deployment }>("release_plan", { transferId: upload.transferId, observedSourcesRevision: observed.sourcesRevision });
-    const receipt = await client.call<Deployment>("release_apply", { planId: plan.planId });
-    return { plan, receipt };
+    return await publishTransfer(client, projectId, upload.transferId);
   } finally { await client.cancel(upload.transferId).catch(() => {}); }
 }
-
-export type Deployment = { id: string; hostname: string; url: string; projectId: string };
 
 export type Captured = { manifest: PackageManifest; files: Record<string, string> };
 

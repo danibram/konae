@@ -152,8 +152,8 @@ pub async fn run_manually(state: &AppState, deployment: &super::Deployment, name
     }
     let _app_handle = state.open_app(&deployment.id).await?;
     state.app_recovery.allow_store_change(&deployment.id, "run scheduled work")?;
-    let _operation = state.copies.operations.read().await;
-    let _publication = crate::AppLock::Publication.acquire(state, &deployment.id, false).await;
+    let operation = state.copies.operations.read().await;
+    let publication = crate::AppLock::Publication.acquire(state, &deployment.id, false).await;
     let deployment = crate::deployment_by_id(state, &deployment.id).await
         .ok_or_else(|| anyhow::anyhow!("Deployment not found."))?;
     let program: ActionProgram = serde_json::from_str(&deployment.actions)?;
@@ -173,23 +173,31 @@ pub async fn run_manually(state: &AppState, deployment: &super::Deployment, name
         action, parameters(action, at), permit,
         scheduled_execution(&deployment, name, action, at),
     ).await;
-    wake_committed_notice(state, &deployment.id, &outcome);
+    drop(lock);
     let changes = outcome.as_ref().ok().map(|ran| ran.answer["changes"].as_u64().unwrap_or(0));
     let error = outcome.as_ref().err().map(ToString::to_string);
     let action_name = name.to_owned();
-    blocking(&folder, move |folder| usage::record_manual_schedule_run(folder, &usage::Run {
+    let recorded = blocking(&folder, move |folder| usage::record_manual_schedule_run(folder, &usage::Run {
         action: &action_name, at, changes, error,
-    })).await?;
-    match outcome {
-        Ok(_) => {
-            let changes = changes.unwrap_or(0);
-            if changes > 0 {
-                usage::signal(&state.data_root, &deployment.id, name, action, &json!({}), None);
-            }
-            Ok(json!({"ran": true, "action": name, "schedule": schedule.key(), "changes": changes, "at": at}))
-        }
-        Err(error) => anyhow::bail!("Scheduled action {name} failed: {error}"),
+    })).await;
+    let ran = outcome.map_err(|error| anyhow::anyhow!("Scheduled action {name} failed: {error}"))?;
+    let changes = changes.unwrap_or(0);
+    if changes > 0 {
+        usage::signal(&state.data_root, &deployment.id, name, action, &json!({}), None);
     }
+    let mut result = json!({"ran": true, "action": name, "schedule": schedule.key(), "changes": changes, "at": at});
+    if let Some(intent) = ran.notify_intent {
+        drop(publication);
+        drop(operation);
+        if let Err(error) = super::notify::handle_intent(state, &deployment.id, &intent).await {
+            super::notify::wake_for_commit(state, &deployment.id);
+            result["notice"] = json!(format!("The changes were saved. Konae could not confirm the notice handoff. Check konae events before running the action again. {error:#}"));
+        }
+    }
+    if let Err(error) = recorded {
+        result["usage"] = json!(format!("The action ran. Konae could not record the run in Usage. {error:#}"));
+    }
+    Ok(result)
 }
 
 async fn tick(
@@ -914,6 +922,8 @@ mod tests {
         assert_eq!(paused_schedules(&deployment), vec![json!({"action": "holds.release", "schedule": "every 15m", "paused": true})]);
         let answer = run_manually(&rig.state, &deployment, "holds.release").await.unwrap();
         assert_eq!(answer["changes"], 1);
+        assert_eq!(answer["ran"], true);
+        assert!(answer["notice"].as_str().unwrap().contains("mail queue is unavailable"));
         assert_eq!(rig.released(), 1);
         let second = run_manually(&rig.state, &deployment, "holds.release").await.unwrap();
         assert_eq!(second["changes"], 0);

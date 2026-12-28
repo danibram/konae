@@ -10,8 +10,8 @@ import { entryNeverRunsMessage, rootRelativeWarnings } from "../lib/static-artif
 import { releaseRefusal, type ReleaseFacts } from "./release-check";
 import { hintOf, ownerFixes, refusalOf } from "../kernel/refusal";
 import { checkSearchSchema, previewSearchUnavailable } from "../kernel/search";
-import { checkModuleChange, checkModuleRequirements, moduleCheckOrder } from "../lib/module-state";
-import { sdkRequired, sourcesUseAuth, sourcesUseFiles, usedModules } from "../lib/module-use";
+import { checkModuleChange, moduleCheckOrder, type ModuleRefusal } from "../lib/module-state";
+import { sdkRequired, usedModules } from "../lib/module-use";
 import { checkSourceFiles } from "../lib/source-rules";
 import { SCHEMA_TRANSFORMS_FILE, schemaTransformsRefusal } from "./schema-transforms";
 import { parseFileIntake, validateFileIntakeConsumers, validateFileIntakeFunctions } from "../kernel/file-intake";
@@ -97,27 +97,26 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
     const { value: intakeDeclaration } = intake;
     const { value: ftpsDeclaration } = ftp;
     const { value: fileDestinations } = destinations;
-    const filesCall = sourcesUseFiles(Object.values(files));
     const used = usedModules(files);
     const usesFtpsMember = Object.values(ftpsDeclaration?.destinations ?? {}).some((destination) => destination.kind === "member");
     for (const module of moduleCheckOrder) {
       if (!used[module as keyof typeof used] && !(usesFtpsMember && module === "files")) continue;
       const state = modules?.[module];
       const off = state ? checkModuleChange({ rule: "on", module, state }) : null;
-      if (off) return failure({ stage: "actions", message: off.message, code: "module.off", hint: hintOf("module.off") }, ["sources"]);
+      if (off) return moduleFailure(off);
     }
     const authState = modules?.auth;
     const passkeys = checkModuleChange({ rule: "passkeys", module: "auth", state: authState });
-    if (passkeys) return failure({ stage: "actions", message: passkeys.message, code: "module.requires", hint: hintOf("module.requires") }, ["sources"]);
-    if (facts.visibility === "private" && authState && authState.on !== true) {
+    if (passkeys) return moduleFailure(passkeys);
+    if (facts.visibility === "private" && authState) {
       const required = checkModuleChange({ rule: "private-auth", module: "auth", requiredState: authState });
-      if (required) return failure({ stage: "actions", message: required.message, code: required.code as "module.requires", hint: hintOf(required.code as "module.requires") }, ["sources"]);
+      if (required) return moduleFailure(required);
     }
-    const required = checkModuleRequirements(modules);
-    if (required) return failure({ stage: "actions", message: required.message, code: "module.requires", hint: hintOf("module.requires") }, ["sources"]);
+    const required = checkModuleChange({ rule: "requirements", modules });
+    if (required) return moduleFailure(required);
     const authOff = authState ? checkModuleChange({ rule: "on", module: "auth", state: authState }) : null;
-    if (sourcesUseAuth(Object.values(files)) && authOff) {
-      return failure({ stage: "actions", message: authOff.message, code: authOff.code as "module.off", hint: hintOf(authOff.code as "module.off") }, ["sources"]);
+    if (used.auth && authOff) {
+      return moduleFailure(authOff);
     }
     const errors: ValidationError[] = [];
     const checked: ValidationStage[] = ["sources"];
@@ -190,11 +189,6 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
       if (program) {
         errors.push(...checkActions(fresh, program, "actions"));
         if (Object.values(program.actions).some((action) => action.search)) warnings.push({ stage: "actions", message: previewSearchUnavailable });
-        const usesMcp = Object.values(program.actions).some((action) => action.mcp !== undefined);
-        if (usesMcp && modules?.mcp && modules.mcp.on !== true) {
-          const message = "Module mcp is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run.";
-          errors.push({ stage: "actions", message, detail: message, code: "module.off", hint: hintOf("module.off") });
-        }
       }
       if (program && fileDestinations) {
         try {
@@ -383,6 +377,10 @@ function userTables(db: Database): string[] {
   return db
     .exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")[0]
     ?.values.flat().map(String) ?? [];
+}
+
+function moduleFailure(refusal: ModuleRefusal) {
+  return failure({ stage: "actions", ...refusal, hint: hintOf(refusal.code) }, ["sources"]);
 }
 
 function failure(error: ValidationError, checked: ValidationStage[] = []): ValidationResult {

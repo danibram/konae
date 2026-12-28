@@ -238,13 +238,11 @@ pub(crate) fn check_statement(name: &str, action: &crate::ActionDefinition) -> R
     Ok(())
 }
 
-pub(crate) fn used(actions: &str) -> bool {
-    serde_json::from_str::<ActionProgram>(actions).is_ok_and(|program| {
-        program
-            .actions
-            .values()
-            .any(|action| !references(&action.statement).is_empty())
-    })
+pub(crate) fn first_action(actions: &str) -> Option<String> {
+    let program: ActionProgram = serde_json::from_str(actions).ok()?;
+    program.actions.into_iter()
+        .filter_map(|(name, action)| (!references(&action.statement).is_empty()).then_some(name))
+        .min()
 }
 
 fn matches_definitions(db: &Connection, objects: &[(String, String)]) -> Result<bool> {
