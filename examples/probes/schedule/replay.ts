@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { readUsage } from "../../replay-support";
 import { probe } from "../_kit";
 
 process.env.KONAE_SCHEDULE_MIN_SECONDS = "2";
 const here = import.meta.dir;
-type Run = { action: string; at: number; outcome: "ok" | "failed"; changes: number; error?: string };
-type Usage = { totals: { kind: string; name: string; count: number }[]; scheduled: Run[] };
+type Usage = Awaited<ReturnType<typeof readUsage>>;
 const today = () => new Date().toISOString().slice(0, 10);
 
 await probe("schedule", 23060, async (kit) => {
@@ -38,7 +38,7 @@ await probe("schedule", 23060, async (kit) => {
   const app = await kit.publish(here, { projectId: "probe_schedule", visibility: "private", signup: { mode: "open" } });
   kit.pass("Declare a schedule", `"every": "5m" on notes.surface, which binds only kernel.now, publishes. Both doors refuse, with the same words, ${answers.join("; ")}.`);
 
-  const usage = () => owner.call<Usage>("usage_read", { deploymentId: app.deploymentId, from: today(), to: today() });
+  const usage = () => readUsage(owner, { projectId: app.projectId, from: today(), to: today() });
   const waitFor = async (what: string, test: (usage: Usage) => boolean, seconds = 20) => {
     const deadline = Date.now() + seconds * 1000;
     for (;;) {
@@ -71,11 +71,11 @@ await probe("schedule", 23060, async (kit) => {
   const total = seen.totals.find((row) => row.kind === "scheduled" && row.name === "notes.surface")?.count ?? 0;
   assert(total >= seen.scheduled.length && total >= 2, JSON.stringify(seen.totals));
   assert(seen.scheduled.every((run) => run.action === "notes.surface" && run.outcome === "ok"));
-  const signals = await owner.call<{ signals: { name: string; properties: object }[] }>("signals_read", { deploymentId: app.deploymentId, name: "notes.surfaced" });
+  const signals = await owner.call<{ signals: { name: string; properties: object }[] }>("signals_read", { projectId: app.projectId, name: "notes.surfaced" });
   assert.equal(signals.signals.length, 2);
   assert.deepEqual(signals.signals[0].properties, {});
   assert(!seen.totals.some((row) => row.kind === "refused"));
-  kit.pass("Usage and Signals", `usage_read counts ${total} runs under scheduled and lists each with its outcome and changes, such as ${JSON.stringify(seen.scheduled.find((run) => run.changes === 0) ?? seen.scheduled[0])}. Only the 2 runs that changed a row recorded notes.surfaced.`);
+  kit.pass("Usage and Signals", `usage_summary counts ${total} runs under scheduled and lists each with its outcome and changes, such as ${JSON.stringify(seen.scheduled.find((run) => run.changes === 0) ?? seen.scheduled[0])}. Only the 2 runs that changed a row recorded notes.surfaced.`);
 
   const notices = async () => (await readFile(path.join(kit.dataDir, "mailbox.jsonl"), "utf8").catch(() => ""))
     .trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
@@ -90,11 +90,11 @@ await probe("schedule", 23060, async (kit) => {
   assert.equal((await notices()).length, 2, "A scheduled run that changes nothing sends no notice.");
   kit.pass("Scheduled owner notice", "The two runs that surfaced a note each emailed the owner through the notice queue. Usage counts two queued notices; runs that change no row send nothing.");
 
-  await owner.call("database_execute", { deploymentId: app.deploymentId, operation: "sql", input: { sql: "ALTER TABLE notes RENAME TO notes_moved" } });
+  await owner.call("database_execute", { projectId: app.projectId, operation: "sql", input: { sql: "ALTER TABLE notes RENAME TO notes_moved" } });
   const failing = await waitFor("second failed run", (current) => current.scheduled.filter((run) => run.outcome === "failed").length >= 2);
   const failure = failing.scheduled.find((run) => run.outcome === "failed")!;
   assert.match(failure.error ?? "", /no such table: notes/);
-  await owner.call("database_execute", { deploymentId: app.deploymentId, operation: "sql", input: { sql: "ALTER TABLE notes_moved RENAME TO notes" } });
+  await owner.call("database_execute", { projectId: app.projectId, operation: "sql", input: { sql: "ALTER TABLE notes_moved RENAME TO notes" } });
   const recovered = await waitFor("run after the table came back", (current) => current.scheduled[0].outcome === "ok");
   const failures = recovered.scheduled.filter((run) => run.outcome === "failed");
   const gaps = failures.slice(1).map((run, index) => failures[index].at - run.at);

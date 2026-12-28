@@ -1,3 +1,4 @@
+import type { Signal } from "../../../src/lib/what-happened";
 import assert from "node:assert/strict";
 import { probe } from "../_kit";
 
@@ -19,7 +20,7 @@ await probe("survey", 23040, async (kit) => {
   assert.deepEqual(tally.map((row) => [row.question, row.answer, row.responses]), [
     ["role", "designer", 2], ["role", "engineer", 1], ["team_size", "2-5", 2], ["team_size", "6-20", 1],
   ]);
-  const signals = await owner.call<{ signals: any[] }>("signals_read", { deploymentId: app.deploymentId, name: "survey.submitted" });
+  const signals = await owner.call<{ signals: Signal[] }>("signals_read", { projectId: app.projectId, name: "survey.submitted" });
   assert.equal(signals.signals.length, 3);
   kit.pass("Multi-answer form", "survey.submit writes every answer of a response in one INSERT ... SELECT FROM json_each(?2), keeps only the three named questions, stores nothing for a repeated response key or a JSON array, and records 3 survey.submitted Signals for the 3 responses that stored rows. survey.tally groups them by question and answer.");
 

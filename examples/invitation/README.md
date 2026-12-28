@@ -48,8 +48,10 @@ bun run konae -- publish --dir /tmp/konae-invitation
 ```
 
 ```text
-path_set  { deploymentId, enabled: true, name: "invitation", acceptSharedOrigin: true }
-path_read { deploymentId }
+session_inspect {}
+path_read { projectId }
+path_set  { projectId, enabled: true, name: "invitation", acceptSharedOrigin: true, expected }
+path_read { projectId }
 ```
 
-Nobody signs in to this app, but its page calls the SDK, so its accounts are on and `path_set` needs `acceptSharedOrigin: true`. See [Path address](../../docs/reference/addresses.md#path-address).
+Use the ID from `konae.json` as `projectId`. Check `can.publish` before setting the path. Pass `enabled`, `name` and `acceptSharedOrigin` from the first `path_read` as `expected`. Check the name and URL in the second read. The path shares its origin with other apps on this installation. See [Path address](../../docs/reference/addresses.md#path-address).

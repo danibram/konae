@@ -1,11 +1,10 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { expectedOutcome } from "../kernel/refusal-cases";
-import { checkModuleChange, checkModuleRequirements, moduleCheckOrder, type ModuleCheck } from "./module-state";
+import { checkModuleChange, moduleCheckOrder, type ModuleCheck } from "./module-state";
 
 type ModuleCase = { case: string; error: string | null; code?: string } & (
   | ModuleCheck
-  | { rule: "requirements"; modules: Record<string, { on: boolean }> }
   | { rule: "release-order"; order: string[] }
 );
 
@@ -19,12 +18,12 @@ test("the release order matches the Kernel's shared case", () => {
 for (const item of cases) {
   if (item.rule === "release-order") continue;
   test(`module-cases.json: ${item.case}`, () => {
-    const outcome = item.rule === "requirements" ? checkModuleRequirements(item.modules) : checkModuleChange(item);
+    const outcome = checkModuleChange(item);
     expect(outcome).toEqual(expectedOutcome(item));
   });
 }
 
 test("a misspelled rule in a success case cannot pass silently", () => {
-  const input = JSON.parse('{"rule":"requries","module":"http","required":"actions","requiredState":{"on":true}}');
-  expect(() => checkModuleChange(input)).toThrow("Unknown module rule requries.");
+  const input = JSON.parse('{"rule":"requriements","modules":{"http":{"on":true}}}');
+  expect(() => checkModuleChange(input)).toThrow("Unknown module rule requriements.");
 });

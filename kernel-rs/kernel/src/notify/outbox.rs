@@ -414,12 +414,12 @@ fn deliver(
     }
 }
 
-#[cfg(test)]
-pub(crate) async fn handle_intent(state: &AppState, deployment: &Deployment, id: &str) {
-    let publication = crate::AppLock::Publication.acquire(state, &deployment.id, false).await;
-    if let Err(error) = deliver_turn(state, &deployment.id, Some(id.to_owned()), publication).await
-    {
-        eprintln!("Notify intent {id} failed: {error:#}");
+pub(crate) async fn handle_intent(state: &AppState, app: &str, id: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(state.accounts.queue.is_some(), "The mail queue is unavailable.");
+    let publication = crate::AppLock::Publication.acquire(state, app, false).await;
+    match deliver_turn(state, app, Some(id.to_owned()), publication).await? {
+        Turn::HandedOff | Turn::Idle => Ok(()),
+        Turn::Maintenance => anyhow::bail!("The app is in maintenance."),
     }
 }
 

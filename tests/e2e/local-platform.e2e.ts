@@ -5,8 +5,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { expect, test, type Page, type Request } from "playwright/test";
 import { sdkContract } from "../../src/sdk/contract";
-import { McpClient, McpError } from "../../src/mcp/client";
-import { askFixture, connectProposalFixture, createProject, createProjectFromList, fromMore, openSettings, isFullSourceRead, logoutOwner, mcpClientFor, openExplorer, openFile, providerReply, publish, readSavedSources, saveFixtureSources, seedRetainedBinary, showSection, signInApp, signupOwner, sourceReadRequest, waitForKernelSave, writeTypedPreview } from "./helpers";
+import { McpClient, McpError, type Transfer } from "../../src/mcp/client";
+import { askFixture, connectProposalFixture, createProject, createProjectFromList, fromMore, openSettings, isFullSourceRead, logoutOwner, mcpClientFor, openExplorer, openFile, providerReply, publish, readSavedSources, saveFixtureSources, seedRetainedBinary, showSection, signInApp, signupOwner, sourceReadRequest, confirmProjectCreation, expectSavedSources, writeTypedPreview } from "./helpers";
 import { publishProject, readRelease } from "../../src/deployments/release";
 
 const runCommand = promisify(execFile);
@@ -211,7 +211,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   return { setScenario(value: typeof scenario) { scenario = value; } };
 }
 
-async function installModuleSetFixture(page: Page, input: object = { module: "seo", on: true, options: { canonical: "path" }, expected: { on: false, canonical: null, image: null } }) {
+async function installModuleSetFixture(page: Page, input: Record<string, unknown> = { module: "seo", on: true, options: { canonical: "path" }, expected: { on: false, canonical: null, image: null } }) {
   let step = 0;
   await page.route("https://api.anthropic.com/**", async (route) => {
     if (route.request().method() === "OPTIONS") {
@@ -504,7 +504,7 @@ test("project cards distinguish an undated release, a saved edit and a revert wi
   const client = await mcpClientFor(page);
   expect(await client.call("session_inspect")).toMatchObject({ can: { read: true, write: true, publish: true } });
   const id = `external-${crypto.randomUUID()}`;
-  const project = { id, name: "Published notes", slug: "published-notes", manifest: { version: 1, visibility: "public" } };
+  const project = { id, name: "Published notes", slug: "published-notes", manifest: { version: 1, visibility: "public" } as const };
   const files = { "index.html": "<main>Published</main>" };
   const artifact = { version: 1, entrypoint: "index.html", files };
   const { plan } = await publishProject(client, {
@@ -524,11 +524,7 @@ test("project cards distinguish an undated release, a saved edit and a revert wi
   let revision = published!.sourcesRevision;
   for (const html of ["<main>Edited</main>", files["index.html"]]) {
     const draft = { ...project, files: { "index.html": html }, directories: [], updatedAt: Date.now() };
-    const upload = await client.upload(new TextEncoder().encode(JSON.stringify(draft)), id);
-    await client.call("project_sources_save", { projectId: id, transferId: upload.transferId, expectedRevision: revision });
-    await client.cancel(upload.transferId);
-    const saved = await readSavedSources(page, id);
-    expect(saved.files).toEqual(draft.files);
+    const saved = await saveFixtureSources(page, { ...draft, revision });
     revision = saved.revision;
     await page.reload();
     await expect(card).toContainText("Edited just now");
@@ -578,22 +574,15 @@ test("Preview runs the local module an HTML page names when there is no app.js",
   await page.goto("/");
   const projectId = `static-${crypto.randomUUID()}`;
   const project = {
-    id: projectId, name: "Explicit script", slug: projectId, manifest: { version: 1, visibility: "public" },
+    id: projectId, name: "Explicit script", slug: projectId, manifest: { version: 1, visibility: "public" } as const,
     directories: [], updatedAt: Date.now(),
     files: {
       "index.html": '<!doctype html><main>Before script</main><script type="module" data-note=" src=ignore" src="./start.js"></script>',
       "start.js": 'import { heading } from "./lib/heading.js"; document.querySelector("main").textContent = heading;',
       "lib/heading.js": 'export const heading = "Local module ran";' } };
-  const cookie = (await page.context().cookies()).map(({ name, value }) => `${name}=${value}`).join("; ");
-  const client = new McpClient(new URL("/mcp", page.url()).href, {
-    fetch: (input, init) => fetch(input, {...init, headers: {...Object.fromEntries(new Headers(init?.headers)), cookie } }) });
+  const client = await mcpClientFor(page);
   await client.call("project_create", { projectId, name: project.name, slug: project.slug, manifest: project.manifest });
-  const upload = await client.upload(new TextEncoder().encode(JSON.stringify(project)), projectId);
-  try {
-    await client.call("project_sources_save", { projectId, transferId: upload.transferId, expectedRevision: 0 });
-  } finally {
-    await client.cancel(upload.transferId);
-  }
+  await saveFixtureSources(page, { ...project, revision: 0 });
   await page.goto(`/app/${projectId}`);
   const frame = page.frameLocator('iframe[title="Mini-app preview"]');
   await expect(frame.getByRole("main")).toHaveText("Local module ran");
@@ -672,8 +661,7 @@ test("a Gate-approved proposal previews before Apply and isolates discarded rows
   await expect(proposalFrame.locator("#proposal-files")).toHaveText("proposal-proof.png");
   await openFile(page, "index.html");
   expect(await page.getByLabel("index.html code editor").inputValue()).toContain("PROPOSAL PREVIEW");
-  await waitForKernelSave(page);
-  const savedSources = await readSavedSources(page, projectId);
+  const savedSources = await expectSavedSources(page, { files: { "index.html": expect.stringContaining("PROPOSAL PREVIEW") } });
   expect(savedSources.files["public/retained.png"]).toBe(retainedAsset);
   expect(savedSources.encodings?.["public/retained.png"]).toBe("base64");
 
@@ -719,15 +707,9 @@ async function previewProposal(page: Page) {
   async function saveManualEdit(editor: Page) {
     const styles = await openFile(editor, "styles.css");
     const manual = `${before.files["styles.css"]}\nbody { color: navy; }`;
-    const confirmation = editor.waitForResponse(response => {
-      if (!response.url().endsWith("/mcp") || response.request().method() !== "POST") return false;
-      const call = response.request().postDataJSON()?.params;
-      return call?.name === "project_sources_save" && call.arguments.projectId === projectId;
-    });
     await styles.fill(manual);
     await expect(styles).toHaveValue(manual);
-    expect((await confirmation).ok()).toBe(true);
-    const saved = await readSavedSources(editor, projectId);
+    const saved = await expectSavedSources(editor, { files: { "styles.css": manual } });
     expect(saved.revision).toBe(before.revision + 1);
     expect(saved.files).toEqual({ ...before.files, "styles.css": manual });
     return saved;
@@ -803,10 +785,7 @@ test("the Gate and Kernel refuse a query without LIMIT with the same code and wo
   await page.screenshot({ path: testInfo.outputPath("gate-limit-refused.png"), fullPage: true });
   await page.getByRole("button", { name: "Discard", exact: true }).click();
 
-  const cookies = await page.context().cookies();
-  const cookie = cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
-  const client = new McpClient(new URL("/mcp", page.url()).href, {
-    fetch: (input, init) => fetch(input, {...init, headers: {...Object.fromEntries(new Headers(init?.headers)), cookie } }) });
+  const client = await mcpClientFor(page);
   const session = await client.call<{ can: { publish: boolean } }>("session_inspect");
   expect(session.can.publish).toBe(true);
   const inspected = await client.call<{ project: { id: string; name: string; slug: string; manifest: Record<string, unknown> }; sourcesRevision: number }>("project_inspect", { projectId });
@@ -915,7 +894,7 @@ test("public image bytes stay with each proposal through Discard and Apply", asy
     if (useAlternateImage) expect(candidateBytesUrl).toBe(appliedBytesUrl);
     else expect(candidateBytesUrl).not.toBe(appliedBytesUrl);
     await candidate.scrollIntoViewIfNeeded();
-    await page.waitForTimeout(100);
+    await candidate.evaluate((image: HTMLImageElement) => image.decode());
     await page.screenshot({ path: "/tmp/konae-u1b2-assets-luna/proposal-public-image.png" });
     const candidateFrame = page.frames().find((frame) => frame.parentFrame() !== null);
     expect(await candidateFrame?.evaluate(() => [...document.images].map((image) => image.src))).toContain(await candidate.getAttribute("src"));
@@ -949,8 +928,7 @@ test("public image bytes stay with each proposal through Discard and Apply", asy
   await expect(preview.getByText("Alice", { exact: true })).toBeVisible();
   await expect(preview.locator("#proposal-files")).toHaveText("proposal-proof.png");
   expect(await objectUrlsIn()).toBe(0);
-  await waitForKernelSave(page);
-  const savedSources = await readSavedSources(page, projectId);
+  const savedSources = await expectSavedSources(page, { files: { "index.html": expect.stringContaining("PROPOSAL PREVIEW") } });
   expect(savedSources.files["public/retained.png"]).toBe(retainedAsset);
   expect(savedSources.files["public/applied.png"]).toBeDefined();
   expect(savedSources.files["public/candidate.png"]).toBeDefined();
@@ -1232,8 +1210,7 @@ test("the build agent confirms module changes and reads them back", async ({ pag
   await expect(page.getByText("I read the module state after the change.", { exact: true })).toBeVisible({ timeout: 30_000 });
   expect(calls).toContain("module_set");
   expect(calls.lastIndexOf("modules_read")).toBeGreaterThan(calls.indexOf("module_set"));
-  const cookie = (await page.context().cookies()).map(({ name, value }) => `${name}=${value}`).join("; ");
-  const client = new McpClient(new URL("/mcp", page.url()).href, { fetch: (input, init) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), cookie } }) });
+  const client = await mcpClientFor(page);
   const readback = await client.call<{ modules: { seo: { state: { on: boolean; canonical: string } } } }>("modules_read", { projectId: projectPath.split("/").at(-1) });
   expect(readback.modules.seo.state).toMatchObject({ on: true, canonical: "path" });
 
@@ -1267,15 +1244,7 @@ test("the agent enables Data and actions after the Gate blocks a static app prop
   await page.getByRole("textbox", { name: "What should it do?", exact: true }).fill("A static page with a greeting.");
   await page.getByRole("textbox", { name: "Project name", exact: true }).fill(name);
   await page.getByRole("radio", { name: /No template/ }).check();
-  const projectSaved = page.waitForResponse((response) => {
-    const body = response.request().postData() ?? "";
-    return new URL(response.url()).pathname === "/mcp" && response.ok()
-      && (body.includes('"project_sources_save"') || (body.includes('"project_create"') && body.includes('"sourcesTransferId"')));
-  });
-  await page.getByRole("button", { name: /^Create/ }).click();
-  await expect(page).toHaveURL(/\/app\/[^/]+$/);
-  await projectSaved;
-  const projectId = new URL(page.url()).pathname.split("/").at(-1)!;
+  await confirmProjectCreation(page, name);
   const files = await openExplorer(page);
   for (const file of ["actions.json", "schema.sql"]) {
     await files.getByRole("button", { name: file, exact: true }).click();
@@ -1283,8 +1252,9 @@ test("the agent enables Data and actions after the Gate blocks a static app prop
     const deletion = page.getByRole("dialog", { name: "Delete this file?" });
     await deletion.getByRole("button", { name: "Delete", exact: true }).click();
   }
-  await openFile(page, "app.js").then((editor) => editor.fill("document.documentElement.dataset.static = 'ready';"));
-  await waitForKernelSave(page);
+  const script = "document.documentElement.dataset.static = 'ready';";
+  await (await openFile(page, "app.js")).fill(script);
+  await expectSavedSources(page, { files: { "app.js": script } });
   await publish(page);
   const settings = await openSettings(page, "Features");
   const actionsSwitch = settings.getByRole("switch", { name: "Data and actions", exact: true });
@@ -1327,8 +1297,7 @@ test("the CLI-published Konae home opens in the editor without an actions file",
     localSettings.modules = { seo: { on: true, canonical: "path", image: null } };
     localSettings.manifest = { version: 1, visibility: "public", routing: "pages" };
     await writeFile(settingsPath, JSON.stringify(localSettings, null, 2));
-    const cookie = (await page.context().cookies()).map(({ name, value }) => `${name}=${value}`).join("; ");
-    const client = new McpClient(new URL("/mcp", page.url()).href, { fetch: (input, init) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), cookie } }) });
+    const client = await mcpClientFor(page);
     const { token } = await client.call<{ token: string }>("token_create", { scopes: ["read", "write", "publish"], ttlSeconds: 600 });
     await runCommand("bun", ["run", "scripts/konae.ts", "publish", "--dir", folder, "--url", new URL(page.url()).origin], { env: { ...process.env, KONAE_MCP_TOKEN: token } });
     await page.goto(`/app/${localSettings.id}`);
@@ -1341,28 +1310,15 @@ test("the CLI-published Konae home opens in the editor without an actions file",
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
-}, 90_000);
+});
 
 test("an editor publish keeps the SDK when a published module uses bracket access", async ({ page }) => {
-  await page.goto("/");
-  await page.getByRole("button", { name: "New project" }).click();
-  await page.getByRole("textbox", { name: "Project name", exact: true }).fill("Published auth browser call");
-  await page.getByText("Start from a template instead", { exact: true }).click();
-  await page.getByRole("radio", { name: /No template/ }).check();
-  await page.getByRole("button", { name: /^Create/ }).click();
-  await expect(page).toHaveURL(/\/app\/[^/]+$/);
-  await waitForKernelSave(page);
-  const projectId = new URL(page.url()).pathname.split("/").at(-1)!;
-  const cookie = (await page.context().cookies()).map(({ name, value }) => `${name}=${value}`).join("; ");
-  const client = new McpClient(new URL("/mcp", page.url()).href, { fetch: (input, init) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), cookie } }) });
-  const sourceRead = await client.call<{ revision: number; transfer: Transfer }>("project_sources_read", { projectId });
-  const source = JSON.parse(new TextDecoder().decode(await client.download(sourceRead.transfer))) as { files: Record<string, string>; manifest: Record<string, unknown>; modules?: Record<string, { on: boolean }>; [key: string]: unknown };
+  const projectPath = await createProject(page, "Published auth browser call", "scratch");
+  const source = await readSavedSources(page, projectPath.split("/").at(-1)!);
   source.files = { "index.html": '<!doctype html><html><head><title>Static browser call</title></head><body><main>Ready</main><script type="module" src="/app.js"></script></body></html>', "app.js": "document.body.dataset.ready = 'yes';" };
   source.manifest = { ...source.manifest, visibility: "public" };
   source.modules = { auth: { on: false }, actions: { on: false }, files: { on: false }, http: { on: false }, calls: { on: false } };
-  const sourceTransfer = await client.upload(new TextEncoder().encode(JSON.stringify(source)), projectId);
-  await client.call("project_sources_save", { projectId, transferId: sourceTransfer.transferId, expectedRevision: sourceRead.revision });
-  await client.cancel(sourceRead.transfer.transferId);
+  await saveFixtureSources(page, source);
   await page.reload();
   await expect(page.getByRole("navigation", { name: "Workspace sections" })).toBeVisible();
   await publish(page);
@@ -1375,44 +1331,32 @@ test("an editor publish keeps the SDK when a published module uses bracket acces
     await authSwitch.click();
     await expect(signIn.getByText("App accounts are on in the live app.", { exact: true })).toBeVisible();
   }
-  await openFile(page, "app.js").then((editor) => editor.fill('window["miniapp"].auth.session().catch(() => {});'));
-  await waitForKernelSave(page);
+  const script = 'window["miniapp"].auth.session().catch(() => {});';
+  await (await openFile(page, "app.js")).fill(script);
+  await expectSavedSources(page, { files: { "app.js": script } });
   const url = await publish(page);
   const pageResponse = await page.request.get(url);
   expect(pageResponse.ok()).toBe(true);
   expect(await pageResponse.text()).toContain("runtime.js");
-}, 90_000);
+});
 
 test("a published action works when the page destructures the SDK", async ({ page, context }) => {
-  await page.goto("/");
-  await page.getByRole("button", { name: "New project" }).click();
-  await page.getByRole("textbox", { name: "Project name", exact: true }).fill("Destructured action SDK");
-  await page.getByText("Start from a template instead", { exact: true }).click();
-  await page.getByRole("radio", { name: /No template/ }).check();
-  await page.getByRole("button", { name: /^Create/ }).click();
-  await expect(page).toHaveURL(/\/app\/[^/]+$/);
-  await waitForKernelSave(page);
-  const projectId = new URL(page.url()).pathname.split("/").at(-1)!;
-  const cookie = (await page.context().cookies()).map(({ name, value }) => `${name}=${value}`).join("; ");
-  const client = new McpClient(new URL("/mcp", page.url()).href, { fetch: (input, init) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), cookie } }) });
-  const sourceRead = await client.call<{ revision: number; transfer: Transfer }>("project_sources_read", { projectId });
-  const source = JSON.parse(new TextDecoder().decode(await client.download(sourceRead.transfer))) as { files: Record<string, string>; manifest: Record<string, unknown>; [key: string]: unknown };
+  const projectPath = await createProject(page, "Destructured action SDK", "scratch");
+  const source = await readSavedSources(page, projectPath.split("/").at(-1)!);
   source.files = {
     "index.html": '<!doctype html><html><head><title>Destructured action</title></head><body><main id="answer">Loading</main><script type="module" src="/app.js"></script></body></html>',
     "app.js": 'const { actions } = window.miniapp; actions.call("notes.list").then((rows) => { document.querySelector("#answer").textContent = rows[0].value; });',
     "actions.json": JSON.stringify({ version: 1, actions: { "notes.list": { kind: "query", access: "anonymous", statement: "SELECT 'rows arrived' AS value LIMIT 1", bindings: [] } } }),
   };
   source.manifest = { ...source.manifest, visibility: "public" };
-  const sourceTransfer = await client.upload(new TextEncoder().encode(JSON.stringify(source)), projectId);
-  await client.call("project_sources_save", { projectId, transferId: sourceTransfer.transferId, expectedRevision: sourceRead.revision });
-  await client.cancel(sourceRead.transfer.transferId);
+  await saveFixtureSources(page, source);
   await page.reload();
   await expect(page.getByRole("navigation", { name: "Workspace sections" })).toBeVisible();
   const url = await publish(page);
   const app = await context.newPage();
   await app.goto(url);
   await expect(app.locator("#answer")).toHaveText("rows arrived", { timeout: 15_000 });
-}, 90_000);
+});
 
 test("files module cannot be turned off while the app has an uploaded file", async ({ page, context }) => {
   const projectPath = await createProject(page, "Files module in use");
@@ -1459,11 +1403,12 @@ test("browser builds, republishes, backs up and exports a persistent app", async
   const editor = page.getByLabel("app.js code editor");
   await expect(explorer).toBeVisible();
   const source = await editor.inputValue();
-  await editor.fill(`import { label } from './src/label.js';\n${source.replace("Nothing here yet. Anyone with this link sees the same list.", "' + label + '")}`);
+  const script = `import { label } from './src/label.js';\n${source.replace("Nothing here yet. Anyone with this link sees the same list.", "' + label + '")}`;
+  await editor.fill(script);
   await page.getByRole("button", { name: "Run", exact: true }).click();
   const preview = page.frameLocator('iframe[title="Mini-app preview"]');
   await expect(preview.getByText("Compiled in the browser")).toBeVisible();
-  await waitForKernelSave(page);
+  await expectSavedSources(page, { files: { "app.js": script } });
   await page.reload();
   await expect(preview.getByText("Compiled in the browser")).toBeVisible();
   const url = await publish(page, { signup: "open" });
@@ -1515,14 +1460,8 @@ test("browser builds, republishes, backs up and exports a persistent app", async
 test("the editor reloads sources published from an app folder", async ({ page, baseURL }, testInfo) => {
   const projectId = (await createProject(page, `Folder publish ${Date.now()}`)).split("/").pop()!;
   await publish(page);
-  const token = await page.evaluate(async (projectId) => {
-    const rpc = async (method: string, params: object) => (await (await fetch("/mcp", {
-      method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: crypto.randomUUID(), method, params }) })).json()).result;
-    await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "e2e", version: "0" } });
-    return (await rpc("tools/call", { name: "token_create", arguments: { scopes: ["read", "write", "publish"], projectIds: [projectId], ttlSeconds: 600 } })).structuredContent.result.token as string;
-  }, projectId);
+  const owner = await mcpClientFor(page);
+  const { token } = await owner.call<{ token: string }>("token_create", { scopes: ["read", "write", "publish"], projectIds: [projectId], ttlSeconds: 600 });
   const folder = new McpClient(new URL("/mcp", baseURL).href, { token });
   const saved = await folder.call<{ revision: number; transfer: Transfer }>("project_sources_read", { projectId });
   const project = JSON.parse(new TextDecoder().decode(await folder.download(saved.transfer)));
@@ -1575,7 +1514,7 @@ test("switching between cached TypeScript projects compiles each selected source
   await page.locator(`a.project-card-link[href="${secondPath}"]`).click();
   await expect(preview.getByRole("heading", { name: "Second cached app" })).toBeVisible();
   await (await openFile(page, "app.js")).fill('import "./missing-after-switch.js";');
-  await waitForKernelSave(page);
+  await expectSavedSources(page, { files: { "app.js": 'import "./missing-after-switch.js";' } });
   const projects = page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Projects" });
   await projects.click();
   await page.locator(`a.project-card-link[href="${firstPath}"]`).click();
@@ -1738,14 +1677,8 @@ test("returning to Projects cancels allocated source reads before their response
 test("the editor reloads clean sources and keeps a dirty draft when another tab saves", async ({ page }, testInfo) => {
   const projectId = (await createProject(page, `Source conflict ${Date.now()}`, "tasks")).split("/").pop()!;
   await publish(page);
-  const token = await page.evaluate(async (projectId) => {
-    const rpc = async (method: string, params: object) => (await (await fetch("/mcp", {
-      method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: crypto.randomUUID(), method, params }) })).json()).result;
-    await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "e2e", version: "0" } });
-    return (await rpc("tools/call", { name: "token_create", arguments: { scopes: ["read", "write"], projectIds: [projectId], ttlSeconds: 600 } })).structuredContent.result.token as string;
-  }, projectId);
+  const owner = await mcpClientFor(page);
+  const { token } = await owner.call<{ token: string }>("token_create", { scopes: ["read", "write"], projectIds: [projectId], ttlSeconds: 600 });
   const outside = new McpClient(new URL("/mcp", page.url()).href, { token });
   const saved = await outside.call<{ revision: number; transfer: Transfer }>("project_sources_read", { projectId });
   const project = JSON.parse(new TextDecoder().decode(await outside.download(saved.transfer)));
@@ -1815,16 +1748,28 @@ test("the editor reloads clean sources and keeps a dirty draft when another tab 
   await expect(app).toHaveValue(remoteFiles("newer TypeScript source")["app.js"]);
 });
 
+test("the editor keeps the esbuild worker when Vite reloads the browser builder", async ({ page }) => {
+  await page.goto("/");
+  const script = await page.evaluate(async () => {
+    const path = "/src/runtime/browser-build.ts";
+    const project = { files: { "app.js": "window.beforeReload = true;" }, manifest: {} };
+    const builder = await import(path);
+    await builder.buildProjectInBrowser(project);
+    const reloaded = await import(`${path}?t=${Date.now()}`);
+    project.files["app.js"] = "window.afterReload = true;";
+    return (await reloaded.compileProjectInBrowser(project)).script;
+  });
+  expect(script).toContain("window.afterReload");
+});
+
 test("the editor keeps edits made while a release response is pending", async ({ page }) => {
   await createProject(page, `Publish draft ${Date.now()}`, "tasks");
   await publish(page);
   const editor = await openFile(page, "app.js");
   await editor.fill("window.releaseSource = true;");
-  await waitForKernelSave(page);
+  await expectSavedSources(page, { files: { "app.js": "window.releaseSource = true;" } });
 
-  let releaseResponseReady!: () => void;
   let releaseResponse!: () => void;
-  const responseReady = new Promise<void>((resolve) => { releaseResponseReady = resolve; });
   const held = new Promise<void>((resolve) => { releaseResponse = resolve; });
   let holdApply = true;
   let sourceSavesWhileHeld = 0;
@@ -1836,7 +1781,6 @@ test("the editor keeps edits made while a release response is pending", async ({
     const body = route.request().postData() ?? "";
     if (holdApply && body.includes('"release_apply"')) {
       holdApply = false;
-      releaseResponseReady();
       await held;
       await route.continue();
       return;
@@ -1846,7 +1790,7 @@ test("the editor keeps edits made while a release response is pending", async ({
 
   await page.getByRole("banner").getByRole("button", { name: "Deploy changes", exact: true }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Deploy changes", exact: true }).click();
-  await responseReady;
+  await expect.poll(() => holdApply, "Waiting for the editor to send release_apply").toBe(false);
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog", { name: /^Deploy / })).toBeVisible();
   await editor.fill("window.draftDuringPublish = true;", { force: true });
@@ -1857,7 +1801,7 @@ test("the editor keeps edits made while a release response is pending", async ({
   await expect(page.locator("a.published-url")).toBeVisible({ timeout: 15_000 });
   await page.getByRole("button", { name: "Done", exact: true }).click();
   await page.unroute("**/mcp");
-  await waitForKernelSave(page);
+  await expectSavedSources(page, { files: { "app.js": "window.draftDuringPublish = true;" } });
 });
 
 test("Back returns to the previous tab and section of the same app", async ({ page }) => {
@@ -1883,14 +1827,14 @@ test("a draft open in two tabs takes the other tab's change and refuses to save 
   await expect(other.getByRole("tab", { name: "Files", exact: true })).toBeVisible({ timeout: 30_000 });
   const theirs = await openFile(other, "app.js");
   await theirs.fill("window.fromOther = 1;");
-  await expect(other.getByText("Saving", { exact: true })).toHaveCount(0);
+  await expectSavedSources(other, { files: { "app.js": "window.fromOther = 1;" } });
   await page.bringToFront();
   const mine = await openFile(page, "app.js");
   await expect(mine).toHaveValue("window.fromOther = 1;", { timeout: 15_000 });
 
   await page.route("**/mcp", (route) => (route.request().postData() ?? "").includes('"project_inspect"') ? route.abort() : route.continue());
   await theirs.fill("window.fromOther = 2;");
-  await expect(other.getByText("Saving", { exact: true })).toHaveCount(0);
+  await expectSavedSources(other, { files: { "app.js": "window.fromOther = 2;" } });
   await mine.fill("window.mine = 1;");
   await expect(page.getByText(/changed in another tab or through another tool/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Retry save" })).toHaveCount(0);
@@ -1901,7 +1845,7 @@ test("a draft open in two tabs takes the other tab's change and refuses to save 
 });
 
 test("an edit made without an answer from Konae is saved once it answers", async ({ page, context }) => {
-  const id = (await createProject(page, `No answer ${Date.now()}`, "tasks")).split("/").at(-1)!;
+  await createProject(page, `No answer ${Date.now()}`, "tasks");
   const editor = await openFile(page, "app.js");
   await context.setOffline(true);
   await editor.fill("window.kept = 1;");
@@ -1909,7 +1853,7 @@ test("an edit made without an answer from Konae is saved once it answers", async
   const asks = () => page.evaluate(() => { const leave = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(leave); return leave.defaultPrevented; });
   expect(await asks()).toBe(true);
   await context.setOffline(false);
-  await expect.poll(async () => (await readSavedSources(page, id)).files["app.js"], { timeout: 20_000 }).toBe("window.kept = 1;");
+  await expectSavedSources(page, { files: { "app.js": "window.kept = 1;" } });
   await expect(page.getByText(/^Not saved/)).toHaveCount(0);
   expect(await asks()).toBe(false);
 });
@@ -1950,7 +1894,7 @@ test("another app opens without the first one's conflict, and Back returns to it
   const id = firstPath.split("/").at(-1)!;
   const saved = await readSavedSources(page, id);
   await page.route("**/mcp", (route) => (route.request().postData() ?? "").includes('"project_inspect"') ? route.abort() : route.continue());
-  await saveFixtureSources(page, id, saved.revision, { ...saved, files: { ...saved.files, "app.js": "window.theirs = 1;" } });
+  await saveFixtureSources(page, { ...saved, files: { ...saved.files, "app.js": "window.theirs = 1;" } });
   await mine.fill("window.mine = 1;");
   const conflict = page.getByText(/changed in another tab or through another tool/);
   await expect(conflict).toBeVisible();
@@ -2156,7 +2100,7 @@ test("a person who writes code adds a page, a public file and a signed route, an
   await page.getByText("What each action does", { exact: true }).click();
   await expect(page.getByText("Receive. Only its route, POST /hooks/orders, runs it, for a signed request or an API key.")).toBeVisible();
   await expect(page.getByText('Mark a row done. Anyone can run it. When no row changes it refuses with "That task is gone".')).toBeVisible();
-  await waitForKernelSave(page);
+  await expectSavedSources(page, { files: { "actions.json": JSON.stringify(program, null, 2) } });
 
   await page.getByRole("button", { name: "Deploy", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: /^Deploy / });
@@ -2286,14 +2230,12 @@ test("candidate tests catch handled save failures, run current files and discard
 });
 
 test("the search settings save selected columns in the app sources", async ({ page }) => {
-  const projectPath = await createProject(page, "Search settings", "notes");
-  const projectId = projectPath.split("/").pop()!;
+  await createProject(page, "Search settings", "notes");
   let settings = await openSettings(page, "Features");
   await settings.getByRole("button", { name: "Choose searchable columns" }).click();
   await settings.getByRole("checkbox", { name: "title", exact: true }).check();
   await settings.getByRole("button", { name: "Save search indexes" }).click();
-  await expect.poll(async () => (await readSavedSources(page, projectId)).files["search.json"]).toBeDefined();
-  const saved = await readSavedSources(page, projectId);
+  const saved = await expectSavedSources(page, { files: { "search.json": expect.any(String) } });
   expect(JSON.parse(saved.files["search.json"])).toEqual({ version: 1, indexes: { notes: { table: "notes", key: "id", columns: ["title"] } } });
   await page.reload();
   await publish(page);

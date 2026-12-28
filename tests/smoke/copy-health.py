@@ -3,7 +3,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import socket
 import subprocess
 import sys
 import tempfile
@@ -11,6 +10,8 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+
+from support.app import reserve_port, terminate
 
 binary = str(Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory(prefix="konae-38-process-") as tmp:
@@ -24,9 +25,7 @@ with tempfile.TemporaryDirectory(prefix="konae-38-process-") as tmp:
     blob = files / (file_id + ".blob")
     blob.write_bytes(body)
     (files / "index.json").write_text(json.dumps([{"id": file_id, "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}]))
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    port = reserve_port()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("KONAE_", "AWS_", "VITE_"))}
     env.update(KONAE_DATA_DIR=str(live), KONAE_COPY_DIR=str(copies), KONAE_KERNEL_PORT=str(port),
                KONAE_COPY_HEALTH_DIR=str(root / "status"), KONAE_COPY_INTERVAL_SECONDS="3600",
@@ -60,8 +59,7 @@ with tempfile.TemporaryDirectory(prefix="konae-38-process-") as tmp:
                            env=dict(env, KONAE_DATA_DIR=str(restored)), stdout=log, stderr=log)
             assert (restored / blob.relative_to(live)).read_bytes() == body
             observe(proc, lambda r: r["lastVerifiedRestoreCopyId"] == first)
-            proc.kill()
-            proc.wait()
+            terminate(proc)
             blob.write_bytes(b"x" * len(body))
             proc = start()
             failed = observe(proc, lambda r: r["lastError"] and file_id in r["lastError"])
@@ -69,11 +67,10 @@ with tempfile.TemporaryDirectory(prefix="konae-38-process-") as tmp:
                 assert failed[field] == initial[field]
             assert failed["lastVerifiedRestoreCopyId"] == first
             assert failed["lastAttemptAt"] > initial["lastAttemptAt"]
-            proc.kill()
-            proc.wait()
+            terminate(proc)
             blob.write_bytes(body)
             proc = start()
-            recovered = observe(proc, lambda r: r["lastCopyId"] != first and not r["inProgress"])
+            recovered = observe(proc, lambda r: r["lastCopyId"] and r["lastCopyId"] != first and not r["inProgress"])
             assert recovered["lastVerifiedRestoreCopyId"] == first
             assert recovered["alert"] is None
             print("HTTP health observed a verified CLI restore, two process restarts, a refused same-size substitution and a new complete cut.")
