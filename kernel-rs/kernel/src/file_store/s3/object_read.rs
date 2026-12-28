@@ -28,18 +28,24 @@ impl ObjectRead {
     async fn next_bytes(&mut self) -> io::Result<Option<Bytes>> {
         let cut = match self.body.next().await {
             Some(Ok(bytes)) => return Ok(Some(self.advance(bytes))),
-            _ if self.unread.is_empty() => return Ok(None),
+            None if self.unread.is_empty() => return Ok(None),
             Some(Err(failure)) => anyhow::Error::new(failure),
             None => anyhow::anyhow!("S3 ended the object early"),
         };
-        let bytes = self.resume().await.map_err(|failure| io::Error::other(format!("{cut:#}. {failure:#}")))?;
+        if self.unread.is_empty() {
+            return Err(io::Error::other(cut.context("S3 failed after the last byte of the file")));
+        }
+        let bytes = self.resume().await.map_err(|failure| {
+            io::Error::other(failure.context(format!("After {cut:#}")).context("S3 cut the file and did not send the rest"))
+        })?;
         Ok(Some(self.advance(bytes)))
     }
 
     async fn resume(&mut self) -> Result<Bytes> {
-        let etag = self.etag.as_ref().context("The object has no ETag to resume with")?;
+        let etag = self.etag.as_deref().context("The object has no ETag to resume with")?;
         let object = self.request.clone().range(http_range(&self.unread)).if_match(etag).send().await
             .context("S3 did not resume the object")?;
+        ensure!(object.e_tag() == Some(etag), "S3 resumed a different object");
         let length = object.content_length().and_then(|length| u64::try_from(length).ok());
         ensure!(length == Some(self.unread.end - self.unread.start), "S3 resumed the object at a different byte");
         self.body = object.body;

@@ -786,15 +786,21 @@ async fn local_upload_stream_checks_bytes_and_leaves_no_partial_file() {
 struct CutS3 {
     bytes: Vec<u8>,
     etag: std::sync::Mutex<&'static str>,
+    ignores: Option<axum::http::HeaderName>,
     cuts: std::sync::Mutex<std::collections::VecDeque<usize>>,
     requests: std::sync::Mutex<Vec<(Option<String>, Option<String>)>>,
 }
 
 impl CutS3 {
     async fn serve(bytes: &[u8], cuts: &[usize]) -> (Arc<Self>, S3Store) {
+        Self::serve_ignoring(None, bytes, cuts).await
+    }
+
+    async fn serve_ignoring(ignores: Option<axum::http::HeaderName>, bytes: &[u8], cuts: &[usize]) -> (Arc<Self>, S3Store) {
         let server = Arc::new(Self {
             bytes: bytes.to_vec(),
             etag: std::sync::Mutex::new("\"first\""),
+            ignores,
             cuts: std::sync::Mutex::new(cuts.iter().copied().collect()),
             requests: Default::default(),
         });
@@ -817,7 +823,7 @@ impl CutS3 {
     async fn read(axum::extract::State(server): axum::extract::State<Arc<Self>>, headers: axum::http::HeaderMap) -> axum::response::Response {
         use axum::{body::{Body, Bytes}, http::{Response, StatusCode, header}};
         use futures_util::StreamExt;
-        let requested = |name| headers.get(name).map(|value: &axum::http::HeaderValue| value.to_str().unwrap().to_owned());
+        let requested = |name| headers.get(&name).filter(|_| server.ignores.as_ref() != Some(&name)).map(|value: &axum::http::HeaderValue| value.to_str().unwrap().to_owned());
         let (range, condition) = (requested(header::RANGE), requested(header::IF_MATCH));
         server.requests.lock().unwrap().push((range.clone(), condition.clone()));
         let etag = *server.etag.lock().unwrap();
@@ -882,14 +888,27 @@ async fn a_range_continues_inside_the_range() {
     assert_eq!(server.ranges(), [Some("bytes=50000-89999".to_owned()), Some("bytes=60000-89999".to_owned())]);
 }
 
-#[tokio::test]
-async fn a_read_never_joins_two_versions_of_an_object() {
-    let (server, store) = CutS3::serve(&[7; 200_000], &[70_000]).await;
+async fn read_of_a_replaced_photo(ignores: Option<axum::http::HeaderName>) {
+    let (server, store) = CutS3::serve_ignoring(ignores, &[7; 200_000], &[70_000]).await;
     let mut blob = store.get("app", "photo", None).await.unwrap().unwrap();
     *server.etag.lock().unwrap() = "\"second\"";
     let mut bytes = Vec::new();
-    assert!(tokio::io::AsyncReadExt::read_to_end(&mut blob.reader, &mut bytes).await.is_err());
-    assert!(bytes.len() <= 70_000);
+    let failure = tokio::io::AsyncReadExt::read_to_end(&mut blob.reader, &mut bytes).await.unwrap_err();
+    assert_eq!(failure.to_string(), "S3 cut the file and did not send the rest");
+    assert_eq!(bytes.len(), 70_000);
+    assert_eq!(server.ranges().len(), 2);
+}
+
+#[tokio::test]
+async fn a_read_never_joins_two_versions_of_an_object() {
+    read_of_a_replaced_photo(None).await;
+    read_of_a_replaced_photo(Some(axum::http::header::IF_MATCH)).await;
+}
+
+#[tokio::test]
+async fn a_read_never_repeats_bytes_when_s3_ignores_the_range() {
+    let (_, store) = CutS3::serve_ignoring(Some(axum::http::header::RANGE), &[7; 200_000], &[70_000]).await;
+    assert!(read_photo(&store, None).await.is_err());
 }
 
 #[tokio::test]
