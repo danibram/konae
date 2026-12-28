@@ -647,8 +647,13 @@ impl Lease {
             .map_or(Duration::ZERO, |deadline| deadline.saturating_duration_since(tokio::time::Instant::now()))
     }
 
-    pub(super) fn snapshot_sha256(&self) -> &str {
-        &self.version.head.snapshot.manifest.sha256
+    pub(super) fn read_revision(&self) -> super::ReadRevision {
+        let head = &self.version.head;
+        super::ReadRevision {
+            sequence: head.sequence,
+            snapshot_sha256: head.snapshot.manifest.sha256.clone(),
+            tail_sha256: head.tail.as_ref().map(|tail| tail.object.sha256.clone()),
+        }
     }
 
     pub fn bytes_since_snapshot(&self) -> u64 {

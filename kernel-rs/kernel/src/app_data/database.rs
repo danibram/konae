@@ -75,7 +75,7 @@ fn restrict_action_database(db: &Connection, kernel_effects: Option<Arc<std::syn
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     configure_database_limits(db)?;
     arm_deadline(db)?;
-    install_database_authorizer(db, None, kernel_effects, false)?;
+    install_database_authorizer(db, None, kernel_effects, TransactionScope::Action)?;
     Ok(())
 }
 
@@ -83,7 +83,7 @@ pub(crate) fn restrict_function_database(db: &Connection, receipts: Arc<std::syn
     db.busy_timeout(std::time::Duration::ZERO)?;
     db.pragma_update(None, "foreign_keys", true)?;
     configure_database_limits(db)?;
-    install_database_authorizer(db, Some(receipts), None, false)
+    install_database_authorizer(db, Some(receipts), None, TransactionScope::Action)
 }
 
 fn configure_database_limits(db: &Connection) -> rusqlite::Result<()> {
@@ -103,10 +103,25 @@ fn configure_database_limits(db: &Connection) -> rusqlite::Result<()> {
 }
 
 pub(crate) fn restrict_admin_transaction(db: &Connection, restrict: bool) -> rusqlite::Result<()> {
-    install_database_authorizer(db, None, None, restrict)
+    let scope = if restrict { TransactionScope::Managed } else { TransactionScope::Action };
+    install_database_authorizer(db, None, None, scope)
 }
 
-fn install_database_authorizer(db: &Connection, receipts: Option<Arc<std::sync::atomic::AtomicBool>>, kernel_effects: Option<Arc<std::sync::atomic::AtomicBool>>, restrict_transaction: bool) -> rusqlite::Result<()> {
+pub(crate) fn begin_snapshot(db: &Connection) -> rusqlite::Result<()> {
+    db.busy_timeout(std::time::Duration::ZERO)?;
+    configure_database_limits(db)?;
+    db.pragma_update(None, "query_only", true)?;
+    db.execute_batch("BEGIN")?;
+    install_database_authorizer(db, None, None, TransactionScope::Snapshot)
+}
+
+enum TransactionScope {
+    Action,
+    Managed,
+    Snapshot,
+}
+
+fn install_database_authorizer(db: &Connection, receipts: Option<Arc<std::sync::atomic::AtomicBool>>, kernel_effects: Option<Arc<std::sync::atomic::AtomicBool>>, scope: TransactionScope) -> rusqlite::Result<()> {
     let function_connection = receipts.is_some();
     let reserved = move |name: &str, accessor: Option<&str>| {
         crate::modules::is_reserved_name(name)
@@ -120,8 +135,15 @@ fn install_database_authorizer(db: &Connection, receipts: Option<Arc<std::sync::
         if function_connection && context.accessor.is_some_and(|name| !super::search::permits_trigger_step(name, context.action)) {
             return Authorization::Deny;
         }
+        if matches!(scope, TransactionScope::Snapshot)
+            && (context.database_name == Some("temp") || !matches!(context.action,
+                AuthAction::Select | AuthAction::Read { .. } | AuthAction::Recursive
+                | AuthAction::Function { .. } | AuthAction::Pragma { .. }))
+        {
+            return Authorization::Deny;
+        }
         match context.action {
-        AuthAction::Transaction { .. } | AuthAction::Savepoint { .. } if restrict_transaction => Authorization::Deny,
+        AuthAction::Transaction { .. } | AuthAction::Savepoint { .. } if matches!(scope, TransactionScope::Managed) => Authorization::Deny,
         AuthAction::Attach { .. } | AuthAction::Detach { .. }
         | AuthAction::CreateVtable { .. } | AuthAction::DropVtable { .. }
         | AuthAction::CreateTrigger { .. } | AuthAction::CreateTempTrigger { .. }
@@ -142,8 +164,12 @@ fn install_database_authorizer(db: &Connection, receipts: Option<Arc<std::sync::
 }
 
 pub fn arm_deadline(db: &Connection) -> rusqlite::Result<()> {
+    arm_cancellable_deadline(db, || false)
+}
+
+pub(crate) fn arm_cancellable_deadline(db: &Connection, cancelled: impl Fn() -> bool + Send + 'static) -> rusqlite::Result<()> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    db.progress_handler(10_000, Some(move || std::time::Instant::now() > deadline))
+    db.progress_handler(10_000, Some(move || cancelled() || std::time::Instant::now() > deadline))
 }
 
 pub fn initialize_database(path: &Path) -> Result<()> {

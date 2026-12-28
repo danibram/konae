@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use super::ActionFailure;
 use rusqlite::{Connection, OpenFlags, config::DbConfig, ffi, types::Value};
-use tokio::{runtime::Handle, sync::oneshot};
+use tokio::{runtime::Handle, sync::{oneshot, watch}};
 
 use crate::{ActionDefinition, ActionLock, AppState, Deployment, Ran, action_lock};
 use tokio_util::sync::CancellationToken;
@@ -28,15 +28,37 @@ pub(crate) struct BatchAdmission {
 }
 
 #[derive(Default)]
-pub(crate) struct Queues(Mutex<HashMap<String, VecDeque<Job>>>);
+pub(crate) struct Queues {
+    apps: Mutex<HashMap<String, Queue>>,
+    pub(super) readers: super::confirmed::Readers,
+}
+
+#[derive(Default)]
+struct Queue {
+    waiting: VecDeque<Job>,
+    publishing: Vec<(Option<String>, watch::Receiver<()>)>,
+}
 
 impl Queues {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, VecDeque<Job>>> {
-        self.0.lock().unwrap_or_else(|error| error.into_inner())
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Queue>> {
+        self.apps.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub(super) fn latest_save(&self, app: &str, account: Option<&str>) -> Option<watch::Receiver<()>> {
+        let queues = self.lock();
+        let queue = queues.get(app)?;
+        let waiting = queue.waiting.iter().rfind(|job| job.account.as_deref() == account);
+        if let Some(job) = waiting {
+            return Some(job.settled.subscribe());
+        }
+        let (_, settled) = queue.publishing.iter().rfind(|(author, _)| author.as_deref() == account)?;
+        Some(settled.clone())
     }
 }
 
 struct Job {
+    account: Option<String>,
+    settled: watch::Sender<()>,
     revision: String,
     private: bool,
     action: ActionDefinition,
@@ -78,10 +100,13 @@ pub(super) async fn submit(
     deployment: &Deployment,
     action: &ActionDefinition,
     params: Vec<Value>,
+    account: Option<&str>,
     request: BatchAdmission,
 ) -> Reply {
     let (reply, response) = oneshot::channel();
     let job = Job {
+        account: account.map(str::to_owned),
+        settled: watch::Sender::new(()),
         revision: deployment.artifact_version.clone(),
         private: crate::is_private(deployment),
         action: action.clone(),
@@ -94,12 +119,12 @@ pub(super) async fn submit(
         let mut queues = state.guards.action_commits.lock();
         match queues.entry(app.clone()) {
             Entry::Vacant(entry) => {
-                entry.insert(VecDeque::from([job]));
+                entry.insert(Queue { waiting: VecDeque::from([job]), publishing: Vec::new() });
                 Some(Writer {
                     state: state.clone(),
                     app: app.clone(),
                     registered: true,
-                }) } Entry::Occupied(mut entry) => { let queue = entry.get_mut();
+                }) } Entry::Occupied(mut entry) => { let queue = &mut entry.get_mut().waiting;
                 if queue.len() == MAX_QUEUED {
                     queue.retain(|job| !job.cancelled());
                     if queue.len() == MAX_QUEUED {
@@ -125,7 +150,7 @@ struct Writer {
 impl Writer {
     fn has_work(&mut self) -> bool {
         let mut queues = self.state.guards.action_commits.lock();
-        if queues[&self.app].is_empty() {
+        if queues[&self.app].waiting.is_empty() {
             queues.remove(&self.app);
             self.registered = false;
             return false;
@@ -137,8 +162,9 @@ impl Writer {
         let lock = action_lock(&self.state, &self.app, "mutation").await;
         let mut queues = self.state.guards.action_commits.lock();
         let queue = queues.get_mut(&self.app).expect("registered writer");
-        queue.retain(|job| !job.cancelled());
-        let jobs = queue.drain(..queue.len().min(MAX_BATCH)).collect();
+        queue.waiting.retain(|job| !job.cancelled());
+        let jobs: Vec<Job> = queue.waiting.drain(..queue.waiting.len().min(MAX_BATCH)).collect();
+        queue.publishing = jobs.iter().map(|job| (job.account.clone(), job.settled.subscribe())).collect();
         Batch { jobs, _lock: lock }
     }
 
@@ -244,21 +270,35 @@ fn execute_batch(state: &AppState, app: &str, batch: &mut Batch) -> Result<Vec<O
         state.app_recovery.ensure_data_and_identity(app)?;
         if connection.is_none() {
             let external = runtime.block_on(database.begin_external_commit())?;
-            let sqlite = BatchConnection::open(&crate::layout::database(&state.data_root, app))?;
-            connection = Some((sqlite, external));
+            let path = crate::layout::database(&state.data_root, app);
+            let sqlite = BatchConnection::open(&path)?;
+            let reader = if crate::installation::app_catalog::enabled(state) {
+                super::confirmed::pin(&path).ok()
+            } else {
+                None
+            };
+            connection = Some((sqlite, reader, external));
         }
         let outcome = if job.cancelled() {
             Outcome::Cancelled
         } else {
-            let (connection, _) = connection.as_mut().expect("group connection is open");
+            let (connection, _, _) = connection.as_mut().expect("group connection is open");
             Outcome::Sql(connection.transaction(&mut frames, &job.action, std::mem::take(&mut job.params))?) };
         drop(permit);
         outcomes.push(outcome);
     }
 
-    if let Some((connection, external)) = connection {
+    if let Some((connection, reader, external)) = connection {
         let confirmation = if frames.is_empty() {
-            Ok(()) } else { runtime.block_on(external.confirm_commits(frames)).map(|_| ()) };
+            drop(reader);
+            Ok(())
+        } else {
+            let _published = reader.map(|reader| {
+                let job = &batch.jobs[0];
+                state.guards.action_commits.readers.publish(app, &job.revision, job.private, reader)
+            });
+            runtime.block_on(external.confirm_commits(frames)).map(|_| ())
+        };
         drop(connection);
         if let Err(failure) = confirmation {
             if database.needs_restore() {
