@@ -718,10 +718,15 @@ async function previewProposal(page: Page) {
 
   async function saveManualEdit(editor: Page) {
     const styles = await openFile(editor, "styles.css");
-    const manual = `${before.files["styles.css"]}\n/* Manual owner edit */`;
+    const manual = `${before.files["styles.css"]}\nbody { color: navy; }`;
+    const confirmation = editor.waitForResponse(response => {
+      if (!response.url().endsWith("/mcp") || response.request().method() !== "POST") return false;
+      const call = response.request().postDataJSON()?.params;
+      return call?.name === "project_sources_save" && call.arguments.projectId === projectId;
+    });
     await styles.fill(manual);
     await expect(styles).toHaveValue(manual);
-    await waitForKernelSave(editor);
+    expect((await confirmation).ok()).toBe(true);
     const saved = await readSavedSources(editor, projectId);
     expect(saved.revision).toBe(before.revision + 1);
     expect(saved.files).toEqual({ ...before.files, "styles.css": manual });
