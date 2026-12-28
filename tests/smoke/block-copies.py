@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from readonly_replica import mirror
+from support.readonly_replica import mirror
 from support import installation
 from support.installation import server, wait
 
