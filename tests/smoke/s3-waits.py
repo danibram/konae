@@ -154,6 +154,8 @@ def main(binary):
                             assert len(cut.partial) < len(PHOTO)
                         else:
                             raise AssertionError("a damaged photo arrived as a complete response")
+                    with download(port, photo, ana, Range="bytes=0-9") as partial:
+                        assert partial.status == 503, partial.status
                 finally:
                     gate.edit_body = None
                 with download(port, photo, ana) as response:

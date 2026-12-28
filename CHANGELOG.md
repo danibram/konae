@@ -6,6 +6,10 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+
+- With [S3 installation storage](./docs/operate.md#installation-storage-in-s3), the Kernel now reads large downloads at the client's pace. When a client pauses a full download over 64 KiB, the Kernel no longer queues the rest of the file in memory. Range requests still verify the whole file before sending any bytes.
+
 ## [0.33.0] - 2026-12-28
 
 ### Changed
