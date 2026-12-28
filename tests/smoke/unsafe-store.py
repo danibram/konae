@@ -20,7 +20,7 @@ REFUSAL = "accepted a conditional write that it had to reject"
 
 @contextmanager
 def s3_store(conditions):
-    objects, lock = {}, Lock()
+    objects, lock, writing = {}, Lock(), set()
 
     class Store(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -45,10 +45,34 @@ def s3_store(conditions):
             current = objects.get(key)
             etag = f'"{md5(current).hexdigest()}"' if current is not None else None
             wanted = self.headers.get("If-Match")
-            return (wanted is None or wanted == etag) and (self.headers.get("If-None-Match") is None or etag is None)
+            replaces = wanted is None or wanted == etag or conditions == "create-only"
+            return replaces and (self.headers.get("If-None-Match") is None or etag is None)
+
+        def put_alone(self, key, body):
+            with lock:
+                overlaps = key in writing
+                writing.add(key)
+            if overlaps:
+                return self.answer(429, b"<Error><Code>TooManyRequests</Code></Error>")
+            try:
+                time.sleep(.02)
+                allowed = self.allows(key)
+                if allowed:
+                    objects[key] = body
+            finally:
+                writing.discard(key)
+            self.answer_put(allowed, body)
+
+        def answer_put(self, allowed, body):
+            if allowed:
+                self.answer(200, ETag=f'"{md5(body).hexdigest()}"')
+            else:
+                self.answer(412, b"<Error><Code>PreconditionFailed</Code></Error>")
 
         def do_PUT(self):
             key, body = self.key(), self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            if conditions in ("throttled", "create-only"):
+                return self.put_alone(key, body)
             if conditions == "enforced":
                 with lock:
                     allowed = self.allows(key)
@@ -59,10 +83,7 @@ def s3_store(conditions):
                 if allowed:
                     time.sleep(.05 if conditions == "raced" else 0)
                     objects[key] = body
-            if allowed:
-                self.answer(200, ETag=f'"{md5(body).hexdigest()}"')
-            else:
-                self.answer(412, b"<Error><Code>PreconditionFailed</Code></Error>")
+            self.answer_put(allowed, body)
 
         def do_GET(self):
             key = self.key()
@@ -123,7 +144,7 @@ def main(binary, tmp):
     with installation.server(binary, disk) as (port, _):
         owner = fixtures.create_owner(port)
     before = files(root)
-    for conditions in ("ignored", "raced"):
+    for conditions in ("ignored", "raced", "create-only"):
         with s3_store(conditions) as (endpoint, objects):
             env = dict(fixtures.storage(root, endpoint), KONAE_STORAGE_BOOTSTRAP="1")
             refused(binary, env)
@@ -137,14 +158,16 @@ def main(binary, tmp):
         print(f"Refused a store whose conditions are {conditions} and changed nothing.")
     with installation.server(binary, disk) as (port, _):
         assert app.call(port, fixtures.APP_HOST, "session_inspect", {}, owner, owner=True)["can"]["publish"]
-    fresh = tmp / "fresh"
-    fresh.mkdir()
-    with s3_store("enforced") as (endpoint, objects):
-        env = dict(fixtures.storage(fresh, endpoint), KONAE_STORAGE_BOOTSTRAP="1")
-        with installation.server(binary, env) as (port, _):
-            fixtures.create_owner(port)
-        assert "installation/head" in objects and not [key for key in objects if "/condition-probes/" in key]
-    print("The installation still opens on disk, and a store that enforces conditions starts.")
+    print("The installation still opens on disk.")
+    for conditions in ("enforced", "throttled"):
+        fresh = tmp / conditions
+        fresh.mkdir()
+        with s3_store(conditions) as (endpoint, objects):
+            env = dict(fixtures.storage(fresh, endpoint), KONAE_STORAGE_BOOTSTRAP="1")
+            with installation.server(binary, env) as (port, _):
+                fixtures.create_owner(port)
+            assert "installation/head" in objects and not [key for key in objects if "/condition-probes/" in key]
+        print(f"Started on a store whose conditions are {conditions}.")
 
 
 if __name__ == "__main__":

@@ -304,12 +304,16 @@ The check does not run for `disk-async`, for separate copy targets or for a buck
 
 The check cannot prove that a store is safe in every failure. Test other stores before you keep data in them.
 
+If the Kernel exits because it could not check the bucket, read the cause below that line. The store may be unreachable, or the credentials may not allow reading, writing and deleting objects in that folder.
+
 If the Kernel refuses a store that already holds your installation:
 
 1. Leave the Kernel stopped. Keep the bucket and the data directory.
 2. Copy every object, with its key and metadata, to a new private bucket on a store that enforces conditional writes.
-3. Point `KONAE_STORAGE_S3_*` at the new bucket. Keep the same `KONAE_STORAGE_SECRET`.
-4. Start the Kernel on an empty `KONAE_DATA_DIR`, with `KONAE_STORAGE_BOOTSTRAP` unset. The original directory stays bound to the original bucket.
+3. Point the settings at the new bucket and keep the same encryption secret.
+   - For installation storage, change `KONAE_STORAGE_S3_*` and start on an empty `KONAE_DATA_DIR` with `KONAE_STORAGE_BOOTSTRAP` unset. The original directory stays bound to the original bucket.
+   - For `KONAE_DURABILITY_*`, change `KONAE_DURABILITY_S3_*` and start on the original `KONAE_DATA_DIR` with `KONAE_DURABILITY_BOOTSTRAP` unset. That bucket holds one app. The accounts of the owners and the other apps are only in that directory.
+4. If an app waits for its published build, [rebuild the publication](#rebuild-a-recovered-publication).
 5. Check a known row and a private file before routing traffic.
 
 #### Recover the latest confirmed state

@@ -21,13 +21,22 @@ impl Repository {
 
     async fn enforces_conditions(&self, key: &str) -> Result<bool> {
         self.accepts(key, "created", None).await?;
-        let created = self.client.head_object().bucket(&self.bucket).key(format!("{}/{key}", self.scope)).send().await?;
-        let etag = created.e_tag().context("The S3 store returned no ETag.")?;
-        let (recreated, replaced) = tokio::try_join!(
-            self.accepts(key, "created again", None),
-            try_join_all((0..RIVAL_WRITERS).map(|_| self.accepts(key, "replaced", Some(etag)))),
-        )?;
-        Ok(!recreated && replaced.into_iter().filter(|accepted| *accepted).count() <= 1)
+        let first = self.probe_etag(key).await?;
+        let recreated = self.accepts(key, "created again", None).await?;
+        self.accepts(key, "replaced", Some(&first)).await?;
+        let current = self.probe_etag(key).await?;
+        ensure!(current != first, "The S3 store did not replace an object whose ETag matched.");
+        let replaced_late = self.accepts(key, "replaced late", Some(&first)).await?;
+        if recreated || replaced_late {
+            return Ok(false);
+        }
+        let rivals = join_all((0..RIVAL_WRITERS).map(|_| self.accepts(key, "raced", Some(&current)))).await;
+        Ok(rivals.into_iter().filter(|accepted| matches!(accepted, Ok(true))).count() <= 1)
+    }
+
+    async fn probe_etag(&self, key: &str) -> Result<String> {
+        let stored = self.client.head_object().bucket(&self.bucket).key(format!("{}/{key}", self.scope)).send().await?;
+        Ok(stored.e_tag().context("The S3 store returned no ETag.")?.to_owned())
     }
 
     async fn accepts(&self, key: &str, body: &str, etag: Option<&str>) -> Result<bool> {
