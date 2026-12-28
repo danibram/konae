@@ -1,10 +1,12 @@
 use crate::boxed_async::boxed_async;
 mod layout;
 mod object_read;
+mod own_connection;
 
 use futures_util::{StreamExt, TryStreamExt, stream};
 use layout::{FILE_ID, Layout};
 use object_read::{ObjectRead, http_range};
+use own_connection::OwnConnectionPerRequest;
 use std::{
     collections::HashMap,
     ops::Range,
@@ -19,6 +21,8 @@ use aws_sdk_s3::{
     config::{retry::RetryConfig, timeout::TimeoutConfig},
     operation::head_object::builders::HeadObjectFluentBuilder,
 };
+use axum::http::Uri;
+use hyper_util::client::proxy::matcher::Matcher;
 
 use konae_backup::database_log::BucketLayout;
 
@@ -26,6 +30,7 @@ use super::{Blob, BoxFuture, FileStore, StoredObject, Vars, env_var};
 
 const OWNER_METADATA: &str = "konae-owner";
 const OWNER_VERSION: &str = "files-v1";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn immutable_version(version: Option<&str>) -> Option<&str> {
     version.filter(|id| !id.is_empty() && *id != "null")
@@ -35,6 +40,7 @@ pub struct S3Store {
     layout: tokio::sync::OnceCell<Layout>,
     discover_layout: bool,
     pub(super) client: S3Client,
+    file_reads: S3Client,
     pub settings: S3Settings,
     pub(super) key_prefix: String,
 }
@@ -132,6 +138,7 @@ impl S3Store {
             layout: tokio::sync::OnceCell::new(),
             discover_layout: false,
             client: s3_client(&settings),
+            file_reads: shared_client(&settings, Connections::for_file_reads(&settings)),
             settings,
             key_prefix: String::new(),
         }
@@ -169,7 +176,8 @@ impl S3Store {
         Self {
             layout: tokio::sync::OnceCell::new(),
             discover_layout: false,
-            client: build_s3_client(&settings),
+            client: build_s3_client(&settings, Connections::Shared),
+            file_reads: build_s3_client(&settings, Connections::for_file_reads(&settings)),
             settings,
             key_prefix,
         }
@@ -234,7 +242,7 @@ impl S3Store {
                 return Ok(Some((Blob { length: 0, reader: Box::pin(tokio::io::empty()), }, None)));
             }
         }
-        let request = self.client.get_object().bucket(&self.settings.bucket).key(self.key(deployment, file));
+        let request = self.file_reads.get_object().bucket(&self.settings.bucket).key(self.key(deployment, file));
         let object = match request.clone().set_range(range.as_ref().map(http_range)).send().await {
             Ok(object) => object,
             Err(error) if not_found(&error) => return Ok(None),
@@ -298,26 +306,35 @@ impl S3Store {
     }
 }
 
-pub fn s3_client(settings: &S3Settings) -> S3Client {
-    static CLIENTS: OnceLock<Mutex<HashMap<S3Settings, S3Client>>> = OnceLock::new();
-    let cache = CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(existing) = cache
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .get(settings)
-    {
-        return existing.clone();
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Connections {
+    Shared,
+    OnePerRequest,
+    OnePerRequestThroughProxy,
+}
+
+impl Connections {
+    fn for_file_reads(settings: &S3Settings) -> Self {
+        let proxied = settings.endpoint.parse::<Uri>().is_ok_and(|endpoint| Matcher::from_env().intercept(&endpoint).is_some());
+        if proxied { Self::OnePerRequestThroughProxy } else { Self::OnePerRequest }
     }
-    let client = build_s3_client(settings);
-    cache
+}
+
+pub fn s3_client(settings: &S3Settings) -> S3Client {
+    shared_client(settings, Connections::Shared)
+}
+
+fn shared_client(settings: &S3Settings, connections: Connections) -> S3Client {
+    static CLIENTS: OnceLock<Mutex<HashMap<(S3Settings, Connections), S3Client>>> = OnceLock::new();
+    CLIENTS.get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .entry(settings.clone())
-        .or_insert_with(|| client)
+        .entry((settings.clone(), connections))
+        .or_insert_with(|| build_s3_client(settings, connections))
         .clone()
 }
 
-fn build_s3_client(settings: &S3Settings) -> S3Client {
+fn build_s3_client(settings: &S3Settings, connections: Connections) -> S3Client {
     let credentials = aws_credential_types::Credentials::new(
         &settings.access_key,
         &settings.secret_key,
@@ -338,14 +355,16 @@ fn build_s3_client(settings: &S3Settings) -> S3Client {
         )
         .timeout_config(
             TimeoutConfig::builder()
-                .connect_timeout(Duration::from_secs(5))
+                .connect_timeout(CONNECT_TIMEOUT)
                 .read_timeout(Duration::from_secs(10))
                 .build(),
         )
         .request_checksum_calculation(aws_sdk_s3::config::RequestChecksumCalculation::WhenRequired)
-        .response_checksum_validation(aws_sdk_s3::config::ResponseChecksumValidation::WhenRequired)
-        .build();
-    S3Client::from_conf(config)
+        .response_checksum_validation(aws_sdk_s3::config::ResponseChecksumValidation::WhenRequired);
+    S3Client::from_conf(match connections {
+        Connections::Shared | Connections::OnePerRequestThroughProxy => config.build(),
+        Connections::OnePerRequest => config.http_client(OwnConnectionPerRequest::new(CONNECT_TIMEOUT)).build(),
+    })
 }
 
 fn file_id_matches(metadata: Option<&HashMap<String, String>>, expected: &str) -> bool {

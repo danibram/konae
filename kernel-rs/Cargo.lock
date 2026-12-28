@@ -358,7 +358,7 @@ dependencies = [
  "http 1.5.0",
  "http-body 0.4.6",
  "hyper 0.14.32",
- "hyper 1.11.1",
+ "hyper 1.13.1",
  "hyper-rustls 0.24.2",
  "hyper-rustls 0.27.9",
  "hyper-util",
@@ -495,7 +495,7 @@ dependencies = [
  "http 1.5.0",
  "http-body 1.1.0",
  "http-body-util",
- "hyper 1.11.1",
+ "hyper 1.13.1",
  "hyper-util",
  "itoa",
  "matchit",
@@ -1844,9 +1844,9 @@ dependencies = [
 
 [[package]]
 name = "hyper"
-version = "1.11.1"
+version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27b501faa50e7a26c3d3560ca625132f4078a17771f4810baf70475ae48cbe43"
+checksum = "0b4103e2402359816f712c8d94e2258d6a1af36030e67bdec27448b22526eb0c"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -1886,7 +1886,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33ca68d021ef39cf6463ab54c1d0f5daf03377b70561305bb89a8f83aab66e0f"
 dependencies = [
  "http 1.5.0",
- "hyper 1.11.1",
+ "hyper 1.13.1",
  "hyper-util",
  "rustls 0.23.46",
  "rustls-native-certs",
@@ -1908,7 +1908,7 @@ dependencies = [
  "futures-util",
  "http 1.5.0",
  "http-body 1.1.0",
- "hyper 1.11.1",
+ "hyper 1.13.1",
  "ipnet",
  "libc",
  "percent-encoding",
@@ -2279,11 +2279,13 @@ dependencies = [
 
 [[package]]
 name = "kernel"
-version = "0.34.1"
+version = "0.34.2"
 dependencies = [
  "anyhow",
  "aws-credential-types",
  "aws-sdk-s3",
+ "aws-smithy-runtime-api",
+ "aws-smithy-types",
  "axum",
  "base64 0.22.1",
  "cssparser",
@@ -2291,6 +2293,8 @@ dependencies = [
  "hex",
  "html5ever",
  "http-body-util",
+ "hyper-rustls 0.27.9",
+ "hyper-util",
  "konae-backup",
  "konae-functions-executor",
  "konae-processing",
@@ -2306,6 +2310,7 @@ dependencies = [
  "ring",
  "rusqlite",
  "rustls 0.23.46",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2326,7 +2331,7 @@ dependencies = [
 
 [[package]]
 name = "konae"
-version = "0.34.1"
+version = "0.34.2"
 dependencies = [
  "anyhow",
  "aws-credential-types",
@@ -2356,7 +2361,7 @@ dependencies = [
 
 [[package]]
 name = "konae-backup"
-version = "0.34.1"
+version = "0.34.2"
 dependencies = [
  "anyhow",
  "aws-sdk-s3",
@@ -2390,14 +2395,14 @@ dependencies = [
 
 [[package]]
 name = "konae-processing"
-version = "0.34.1"
+version = "0.34.2"
 dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
  "futures-util",
  "http-body-util",
- "hyper 1.11.1",
+ "hyper 1.13.1",
  "hyper-util",
  "libc",
  "serde",
@@ -3587,7 +3592,7 @@ dependencies = [
  "http 1.5.0",
  "http-body 1.1.0",
  "http-body-util",
- "hyper 1.11.1",
+ "hyper 1.13.1",
  "hyper-rustls 0.27.9",
  "hyper-util",
  "js-sys",
@@ -4824,9 +4829,9 @@ dependencies = [
 
 [[package]]
 name = "want"
-version = "0.3.1"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bfa7760aed19e106de2c7c0b581b509f2f25d3dacaf737cb82ac61bc6d760b0e"
+checksum = "ec4cdd0dd910afe868b7ef477227d8d538b46b3075031afee8a9f2acb0a2ed0b"
 dependencies = [
  "try-lock",
 ]
