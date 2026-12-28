@@ -255,12 +255,14 @@ jobs:
           scripts/ci-test.sh kernel 20
           app_lifecycle::tests:: large_catalogs_resolve_routes_without_opening_sleeping_apps
           installation_rejections_carry_isolation_headers --nocapture --test-threads=1
-      - name: Check confirmed group writes and read fencing on failed publication
+      - name: Check reads during S3 publication and after recovery
         if: matrix.shard == 'b'
-        run: >-
-          python3 tests/smoke/with-minio.py scripts/ci-test.sh kernel 1
-          protected_actions_reply_after_publication_and_fence_reads_on_failure
-          --ignored --test-threads=1
+        run: |
+          scripts/ci-test.sh kernel 3 actions::confirmed::tests::
+          python3 tests/smoke/with-minio.py scripts/ci-test.sh kernel 2 --ignored --test-threads=1 \
+            protected_actions_reply_after_publication_and_fence_reads_on_failure \
+            protected_search_reuses_and_invalidates_after_a_confirmed_commit
+          python3 tests/smoke/with-minio.py python3 tests/smoke/confirmed-reads.py "$CARGO_TARGET_DIR/release/konae"
       - name: Compare one writer, eight writers and a second app under load
         if: matrix.shard == 'b'
         run: |
