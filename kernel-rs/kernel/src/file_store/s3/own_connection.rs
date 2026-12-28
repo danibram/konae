@@ -10,7 +10,7 @@ use aws_smithy_types::body::SdkBody;
 use axum::http::Uri;
 use hyper_rustls::{HttpsConnectorBuilder, MaybeHttpsStream};
 use hyper_util::{
-    client::legacy::{Client, connect::HttpConnector as TcpConnector},
+    client::legacy::{Client, connect::{HttpConnector as TcpConnector, capture_connection}},
     rt::{TokioExecutor, TokioIo, TokioTimer},
 };
 use rustls::{ClientConfig, RootCertStore};
@@ -68,10 +68,14 @@ impl HttpConnector for Http1Connector {
         let http1 = self.http1.clone();
         let headers_timeout = self.headers_timeout.unwrap_or(Duration::MAX);
         HttpConnectorFuture::new(async move {
-            let request = request.try_into_http1x().map_err(|failure| ConnectorError::user(failure.into()))?;
+            let mut request = request.try_into_http1x().map_err(|failure| ConnectorError::user(failure.into()))?;
+            let connection = capture_connection(&mut request);
             let response = tokio::time::timeout(headers_timeout, http1.request(request)).await
                 .map_err(|elapsed| ConnectorError::timeout(elapsed.into()))?
                 .map_err(|failure| ConnectorError::io(failure.into()))?;
+            if response.status().is_server_error() {
+                connection.connection_metadata().as_ref().inspect(|used| used.poison());
+            }
             HttpResponse::try_from(response.map(SdkBody::from_body_1_x))
                 .map_err(|failure| ConnectorError::other(failure.into(), None))
         })
