@@ -56,6 +56,7 @@ pub struct Database {
 pub struct ReadRevision {
     pub sequence: u64,
     pub snapshot_sha256: String,
+    pub tail_sha256: Option<String>,
 }
 
 pub struct ExternalCommitGuard {
