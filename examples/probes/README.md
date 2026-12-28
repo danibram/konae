@@ -23,6 +23,6 @@ bun run examples/probes/replay-all.ts
 KONAE_PROBE_BASE_PORT=23100 bun run examples/probes/replay-all.ts
 ```
 
-Run one with `KONAE_PROBE_PORT=23000 bun run examples/probes/dataset/replay.ts`. Each replay but notify-rows compiles the `konae` binary with `cargo build --offline`, unless `KONAE_BIN` names one already built from the same sources. notify-rows runs `bun run konae -- dev`, which compiles the `kernel` binary unless `KONAE_KERNEL_BIN` names one, and it also needs the next port free for the events page. The probes do not open Chrome. The schedule and notify-rows probes start their Kernel with `KONAE_SCHEDULE_MIN_SECONDS=2`, so a schedule declared every 5 minutes runs every 2 seconds.
+Run one with `KONAE_PROBE_PORT=23000 bun run examples/probes/dataset/replay.ts`. Each replay but notify-rows compiles the `konae` binary with `cargo build --offline`, unless `KONAE_BIN` names one already built from the same sources. notify-rows runs `bun run konae -- dev`, which compiles the `kernel` binary unless `KONAE_KERNEL_BIN` names one, and it also needs the next port free for the events page. The probes do not open Chrome. The schedule probe sets `KONAE_SCHEDULE_MIN_SECONDS=2` to run a five-minute schedule every two seconds. The notify-rows probe runs `konae test schedule chores.remind` twice and checks the local mailbox after each run.
 
 A probe asserts what the Kernel answers today, refusals included. When the Kernel learns to do something a probe pins as a refusal, the probe fails on purpose. Update the probe and the README row together.
