@@ -6,6 +6,10 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- The Kernel no longer starts with installation storage or app recovery on an S3 store that ignores conditional writes. Two Kernels could overwrite each other's confirmed saves there. Garage 2.4.1 is one of those stores. If yours is refused after the upgrade, [move the bucket to another store](./docs/operate.md#stores-that-enforce-conditional-writes).
+
 ## [0.32.0] - 2026-12-27
 
 ### Changed

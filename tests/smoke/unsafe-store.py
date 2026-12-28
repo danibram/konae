@@ -128,6 +128,10 @@ def main(binary, tmp):
             env = dict(fixtures.storage(root, endpoint), KONAE_STORAGE_BOOTSTRAP="1")
             refused(binary, env)
             refused(binary, env, "files-migrate", "--to", "s3")
+            legacy = app.durability_settings(disk, bootstrap=True, endpoint=endpoint)
+            refused(binary, legacy)
+            refused(binary, {name: value for name, value in legacy.items() if name != "KONAE_DURABILITY_BOOTSTRAP"},
+                    "storage-convert")
             assert not objects, f"The refused store kept {sorted(objects)}."
         assert files(root) == before, f"The refusal changed the installation: {set(files(root)) ^ set(before)}"
         print(f"Refused a store whose conditions are {conditions} and changed nothing.")
@@ -139,7 +143,7 @@ def main(binary, tmp):
         env = dict(fixtures.storage(fresh, endpoint), KONAE_STORAGE_BOOTSTRAP="1")
         with installation.server(binary, env) as (port, _):
             fixtures.create_owner(port)
-        assert "installation/head" in objects and not [key for key in objects if key.startswith(".konae/")]
+        assert "installation/head" in objects and not [key for key in objects if "/condition-probes/" in key]
     print("The installation still opens on disk, and a store that enforces conditions starts.")
 
 

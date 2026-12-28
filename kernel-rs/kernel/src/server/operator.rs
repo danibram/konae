@@ -806,6 +806,8 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
         ensure!(!config.bootstrap, "Unset KONAE_STORAGE_BOOTSTRAP before saving installation configuration.");
         let _lock = file_store::hold_while_stopped(&root, "storage-config-save")?;
         copies::check_activation(&root)?;
+        crate::app_recovery::storage::validate_admission(&root, Some(&config))?;
+        config.require_enforced_conditions().await?;
         let stores = crate::app_recovery::AppRecovery::default();
         crate::app_recovery::start_installation(&root, &stores, konae_backup::database_log::HeadClaim::WhenFree).await?;
         if crate::installation::historical_restore::resume(&root, &stores, &config).await? {

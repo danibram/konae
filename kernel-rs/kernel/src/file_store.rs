@@ -813,6 +813,9 @@ pub async fn operator_command(installation: &crate::installation::Installation) 
             ensure!(!crate::copies::disk::selected(), "Disk replication requires local files. Use storage-migrate stage-s3 to move a copy.");
             let storage = crate::app_recovery::StorageConfig::settled(&data_root).await?;
             ensure!(storage.is_none() || to == "s3", "Installation S3 storage keeps its live files in its bucket. Export app folders to carry local files elsewhere.");
+            if let Some(config) = &storage {
+                config.require_enforced_conditions().await?;
+            }
             let settings = storage.as_ref().map_or_else(S3Settings::from_env, |config| Ok(Some(config.s3.clone())))?.context("files-migrate needs the S3 settings of the bucket, in both directions.")?;
             let recorded = read_marker(&data_root).await?.unwrap_or_else(|| describe(None));
             let bucket = describe(Some(&settings));
