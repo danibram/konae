@@ -24,7 +24,7 @@ impl LikelyApp {
     pub(crate) fn of(state: &AppState, headers: &HeaderMap) -> Option<Self> {
         let host = headers.get(header::HOST)?.to_str().ok()?.split(':').next()?;
         let deployments = state.deployments.try_read().ok()?;
-        let app = deployments.shared_by_host(host).or_else(|| deployments.shared_by_id(&domain::serving(state, host)?))?;
+        let app = deployments.shared_by_host(host).or_else(|| deployments.shared_by_id(&domain::serving_if_loaded(state, host)?))?;
         Some(Self(app))
     }
 

@@ -257,7 +257,7 @@ An export carries each key's name, actions, file visibilities and hash. An impor
 - `X-Content-Type-Options: nosniff`
 - `Content-Security-Policy: default-src 'none'; sandbox`
 - `Cross-Origin-Resource-Policy: same-origin`
-- An `ETag` of the file ID and size. It is weak when the Kernel [checks the file while it sends it](../adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md#storage-and-failure-order), so a request that resumes with `If-Range` gets the whole file again. A client that resumes without `If-Range` can join bytes that the Kernel never checked
+- An `ETag` of the file ID and size. It is weak on every answer for a file that the Kernel [checks while it sends it](../adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md#storage-and-failure-order), so a request that resumes with `If-Range` gets the whole file again. A client that resumes without `If-Range` can join bytes that the Kernel never checked
 - `Cache-Control: private, no-cache`
 
 PNG, JPEG, GIF, WebP and AVIF answer `inline`, and every other type answers `attachment`. A request whose `If-None-Match` names that tag gets 304 without the bytes, after the same check as a read, and counts no file read in Usage. A refusal answers `Cache-Control: private, no-store`. `miniapp.files.url(fileId)` returns this path, so an `img` or a `fetch` on the app's own origin reads it.

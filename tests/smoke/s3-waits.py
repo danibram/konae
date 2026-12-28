@@ -160,6 +160,10 @@ def main(binary):
                     assert response.read() == PHOTO
                 print("a damaged photo ended as an incomplete response", flush=True)
 
+            def status_of(file):
+                with download(port, file, ana) as response:
+                    return response.status
+
             def access_during_download():
                 with held(gate, is_photo, "halfway"), download(port, photo, ana) as response:
                     assert gate.reached.wait(TIMEOUT)
@@ -171,6 +175,13 @@ def main(binary):
                     gate.release.set()
                     assert response.read() == PHOTO
                 print("a deleted photo is refused while an earlier download ends", flush=True)
+                late = app.upload_private(port, HOST, ana, "late.bin", PHOTO)
+                with held(gate, lambda path: urlsplit(path).path.endswith("/" + late), "before"):
+                    unopened = pool.submit(status_of, late)
+                    assert gate.reached.wait(TIMEOUT), "the download never reached S3"
+                    app.runtime_call(port, HOST, ana, "files_delete", {"fileId": late})
+                assert unopened.result(TIMEOUT) == 404
+                print("a photo deleted before S3 opened it is refused", flush=True)
 
             def checks_overlap(host):
                 time.sleep(WINDOW + .2)
