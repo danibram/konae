@@ -26,6 +26,7 @@ enum Job {
     Run(Work),
     VerifyResponse(ReadCheck),
     RefreshCachedHead(tokio::time::Instant),
+    CheckHeadEarly,
     Shutdown(bool, oneshot::Sender<Result<Option<super::ClosedImage>>>),
 }
 
@@ -260,6 +261,12 @@ impl Database {
             .await
             .context("Durable database stopped before verifying the response.")?
             .map_err(|failure| anyhow::anyhow!("{failure}"))
+    }
+
+    pub fn check_head_early(&self) {
+        if self.external.schedule_early_check() {
+            let _ = self.requests.try_send(Job::CheckHeadEarly);
+        }
     }
 
     pub fn try_local_read(&self) -> Option<OwnedRwLockReadGuard<()>> {
@@ -569,6 +576,7 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
                         _ = writer.refresh_cached_head(deadline) => {}
                     }
                 }
+                Some(Job::CheckHeadEarly) => writer.check_head_early().await,
                 Some(Job::VerifyResponse(first)) => {
                     let batch = completed_responses(first, &mut requests, &mut next_job);
                     let result = writer.verify_read_head().await.map_err(|failure| Arc::from(format!("{failure:#}")));

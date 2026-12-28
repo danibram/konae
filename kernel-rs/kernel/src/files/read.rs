@@ -1,8 +1,10 @@
 use super::*;
-use crate::file_store::Blob;
-use sha2::Digest;
+use super::download::{VerifiedReader, body_that_reads_ahead};
+use crate::file_store::{Blob, UntilOpened};
 use std::{io::Cursor, ops::Range};
 use tokio::io::AsyncReadExt;
+
+const RESPONSE_CHUNK: usize = 64 * 1024;
 
 pub async fn serve_file(
     State(state): State<AppState>,
@@ -59,17 +61,14 @@ impl<'a> FileReads<'a> {
         if size > maximum {
             return Err(FileReadError::Limit);
         }
-        let blob = file.open_blob(None).await?;
+        let name = file.metadata["name"].as_str().unwrap_or(id).to_owned();
+        let content_type = file.content_type().to_owned();
+        let folder = file.metadata["folder"].as_str().map(str::to_owned);
+        let blob = file.open(None).await?;
         if blob.length != size {
             return Err(FileReadError::Unavailable("File size differs from its published index.".into()));
         }
-        Ok(Some(OpenFile::from_blob(
-            file.id().to_owned(),
-            file.metadata["name"].as_str().unwrap_or(id).to_owned(),
-            file.content_type().to_owned(),
-            file.metadata["folder"].as_str().map(str::to_owned),
-            blob,
-        )))
+        Ok(Some(OpenFile::from_blob(id.to_owned(), name, content_type, folder, blob)))
     }
 
     async fn resolve(
@@ -87,8 +86,7 @@ impl<'a> FileReads<'a> {
         if matches!(reader, FileReader::ApiKey(_)) && !valid_file_id(id) {
             return Ok(None);
         }
-        let index = super::index::lock_published_index(self.state, &self.deployment.id)
-.await.map_err(|failure| FileReadError::Unavailable(failure.to_string()))?;
+        let index = published_index(self.state, &self.deployment.id).await?;
         let Some(metadata) = find_file_metadata(self.state, &self.deployment.id, id)
             .await
             .map_err(|failure| {
@@ -102,7 +100,7 @@ impl<'a> FileReads<'a> {
             state: self.state,
             deployment: &self.deployment.id,
             metadata,
-            _index: index,
+            _index: UntilOpened::hold(self.state.files.store.as_ref(), index),
         }))
     }
 }
@@ -180,10 +178,10 @@ struct AuthorizedFile<'a> {
     state: &'a AppState,
     deployment: &'a str,
     metadata: Value,
-    _index: Option<NamedLockGuard>,
+    _index: UntilOpened<Option<NamedLockGuard>>,
 }
 
-impl AuthorizedFile<'_> {
+impl<'a> AuthorizedFile<'a> {
     fn id(&self) -> &str {
         self.metadata["id"]
             .as_str()
@@ -200,63 +198,21 @@ impl AuthorizedFile<'_> {
             .unwrap_or("application/octet-stream")
     }
 
-    async fn verify_recovery(&self) -> Result<(), FileReadError> {
-        self.state
-            .app_recovery
-            .verify_available(self.deployment)
-            .await
-            .map_err(|failure| FileReadError::Unavailable(failure.to_string()))
+    fn verifies_while_sending(&self, range: Option<&Range<u64>>) -> bool {
+        range.is_none() && self.size() > RESPONSE_CHUNK as u64 && self.state.app_recovery.protects(self.deployment)
     }
 
-    async fn open_blob(&self, range: Option<Range<u64>>) -> Result<Blob, FileReadError> {
-        let protected = self.state.app_recovery.protects(self.deployment);
-        if protected {
-            self.verify_recovery().await?;
+    async fn open(self, range: Option<Range<u64>>) -> Result<Blob, FileReadError> {
+        let (state, deployment) = (self.state, self.deployment);
+        if !state.app_recovery.protects(deployment) {
+            return self.stored_blob(range).await;
         }
-        let id = self.id();
-        let blob = self
-            .state
-            .files
-            .store
-            .get(
-                self.deployment,
-                id,
-                if protected { None } else { range.clone() },
-).await.map_err(|failure| { eprintln!("konae: could not read file {id}: {failure:#}");
-                FileReadError::Store })?.ok_or(FileReadError::BlobMissing)?;
-        if !protected {
-            return Ok(blob);
-        }
-        let size = self.size();
-        let expected_size = usize::try_from(size).ok();
-        let Some(expected_size) = expected_size
-            .filter(|_| size <= self.state.files.limits.max_file_bytes && blob.length == size)
-        else {
-            return Err(FileReadError::Unavailable(
-                "Protected file size differs from its published index.".into(),
-            ));
-        };
-        let mut bytes = vec![0; expected_size];
-        let mut reader = blob.reader;
-        let complete = async {
-            reader.read_exact(&mut bytes).await?;
-            Ok::<_, std::io::Error>(reader.read(&mut [0]).await? == 0)
-        }
-.await.map_err(|failure| { FileReadError::Unavailable(format!("Protected file could not be read: {failure}")) })?;
-        if !complete
-            || self.metadata["sha256"]
-                .as_str()
-                .is_some_and(|expected| hex::encode(sha2::Sha256::digest(&bytes)) != expected)
-        {
-            return Err(FileReadError::Unavailable(
-                "Protected file bytes differ from their published digest.".into(),
-            ));
-        }
-        if self.metadata["sha256"].as_str().is_none() {
-            self.state.app_recovery.verify_blob_digest(self.deployment, id, &bytes).await
-                .map_err(|error| FileReadError::Unavailable(error.to_string()))?;
-        }
-        self.verify_recovery().await?;
+        let mut blob = self.open_verified().await?;
+        let mut bytes = Vec::with_capacity(blob.length as usize);
+        blob.reader.read_to_end(&mut bytes).await.map_err(|failure| {
+            FileReadError::Unavailable(format!("Protected file could not be read: {failure}"))
+        })?;
+        verify_recovery(state, deployment).await?;
         let mut bytes = axum::body::Bytes::from(bytes);
         if let Some(range) = range {
             let start = usize::try_from(range.start).unwrap_or(usize::MAX);
@@ -273,13 +229,101 @@ impl AuthorizedFile<'_> {
             reader: Box::pin(Cursor::new(bytes)),
         })
     }
+
+    async fn stored_blob(&self, range: Option<Range<u64>>) -> Result<Blob, FileReadError> {
+        let id = self.id();
+        let blob = self.state.files.store.get(self.deployment, id, range).await
+            .map_err(|failure| {
+                eprintln!("konae: could not read file {id}: {failure:#}");
+                FileReadError::Store
+            })?
+            .ok_or(FileReadError::BlobMissing)?;
+        if !self.is_still_published().await? {
+            let _confirmed = published_index(self.state, self.deployment).await?;
+            if !self.is_still_published().await? {
+                return Err(FileReadError::BlobMissing);
+            }
+        }
+        Ok(blob)
+    }
+
+    async fn is_still_published(&self) -> Result<bool, FileReadError> {
+        let published = find_file_metadata(self.state, self.deployment, self.id()).await.map_err(|_| FileReadError::Index)?;
+        Ok(published.is_some_and(|now| ["size", "sha256", "createdAt"].iter().all(|field| now[field] == self.metadata[field])))
+    }
+
+    async fn open_verified(self) -> Result<Blob, FileReadError> {
+        verify_recovery(self.state, self.deployment).await?;
+        let expected = match self.metadata["sha256"].as_str() {
+            Some(sha256) => Some(sha256.to_owned()),
+            None => self.state.app_recovery.confirmed_blob_digest(self.deployment, self.id(), self.size()).await
+                .map_err(|failure| FileReadError::Unavailable(failure.to_string()))?,
+        };
+        let blob = self.stored_blob(None).await?;
+        let size = self.size();
+        if size > self.state.files.limits.max_file_bytes || blob.length != size {
+            return Err(FileReadError::Unavailable(
+                "Protected file size differs from its published index.".into(),
+            ));
+        }
+        Ok(Blob {
+            length: size,
+            reader: Box::pin(VerifiedReader::new(self.id().to_owned(), blob.reader, size, expected)),
+        })
+    }
+}
+
+async fn published_index(state: &AppState, deployment: &str) -> Result<Option<NamedLockGuard>, FileReadError> {
+    super::index::lock_published_index(state, deployment).await
+        .map_err(|failure| FileReadError::Unavailable(failure.to_string()))
+}
+
+async fn verify_recovery(state: &AppState, deployment: &str) -> Result<(), FileReadError> {
+    state.app_recovery.verify_available(deployment).await
+        .map_err(|failure| FileReadError::Unavailable(failure.to_string()))
 }
 
 fn file_not_found() -> Response {
     error(StatusCode::NOT_FOUND, "File not found.")
 }
 
+enum Validator {
+    Strong(HeaderValue),
+    Weak(HeaderValue),
+}
+
+impl Validator {
+    fn of(file: &AuthorizedFile<'_>) -> Option<Self> {
+        let tag = format!("\"{}-{}\"", file.id(), file.size());
+        Some(if file.verifies_while_sending(None) {
+            Self::Weak(HeaderValue::from_str(&format!("W/{tag}")).ok()?)
+        } else {
+            Self::Strong(HeaderValue::from_str(&tag).ok()?)
+        })
+    }
+
+    fn header(&self) -> &HeaderValue {
+        match self {
+            Self::Strong(tag) | Self::Weak(tag) => tag,
+        }
+    }
+
+    fn already_held_by(&self, headers: &HeaderMap) -> bool {
+        if_none_match(headers, self.header())
+    }
+
+    fn accepts_range_of(&self, headers: &HeaderMap) -> bool {
+        match headers.get(header::IF_RANGE) {
+            None => true,
+            Some(held) => matches!(self, Self::Strong(tag) if tag == held),
+        }
+    }
+}
+
 pub fn requested_range(headers: &HeaderMap, size: u64) -> Result<Option<std::ops::Range<u64>>, ()> {
+    if size == 0 {
+        return Ok(None);
+    }
     let Some(value) = crate::server::header_text(headers, header::RANGE) else { return Ok(None);
     };
     let Some(spec) = value.trim().strip_prefix("bytes=") else {
@@ -303,19 +347,18 @@ pub fn requested_range(headers: &HeaderMap, size: u64) -> Result<Option<std::ops
 }
 
 async fn file_response(file: AuthorizedFile<'_>, headers: &HeaderMap) -> Response {
-    let id = file.id();
     let size = file.size();
-
-    let Ok(etag) = HeaderValue::from_str(&format!("\"{id}-{size}\"")) else {
+    let Some(validator) = Validator::of(&file) else {
         return file_not_found();
     };
-    if if_none_match(headers, &etag) {
+    if validator.already_held_by(headers) {
         let mut response = StatusCode::NOT_MODIFIED.into_response();
-        response.headers_mut().insert(header::ETAG, etag);
+        response.headers_mut().insert(header::ETAG, validator.header().clone());
         response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(FILE_CACHE_CONTROL));
         return response;
     }
-    let range = match requested_range(headers, size) {
+    let range = if validator.accepts_range_of(headers) { requested_range(headers, size) } else { Ok(None) };
+    let range = match range {
         Ok(range) => range,
         Err(()) => {
             let mut response = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
@@ -325,17 +368,20 @@ async fn file_response(file: AuthorizedFile<'_>, headers: &HeaderMap) -> Respons
             return response;
         }
     };
-    let blob = match file.open_blob(range.clone()).await { Ok(v) => v, Err(failure) => return failure.into_response() };
-    let content_type = file.content_type();
+    let content_type = file.content_type().to_owned();
     let inline = [
         "image/png",
         "image/jpeg",
         "image/gif",
         "image/webp",
         "image/avif",
-    ].contains(&content_type);
+    ].contains(&content_type.as_str());
+    let streamed = file.verifies_while_sending(range.as_ref());
+    let opened = if streamed { file.open_verified().await } else { file.open(range.clone()).await };
+    let blob = match opened { Ok(v) => v, Err(failure) => return failure.into_response() };
     let length = blob.length;
-    let body = Body::from_stream(tokio_util::io::ReaderStream::with_capacity(blob.reader, 64 * 1024));
+    let sending = tokio_util::io::ReaderStream::with_capacity(blob.reader, RESPONSE_CHUNK);
+    let body = if streamed { body_that_reads_ahead(sending) } else { Body::from_stream(sending) };
     let mut response = Response::new(body);
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
@@ -351,7 +397,7 @@ async fn file_response(file: AuthorizedFile<'_>, headers: &HeaderMap) -> Respons
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
-        HeaderValue::from_str(files::served_type(content_type))
+        HeaderValue::from_str(files::served_type(&content_type))
             .unwrap_or(HeaderValue::from_static("application/octet-stream")),
     );
     headers.insert(
@@ -360,7 +406,7 @@ async fn file_response(file: AuthorizedFile<'_>, headers: &HeaderMap) -> Respons
     );
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; sandbox"));
-    headers.insert(header::ETAG, etag);
+    headers.insert(header::ETAG, validator.header().clone());
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(FILE_CACHE_CONTROL));
     response
 }
@@ -373,6 +419,7 @@ fn if_none_match(headers: &HeaderMap, etag: &HeaderValue) -> bool {
     let Ok(etag) = etag.to_str() else {
         return false;
     };
+    let etag = etag.trim_start_matches("W/");
     value
         .split(',')
         .map(str::trim)
@@ -409,6 +456,30 @@ mod tests {
             size,
             blob: Blob { length: size, reader: Box::pin(Cursor::new(bytes)), },
             remaining: size,
+        }
+    }
+
+    #[test]
+    fn only_a_resumable_file_continues_a_download_that_stopped() {
+        let sent = |name, value: &str| HeaderMap::from_iter([(name, HeaderValue::from_str(value).unwrap())]);
+        let resumable = Validator::Strong(HeaderValue::from_static("\"a-9\""));
+        let whole = Validator::Weak(HeaderValue::from_static("W/\"a-9\""));
+        for (validator, held, resumes) in [
+            (&resumable, "\"a-9\"", true),
+            (&resumable, "W/\"a-9\"", false),
+            (&resumable, "\"b-9\"", false),
+            (&whole, "\"a-9\"", false),
+            (&whole, "W/\"a-9\"", false),
+        ] {
+            assert_eq!(validator.accepts_range_of(&sent(header::IF_RANGE, held)), resumes, "{held}");
+        }
+        for validator in [&resumable, &whole] {
+            assert!(validator.accepts_range_of(&HeaderMap::new()));
+            assert!(validator.already_held_by(&sent(header::IF_NONE_MATCH, "\"b-9\", W/\"a-9\"")));
+            assert!(!validator.already_held_by(&sent(header::IF_NONE_MATCH, "\"b-9\"")));
+        }
+        for range in ["bytes=-1", "bytes=0-", "bytes=0-0"] {
+            assert_eq!(requested_range(&sent(header::RANGE, range), 0), Ok(None), "{range}");
         }
     }
 

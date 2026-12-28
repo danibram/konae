@@ -2,6 +2,7 @@ use super::*;
 
 mod change;
 mod destinations;
+mod download;
 mod ftps;
 mod index;
 mod policy;

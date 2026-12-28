@@ -640,7 +640,7 @@ async fn sweep_app(
             let heads = points.iter().filter_map(|point| point.databases.get(&identity).cloned()).collect::<Vec<_>>();
             repository.roots(&heads).await?
         } else {
-            Roots::default()
+            Roots::none()?
         };
         if is_data {
             let bindings = points.iter().map(|point| &point.binding).chain([&project.binding]);
