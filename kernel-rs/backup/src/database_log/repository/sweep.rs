@@ -38,8 +38,8 @@ struct Stored {
 }
 
 /// What must survive a sweep of one database folder.
-#[derive(Default)]
 pub struct Roots {
+    read_at_ms: u64,
     chains: Vec<WalChain>,
     keys: HashSet<String>,
     /// Uploads that a kept app cut lists. Its bytes can be elsewhere, so a missing
@@ -56,6 +56,16 @@ struct WalChain {
 }
 
 impl Roots {
+    pub fn none() -> Result<Self> {
+        Ok(Self {
+            read_at_ms: now_ms()?,
+            chains: Vec::new(),
+            keys: HashSet::new(),
+            uploads: HashSet::new(),
+            cuts: Vec::new(),
+        })
+    }
+
     /// The metadata of every app cut that a root names.
     pub fn cut_metadata(&self) -> &[serde_json::Value] {
         &self.cuts
@@ -131,6 +141,7 @@ impl Repository {
     /// Reads the current head and everything that it and the given heads need.
     pub async fn roots(&self, earlier: &[ConfirmedHead]) -> Result<Roots> {
         self.ensure_layout_2()?;
+        let read_at_ms = now_ms()?;
         let mut heads = vec![self.versioned_head().await?.head];
         for captured in earlier {
             ensure!(captured.scope == self.scope, "A restore point names another database.");
@@ -172,7 +183,7 @@ impl Repository {
             }
             chains.push(WalChain { snapshot: head.snapshot.at, sequence: head.sequence, external, count });
         }
-        Ok(Roots { chains, keys, uploads, cuts })
+        Ok(Roots { read_at_ms, chains, keys, uploads, cuts })
     }
 
     /// Removes a head whose history only restore points need. They name that history
@@ -222,7 +233,7 @@ impl Repository {
                 "{} needs {needed} log segments up to commit {through} and the bucket holds {found}. The sweep removed nothing.",
                 self.scope);
         }
-        let oldest_write = now_ms()?.saturating_sub(u64::try_from(quiet.as_millis())?);
+        let oldest_write = roots.read_at_ms.saturating_sub(u64::try_from(quiet.as_millis())?);
         let mut swept = Swept::default();
         let (mut rewritable, mut others) = (Vec::new(), Vec::new());
         for object in &stored {
