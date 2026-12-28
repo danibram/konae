@@ -238,8 +238,8 @@ impl AuthorizedFile<'_> {
     }
 
     /// A range or a small file is checked before its response starts, because the digest covers the whole file.
-    fn checks_while_sending(&self, range: Option<&Range<u64>>) -> bool {
-        range.is_none() && self.size() > RESPONSE_CHUNK as u64 && self.state.app_recovery.protects(self.deployment)
+    fn checks_while_sending(&self, whole: bool) -> bool {
+        whole && self.size() > RESPONSE_CHUNK as u64 && self.state.app_recovery.protects(self.deployment)
     }
 
     async fn stored_blob(&self, range: Option<Range<u64>>) -> Result<Blob, FileReadError> {
@@ -395,13 +395,22 @@ async fn file_response(file: AuthorizedFile<'_>, headers: &HeaderMap) -> Respons
     let Ok(etag) = HeaderValue::from_str(&format!("\"{id}-{size}\"")) else {
         return file_not_found();
     };
+    let resumes = headers.get(header::IF_RANGE).is_none_or(|held| held == etag);
+    let range = if resumes { requested_range(headers, size) } else { Ok(None) };
+    let checks_while_sending = file.checks_while_sending(matches!(range, Ok(None)));
+    // A client cannot resume from a weak tag, so it never joins unchecked bytes to a later range.
+    let sent_etag = if checks_while_sending {
+        HeaderValue::from_str(&format!("W/\"{id}-{size}\"")).unwrap_or(etag.clone())
+    } else {
+        etag.clone()
+    };
     if if_none_match(headers, &etag) {
         let mut response = StatusCode::NOT_MODIFIED.into_response();
-        response.headers_mut().insert(header::ETAG, etag);
+        response.headers_mut().insert(header::ETAG, sent_etag);
         response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(FILE_CACHE_CONTROL));
         return response;
     }
-    let range = match requested_range(headers, size) {
+    let range = match range {
         Ok(range) => range,
         Err(()) => {
             let mut response = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
@@ -411,7 +420,6 @@ async fn file_response(file: AuthorizedFile<'_>, headers: &HeaderMap) -> Respons
             return response;
         }
     };
-    let checks_while_sending = file.checks_while_sending(range.as_ref());
     let opened = if checks_while_sending { file.verified_blob().await } else { file.open_blob(range.clone()).await };
     let blob = match opened { Ok(v) => v, Err(failure) => return failure.into_response() };
     let content_type = file.content_type();
@@ -426,12 +434,6 @@ async fn file_response(file: AuthorizedFile<'_>, headers: &HeaderMap) -> Respons
     let sending = tokio_util::io::ReaderStream::with_capacity(blob.reader, RESPONSE_CHUNK);
     let body = if checks_while_sending { read_ahead(sending) } else { Body::from_stream(sending) };
     let mut response = Response::new(body);
-    // A client cannot resume from a weak tag, so it never joins unchecked bytes to a later range.
-    let etag = if checks_while_sending {
-        HeaderValue::from_str(&format!("W/\"{id}-{size}\"")).unwrap_or(etag)
-    } else {
-        etag
-    };
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
@@ -455,7 +457,7 @@ async fn file_response(file: AuthorizedFile<'_>, headers: &HeaderMap) -> Respons
     );
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; sandbox"));
-    headers.insert(header::ETAG, etag);
+    headers.insert(header::ETAG, sent_etag);
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(FILE_CACHE_CONTROL));
     response
 }
