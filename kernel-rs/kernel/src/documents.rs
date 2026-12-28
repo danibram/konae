@@ -4,10 +4,11 @@ use anyhow::{Context, Result, ensure};
 use axum::{
     Router,
     extract::{Path as AxumPath, Request, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
+use crate::{actions::ActionLock, file_store::{Blob, UntilOpened}};
 use konae_processing::{Adapter, typst::{LocalTypst, Render, RenderError, RenderedPdf}};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
@@ -108,22 +109,27 @@ pub fn routes() -> Router<crate::AppState> {
     Router::new().route("/_konae/documents/{key}", get(download))
 }
 
-async fn download(
-    State(state): State<crate::AppState>,
-    AxumPath(key): AxumPath<String>,
-    request: Request,
-) -> Result<Response, Response> {
+struct IssuedPdf {
+    app: String,
+    file: String,
+    size: u64,
+    _lock: UntilOpened<ActionLock>,
+}
+
+fn document_missing() -> Response {
+    (StatusCode::NOT_FOUND, "Document not found.").into_response()
+}
+
+async fn authorize(state: &crate::AppState, key: String, headers: &HeaderMap) -> Result<IssuedPdf, Response> {
     let deployment_missing = || (StatusCode::NOT_FOUND, "Deployment not found.").into_response();
-    let document_missing = || (StatusCode::NOT_FOUND, "Document not found.").into_response();
     let rule_unavailable = || (StatusCode::INTERNAL_SERVER_ERROR, "Document access rule is unavailable.").into_response();
 
-    let headers = request.headers();
-    let deployment = crate::deployment_for(&state, headers).await.ok_or_else(deployment_missing)?;
-    let app_lock = crate::action_lock(&state, &deployment.id, "query").await;
-    let deployment = crate::deployment_by_id(&state, &deployment.id).await.ok_or_else(deployment_missing)?;
+    let deployment = crate::deployment_for(state, headers).await.ok_or_else(deployment_missing)?;
+    let app_lock = crate::action_lock(state, &deployment.id, "query").await;
+    let deployment = crate::deployment_by_id(state, &deployment.id).await.ok_or_else(deployment_missing)?;
     crate::modules::require_on(&deployment.modules, "documents")
         .map_err(|refused| (StatusCode::FORBIDDEN, refused.message).into_response())?;
-    let actor = crate::authenticate_deployment(&state, &deployment, headers).await?
+    let actor = crate::authenticate_deployment(state, &deployment, headers).await?
         .ok_or_else(|| (StatusCode::UNAUTHORIZED, "Sign in to read this document.").into_response())?;
 
     let database = crate::layout::database(&state.data_root, &deployment.id);
@@ -149,27 +155,44 @@ async fn download(
         .map_err(|_| rule_unavailable())?;
     let permit = state.guards.statement_permit(&deployment.id).await
         .map_err(crate::integrations::http::rate_limited)?;
-    let allowed = app_lock.run_sql(&state, &rule, params, permit, crate::actions::SqlExecution::Standard).await
+    let allowed = app_lock.run_sql(state, &rule, params, permit, crate::actions::SqlExecution::Standard).await
         .is_ok_and(|result| result.answer.as_array().is_some_and(|rows| !rows.is_empty()));
     if !allowed {
         return Err(document_missing());
     }
-    // Other actions need this lock. An issued PDF never changes, so its download does not.
-    drop(app_lock);
+    let size = u64::try_from(size).map_err(|_| document_missing())?;
+    Ok(IssuedPdf { app: deployment.id, file, size, _lock: UntilOpened::hold(state.files.store.as_ref(), app_lock) })
+}
 
-    let blob = state.files.store.get(&deployment.id, &file, None).await
-        .ok().flatten().ok_or_else(document_missing)?;
-    if blob.length != size as u64 || blob.length > MAX_PDF_BYTES {
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, "Stored document size does not match its record.").into_response());
+impl IssuedPdf {
+    async fn open(self, state: &crate::AppState) -> Result<(Blob, Option<String>), Response> {
+        let digest = state.app_recovery.confirmed_blob_digest(&self.app, &self.file, self.size).await;
+        let blob = state.files.store.get(&self.app, &self.file, None).await.ok().flatten().ok_or_else(document_missing)?;
+        if blob.length != self.size || blob.length > MAX_PDF_BYTES {
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, "Stored document size does not match its record.").into_response());
+        }
+        Ok((blob, digest.map_err(|_| unverified_document())?))
     }
+}
+
+fn unverified_document() -> Response {
+    (StatusCode::SERVICE_UNAVAILABLE, "Could not verify the stored document.").into_response()
+}
+
+async fn download(
+    State(state): State<crate::AppState>,
+    AxumPath(key): AxumPath<String>,
+    request: Request,
+) -> Result<Response, Response> {
+    let (blob, digest) = authorize(&state, key, request.headers()).await?.open(&state).await?;
     let mut bytes = Vec::with_capacity(blob.length as usize);
     if blob.reader.take(MAX_PDF_BYTES + 1).read_to_end(&mut bytes).await.is_err()
         || bytes.len() as u64 != blob.length
     {
         return Err((StatusCode::INTERNAL_SERVER_ERROR, "Could not read the stored document.").into_response());
     }
-    if state.app_recovery.verify_blob_digest(&deployment.id, &file, &bytes).await.is_err() {
-        return Err((StatusCode::SERVICE_UNAVAILABLE, "Could not verify the stored document.").into_response());
+    if digest.is_some_and(|expected| expected != crate::digest(&bytes)) {
+        return Err(unverified_document());
     }
     Ok(([
         (header::CONTENT_TYPE, "application/pdf"),

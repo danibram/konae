@@ -1,4 +1,3 @@
-"""Count and overlap the S3 requests that a person waits for in an app with S3 heads."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.client import HTTPConnection, IncompleteRead
@@ -20,6 +19,7 @@ DOMAIN = "waits.example.org"
 PHOTO = os.urandom(600_000)
 WINDOW, LEASE = 2, 15
 HEAD_TIMEOUT = LEASE / 5
+SERIAL_HEAD_CHECKS = 3
 TIMEOUT = 20
 
 
@@ -44,8 +44,7 @@ def held(gate, matches, stage, method="GET"):
         gate.open()
 
 
-def txt_record(texts):
-    """Answers every DNS query with one TXT record, and returns the server's address."""
+def dns_server_with_txt(texts):
     server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     server.bind(("127.0.0.1", 0))
 
@@ -61,11 +60,11 @@ def txt_record(texts):
 
 
 @contextmanager
-def download(port, photo, cookie, **conditions):
+def download(port, photo, cookie, method="GET", **conditions):
     headers = {"Host": HOST, "Cookie": cookie, **{name.replace("_", "-"): value for name, value in conditions.items()}}
     connection = HTTPConnection("127.0.0.1", port, timeout=TIMEOUT)
     try:
-        connection.request("GET", f"/_konae/files/{photo}", headers=headers)
+        connection.request(method, f"/_konae/files/{photo}", headers=headers)
         yield connection.getresponse()
     finally:
         connection.close()
@@ -77,7 +76,7 @@ def main(binary):
         env = fixtures.storage(Path(tmp) / "state", gate.endpoint)
         env.update(KONAE_STORAGE_BOOTSTRAP="1", KONAE_APP_IDLE_SECONDS="0",
                    KONAE_STORAGE_LEASE_SECONDS=str(LEASE), KONAE_STORAGE_REVALIDATE_SECONDS=str(WINDOW),
-                   KONAE_DNS_RESOLVER=txt_record(texts))
+                   KONAE_DNS_RESOLVER=dns_server_with_txt(texts))
         with installation.server(binary, env) as (port, _), ThreadPoolExecutor(4) as pool:
             owner = fixtures.create_owner(port)
             fixtures.seed_apps(port, owner, [APP])
@@ -110,15 +109,39 @@ def main(binary):
                     assert pool.submit(saved).result(TIMEOUT) == ["during", "first"]
                     gate.release.set()
                     assert start + response.read() == PHOTO
-                with download(port, photo, ana, If_None_Match=tag) as known:
-                    assert (known.status, known.headers["ETag"]) == (304, tag), (known.status, known.headers["ETag"])
-                with download(port, photo, ana, Range="bytes=1000-") as part:
-                    assert part.status == 206 and part.read() == PHOTO[1000:]
-                    checked = part.headers["ETag"]
-                for held_tag, status in ((tag, 200), (checked, 206)):
-                    with download(port, photo, ana, Range="bytes=1000-", If_Range=held_tag) as resumed:
-                        assert resumed.status == status, (held_tag, resumed.status)
+                with held(gate, is_photo, "before"):
+                    unopened = pool.submit(app.app_request, port, HOST, f"/_konae/files/{photo}", cookie=ana)
+                    assert gate.reached.wait(TIMEOUT), "the download never reached S3"
+                    assert pool.submit(saved).result(TIMEOUT) == ["during", "first"]
+                assert unopened.result(TIMEOUT)[0] == PHOTO
                 print("a query and a save answered during a download", flush=True)
+
+            def photo_conditions():
+                size = len(PHOTO)
+                with download(port, photo, ana) as whole:
+                    tag = whole.headers["ETag"]
+                    assert whole.read() == PHOTO
+                strong = tag.removeprefix("W/")
+                for method, conditions, status, length in (
+                    ("GET", {"If_None_Match": tag}, 304, None),
+                    ("GET", {"If_None_Match": tag, "Range": "bytes=0-9"}, 304, None),
+                    ("GET", {"If_None_Match": tag, "Range": f"bytes={size}-"}, 304, None),
+                    ("GET", {"Range": "bytes=1000-"}, 206, size - 1000),
+                    ("GET", {"Range": "bytes=1000-", "If_Range": tag}, 200, size),
+                    ("GET", {"Range": "bytes=1000-", "If_Range": strong}, 200, size),
+                    ("HEAD", {}, 200, size),
+                    ("HEAD", {"Range": "bytes=0-9"}, 200, size),
+                    ("HEAD", {"Range": f"bytes={size}-"}, 200, size),
+                ):
+                    with download(port, photo, ana, method, **conditions) as answer:
+                        seen = answer.status, answer.headers["ETag"]
+                        assert seen == (status, tag), (method, conditions, seen)
+                        if length is not None:
+                            assert int(answer.headers["Content-Length"]) == length, (method, conditions)
+                            assert method == "HEAD" or answer.read() == PHOTO[size - length:], conditions
+                with download(port, photo, ana, Range=f"bytes={size}-") as beyond:
+                    assert beyond.status == 416, beyond.status
+                print("every answer for one photo carries one ETag", flush=True)
 
             def damaged_photo():
                 gate.edit_body = lambda path, body: body[:-1] + bytes([body[-1] ^ 1]) if is_photo(path) else body
@@ -171,6 +194,21 @@ def main(binary):
                 claimed = claim()
                 assert claimed["status"] == "active", claimed
 
+            def lost_early_checks():
+                time.sleep(WINDOW + .2)
+                lost = set()
+
+                def first_check(path):
+                    return is_app_head(path) and path not in lost and not lost.add(path)
+
+                with held(gate, first_check, "before"):
+                    started = time.monotonic()
+                    assert saved() == ["during", "first"]
+                    waited = time.monotonic() - started
+                assert len(lost) >= 2, lost
+                assert waited < .5 * HEAD_TIMEOUT, f"a lost early check held the request for {waited:.1f} s"
+                print(f"a request answered in {waited:.1f} s after S3 lost the early checks", flush=True)
+
             def slow_heads():
                 time.sleep(WINDOW + .2)
                 with held(gate, is_app_head, "before"):
@@ -178,7 +216,7 @@ def main(binary):
                     refused = refusal(saved)
                     waited = time.monotonic() - started
                 assert refused and refused.startswith("HTTP 503"), refused
-                assert waited < 1.5 * HEAD_TIMEOUT, f"the request waited for two head timeouts: {waited:.1f} s"
+                assert waited < (SERIAL_HEAD_CHECKS + .5) * HEAD_TIMEOUT, f"the early check lengthened an outage to {waited:.1f} s"
                 installation.wait(lambda: refusal(saved) is None, "the app did not recover from the slow heads")
                 print(f"slow heads failed the request in {waited:.1f} s", flush=True)
 
@@ -193,11 +231,13 @@ def main(binary):
                 print("a save after a pause wrote one app head", flush=True)
 
             photos_and_actions()
+            photo_conditions()
             damaged_photo()
             access_during_download()
             checks_overlap(HOST)
             claim_domain()
             checks_overlap(DOMAIN)
+            lost_early_checks()
             slow_heads()
             save_after_a_pause()
 

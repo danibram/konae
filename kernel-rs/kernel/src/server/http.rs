@@ -288,18 +288,11 @@ async fn logical_request(State(state): State<AppState>, mut request: Request, ne
     let failed = FailedRequest::from_request(&request);
     let host = request.headers().get(header::HOST).cloned();
     let stores = AppRoute::of(request.method(), request.uri().path()).stores();
-    let app = crate::routing::expected_app(&state, request.headers()).await
-        .filter(|app| state.app_recovery.protects(&app.id));
+    if let Some(app) = crate::routing::LikelyApp::of(&state, request.headers()) {
+        app.check_heads_early(&state, stores);
+    }
     let available = async {
-        tokio::try_join!(
-            state.app_recovery.verify_request(installation, crate::app_recovery::RequiredStores::All),
-            async {
-                match &app {
-                    Some(app) => state.app_recovery.check_ahead(&app.id, stores).await,
-                    None => Ok(()),
-                }
-            },
-        )?;
+        state.app_recovery.verify_request(installation, crate::app_recovery::RequiredStores::All).await?;
         let operation = Operation(Arc::new(state.copies.operations.clone().read_owned().await));
         request.extensions_mut().insert(operation);
         if let Some(started) = started {

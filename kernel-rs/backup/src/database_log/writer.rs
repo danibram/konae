@@ -157,6 +157,16 @@ impl ExternalState {
         Some(*verified_until)
     }
 
+    pub(super) fn schedule_early_check(&self) -> bool {
+        let Ok(mut current) = self.availability.lock() else { return false };
+        let Availability::Cached { verified_until, scheduled } = &mut *current else { return false };
+        if *scheduled || tokio::time::Instant::now() < *verified_until || self.uncertain.load(Ordering::Acquire) {
+            return false;
+        }
+        *scheduled = true;
+        true
+    }
+
     pub(super) fn ready(&self) -> bool {
         self.ready_with_margin(Duration::ZERO)
     }
@@ -513,6 +523,14 @@ impl Writer {
         }
     }
 
+    pub(super) async fn check_head_early(&mut self) {
+        if matches!(self.external.availability(), Availability::Cached { .. })
+            && !self.external.fresh() && self.require_ready().is_ok()
+        {
+            let _ = tokio::time::timeout(self.repository.head_call_timeout() / 4, self.check_remote_head()).await;
+        }
+    }
+
     async fn check_remote_head(&mut self) -> Result<()> {
         self.external.record_verified();
         if let Some(window) = self.repository.read_window() {
@@ -775,13 +793,15 @@ impl Writer {
             let segment = cursor.capture(&mut input, frames)?;
             self.wal = Some(cursor);
             segment };
-        let sequence = match segment {
-            Some(segment) => {
-                self.repository
-                    .append_with_app_cut(&mut self.lease, &segment, app_cut)
-.await? } None => { if let Some(cut) = app_cut { self.repository.publish_app_cut(&mut self.lease, cut).await?;
-                }
-                self.lease.sequence() } };
+        let sequence = match (segment, app_cut) {
+            (Some(segment), Some(cut)) => self.repository.append_with_app_cut(&mut self.lease, &segment, cut).await?,
+            (Some(segment), None) => self.repository.append(&mut self.lease, &segment).await?,
+            (None, Some(cut)) => {
+                self.repository.publish_app_cut(&mut self.lease, cut).await?;
+                self.lease.sequence()
+            }
+            (None, None) => self.lease.sequence(),
+        };
         self.require_publisher()?;
         self.sync_deadline();
         Ok(sequence)

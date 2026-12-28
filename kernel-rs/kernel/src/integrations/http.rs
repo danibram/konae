@@ -1091,7 +1091,10 @@ async fn read_file(
     request: Request,
 ) -> Response {
     let client = state.guards.client_ip(crate::request_peer(&request), request.headers());
-    let headers = request.headers().clone();
+    let mut headers = request.headers().clone();
+    if request.method() == axum::http::Method::HEAD {
+        headers.remove(header::RANGE);
+    }
     let Some(deployment) = deployment_for(&state, &headers).await else {
         return error(StatusCode::NOT_FOUND, "Deployment not found.");
     };

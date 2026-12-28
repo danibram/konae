@@ -18,17 +18,34 @@ impl std::fmt::Debug for InlineWal {
     }
 }
 
-/// An immutable object that S3 must hold before a head can name it.
-pub(super) enum TailObject {
-    /// The tail that the previous head embeds, under the key it reserved.
-    Sealed(SegmentRef, Vec<u8>),
+pub(super) enum PlannedHead {
+    Embedded(EmbeddedHead),
+    Uploads(HeadWithUploads),
+}
+
+pub(super) struct EmbeddedHead(Head);
+
+impl EmbeddedHead {
+    pub(super) fn into_head(self) -> Head {
+        self.0
+    }
+}
+
+pub(super) struct HeadWithUploads {
+    head: Head,
+    uploads: Vec<SegmentUpload>,
+}
+
+enum SegmentUpload {
+    EmbeddedTail(SegmentRef, Vec<u8>),
     New(String, Vec<u8>),
 }
 
-fn planned(objects: &mut Vec<TailObject>, key: String, bytes: Vec<u8>) -> Object {
-    let object = Object { key: key.clone(), sha256: hex::encode(Sha256::digest(&bytes)) };
-    objects.push(TailObject::New(key, bytes));
-    object
+impl SegmentUpload {
+    fn new(key: String, bytes: Vec<u8>) -> (Object, Self) {
+        let object = Object { key: key.clone(), sha256: hex::encode(Sha256::digest(&bytes)) };
+        (object, Self::New(key, bytes))
+    }
 }
 
 impl InlineWal {
@@ -187,15 +204,9 @@ impl Repository {
         Ok((metadata, segment, payload))
     }
 
-    /// Builds the head that names `segment` and the objects S3 needs before that head.
-    pub(super) async fn plan_tail(
-        &self,
-        mut head: Head,
-        segment: &Segment,
-        last: u64,
-        key: String,
-    ) -> Result<(Head, Vec<TailObject>)> {
-        let mut objects = Vec::new();
+    pub(super) async fn plan_tail(&self, mut head: Head, segment: &Segment, last: u64) -> Result<PlannedHead> {
+        let key = format!("segments/{last:020}-{}", id());
+        let mut uploads = Vec::new();
         let business = self.app_read_window.is_some() && head.app_cut.is_some();
         let mut joined = None;
         if let Some(inline) = head.inline.take() {
@@ -214,7 +225,7 @@ impl Repository {
                 }
             }
             if joined.is_none() {
-                objects.push(TailObject::Sealed(tail.clone(), payload));
+                uploads.push(SegmentUpload::EmbeddedTail(tail.clone(), payload));
             }
         }
         let (first, size, payload, packed) = match joined {
@@ -245,8 +256,10 @@ impl Repository {
                 (None, suffix)
             } else {
                 let (prefix, suffix) = payload.split_at(payload.len() - SUFFIX_BYTES);
+                let (object, upload) = SegmentUpload::new(format!("segments/{last:020}-{}", id()), prefix.to_vec());
+                uploads.push(upload);
                 (
-                    Some(planned(&mut objects, format!("segments/{last:020}-{}", id()), prefix.to_vec())),
+                    Some(object),
                     STANDARD.encode(zstd::bulk::compress(suffix, 1)?),
                 )
             };
@@ -258,7 +271,9 @@ impl Repository {
             }
         } else {
             head.format = FORMAT;
-            planned(&mut objects, key, payload)
+            let (object, upload) = SegmentUpload::new(key, payload);
+            uploads.push(upload);
+            object
         };
         head.sequence = last;
         head.tail = Some(SegmentRef {
@@ -266,17 +281,25 @@ impl Repository {
             last,
             object,
         });
-        Ok((head, objects))
+        Ok(if uploads.is_empty() {
+            PlannedHead::Embedded(EmbeddedHead(head))
+        } else {
+            PlannedHead::Uploads(HeadWithUploads { head, uploads })
+        })
     }
 
-    pub(super) async fn store_tail(&self, objects: Vec<TailObject>) -> Result<()> {
-        for object in objects {
-            match object {
-                TailObject::Sealed(tail, payload) => self.store_inline_segment(&tail, payload).await?,
-                TailObject::New(key, payload) => self.put_immutable(&key, payload).await?,
+    pub(super) async fn upload(&self, planned: PlannedHead) -> Result<Head> {
+        let HeadWithUploads { head, uploads } = match planned {
+            PlannedHead::Embedded(head) => return Ok(head.into_head()),
+            PlannedHead::Uploads(planned) => planned,
+        };
+        for upload in uploads {
+            match upload {
+                SegmentUpload::EmbeddedTail(tail, payload) => self.store_inline_segment(&tail, payload).await?,
+                SegmentUpload::New(key, payload) => self.put_immutable(&key, payload).await?,
             }
         }
-        Ok(())
+        Ok(head)
     }
 
     /// Prepare the captured head for inventory without changing the live head.
