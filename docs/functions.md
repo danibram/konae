@@ -245,16 +245,44 @@ Declare the cron in the Capsule and publish the app. The same release enables Fu
 
 For one SQL mutation on a fixed interval, a `schedule` on the mutation needs no runner. [Run work on a timer](./what-konae-offers.md#run-work-on-a-timer-schedule-or-cron) compares the two.
 
+This job releases expired booking holds on weekday mornings. For a new app, copy each file below. For an existing app, add the table and merge the named entries into the corresponding JSON objects.
+
+Add the booking holds table to `app/schema.sql`. Store both timestamps in Unix milliseconds.
+
+```sql app/schema.sql
+CREATE TABLE IF NOT EXISTS holds (
+  id INTEGER PRIMARY KEY,
+  expires_at INTEGER NOT NULL,
+  released_at INTEGER
+);
+```
+
+In `app/actions.json`, reserve the mutation for scheduled Functions with `"access": "scheduled"`. The Kernel supplies the current time. A second run leaves released holds alone. Scheduled Functions can also call Actions that allow anonymous access.
+
+```json app/actions.json
+{
+  "version": 1,
+  "actions": {
+    "holds.expire": {
+      "kind": "mutation",
+      "access": "scheduled",
+      "statement": "UPDATE holds SET released_at = ?1 WHERE released_at IS NULL AND expires_at <= ?1",
+      "bindings": [{ "source": "kernel", "field": "now" }]
+    }
+  }
+}
+```
+
 In `app/functions.json`, declare a Function with `"access": "scheduled"`. Leave out `mount` and `methods`. The Kernel calls this Function internally, so it has no HTTP route.
 
-```json
+```json app/functions.json
 {
   "version": 1,
   "functions": {
     "cleanup": {
       "entry": "functions/cleanup.ts",
       "access": "scheduled",
-      "actions": ["sessions.expire"]
+      "actions": ["holds.expire"]
     }
   }
 }
@@ -262,7 +290,7 @@ In `app/functions.json`, declare a Function with `"access": "scheduled"`. Leave 
 
 In `app/crons.json`, name the job, its cron expression and the Function to run.
 
-```json
+```json app/crons.json
 {
   "version": 1,
   "crons": {
@@ -276,11 +304,15 @@ In `app/crons.json`, name the job, its cron expression and the Function to run.
 
 This runs at 08:00 UTC from Monday through Friday. The five fields are minute, hour, day of month, month and day of week. Use numbers, `*`, lists such as `1,3,5`, ranges such as `1-5` and steps such as `*/15`. Sunday is `0` or `7`. If both day fields are restricted, either can match. An app can declare up to 32 jobs.
 
-Export the same `handle(request, context)` as an HTTP Function. The Kernel passes an empty POST request, the job ID as `cron` and the scheduled UTC time in Unix milliseconds as `scheduledAt` in the query string. `context.actor.userId` is null. Set `"access": "scheduled"` on a Server Action reserved for scheduled Functions. Scheduled Functions may also call actions that already allow anonymous access.
+Export the same `handle(request, context)` as an HTTP Function. The Kernel passes an empty POST request, the job ID as `cron` and the scheduled UTC time in Unix milliseconds as `scheduledAt` in the query string. `context.actor.userId` is null.
 
-```ts
-export async function handle(_request, context) {
-  await context.actions.call("sessions.expire", {});
+Save the handler as `app/functions/cleanup.ts`. The generated `FunctionContext<"cleanup">` type checks each call against the Function's allowlist.
+
+```ts app/functions/cleanup.ts
+import type { FunctionContext } from "konae:functions";
+
+export async function handle(_request: Request, context: FunctionContext<"cleanup">) {
+  await context.actions.call("holds.expire", {});
   return new Response(null, { status: 204 });
 }
 ```
