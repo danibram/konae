@@ -29,7 +29,7 @@ export function observeLocalKernel(kernel: KernelProcess, reportError?: (text: s
   };
   const stdout = collect(server.stdout);
   const stderr = collect(server.stderr, reportError);
-  const listening = () => /listening on/.test(output);
+  const listening = () => /^Kernel listening on \d+$/m.test(output);
   const waitForStart = async (canWait: () => boolean) => {
     while (canWait() && !listening() && server.exitCode === null) await Bun.sleep(100);
     return { output, listening: listening() };
