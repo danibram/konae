@@ -8,6 +8,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Changed
 
+- With [S3 installation storage](./docs/operate.md#installation-storage-in-s3), publishing many changed files takes less time. The Kernel stores up to eight at once, where it stored one after another. In a local test with simulated S3 delays, a release with 951 changed files went from 64 to 11 seconds.
 - After an import that replaces the data of an app with passkeys, the editor names the address where those passkeys work and says how people can sign in if the hostname changed. `project_import` returns the same text as [`passkeyNotice`](./docs/reference/export-and-import.md#import-into-an-existing-app).
 
 ### Fixed
