@@ -162,7 +162,8 @@ def main(binary):
         offset = len(gate.observe())
         with installation.server(binary, env):
             writes = [urlsplit(e["path"]).path for e in gate.observe()[offset:] if e["method"] == "PUT"]
-            assert writes and all(path.endswith("/installation/head") for path in writes), writes
+            state = [path for path in writes if "/installation/condition-probes/" not in path]
+            assert state and all(path.endswith("/installation/head") for path in state), writes
 
 
 if __name__ == "__main__":

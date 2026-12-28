@@ -267,6 +267,9 @@ pub async fn offline(root: &Path) -> Result<OfflineStore> {
     let lock = crate::file_store::hold_kernel_lock(root)?;
     let config = crate::app_recovery::StorageConfig::settled(root).await?;
     crate::app_recovery::storage::validate_admission(root, config.as_ref())?;
+    if let Some(config) = &config {
+        config.require_enforced_conditions().await?;
+    }
     if config.as_ref().is_none_or(|config| config.bootstrap) {
         migrate(root)?;
         drop(open(root)?);

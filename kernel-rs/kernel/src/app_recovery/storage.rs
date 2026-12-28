@@ -115,6 +115,10 @@ impl StorageConfig {
         Ok(Some(config))
     }
 
+    pub(crate) async fn require_enforced_conditions(&self) -> Result<()> {
+        self.repository(Store::Installation)?.require_enforced_conditions().await
+    }
+
     /// Whether the bucket of a layout 1 volume already has the installation in layout 2.
     pub(crate) async fn moved(&self) -> Result<bool> {
         if self.s3.layout == BucketLayout::V2 {

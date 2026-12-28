@@ -12,7 +12,7 @@ New recovery points omit generated files in `dist/` and `server/`. The recovered
 
 The operator sets up the repository once, enrolls the app, and replaces the Kernel when its volume is lost.
 
-1. **Provision the bucket.** Create a private S3 bucket that supports conditional writes with ETags. Give the Kernel credentials that can read and write the app's objects under `sqlite-wal/v1/<app-id>/`.
+1. **Provision the bucket.** Create a private S3 bucket on a [store that enforces conditional writes](operate.md#stores-that-enforce-conditional-writes). Give the Kernel credentials that can read and write the app's objects under `sqlite-wal/v1/<app-id>/`.
 2. **Keep the secret.** Store the encryption secret in your operator's secret store. A replacement Kernel needs the same secret.
 3. **Set the repository settings.** See [Configure the repository](#configure-the-repository).
 4. **Enroll the app.** See [Enroll the existing app](#enroll-the-existing-app).
@@ -20,7 +20,7 @@ The operator sets up the repository once, enrolls the app, and replaces the Kern
 
 ## Configure the repository
 
-The bucket must be private and support conditional writes with ETags. The Kernel's credentials read and write the app's objects under `sqlite-wal/v1/<app-id>/`. A replacement Kernel needs the same encryption secret.
+The bucket must be private and its store must enforce conditional writes. The Kernel checks this at each start and exits if the store fails. The Kernel's credentials read and write the app's objects under `sqlite-wal/v1/<app-id>/`. A replacement Kernel needs the same encryption secret.
 
 
 | Setting | Value |
