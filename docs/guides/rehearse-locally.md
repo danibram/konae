@@ -68,7 +68,7 @@ The local Kernel binds to loopback and uses its own accounts, rows and files.
 
 - Email goes to `.konae/kernel/mail-testbox.jsonl`.
 - Call actions are captured without DNS, secret-based authentication, app dispatch or HTTP.
-- Schedule timers pause. Run a declared schedule by hand with `konae test schedule`.
+- Schedule timers pause. Run a declared schedule by hand with `konae test schedule`. If the result has `ran: true` and a `notice` or `usage` warning, the mutation committed. Check `konae events` before running it again.
 - Google sign-in is refused.
 - Browser connections to external origins are blocked.
 

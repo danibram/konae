@@ -330,7 +330,7 @@ The Kernel stores each call in the app database. The dispatcher gives ready apps
 
 - An attempt has 10 seconds. An answer over 64 KiB ends the call with `answer-too-large`.
 - A network failure, a timeout, a DNS failure, 408, 425, 429 or a 5xx is retried after 30 seconds, then 1, 2 and 4 minutes, up to 5 attempts. Any other answer is final.
-- An app queues at most 20 calls in any 60 seconds, or `KONAE_CALLS_PER_MINUTE`. The next is refused with `This app reached its limit of calls in the last minute. Try again in a minute.`
+- An app queues at most 20 calls in any 60 seconds, or `KONAE_CALLS_PER_MINUTE`. MCP returns `rate-limited` for the next call. HTTP returns `This app reached its limit of calls in the last minute. Try again in a minute.`
 - An app in maintenance sends nothing until it leaves maintenance.
 
 When a call ends, the Kernel applies its accepted `then` mutation without an app user. It stores the response before running the continuation. Recovery can finish the continuation without making the HTTP call again. The continuation reads each of its inputs by a JSON pointer from this document:
@@ -345,7 +345,7 @@ When a call ends, the Kernel applies its accepted `then` mutation without an app
 
 - A pointer that finds nothing leaves its input out, so it binds NULL when the input is nullable.
 - A string input takes a number, a boolean or a structure as its JSON text.
-- The `then` mutation must be a mutation with no HTTP route and no actor binding, and every required input must be filled.
+- Set `access` to `anonymous` on the `then` mutation. The Kernel runs it without an app session. An `authenticated` continuation fails with `actor-not-allowed` even if the request succeeded. Omit HTTP routes and actor bindings and fill every required input.
 - `miniapp.actions.call` refuses the `then` mutation with `Action <name> runs only after the call <call> answers.`
 - The `then` mutation counts in Usage as an action, or under `refused` when its guard refuses.
 - The `then` mutation's `notify` sends as any mutation's does. A notice to `actor` records `no-account`.

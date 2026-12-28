@@ -31,10 +31,14 @@ async function publishGallery({ owner }: Kernel) {
     body: files["index.html"], script: files["app.js"], styles: files["styles.css"],
     runtime: await Bun.file("src/mcp/runtime.js").text(),
   });
-  const { receipt } = await release(owner, {
+  const payload = {
     project, visibility: manifest.visibility, initialSignupPolicy: { mode: "open" },
     artifact: { version: 1, entrypoint: "index.html", files: { "index.html": html } },
-  }, project.id);
+  };
+  await expect(release(owner, {
+    ...payload, initialModules: { auth: { on: true }, files: { on: false }, actions: { on: true } },
+  }, project.id)).rejects.toMatchObject({ refusal: { code: "module.off", message: expect.stringContaining("Module files is off") } });
+  const { receipt } = await release(owner, payload, project.id);
   expect(await owner.call("project_inspect", { projectId: project.id })).toMatchObject({ deployment: { url: receipt.url } });
   return { receipt, guard: remove.guard };
 }

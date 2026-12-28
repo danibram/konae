@@ -1,17 +1,27 @@
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-module = runpy.run_path(str(Path(__file__).parents[2] / "tests/smoke/qualify-images.py"))
+smoke = Path(__file__).parents[2] / "tests/smoke"
+module = runpy.run_path(str(smoke / "qualify-images.py"))
 qualify, release_failures = module["qualify"], module["release_failures"]
+
+
+class SmokeCommands(unittest.TestCase):
+    def test_require_assertions_before_starting_a_drill(self):
+        for script in ("app-recovery.py", "block-retention.py", "copy-health.py", "upgrade.py"):
+            with self.subTest(script=script):
+                result = subprocess.run([sys.executable, "-BO", smoke / script], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Smoke tests require assertions", result.stderr)
 
 
 class Placement(unittest.TestCase):
     def test_isolation_groups_smt_threads_and_keeps_small_workers_shared(self):
-        smoke = Path(__file__).parents[2] / "tests/smoke"
         with patch.object(sys, "path", [str(smoke), *sys.path]):
             isolate = runpy.run_path(str(smoke / "with-minio.py"))["isolate_load_generator"]
         with patch.object(sys, "platform", "linux"), \
@@ -109,6 +119,9 @@ class ReleaseLatency(unittest.TestCase):
         self.assertTrue(self.failures([1.0] * 5, [1.0] * 5, functionalOk=False))
         self.assertTrue(self.failures([1.0] * 5, [1.0] * 5, generatorDelayed=True))
         self.assertTrue(self.failures([1.0] * 5, [1.0] * 5, budgetFailures=["neighborIdle"]))
+
+    def test_a_partial_candidate_report_cannot_qualify_the_release(self):
+        self.assertEqual(self.failures([1.0] * 4, [1.0] * 5), ["too few valid runs to compare"])
 
     def test_a_reference_that_cannot_be_measured_blocks(self):
         self.assertEqual(self.failures([1.0] * 5, [1.0] * 2), ["too few valid runs to compare"])

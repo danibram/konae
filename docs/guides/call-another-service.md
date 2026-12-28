@@ -41,12 +41,12 @@ Declare an action of `"kind": "call"` and the Kernel sends the request from its 
     { "projectId": "<id>", "name": "inbox_events", "value": "<the receiving app's route secret>", "use": "call" }
     ```
 
-4. **Declare the `then` mutation.** The Kernel runs it once when the call ends, delivered or failed, with no actor. It must be a mutation with no HTTP route and no `actor` binding, and nothing else may call it. Each of its inputs is a JSON pointer into `/ok`, `/status`, `/error`, `/body` or `/input`. This one records the answer.
+4. **Declare the `then` mutation.** Set `access` to `anonymous` on the continuation because the Kernel runs it without a user session. Keep `status.escalate` authenticated. The Kernel reserves `status.escalated` for the call and refuses direct invocations. Omit HTTP routes and `actor` bindings from the continuation. Each of its inputs is a JSON pointer into `/ok`, `/status`, `/error`, `/body` or `/input`. This one records the answer.
 
     ```json
     "status.escalated": {
       "kind": "mutation",
-      "access": "authenticated",
+      "access": "anonymous",
       "statement": "INSERT INTO escalations (component, changed_at, status, filed, error, answered_at) VALUES (?1, ?2, ?3, ?4, COALESCE(?5, ?6), ?7)",
       "bindings": [
         { "source": "input", "key": "component", "type": "string", "maxLength": 40 },
