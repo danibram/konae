@@ -207,10 +207,18 @@ def main(binary):
                     gate.edit_body = None
                 print("a download waits until S3 confirms a deletion", flush=True)
 
+            def is_installation_head(path):
+                return urlsplit(path).path.endswith("/installation/head")
+
+            def installation_check_expired():
+                answered = [e["finished"] for e in gate.observe() if is_installation_head(e["path"]) and "finished" in e]
+                return time.monotonic() - max(answered) > WINDOW + .2
+
             def checks_overlap(host):
                 time.sleep(WINDOW + .2)
+                installation.wait(installation_check_expired, "background checks kept the installation fresh")
                 offset = len(gate.observe())
-                with held(gate, lambda path: urlsplit(path).path.endswith("/installation/head"), "before"):
+                with held(gate, is_installation_head, "before"):
                     query = pool.submit(saved, host)
                     assert gate.reached.wait(TIMEOUT), "no installation check"
                     installation.wait(
