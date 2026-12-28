@@ -124,6 +124,12 @@ pub async fn store_contract(store: &dyn FileStore, scratch: &Path) {
     }
     assert_eq!(read_all(store, &deployment, &a).await.unwrap().unwrap(), b"0123456789");
     assert_eq!(read_all(store, &deployment, &b).await.unwrap().unwrap(), vec![9u8; 200_000]);
+    if store.keeps_uploads_for_cuts() {
+        std::fs::write(&source, b"9876543210").unwrap();
+        let replaced = store.put(&deployment, &a, &source).await.unwrap_err();
+        assert_eq!(replaced.to_string(), format!("File {a} already holds other contents."));
+        assert_eq!(read_all(store, &deployment, &a).await.unwrap().unwrap(), b"0123456789");
+    }
     let mut part = store.get(&deployment, &a, Some(2..5)).await.unwrap().unwrap();
     assert_eq!(part.length, 3);
     let mut bytes = Vec::new();
@@ -178,6 +184,9 @@ async fn fake_s3_server(page_size: usize) -> (String, FakeS3Metrics) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
         let full_key = format!("{bucket}/{key}");
         metrics.requests.lock().unwrap().push(FakeS3Request { method: "PUT", key: full_key.clone(), request_bytes: body.len() as u64, response_bytes: 0 });
+        if headers.contains_key(header::IF_NONE_MATCH) && objects.lock().unwrap().contains_key(&full_key) {
+            return (StatusCode::PRECONDITION_FAILED, "<Error><Code>PreconditionFailed</Code></Error>").into_response();
+        }
         let owned = headers.get("x-amz-meta-konae-owner").is_some_and(|value| value == "files-v1");
         objects.lock().unwrap().insert(full_key, (body.to_vec(), now, owned));
         (StatusCode::OK, [(header::ETAG, "\"fake\"")]).into_response()

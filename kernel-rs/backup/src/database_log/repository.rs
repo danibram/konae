@@ -2,10 +2,10 @@ mod cache;
 mod head_trace;
 mod inline;
 mod sweep;
-use inline::{INLINE_FORMAT, InlineWal};
+use inline::{EmbeddedHead, INLINE_FORMAT, InlineWal, PlannedHead};
 use head_trace::HeadTrace;
 pub use cache::ClosedImage;
-pub use sweep::{Roots, StillOwner, Swept};
+pub use sweep::{Roots, StillOwner, Swept, spare_from_sweep};
 use crate::hex_lower;
 use super::CopyObjects;
 use super::wal::{MAX_SEGMENT_BYTES, Segment};
@@ -526,6 +526,16 @@ struct Head {
     app_cut: Option<AppCutRef>,
 }
 
+impl Head {
+    fn next_epoch(&self) -> Result<u64> {
+        self.epoch.checked_add(1).context("Durable database epoch exhausted.")
+    }
+
+    fn sequence_after(&self, segment: &Segment) -> Result<u64> {
+        self.sequence.checked_add(u64::from(segment.commit_count())).context("Durable sequence exhausted.")
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 struct SnapshotManifest {
     bytes: u64,
@@ -1037,8 +1047,7 @@ impl Repository {
         if earlier.as_ref().is_some_and(|earlier| earlier.head.until_ms > now) {
             return Err(LeaseHeld.into());
         }
-        let epoch = earlier.as_ref().map_or(0, |earlier| earlier.head.epoch)
-            .checked_add(1).context("Durable database epoch exhausted.")?;
+        let epoch = earlier.as_ref().map_or(Ok(1), |earlier| earlier.head.next_epoch())?;
         let snapshot = self.put_snapshot(image, 0, None).await?;
         self.claim_head(
             Head {
@@ -1334,7 +1343,7 @@ impl Repository {
     fn bump_ownership(&self, head: &mut Head) -> Result<()> {
         head.owner = id();
         head.node.clone_from(&self.node);
-        head.epoch = head.epoch.checked_add(1).context("Durable database epoch exhausted.")?;
+        head.epoch = head.next_epoch()?;
         Ok(())
     }
 
@@ -1406,8 +1415,8 @@ impl Repository {
 
     pub async fn reclaim_if_unchanged(&self, lease: &mut Lease) -> Result<u64> {
         ensure!(lease.scope == self.scope && lease.is_reclaimable(), LeaseReplaced);
-        let observed = self.read_lease_head(lease).await?;
         if let Some(pending) = lease.pending() {
+            let observed = self.read_lease_head(lease).await?;
             let version = self.resolve_pending(lease, observed, &pending).await?;
             if tokio::time::Instant::now() < pending.deadline {
                 lease.hold(version, pending.deadline);
@@ -1418,8 +1427,7 @@ impl Repository {
             lease.expire();
         }
         let mut proposed = lease.version.head.clone();
-        proposed.epoch = proposed.epoch.checked_add(1)
-            .context("Durable database epoch exhausted.")?;
+        proposed.epoch = proposed.next_epoch()?;
         self.publish_lease(lease, proposed).await?;
         Ok(lease.epoch())
     }
@@ -1497,15 +1505,33 @@ impl Repository {
     }
 
     pub async fn append(&self, lease: &mut Lease, segment: &Segment) -> Result<u64> {
-        self.append_with_app_cut(lease, segment, None).await
+        if !self.commit_can_claim(lease) {
+            return self.append_under_lease(lease, segment, None).await;
+        }
+        let head = lease.version.head.clone();
+        let last = head.sequence_after(segment)?;
+        let plan = self.plan_tail(head, segment, last);
+        let planned = if lease.is_live() { self.renew_during(lease, plan).await? } else { plan.await? };
+        match planned {
+            PlannedHead::Embedded(head) => self.claim_with(lease, head).await?,
+            PlannedHead::Uploads(_) => {
+                if !lease.is_live() {
+                    self.reclaim_if_unchanged(lease).await?;
+                }
+                let mut head = self.renew_during(lease, self.upload(planned)).await?;
+                head.epoch = lease.epoch();
+                self.advance(lease, head).await?;
+            }
+        }
+        Ok(last)
     }
 
     /// A renewal changes only the revision and expiry, and `advance` sets both again.
-    async fn renew_during(
+    async fn renew_during<T>(
         &self,
         lease: &mut Lease,
-        transfer: impl std::future::Future<Output = Result<()>>,
-    ) -> Result<()> {
+        transfer: impl std::future::Future<Output = Result<T>>,
+    ) -> Result<T> {
         let mut transfer = std::pin::pin!(transfer);
         loop {
             let due = lease.remaining().saturating_sub(self.duration / 2);
@@ -1521,20 +1547,47 @@ impl Repository {
         &self,
         lease: &mut Lease,
         segment: &Segment,
+        app_cut: PreparedAppCut,
+    ) -> Result<u64> {
+        self.checked_package(&app_cut).await?;
+        self.append_under_lease(lease, segment, Some(app_cut)).await
+    }
+
+    async fn append_under_lease(
+        &self,
+        lease: &mut Lease,
+        segment: &Segment,
         app_cut: Option<PreparedAppCut>,
     ) -> Result<u64> {
-        self.ensure_prepared_app_cut(app_cut.as_ref()).await?;
         self.require_recovered(lease)?;
-        let mut proposed = lease.version.head.clone();
-        let last = proposed.sequence.checked_add(u64::from(segment.commit_count()))
-            .context("Durable sequence exhausted.")?;
+        let mut head = lease.version.head.clone();
+        let last = head.sequence_after(segment)?;
         if let Some(cut) = app_cut {
-            proposed.app_cut = Some(cut.reference(last));
+            head.app_cut = Some(cut.reference(last));
         }
-        let tail = self.append_tail(&mut proposed, segment, last, format!("segments/{last:020}-{}", id()));
-        self.renew_during(lease, tail).await?;
-        self.advance(lease, proposed).await?;
+        let head = self.renew_during(lease, async {
+            self.upload(self.plan_tail(head, segment, last).await?).await
+        }).await?;
+        self.advance(lease, head).await?;
         Ok(last)
+    }
+
+    pub(super) fn commit_can_claim(&self, lease: &Lease) -> bool {
+        self.app_read_window.is_some()
+            && lease.scope == self.scope
+            && lease.recovered
+            && lease.version.head.app_cut.is_some()
+            && lease.is_reclaimable()
+            && lease.pending().is_none()
+    }
+
+    async fn claim_with(&self, lease: &mut Lease, head: EmbeddedHead) -> Result<()> {
+        ensure!(self.commit_can_claim(lease), LeaseReplaced);
+        let mut head = head.into_head();
+        if !lease.is_live() {
+            head.epoch = head.next_epoch()?;
+        }
+        self.publish_head(lease, head).await
     }
 
     pub async fn checkpoint(&self, lease: &mut Lease, image: &Path) -> Result<()> {
@@ -2479,9 +2532,13 @@ impl Repository {
         Ok(true)
     }
 
-    async fn advance(&self, lease: &mut Lease, mut proposed: Head) -> Result<()> {
+    async fn advance(&self, lease: &mut Lease, proposed: Head) -> Result<()> {
         self.require_writer(lease)?;
         self.reconcile_pending_renewal(lease).await?;
+        self.publish_head(lease, proposed).await
+    }
+
+    async fn publish_head(&self, lease: &mut Lease, mut proposed: Head) -> Result<()> {
         let start = tokio::time::Instant::now();
         self.update_revision(&mut proposed)?;
         let etag = lease.version.etag.clone();
@@ -2504,7 +2561,7 @@ impl Repository {
                 // Both the original PUT and this conditional replacement can lose their
                 // replies. Keep both revisions until one wins against the old ETag.
                 if seal.is_none() {
-                    let mut head = observed.head;
+                    let mut head = Head { epoch: proposed.epoch, ..observed.head };
                     let deadline = tokio::time::Instant::now() + self.duration;
                     self.update_revision(&mut head)?;
                     *seal = Some(PendingHead { proposed: Arc::new(head), deadline });
@@ -2553,7 +2610,7 @@ impl Repository {
         Ok(())
     }
 
-    fn head_call_timeout(&self) -> Duration {
+    pub(super) fn head_call_timeout(&self) -> Duration {
         (self.duration / 5).clamp(Duration::from_secs(2), Duration::from_secs(4))
     }
 
@@ -2640,9 +2697,14 @@ impl Repository {
 
     async fn put_named(&self, key: String, bytes: Vec<u8>) -> Result<Object> {
         let sha256 = hex::encode(Sha256::digest(&bytes));
-        self.prepare_conditional_put(&key, bytes, None)?
-.send().await.context("Could not write immutable durable database object.")?;
+        self.put_immutable(&key, bytes).await?;
         Ok(Object { key, sha256 })
+    }
+
+    async fn put_immutable(&self, key: &str, bytes: Vec<u8>) -> Result<()> {
+        self.prepare_conditional_put(key, bytes, None)?
+            .send().await.context("Could not write immutable durable database object.")?;
+        Ok(())
     }
 
     async fn get_verified(&self, key: &str, sha256: &str, limit: usize) -> Result<Vec<u8>> {

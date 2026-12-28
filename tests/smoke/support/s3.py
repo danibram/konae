@@ -16,6 +16,7 @@ class S3Gate:
         self.prefix = parsed.path.rstrip("/")
         self.lock = Lock()
         self.delay = 0
+        self.edit_body = None
         self.events = []
         self.path_matches = lambda path: False
         self.method = None
@@ -100,6 +101,8 @@ class S3Gate:
                     connection.endheaders(body)
                     response = connection.getresponse()
                     payload = response.read()
+                    if gate.edit_body:
+                        payload = gate.edit_body(self.path, payload)
                     event["finished"] = time.monotonic()
                     event["status"] = response.status
                     if self.command == "PUT" and not gate.path_matches(self.path) and 200 <= response.status < 300:
@@ -133,6 +136,12 @@ class S3Gate:
                     if self.command != "HEAD":
                         self.send_header("Content-Length", str(len(payload)))
                     self.end_headers()
+                    if stage == "halfway":
+                        half = len(payload) // 2
+                        self.wfile.write(payload[:half])
+                        gate.reached.set()
+                        gate.release.wait()
+                        payload = payload[half:]
                     if self.command != "HEAD":
                         self.wfile.write(payload)
                 finally:
@@ -158,7 +167,7 @@ class S3Gate:
 
     def arm(self, observed_path, stage, require_other_put=False, method="PUT", *,
             after_puts=(), after_readback=None):
-        if stage not in {"before", "after", "unavailable"}:
+        if stage not in {"before", "after", "halfway", "unavailable"}:
             raise ValueError("Invalid S3 gate stage.")
         with self.lock:
             self.path_matches = observed_path if callable(observed_path) else lambda path: path == observed_path
