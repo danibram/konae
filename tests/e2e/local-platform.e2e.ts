@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { expect, test, type Page } from "playwright/test";
+import { expect, test, type Page, type Request } from "playwright/test";
 import { sdkContract } from "../../src/sdk/contract";
 import { McpClient, McpError } from "../../src/mcp/client";
 import { askFixture, connectProposalFixture, createProject, createProjectFromList, fromMore, openSettings, isFullSourceRead, logoutOwner, mcpClientFor, openExplorer, openFile, providerReply, publish, readSavedSources, saveFixtureSources, seedRetainedBinary, showSection, signInApp, signupOwner, sourceReadRequest, waitForKernelSave, writeTypedPreview } from "./helpers";
@@ -702,19 +702,85 @@ test("a Gate-approved proposal previews before Apply and isolates discarded rows
   await expect(applyButton).toBeDisabled({ timeout: 30_000 });
   await expect(page.getByText(/The proposal preview could not be prepared\./)).toBeVisible({ timeout: 30_000 });
   await page.getByRole("button", { name: "Discard", exact: true }).click();
+});
 
+async function previewProposal(page: Page) {
+  const projectPath = await createProject(page, "Stale proposal");
+  const projectId = projectPath.split("/").at(-1)!;
+  const before = await readSavedSources(page, projectId);
+  const fixture = await installProposalFixture(page);
+  await connectProposalFixture(page);
   fixture.setScenario("drift");
-  await askFixture(page, "Make a proposal, then keep my file edit.");
-  await expect(page.locator(".agent-proposal").getByRole("button", { name: "Apply", exact: true })).toBeEnabled({ timeout: 30_000 });
-  await expect(page.frameLocator('iframe[title="Mini-app preview"]').getByRole("heading", { name: "PROPOSAL PREVIEW" })).toBeVisible({ timeout: 30_000 });
-  const styles = await openFile(page, "styles.css");
-  await expect(styles).toBeVisible();
-  await styles.fill(`${await styles.inputValue()}\n/* Manual owner edit */`);
+  await askFixture(page, "Change the heading and script.");
+  const apply = page.locator(".agent-proposal").getByRole("button", { name: "Apply", exact: true });
+  await expect(apply).toBeEnabled({ timeout: 30_000 });
+  await expect(page.frameLocator('iframe[title="Mini-app preview"]').getByRole("heading", { name: "PROPOSAL PREVIEW" })).toBeVisible();
+
+  async function saveManualEdit(editor: Page) {
+    const styles = await openFile(editor, "styles.css");
+    const manual = `${before.files["styles.css"]}\nbody { color: navy; }`;
+    const confirmation = editor.waitForResponse(response => {
+      if (!response.url().endsWith("/mcp") || response.request().method() !== "POST") return false;
+      const call = response.request().postDataJSON()?.params;
+      return call?.name === "project_sources_save" && call.arguments.projectId === projectId;
+    });
+    await styles.fill(manual);
+    await expect(styles).toHaveValue(manual);
+    expect((await confirmation).ok()).toBe(true);
+    const saved = await readSavedSources(editor, projectId);
+    expect(saved.revision).toBe(before.revision + 1);
+    expect(saved.files).toEqual({ ...before.files, "styles.css": manual });
+    return saved;
+  }
+  return { apply, projectPath, projectId, before, saveManualEdit };
+}
+
+async function holdRevisionAndRecordSaves(page: Page) {
+  const saves: Request[] = [];
+  await page.route("**/mcp", route => {
+    const call = route.request().postDataJSON()?.params;
+    if (call?.name === "project_inspect") return route.abort();
+    if (call?.name === "project_sources_save") saves.push(route.request());
+    return route.continue();
+  });
+  return saves;
+}
+
+test("a manual edit in the same tab withdraws a stale proposal", async ({ page }) => {
+  const { apply, saveManualEdit } = await previewProposal(page);
+  const saved = await saveManualEdit(page);
   await showSection(page, "Describe");
-  await expect(page.locator(".agent-proposal").getByRole("button", { name: "Apply", exact: true })).toHaveCount(0);
-  await openFile(page, "styles.css");
-  expect(await page.getByLabel("styles.css code editor").inputValue()).toContain("Manual owner edit");
-  await waitForKernelSave(page);
+  await expect(apply).toHaveCount(0);
+  await expect(await openFile(page, "styles.css")).toHaveValue(saved.files["styles.css"]);
+});
+
+test("a stale proposal cannot overwrite a manual edit saved in another tab", async ({ page, context }) => {
+  const { apply, projectPath, projectId, before, saveManualEdit } = await previewProposal(page);
+  const other = await context.newPage();
+  await other.goto(projectPath);
+  await expect(other.getByRole("tab", { name: "Files", exact: true })).toBeVisible();
+
+  const saves = await holdRevisionAndRecordSaves(page);
+  const saved = await saveManualEdit(other);
+  await other.close();
+
+  await apply.click();
+  await expect(page.getByText(/changed in another tab or through another tool/)).toBeVisible();
+  expect(saves).toHaveLength(1);
+  expect(saves[0].postDataJSON().params.arguments.expectedRevision).toBe(before.revision);
+  const response = await saves[0].response();
+  expect(await response?.json()).toMatchObject({
+    result: { isError: true, content: [{ text: expect.stringMatching(/^Source revision conflict/) }] },
+  });
+  expect(await readSavedSources(page, projectId)).toEqual(saved);
+  await page.close();
+
+  const reopened = await context.newPage();
+  await reopened.goto(projectPath);
+  await expect(reopened.getByRole("tab", { name: "Files", exact: true })).toBeVisible();
+  await expect(await openFile(reopened, "styles.css")).toHaveValue(saved.files["styles.css"]);
+  await expect(await openFile(reopened, "index.html")).toHaveValue(before.files["index.html"]);
+  expect(await readSavedSources(reopened, projectId)).toEqual(saved);
 });
 
 test("the Gate and Kernel refuse a query without LIMIT with the same code and words", async ({ page }, testInfo) => {

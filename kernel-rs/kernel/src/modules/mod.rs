@@ -1116,6 +1116,11 @@ mod tests {
         assert!(cases.len() >= 6);
         for case in cases {
             if case["rule"] == "release-order" { continue; }
+            if case["rule"] == "requirements" {
+                let modules = serde_json::from_value(case["modules"].clone()).unwrap();
+                crate::refusal::assert_case(&case, check_requirements(&modules));
+                continue;
+            }
             let module = case["module"].as_str().unwrap();
             let outcome = match case["rule"].as_str().unwrap() {
                 "expected" => check_expected(module, &case["state"], Some(&case["expected"])),
@@ -1134,7 +1139,6 @@ mod tests {
                 "requires" => check_requires(module, case["required"].as_str().unwrap(), case["requiredState"]["on"] == true),
                 "dependent-requires" => check_dependent_requires(module, case["dependent"].as_str().unwrap(), case["dependentState"]["on"] == true),
                 "in-use-action" => check_in_use_action(module, case["action"].as_str().unwrap()),
-                "release-order" => Ok(()),
                 "in-use" => require_not_in_use(module, case["used"] == true),
                 "option-unknown" | "option-invalid" => check_option(module, &json!({"options":case["options"]}), case["option"].as_str().unwrap(), &case["value"]),
                 _ => panic!("unknown module case {}", case["case"]),
