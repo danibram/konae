@@ -5,7 +5,7 @@ mod sweep;
 use inline::{EmbeddedHead, INLINE_FORMAT, InlineWal, PlannedHead};
 use head_trace::HeadTrace;
 pub use cache::ClosedImage;
-pub use sweep::{Roots, StillOwner, Swept};
+pub use sweep::{Roots, StillOwner, Swept, spare_from_sweep};
 use crate::hex_lower;
 use super::CopyObjects;
 use super::wal::{MAX_SEGMENT_BYTES, Segment};

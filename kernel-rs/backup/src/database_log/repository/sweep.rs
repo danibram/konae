@@ -21,6 +21,16 @@ const DELETE_BATCH: usize = 256;
 static REWRITES: LazyLock<RwLock<()>> = LazyLock::new(RwLock::default);
 static REWRITTEN: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Mutex::default);
 
+pub async fn spare_from_sweep(object: String) {
+    let _between_batches = REWRITES.read().await;
+    mark_rewritten(object);
+}
+
+fn mark_rewritten(object: String) {
+    REWRITTEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(object, now_ms().unwrap_or(u64::MAX));
+}
+
 struct Stored {
     key: String,
     bytes: u64,
@@ -310,18 +320,15 @@ impl Repository {
         Ok(())
     }
 
-    /// Holds the sweep back while an import or a restore brings this upload back,
-    /// also when its object is still there.
-    pub async fn write_upload(&self, file: &str) -> RwLockReadGuard<'static, ()> {
-        self.rewrite(&format!("{UPLOADS}{file}")).await
+    pub async fn spare_upload(&self, file: &str) {
+        spare_from_sweep(self.object_name(&format!("{UPLOADS}{file}"))).await;
     }
 
     /// Holds the sweep back while a save writes a source whose key can exist already.
     pub(super) async fn rewrite(&self, key: &str) -> RwLockReadGuard<'static, ()> {
         let guard = REWRITES.read().await;
         if self.has_points() {
-            REWRITTEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(self.object_name(key), now_ms().unwrap_or(u64::MAX));
+            mark_rewritten(self.object_name(key));
         }
         guard
     }

@@ -86,8 +86,7 @@ impl<'a> FileReads<'a> {
         if matches!(reader, FileReader::ApiKey(_)) && !valid_file_id(id) {
             return Ok(None);
         }
-        let index = super::index::lock_published_index(self.state, &self.deployment.id)
-.await.map_err(|failure| FileReadError::Unavailable(failure.to_string()))?;
+        let index = published_index(self.state, &self.deployment.id).await?;
         let Some(metadata) = find_file_metadata(self.state, &self.deployment.id, id)
             .await
             .map_err(|failure| {
@@ -239,9 +238,18 @@ impl<'a> AuthorizedFile<'a> {
                 FileReadError::Store
             })?
             .ok_or(FileReadError::BlobMissing)?;
-        let published = find_file_metadata(self.state, self.deployment, id).await.map_err(|_| FileReadError::Index)?;
-        let same_upload = |now: Value| ["size", "sha256", "createdAt"].iter().all(|field| now[field] == self.metadata[field]);
-        published.is_some_and(same_upload).then_some(blob).ok_or(FileReadError::BlobMissing)
+        if !self.is_still_published().await? {
+            let _confirmed = published_index(self.state, self.deployment).await?;
+            if !self.is_still_published().await? {
+                return Err(FileReadError::BlobMissing);
+            }
+        }
+        Ok(blob)
+    }
+
+    async fn is_still_published(&self) -> Result<bool, FileReadError> {
+        let published = find_file_metadata(self.state, self.deployment, self.id()).await.map_err(|_| FileReadError::Index)?;
+        Ok(published.is_some_and(|now| ["size", "sha256", "createdAt"].iter().all(|field| now[field] == self.metadata[field])))
     }
 
     async fn open_verified(self) -> Result<Blob, FileReadError> {
@@ -263,6 +271,11 @@ impl<'a> AuthorizedFile<'a> {
             reader: Box::pin(VerifiedReader::new(self.id().to_owned(), blob.reader, size, expected)),
         })
     }
+}
+
+async fn published_index(state: &AppState, deployment: &str) -> Result<Option<NamedLockGuard>, FileReadError> {
+    super::index::lock_published_index(state, deployment).await
+        .map_err(|failure| FileReadError::Unavailable(failure.to_string()))
 }
 
 async fn verify_recovery(state: &AppState, deployment: &str) -> Result<(), FileReadError> {

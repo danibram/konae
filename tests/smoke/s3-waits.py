@@ -1,4 +1,4 @@
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from http.client import HTTPConnection, IncompleteRead
 import os
@@ -160,8 +160,8 @@ def main(binary):
                     assert response.read() == PHOTO
                 print("a damaged photo ended as an incomplete response", flush=True)
 
-            def status_of(file):
-                with download(port, file, ana) as response:
+            def status_of(file, cookie):
+                with download(port, file, cookie) as response:
                     return response.status
 
             def access_during_download():
@@ -177,11 +177,35 @@ def main(binary):
                 print("a deleted photo is refused while an earlier download ends", flush=True)
                 late = app.upload_private(port, HOST, ana, "late.bin", PHOTO)
                 with held(gate, lambda path: urlsplit(path).path.endswith("/" + late), "before"):
-                    unopened = pool.submit(status_of, late)
+                    unopened = pool.submit(status_of, late, ana)
                     assert gate.reached.wait(TIMEOUT), "the download never reached S3"
                     app.runtime_call(port, HOST, ana, "files_delete", {"fileId": late})
                 assert unopened.result(TIMEOUT) == 404
                 print("a photo deleted before S3 opened it is refused", flush=True)
+                pending = app.upload_private(port, HOST, bea, "pending.bin", PHOTO)
+                opened, answered = threading.Event(), threading.Event()
+
+                def answer_later(path, body):
+                    if urlsplit(path).path.endswith("/" + pending):
+                        opened.set()
+                        answered.wait(TIMEOUT)
+                    return body
+
+                gate.edit_body = answer_later
+                try:
+                    unopened = pool.submit(status_of, pending, bea)
+                    assert opened.wait(TIMEOUT), "the download never reached S3"
+                    with held(gate, lambda path: urlsplit(path).path.endswith("/data/head"), "before", method="PUT"):
+                        deletion = pool.submit(app.runtime_call, port, HOST, bea, "files_delete", {"fileId": pending})
+                        assert gate.reached.wait(TIMEOUT), "the deletion never reached S3"
+                        answered.set()
+                        assert not wait([unopened], timeout=.5).done, "a download answered from an unconfirmed deletion"
+                    deletion.result(TIMEOUT)
+                    assert unopened.result(TIMEOUT) == 404
+                finally:
+                    answered.set()
+                    gate.edit_body = None
+                print("a download waits until S3 confirms a deletion", flush=True)
 
             def checks_overlap(host):
                 time.sleep(WINDOW + .2)
