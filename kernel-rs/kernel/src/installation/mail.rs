@@ -2418,6 +2418,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn manual_schedule_hands_off_its_notice_without_a_worker_or_restart() {
+        let transport = Scripted::new();
+        let mut fixture = fixture(transport.clone()).await;
+        fixture.state.execution_mode = crate::execution::ExecutionMode::Test;
+        fixture.app.actions = json!({"version": 1, "actions": {
+            "tasks.remind": {
+                "kind": "mutation", "access": "authenticated", "schedule": {"daily": "07:00"},
+                "statement": "UPDATE tasks SET reminded = 1 WHERE reminded = 0", "bindings": [],
+                "notify": {"to": "owner", "subject": "Tasks due", "body": "Check the task list."}
+            }
+        }}).to_string();
+        fixture.state.deployments.write().await.insert(fixture.app.hostname.clone(), fixture.app.clone());
+        Connection::open(crate::layout::database(&fixture.root, &fixture.app.id)).unwrap()
+            .execute_batch("CREATE TABLE tasks(reminded INTEGER); INSERT INTO tasks VALUES (0);").unwrap();
+
+        for changes in [1, 0] {
+            let run = crate::schedule::run_manually(&fixture.state, &fixture.app, "tasks.remind").await.unwrap();
+            assert_eq!(run["changes"], changes);
+            assert!(run.get("notice").is_none());
+            fixture.queue().run_once().await.unwrap();
+            assert_eq!(transport.sent().len(), 1);
+            assert_eq!(transport.sent()[0].to, "owner@example.test");
+        }
+    }
+
+    #[tokio::test]
     async fn startup_recovery_transfers_a_committed_intent_once() {
         let transport = Scripted::new();
         let mut fixture = fixture(transport.clone()).await;
@@ -2444,20 +2470,20 @@ mod tests {
         fixture.state.deployments.write().await.insert(newer_release.hostname.clone(), newer_release.clone());
         assert!(fixture.state.accounts.queue.is_some());
         crate::maintenance::set(&fixture.root, &fixture.app.id, true).unwrap();
-        crate::notify::handle_intent(&fixture.state, &newer_release, "intent-recovery").await;
+        crate::notify::handle_intent(&fixture.state, &newer_release.id, "intent-recovery").await.unwrap_err();
         assert_eq!(Connection::open(&database).unwrap().query_row(
             "SELECT state FROM __konae_notify_intents WHERE id='intent-recovery'", [], |row| row.get::<_, String>(0),
         ).unwrap(), "pending");
         assert_eq!(fixture.db().query_row("SELECT COUNT(*) FROM jobs WHERE purpose='notify'", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
         crate::maintenance::set(&fixture.root, &fixture.app.id, false).unwrap();
         let publication = crate::AppLock::Publication.acquire(&fixture.state, &fixture.app.id, true).await;
-        let delivery = crate::notify::handle_intent(&fixture.state, &newer_release, "intent-recovery");
+        let delivery = crate::notify::handle_intent(&fixture.state, &newer_release.id, "intent-recovery");
         tokio::pin!(delivery);
         assert!(tokio::time::timeout(std::time::Duration::from_millis(25), &mut delivery).await.is_err());
         crate::notify::set_contact_email(&fixture.state, &newer_release, Some("updated@example.test")).await.unwrap();
         drop(publication);
-        delivery.await;
-        crate::notify::handle_intent(&fixture.state, &newer_release, "intent-recovery").await;
+        delivery.await.unwrap();
+        crate::notify::handle_intent(&fixture.state, &newer_release.id, "intent-recovery").await.unwrap();
         assert_eq!(fixture.db().query_row("SELECT COUNT(*) FROM jobs WHERE purpose='notify'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
         assert_eq!(Connection::open(&database).unwrap().query_row("SELECT state FROM __konae_notify_intents WHERE id='intent-recovery'", [], |row| row.get::<_, String>(0)).unwrap(), "handed_off");
         fixture.queue().run_once().await.unwrap();
@@ -2518,7 +2544,7 @@ mod tests {
             "declaration":{"to":"actor","subject":"Booking confirmed","body":"Your booking is ready."},
             "input":{},"account":"ana","actor_id":"ana","count":1,"rows":[],"at":1});
         app_db.execute("INSERT INTO __konae_notify_intents VALUES ('retry-identity', ?1, 'pending', 1)", [payload.to_string()]).unwrap();
-        crate::notify::handle_intent(&fixture.state, &fixture.app, "retry-identity").await;
+        crate::notify::handle_intent(&fixture.state, &fixture.app.id, "retry-identity").await.unwrap_err();
         let saved: (String, String) = app_db.query_row(
             "SELECT state,payload_json FROM __konae_notify_intents WHERE id='retry-identity'", [], |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
@@ -2526,8 +2552,8 @@ mod tests {
         assert!(fixture.jobs().is_empty());
 
         std::fs::rename(saved_identity, identity).unwrap();
-        crate::notify::handle_intent(&fixture.state, &fixture.app, "retry-identity").await;
-        crate::notify::handle_intent(&fixture.state, &fixture.app, "retry-identity").await;
+        crate::notify::handle_intent(&fixture.state, &fixture.app.id, "retry-identity").await.unwrap();
+        crate::notify::handle_intent(&fixture.state, &fixture.app.id, "retry-identity").await.unwrap();
         assert_eq!(fixture.jobs().len(), 1);
         fixture.queue().run_once().await.unwrap();
         assert_eq!(transport.sent().len(), 1);
