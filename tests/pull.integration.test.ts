@@ -1,3 +1,4 @@
+import { setSignupPolicy } from "./kernel-harness";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -17,11 +18,6 @@ const password = "pull-integration-password";
 const prebuiltKonae = process.env.KONAE_PULL_TEST_KONAE_BIN;
 let nextClient = 0;
 const freshClient = () => { nextClient++; return `198.19.${Math.floor(nextClient / 250)}.${nextClient % 250 + 1}`; };
-
-async function setSignupPolicy(client: McpClient, projectId: string, mode: string) {
-  const before = await client.call<any>("modules_read", { projectId });
-  await client.call("module_set", { projectId, module: "auth", options: { signupPolicy: { mode, allowlist: [] } }, expected: before.modules.auth.state });
-}
 
 async function start(name: string, port: number): Promise<Kernel> {
   const url = `http://127.0.0.1:${port}`;
@@ -154,7 +150,7 @@ describe("init, publish, pull, dev --reset", () => {
 
     const published = await buildAndPublish(app, { ...config, url: origin.url }, origin.token);
     expect(published.first).toBe(true);
-    await setSignupPolicy(origin.owner, published.id, "open");
+    await setSignupPolicy(origin.owner, published.id, { mode: "open" });
     const ana = await member(origin, hostOf(published), "signup");
     await ana.call("actions_invoke", { name: "notes.create", input: { title: "Written on the origin" } });
 
@@ -211,7 +207,7 @@ describe("init, publish, pull, dev --reset", () => {
     const born = configOf(await initLocal(next, { name: "Next version" }));
     await provideLocalAppDependencies(next);
     const published = await buildAndPublish(next, { ...born, url: origin.url }, origin.token);
-    await setSignupPolicy(origin.owner, published.id, "open");
+    await setSignupPolicy(origin.owner, published.id, { mode: "open" });
     await (await member(origin, hostOf(published), "signup")).call("actions_invoke", { name: "notes.create", input: { title: "Before the column" } });
     const pulled = await pullLocal(next, new McpClient(`${origin.url}/mcp`, { token: origin.token }), origin.url, born.project.id);
 
@@ -281,7 +277,7 @@ describe("a file of app/ that is not text", () => {
     await mkdir(path.join(folder, "app/public"), { recursive: true });
     await writeFile(path.join(folder, "app/public/logo.png"), png);
     const published = await buildAndPublish(folder, { ...settings, url: origin.url }, origin.token, () => {});
-    await setSignupPolicy(origin.owner, published.id, "open");
+    await setSignupPolicy(origin.owner, published.id, { mode: "open" });
     const ana = await member(origin, hostOf(published), "signup");
     await ana.call("actions_invoke", { name: "notes.create", input: { title: "Kept through source changes" } });
 

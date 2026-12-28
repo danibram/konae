@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import initSqlJs from "sql.js";
 import { chromium } from "playwright";
-import { McpClient } from "../../../src/mcp/client";
+import { McpClient, type Transfer } from "../../../src/mcp/client";
 import { appDir, buildLocal } from "../../../scripts/konae";
-import { KERNEL_VERSION, type AppSettings } from "../../../src/lib/app-folder";
+import { PULL_DIRECTORY, pullLocal } from "../../../scripts/pull";
 import { createCapsuleValidator } from "../../../src/agent/gate";
-import { buildKernel, clientWithHeaders, kernelBinary as binary, kernelEnvironment, readMailbox, repo, runCliWithoutKonaeEnv as cli, spawnKernel, waitForKernel } from "../../replay-support";
+import { buildKernel, clientWithHeaders, kernelBinary as binary, kernelEnvironment, publishFixture, readMailbox, readUsage, repo, runCliWithoutKonaeEnv as cli, spawnKernel, waitForKernel } from "../../replay-support";
+import { showcaseSettings } from "../settings";
 
 const appFiles = ["index.html", "styles.css", "app.js", "schema.sql", "actions.json"];
 const port = Number(process.env.KONAE_SHOWCASE_PORT ?? 21410);
@@ -100,7 +101,7 @@ try {
   const sources = await readSources(appRoot);
 
   const gate = createCapsuleValidator(() => initSqlJs());
-  const passed = await gate.validate({ "schema.sql": sources["schema.sql"], "actions.json": sources["actions.json"] } as never);
+  const passed = await gate.validate({ "schema.sql": sources["schema.sql"], "actions.json": sources["actions.json"] });
   assert.equal(passed.ok, true, JSON.stringify(passed.errors));
   const program = JSON.parse(sources["actions.json"]);
   const streakSql: string = program.actions["habits.streaks"].statement;
@@ -113,7 +114,7 @@ try {
   for (const [name, change] of Object.entries(variants)) {
     const variant = structuredClone(program);
     change(variant.actions);
-    const result = await gate.validate({ "schema.sql": sources["schema.sql"], "actions.json": JSON.stringify(variant) } as never);
+    const result = await gate.validate({ "schema.sql": sources["schema.sql"], "actions.json": JSON.stringify(variant) });
     assert.equal(result.ok, false);
     gateRefusals[name] = result.errors[0].detail ?? result.errors[0].message;
   }
@@ -160,30 +161,40 @@ try {
     manifest, updatedAt: Date.now(),
   });
   await owner.call("project_create", { projectId, name: "Habits", slug: "habits", manifest });
-  const saveSources = async (expectedRevision: number, files = sources) => {
-    const upload = await owner.upload(new TextEncoder().encode(JSON.stringify(editorSource(files))), projectId);
+  const readEditor = async () => {
+    const { revision, transfer } = await owner.call<{ revision: number; transfer: Transfer | null }>("project_sources_read", { projectId });
+    assert(transfer, "The editor should have saved sources.");
+    const project = JSON.parse(new TextDecoder().decode(await owner.download(transfer))) as ReturnType<typeof editorSource>;
+    assert.equal(project.id, projectId);
+    return { revision, project };
+  };
+  const saveSources = async (expectedRevision: number, project: ReturnType<typeof editorSource>) => {
+    const upload = await owner.upload(new TextEncoder().encode(JSON.stringify(project)), projectId);
     try { return await owner.call<{ revision: number }>("project_sources_save", { projectId, transferId: upload.transferId, expectedRevision }); }
     finally { await owner.cancel(upload.transferId).catch(() => {}); }
   };
-  assert.deepEqual(await saveSources(0), { revision: 1 });
+  const firstSave = await saveSources(0, editorSource(sources));
+  const saved = await readEditor();
+  assert.equal(saved.revision, firstSave.revision);
+  assert.deepEqual(saved.project.files, sources);
   const { artifact } = await buildLocal(appRoot);
-  const releasePayload = { project: editorSource(sources), visibility: "public", artifact, initialSignupPolicy: { mode: "open", allowlist: [] } };
+  const { visibility, signupPolicy, modules } = showcaseSettings.habits;
+  const releasePayload = { project: saved.project, visibility, artifact, initialSignupPolicy: signupPolicy, initialModules: modules };
   const releaseUpload = await owner.upload(new TextEncoder().encode(JSON.stringify(releasePayload)), projectId);
   let receipt: { id: string; hostname: string; url: string };
   try {
-    const plan = await owner.call<{ planId: string }>("release_plan", { transferId: releaseUpload.transferId });
-    receipt = await owner.call("release_apply", { planId: plan.planId });
+    receipt = await publishFixture(owner, projectId, releaseUpload.transferId);
   } finally { await owner.cancel(releaseUpload.transferId).catch(() => {}); }
   const host = receipt.hostname;
   const appOrigin = new URL(receipt.url).origin;
   assert.equal((await owner.call<any>("modules_read", { projectId: receipt.id })).modules.auth.state.signupPolicy.mode, "open");
-  check("Editor publish", `Saved sources reach revision 1 and the editor-shaped release serves ${receipt.url} as a public app with Open signup.`);
+  check("Editor publish", `Saved sources reach revision ${saved.revision} and the editor-shaped release serves ${receipt.url} as a public app with Open signup.`);
 
   const appPost = (route: string, body: unknown, headers: Record<string, string> = {}) => post(route, body, { host, ...headers });
   const runtime = (cookie?: string) => withHeaders(`${url}/_konae/mcp`, cookie ? { host, cookie } : { host });
   const action = <T = any>(client: McpClient, name: string, input: object = {}) => client.call<T>("actions_invoke", { name, input });
-  const sql = <T = any>(statement: string) => owner.call<{ rows: T[] }>("database_execute", { deploymentId: receipt.id, operation: "sql", input: { sql: statement } });
-  const appUsers = async () => (await owner.call<{ users: { userId: string; email: string; state: string; verified: boolean }[] }>("app_users_list", { deploymentId: receipt.id })).users;
+  const sql = <T = any>(statement: string) => owner.call<{ rows: T[] }>("database_execute", { projectId: receipt.id, operation: "sql", input: { sql: statement } });
+  const appUsers = async () => (await owner.call<{ users: { userId: string; email: string; state: string; verified: boolean }[] }>("app_users_list", { projectId: receipt.id })).users;
 
   const ana = "ana@habits.test";
   const first = await appPost("/_konae/auth/signup", { email: ana });
@@ -297,14 +308,13 @@ try {
   const closedByBen = await action(benClient, "days.close").then(() => "answered", (error: Error) => error.message);
   assert.equal(closedByBen, "Action days.close runs only on its schedule.");
   await Bun.sleep(2500);
-  type Run = { action: string; at: number; outcome: string; changes: number };
-  const closeRuns = (await owner.call<{ scheduled: Run[] }>("usage_read", { deploymentId: receipt.id, from: utcDay(-1), to: utcDay(1) })).scheduled;
+  const closeRuns = (await readUsage(owner, { projectId: receipt.id, from: utcDay(-1), to: utcDay(1) })).scheduled;
   assert(closeRuns.length >= 2 && closeRuns.every((run) => run.action === "days.close" && run.outcome === "ok"), JSON.stringify(closeRuns));
-  assert.equal(closeRuns.filter((run) => run.changes > 0).length, 1, "Later runs find yesterday already closed.");
+  assert.equal(closeRuns.filter((run) => (run.changes ?? 0) > 0).length, 1, "Later runs find yesterday already closed.");
   assert.deepEqual(await action(anaPhone, "days.recent"), closedDays);
-  check("Close the day", `days.close, declared daily at 00:05 UTC and run here every 2 seconds, closes ${yesterday} for Ana as ${JSON.stringify(closedDays[0])} with nobody calling; Ben, whose habit started today, gets no row. Ben calling days.close himself is refused with "${closedByBen}". usage_read lists ${closeRuns.length} runs, all ok, and only the first changed a row: the others found the day closed.`);
+  check("Close the day", `days.close, declared daily at 00:05 UTC and run here every 2 seconds, closes ${yesterday} for Ana as ${JSON.stringify(closedDays[0])} with nobody calling; Ben, whose habit started today, gets no row. Ben calling days.close himself is refused with "${closedByBen}". usage_summary lists ${closeRuns.length} runs, all ok, and only the first changed a row: the others found the day closed.`);
 
-  const key = await owner.call<{ key: string; keyId: string }>("api_keys_create", { deploymentId: receipt.id, name: "Phone shortcut", actions: ["habits.import", "habits.mine", "checkins.log"] });
+  const key = await owner.call<{ key: string; keyId: string }>("api_keys_create", { projectId: receipt.id, name: "Phone shortcut", actions: ["habits.import", "habits.mine", "checkins.log"] });
   const route = (method: "GET" | "POST", routePath: string, body?: unknown, headers: Record<string, string> = {}) => fetch(`${url}${routePath}`, {
     method, headers: { host, "x-forwarded-for": freshAddress(), ...(body ? { "content-type": "application/json" } : {}), ...headers },
     body: body ? JSON.stringify(body) : undefined,
@@ -336,7 +346,7 @@ try {
 
   const signals: { name: string; at: number; properties: Record<string, unknown> }[] = [];
   for (let cursor: string | null | undefined; ;) {
-    const page = await owner.call<{ signals: typeof signals; nextCursor: string | null }>("signals_read", { deploymentId: receipt.id, name: "habit.completed", ...(cursor ? { cursor } : {}) });
+    const page = await owner.call<{ signals: typeof signals; nextCursor: string | null }>("signals_read", { projectId: receipt.id, name: "habit.completed", ...(cursor ? { cursor } : {}) });
     signals.push(...page.signals);
     if (!page.nextCursor) break;
     cursor = page.nextCursor;
@@ -347,18 +357,18 @@ try {
   const actors = signals.map((signal) => signal.properties.actor);
   assert.equal(actors.filter((actor) => actor === anaSession.userId).length, completions - 1, "Ana's check-ins name her.");
   assert.equal(actors.filter((actor) => actor === key.keyId).length, 1, "The key's check-in names the key.");
-  const usage = await owner.call<{ days: { day: string; kind: string; name: string; count: number }[]; totals: { kind: string; name: string; count: number }[] }>("usage_read", { deploymentId: receipt.id, from: utcDay(-1), to: utcDay(1) });
+  const usage = await readUsage(owner, { projectId: receipt.id, from: utcDay(-1), to: utcDay(1) });
   const total = (kind: string, name = "") => usage.totals.find((row) => row.kind === kind && row.name === name)?.count ?? 0;
   assert.equal(total("action", "checkins.add"), 10);
   assert.equal(total("route", "POST /api/checkins"), 2);
   assert.equal(total("route", "POST /api/habits"), 1);
   assert.equal(total("signup"), 2);
   let runtimeUsage = "";
-  await assert.rejects(anaPhone.call("usage_read", { deploymentId: receipt.id, from: utcDay(-1), to: utcDay(1) }), (error: Error) => { runtimeUsage = error.message; return true; });
-  await assert.rejects(anaPhone.call("signals_read", { deploymentId: receipt.id }), (error: Error) => error.message === runtimeUsage);
+  await assert.rejects(anaPhone.call("usage_summary", { projectId: receipt.id, from: utcDay(-1), to: utcDay(1) }), (error: Error) => { runtimeUsage = error.message; return true; });
+  await assert.rejects(anaPhone.call("signals_read", { projectId: receipt.id }), (error: Error) => error.message === runtimeUsage);
   const dailyCheckins = usage.days.filter((row) => row.kind === "action" && row.name === "checkins.add");
   check("Signals and Usage",
-    `signals_read returns ${signals.length} habit.completed Signals with habitId, day, device and actor, one for each of the ${completions} calls that added a row; the calls that changed nothing, Ben's attempt on Ana's habit and a key's among them, record none. ${completions - 1} name Ana and 1 names the key. usage_read gives checkins.add ${total("action", "checkins.add")} on ${dailyCheckins.map((row) => row.day).join(", ")}, POST /api/checkins ${total("route", "POST /api/checkins")}, signup ${total("signup")}, login ${total("login")}, session ${total("session")}. An app session calling usage_read or signals_read gets "${runtimeUsage}".`);
+    `signals_read returns ${signals.length} habit.completed Signals with habitId, day, device and actor, one for each of the ${completions} calls that added a row; the calls that changed nothing, Ben's attempt on Ana's habit and a key's among them, record none. ${completions - 1} name Ana and 1 names the key. usage_summary gives checkins.add ${total("action", "checkins.add")} on ${dailyCheckins.map((row) => row.day).join(", ")}, POST /api/checkins ${total("route", "POST /api/checkins")}, signup ${total("signup")}, login ${total("login")}, session ${total("session")}. An app session calling usage_summary or signals_read gets "${runtimeUsage}".`);
 
   const conformEmail = "conform@habits.test";
   assert.equal((await appPost("/_konae/auth/signup", { email: conformEmail })).status, 202);
@@ -383,16 +393,19 @@ try {
   }
   check("Action Contract", `konae contract writes 12 actions${contractErr.trim() ? ` with warnings: ${contractErr.trim()}` : " with no warning"}; konae conform reports "${conformTotals}" and calls the three actor-bound routes with the API key.`);
 
-  const publisher = await owner.call<{ token: string }>("token_create", { scopes: ["read", "write", "publish"], projectIds: [projectId], ttlSeconds: 3600 });
+  const publisher = await owner.call<{ token: string }>("token_create", { scopes: ["read", "write", "publish", "export_data"], projectIds: [projectId], ttlSeconds: 3600 });
+  const publisherClient = new McpClient(`${url}/mcp`, { token: publisher.token });
+  const { can } = await publisherClient.call<{ can: Record<string, boolean> }>("session_inspect");
+  assert(can.read && can.write && can.publish && can.export_data);
   const folder = path.join(scratch, "folder");
-  await mkdir(appDir(folder), { recursive: true });
-  for (const name of appFiles) await writeFile(path.join(appDir(folder), name), sources[name]);
-  const { visibility: _, ...folderManifest } = manifest;
-  const settings: AppSettings = {
-    id: projectId, name: "Habits", slug: "habits", visibility: "public", modules: { auth: { on: true, signupPolicy: { mode: "open", allowlist: [] } } },
-    signInMethods: ["password"], kernel: KERNEL_VERSION, manifest: folderManifest,
-  };
-  await writeFile(path.join(folder, "konae.json"), JSON.stringify(settings, null, 2));
+  const staged = await pullLocal(folder, publisherClient, url, projectId);
+  if (!staged.sourcesInstalled) {
+    const incoming = path.join(folder, PULL_DIRECTORY);
+    await cp(appDir(incoming), appDir(folder), { recursive: true });
+    await cp(path.join(incoming, "konae.json"), path.join(folder, "konae.json"));
+    const pulled = await pullLocal(folder, publisherClient, url, projectId);
+    assert(pulled.sourcesInstalled, "Pull must record the current source revision before editing Build 2.");
+  }
   const indexHtml = await readFile(path.join(appDir(folder), "index.html"), "utf8");
   assert(indexHtml.includes("Build 1"));
   await writeFile(path.join(appDir(folder), "index.html"), indexHtml.replace("Build 1", "Build 2, published from a folder"));
@@ -404,7 +417,12 @@ try {
   assert.equal((await anaPhone.call<{ userId: string }>("auth_session")).userId, anaSession.userId, "Publishing from a folder keeps sessions.");
   assert.equal((await action(anaLaptop, "habits.streaks", { today }))[0].total_days, 6);
   assert.equal((await appPost("/_konae/auth/login", { email: ben, password: benPassword })).status, 200);
-  assert.deepEqual(await saveSources(1), { revision: 2 });
+  const published = await readEditor();
+  assert.equal(published.project.files["index.html"], await readFile(path.join(appDir(folder), "index.html"), "utf8"));
+  const lastSave = await saveSources(published.revision, { ...published.project, updatedAt: Date.now() });
+  const final = await readEditor();
+  assert.equal(final.revision, lastSave.revision);
+  assert.deepEqual(final.project.files, published.project.files);
   check("Publish from a folder",
     `konae publish serves "Build 2" at the same URL; Ana's phone session, her rows and Ben's password survive, and the editor still saves the project's sources.`);
 
@@ -417,7 +435,7 @@ try {
   }
   assert.equal(copies!.alert, null);
   assert(copies!.targets.every((target) => target.lastAttemptAt! > written && target.lastSuccessAt! >= target.lastAttemptAt!), JSON.stringify(copies));
-  const signalCountBefore = (await owner.call<{ signals: unknown[]; nextCursor: string | null }>("signals_read", { deploymentId: receipt.id, name: "habit.completed" })).signals.length;
+  const signalCountBefore = (await owner.call<{ signals: unknown[]; nextCursor: string | null }>("signals_read", { projectId: receipt.id, name: "habit.completed" })).signals.length;
   await stopKernel();
   const restore = Bun.spawn([binary, "restore", "--from", copyDir], { cwd: repo, env: kernelEnvironment(url, restoredDir, setupKey, verificationEnvironment), stdout: "pipe", stderr: "pipe" });
   const [restoreCode, restoreOut, restoreErr] = await Promise.all([restore.exited, new Response(restore.stdout).text(), new Response(restore.stderr).text()]);
@@ -440,10 +458,10 @@ try {
   assert.equal(keyAfter.status, 200);
   assert(keyAfter.body.result.map((row: any) => row.name).includes("Stretch"), JSON.stringify(keyAfter.body));
   assert.equal(keyAfter.body.result.length, 3);
-  const restoredSignals = await restoredOwner.call<{ signals: unknown[]; nextCursor: string | null }>("signals_read", { deploymentId: receipt.id, name: "habit.completed" });
+  const restoredSignals = await restoredOwner.call<{ signals: unknown[]; nextCursor: string | null }>("signals_read", { projectId: receipt.id, name: "habit.completed" });
   assert.equal(restoredSignals.signals.length, signalCountBefore);
   assert.deepEqual(await action(anaRestored, "days.recent"), closedDays);
-  const restoredRuns = (await restoredOwner.call<{ scheduled: Run[] }>("usage_read", { deploymentId: receipt.id, from: utcDay(-1), to: utcDay(1) })).scheduled;
+  const restoredRuns = (await readUsage(restoredOwner, { projectId: receipt.id, from: utcDay(-1), to: utcDay(1) })).scheduled;
   assert(restoredRuns.length >= closeRuns.length, `${restoredRuns.length} runs after the restore, ${closeRuns.length} before the copy.`);
   assert((await (await fetch(url, { headers: { host } })).text()).includes("Build 2"));
   check("Copy and restore",

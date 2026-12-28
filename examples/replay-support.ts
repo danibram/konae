@@ -2,8 +2,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
-import { McpClient } from "../src/mcp/client";
-import type { SignupPolicy } from "../src/deployments/client";
+import { readAppFolder, sourcesPayload } from "../src/lib/import-folder";
+import { checkPackageManifest } from "../src/lib/portable-package";
+import { McpClient, cancelTransfers, withProjectExport, type Transfer } from "../src/mcp/client";
+import { readRelease } from "../src/deployments/release";
+import type { UsageSummary } from "../src/lib/usage";
+import type { SignupPolicy } from "../src/lib/app-folder";
 
 export const repo = path.resolve(import.meta.dir, "..");
 export const kernelBinary = path.join(repo, "kernel-rs/target/debug/konae");
@@ -46,19 +50,43 @@ export function kernelEnvironment(url: string, dataDir: string, setupKey: string
   };
 }
 
-export function spawnKernel(url: string, dataDir: string, setupKey: string, overrides?: NodeJS.ProcessEnv) {
-  return Bun.spawn([kernelBinary], { cwd: repo, env: kernelEnvironment(url, dataDir, setupKey, overrides), stdout: "ignore", stderr: "inherit" });
+export function spawnKernel(url: string, dataDir: string, setupKey: string, overrides?: NodeJS.ProcessEnv, binary = kernelBinary) {
+  return Bun.spawn([binary], { cwd: repo, env: kernelEnvironment(url, dataDir, setupKey, overrides), stdout: "pipe", stderr: "inherit" });
 }
 
 export async function waitForKernel(kernel: ReturnType<typeof spawnKernel>, url: string, attempts: number, name?: string) {
   const port = new URL(url).port;
   const stopped = name ? `Kernel ${name} stopped before startup. Is port ${port} free?` : "The Kernel stopped before startup. Is the port taken?";
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    assert.equal(kernel.exitCode, null, stopped);
-    try { if ((await fetch(`${url}/_konae/health`)).ok) return; } catch {}
-    await Bun.sleep(100);
+  const deadline = AbortSignal.timeout(attempts * 100);
+  const marker = `Konae listening on ${port}\n`;
+  const decoder = new TextDecoder();
+  let output = "";
+  let listening = false;
+  const drain = kernel.stdout.pipeTo(new WritableStream<Uint8Array>({
+    write(bytes) {
+      if (listening) return;
+      output += decoder.decode(bytes, { stream: true });
+      listening = output.includes(marker);
+    },
+  }));
+  let streamError: unknown;
+  drain.catch(error => { streamError = error; });
+  try {
+    while (!deadline.aborted) {
+      if (streamError) throw streamError;
+      assert.equal(kernel.exitCode, null, stopped);
+      if (listening) {
+        const response = await fetch(`${url}/_konae/health`, { signal: deadline });
+        if (response.ok) return;
+      }
+      await Bun.sleep(100);
+    }
+    assert.fail(`Kernel did not start on port ${port}.`);
+  } catch (error) {
+    if (kernel.exitCode === null) kernel.kill();
+    await kernel.exited;
+    throw error;
   }
-  assert.fail(name ? `Kernel ${name} did not start on port ${port}.` : "The Kernel did not start.");
 }
 
 export function clientWithHeaders(endpoint: string, headers: Record<string, string>, address?: () => string) {
@@ -70,18 +98,104 @@ export function clientWithHeaders(endpoint: string, headers: Record<string, stri
   } });
 }
 
-export async function ownerSession(url: string, email: string, password: string, setupKey: string) {
-  const signup = await fetch(`${url}/_konae/owner/signup`, {
-    method: "POST", headers: { "content-type": "application/json" },
+export async function ownerSession(url: string, email: string, password: string, setupKey?: string, address?: string) {
+  const action = setupKey === undefined ? "login" : "signup";
+  const response = await fetch(`${url}/_konae/owner/${action}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(address ? { "x-forwarded-for": address } : {}) },
     body: JSON.stringify({ email, password, setupKey }),
+    signal: AbortSignal.timeout(15_000),
   });
-  assert.equal(signup.status, 200, await signup.clone().text());
-  return signup.headers.get("set-cookie")!.split(";")[0];
+  assert.equal(response.status, 200, await response.clone().text());
+  const cookie = response.headers.get("set-cookie");
+  assert(cookie, `Owner ${action} did not return a session.`);
+  return cookie.split(";")[0];
 }
 
-export async function setSignupPolicy(owner: McpClient, projectId: string, signupPolicy: Pick<SignupPolicy, "mode" | "allowlist">) {
-  const { modules } = await owner.call<{ modules: { auth: { state: Record<string, unknown> } } }>("modules_read", { projectId });
-  await owner.call("module_set", { projectId, module: "auth", options: { signupPolicy }, expected: modules.auth.state });
+export type Deployment = { projectId: string; id: string; hostname: string; url: string };
+
+export async function publishTransfer(owner: Pick<McpClient, "call">, projectId: string, transferId: string) {
+  const { sourcesRevision } = await owner.call<{ sourcesRevision: number }>("project_inspect", { projectId });
+  const plan = await owner.call<{ planId: string; applied?: boolean; receipt?: Deployment }>("release_plan", { transferId, observedSourcesRevision: sourcesRevision });
+  const { planId } = plan;
+  let applyError: unknown;
+  try {
+    await owner.call("release_apply", { planId });
+  } catch (error) {
+    applyError = error;
+  }
+  const confirmed = await readRelease<Deployment>(owner, { projectId, planId });
+  if (!confirmed) throw applyError ?? Error(`No confirmed receipt for release plan ${planId}.`);
+  return { plan, ...confirmed };
+}
+
+export async function publishFixture(owner: Pick<McpClient, "call">, projectId: string, transferId: string) {
+  const { receipt } = await publishTransfer(owner, projectId, transferId);
+  return receipt;
+}
+
+export function exportFixture(owner: McpClient, projectId: string) {
+  return withProjectExport(owner, projectId, async exported => {
+    const manifest = checkPackageManifest(exported.manifest);
+    const folder = readAppFolder(await owner.download(exported.folder, undefined, { appFolder: true }));
+    const bytes: Record<string, Uint8Array> = {};
+    for (const { name } of manifest.contents) bytes[name] = await owner.download(exported.downloads[name]);
+    return { manifest, folder, bytes };
+  });
+}
+
+export async function importFixture(
+  owner: McpClient,
+  target: { id: string; name: string; slug: string },
+  { manifest, folder, bytes }: Awaited<ReturnType<typeof exportFixture>>,
+) {
+  const transfers: Transfer[] = [];
+  const components: Record<string, string> = {};
+  const { visibility, modules, signupPolicy } = folder.settings;
+  const release = sourcesPayload(folder, target, visibility);
+  try {
+    for (const { name } of manifest.contents) {
+      const transfer = await owner.upload(bytes[name], target.id, name);
+      transfers.push(transfer);
+      components[name] = transfer.transferId;
+    }
+    const payload = {
+      ...release, initialModules: modules, initialSignupPolicy: signupPolicy,
+      initialPackage: { manifest, components },
+    };
+    const upload = await owner.upload(new TextEncoder().encode(JSON.stringify(payload)), target.id);
+    transfers.push(upload);
+    return await publishFixture(owner, target.id, upload.transferId);
+  } finally {
+    await cancelTransfers(owner, transfers);
+  }
+}
+
+export async function readUsage(owner: Pick<McpClient, "call">, range: { projectId: string; from: string; to: string }) {
+  const { usage } = await owner.call<UsageSummary>("usage_summary", range);
+  return usage;
+}
+
+export async function setSignupPolicy(owner: Pick<McpClient, "call">, projectId: string, policy: SignupPolicy) {
+  const { can } = await owner.call<{ can: { read: boolean; manage_users: boolean } }>("session_inspect", {});
+  assert(can.read && can.manage_users, "Changing and checking signup needs read and manage_users.");
+  const readAuth = async () => {
+    const { modules } = await owner.call<{ modules: { auth: { state: { signupPolicy: SignupPolicy } } } }>("modules_read", { projectId });
+    return modules.auth.state;
+  };
+  const expected = await readAuth();
+  const signupPolicy = {
+    mode: policy.mode,
+    allowlist: policy.mode === "allowlist" ? policy.allowlist ?? [] : [],
+    passkeys: policy.passkeys ?? expected.signupPolicy?.passkeys,
+  };
+  const { state } = await owner.call<{ state: { signupPolicy: SignupPolicy } }>("module_set", {
+    projectId, module: "auth", options: { signupPolicy }, expected,
+  });
+  const saved = (await readAuth()).signupPolicy;
+  assert.equal(saved.mode, signupPolicy.mode);
+  assert.deepEqual(saved, state.signupPolicy);
+  return saved;
 }
 
 export async function readMailbox(file: string): Promise<{ to: string; purpose: string; link: string }[]> {
