@@ -34,7 +34,8 @@ impl ObjectRead {
             None => anyhow::anyhow!("S3 ended the object early"),
         };
         if self.unread.is_empty() {
-            return Err(io::Error::other(cut.context("S3 failed after the last byte of the file")));
+            eprintln!("konae: S3 failed after the last byte of file {}: {cut:#}", self.file);
+            return Err(io::Error::other("S3 failed after the last byte of the file"));
         }
         let bytes = self.resume().await.map_err(|failure| {
             eprintln!("konae: could not resume file {} after {cut:#}: {failure:#}", self.file);
