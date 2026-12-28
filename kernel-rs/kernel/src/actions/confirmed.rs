@@ -125,12 +125,22 @@ pub(super) async fn try_query(
     deployment: &Deployment,
     action: &ActionDefinition,
     params: &[Value],
+    account: Option<&str>,
 ) -> Result<Option<Result<Ran>>, ActionFailure> {
-    if action.extra.contains_key("search") || !crate::installation::app_catalog::enabled(state) {
+    let commits = &state.guards.action_commits;
+    if let Some(mut save) = commits.latest_save(&deployment.id, account) {
+        if account.is_some() {
+            let _ = save.changed().await;
+        }
         return Ok(None);
     }
-    let readers = &state.guards.action_commits.readers;
-    let Some(snapshot) = readers.get(
+    if action.extra.contains_key("search")
+        || !crate::installation::app_catalog::enabled(state)
+        || crate::app_data::write_waits(state, &deployment.id)
+    {
+        return Ok(None);
+    }
+    let Some(snapshot) = commits.readers.get(
         &deployment.id,
         &deployment.artifact_version,
         crate::is_private(deployment),

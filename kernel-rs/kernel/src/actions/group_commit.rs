@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use super::ActionFailure;
 use rusqlite::{Connection, OpenFlags, config::DbConfig, ffi, types::Value};
-use tokio::{runtime::Handle, sync::oneshot};
+use tokio::{runtime::Handle, sync::{oneshot, watch}};
 
 use crate::{ActionDefinition, ActionLock, AppState, Deployment, Ran, action_lock};
 use tokio_util::sync::CancellationToken;
@@ -29,17 +29,36 @@ pub(crate) struct BatchAdmission {
 
 #[derive(Default)]
 pub(crate) struct Queues {
-    jobs: Mutex<HashMap<String, VecDeque<Job>>>,
+    apps: Mutex<HashMap<String, Queue>>,
     pub(super) readers: super::confirmed::Readers,
 }
 
+#[derive(Default)]
+struct Queue {
+    waiting: VecDeque<Job>,
+    publishing: Vec<(Option<String>, watch::Receiver<()>)>,
+}
+
 impl Queues {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, VecDeque<Job>>> {
-        self.jobs.lock().unwrap_or_else(|error| error.into_inner())
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Queue>> {
+        self.apps.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub(super) fn latest_save(&self, app: &str, account: Option<&str>) -> Option<watch::Receiver<()>> {
+        let queues = self.lock();
+        let queue = queues.get(app)?;
+        let waiting = queue.waiting.iter().rfind(|job| job.account.as_deref() == account);
+        if let Some(job) = waiting {
+            return Some(job.settled.subscribe());
+        }
+        let (_, settled) = queue.publishing.iter().rfind(|(author, _)| author.as_deref() == account)?;
+        Some(settled.clone())
     }
 }
 
 struct Job {
+    account: Option<String>,
+    settled: watch::Sender<()>,
     revision: String,
     private: bool,
     action: ActionDefinition,
@@ -81,10 +100,13 @@ pub(super) async fn submit(
     deployment: &Deployment,
     action: &ActionDefinition,
     params: Vec<Value>,
+    account: Option<&str>,
     request: BatchAdmission,
 ) -> Reply {
     let (reply, response) = oneshot::channel();
     let job = Job {
+        account: account.map(str::to_owned),
+        settled: watch::Sender::new(()),
         revision: deployment.artifact_version.clone(),
         private: crate::is_private(deployment),
         action: action.clone(),
@@ -97,12 +119,12 @@ pub(super) async fn submit(
         let mut queues = state.guards.action_commits.lock();
         match queues.entry(app.clone()) {
             Entry::Vacant(entry) => {
-                entry.insert(VecDeque::from([job]));
+                entry.insert(Queue { waiting: VecDeque::from([job]), publishing: Vec::new() });
                 Some(Writer {
                     state: state.clone(),
                     app: app.clone(),
                     registered: true,
-                }) } Entry::Occupied(mut entry) => { let queue = entry.get_mut();
+                }) } Entry::Occupied(mut entry) => { let queue = &mut entry.get_mut().waiting;
                 if queue.len() == MAX_QUEUED {
                     queue.retain(|job| !job.cancelled());
                     if queue.len() == MAX_QUEUED {
@@ -128,7 +150,7 @@ struct Writer {
 impl Writer {
     fn has_work(&mut self) -> bool {
         let mut queues = self.state.guards.action_commits.lock();
-        if queues[&self.app].is_empty() {
+        if queues[&self.app].waiting.is_empty() {
             queues.remove(&self.app);
             self.registered = false;
             return false;
@@ -140,8 +162,9 @@ impl Writer {
         let lock = action_lock(&self.state, &self.app, "mutation").await;
         let mut queues = self.state.guards.action_commits.lock();
         let queue = queues.get_mut(&self.app).expect("registered writer");
-        queue.retain(|job| !job.cancelled());
-        let jobs = queue.drain(..queue.len().min(MAX_BATCH)).collect();
+        queue.waiting.retain(|job| !job.cancelled());
+        let jobs: Vec<Job> = queue.waiting.drain(..queue.waiting.len().min(MAX_BATCH)).collect();
+        queue.publishing = jobs.iter().map(|job| (job.account.clone(), job.settled.subscribe())).collect();
         Batch { jobs, _lock: lock }
     }
 

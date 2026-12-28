@@ -53,8 +53,22 @@ pub async fn named_lock(state: &AppState, name: &str, alone: bool) -> NamedLockG
     held
 }
 
+fn waiting_write(app: &str) -> String {
+    format!("waiting-write:{app}")
+}
+
+pub(crate) async fn write_lock(state: &AppState, app: &str) -> NamedLockGuard {
+    let _waiting = named_lock(state, &waiting_write(app), false).await;
+    named_lock(state, app, true).await
+}
+
+pub(crate) fn write_waits(state: &AppState, app: &str) -> bool {
+    let locks = state.db_locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    locks.contains_key(&waiting_write(app))
+}
+
 pub async fn database_lock(state: &AppState, id: &str) -> NamedLockGuard {
-    let held = named_lock(state, id, true).await;
+    let held = write_lock(state, id).await;
     if crate::runtime::valid_app_id(id) {
         app_db::forget(&database_path(state, id));
     }

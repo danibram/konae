@@ -39,6 +39,8 @@ Up to eight eligible queued SQL mutations can share a publication. Actions with 
 
 Under installation storage, the Kernel pins a read-only SQLite transaction before the first mutation in a group. While S3 confirms the group, a Server Action query can read that earlier state if the app revision, visibility and verification window still match. The Kernel checks the data and identity stores before sending the response. Search and queries without a usable snapshot wait for the app lock. When confirmation ends, the Kernel closes the snapshot before recovery or the next batch can use the database. A query interrupted by that close retries under the app lock.
 
+An account must see its own save. If it has one queued or awaiting confirmation, its next query waits for the latest one and then reads under the app lock. The Kernel cannot tell anonymous visitors apart, so their queries take turns at the app lock while any anonymous save is pending. Uploads, Functions and mutations with Signals or notices wait for the lock outside the group. While one of them waits, every query takes its turn behind it.
+
 The Kernel opens a SQLite connection for each action, or group of queued mutations, on a protected app's business database. It can reuse a verified identity connection. It attaches the WAL commit fence per transaction. Synchronous durability hooks require a multithread runtime or a blocking thread.
 
 ### Keep the active WAL tail in the head
