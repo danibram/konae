@@ -100,18 +100,20 @@ pub(crate) async fn capture(
         crate::folder::version_of(&dist) == static_digest,
         "Published files changed during capture."
     );
+    let mut added = BTreeMap::new();
     for (path, bytes) in dist {
         ensure!(
             crate::safe_relative_path(&path),
             "Invalid static artifact path."
         );
         let digest = crate::digest(&bytes);
-        if old.as_ref().and_then(|m| m.files.get(&path)) != Some(&digest) {
-            repo.put_source_object(&bytes).await?;
-        }
         sizes.insert(path.clone(), bytes.len() as u64);
+        if old.as_ref().and_then(|m| m.files.get(&path)) != Some(&digest) {
+            added.insert(digest.clone(), bytes);
+        }
         files.insert(path, digest);
     }
+    repo.put_source_objects(added.into_values()).await?;
     let server = if let Some(server) = functions::read_artifact(&folder.join("server"))? {
         let bytes = serde_json::to_vec(&server)?;
         let digest = crate::digest(&bytes);

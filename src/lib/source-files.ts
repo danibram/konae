@@ -27,7 +27,10 @@ export function sourceFilesFrom(entries: Iterable<readonly [ProjectFile, Uint8Ar
 
 export function changedSourcePaths(base: SourceFiles, next: SourceFiles, priorityPaths: readonly ProjectFile[] = []) {
   const paths = new Set([...priorityPaths, ...Object.keys(base.files), ...Object.keys(next.files)]);
-  return [...paths].filter(path => base.files[path] !== next.files[path] || base.encodings?.[path] !== next.encodings?.[path]);
+  return [...paths].filter(path => {
+    if (!Object.hasOwn(base.files, path)) return Object.hasOwn(next.files, path);
+    return !Object.hasOwn(next.files, path) || base.files[path] !== next.files[path] || isEncoded(base, path) !== isEncoded(next, path);
+  });
 }
 
 export function isEncoded(source: SourceFiles, path: ProjectFile): boolean {

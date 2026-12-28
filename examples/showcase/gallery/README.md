@@ -26,7 +26,7 @@ A public photo portfolio for one photographer, Lena Varga (a made-up name). Visi
 - `contact.send`, an anonymous mutation with the Signal `contact.received` carrying only the `topic`.
 - `feed.items`, an anonymous query bound to `GET /feed.json` with no signature.
 - A multi-page Build Artifact from `konae build`: `index.html`, `about.html`, `404.html`, the `styles.css` and `app.js` they load, and the SDK as `runtime.js`.
-- `signals_read`, `usage_read`, `konae contract` and `konae conform`.
+- `signals_read`, `usage_summary`, `konae contract` and `konae conform`.
 - A custom domain, `gallery.studio.example`, set with `domain_set` and proved with a TXT record that a fake resolver on a local UDP port answers ([ADR-0014](../../../docs/adr/0014-an-app-answers-on-its-hostname-a-custom-domain-or-a-path.md)). The replay reaches the alias with a `Host` header, as a proxy that forwards `Host` unchanged would.
 
 ## Run the replay
@@ -48,7 +48,7 @@ rm -rf /tmp/gallery/app && mkdir /tmp/gallery/app
 cp examples/showcase/gallery/{index.html,about.html,404.html,app.js,styles.css,schema.sql,actions.json} /tmp/gallery/app/
 ```
 
-Set `"visibility": "public"`, `"signupPolicy": { "mode": "invitation", "allowlist": [] }` and `"modules": { "auth": { "on": true } }` in `/tmp/gallery/konae.json`, then run `bun run konae -- publish --dir /tmp/gallery`. Invite the curator over MCP with `app_invitations_create`, and once they accept, add their account ID, which `app_users_list` shows, to the studio:
+Set `"visibility": "public"`, `"signupPolicy": { "mode": "invitation", "allowlist": [] }` and `"modules": { "auth": { "on": true }, "actions": { "on": true }, "files": { "on": true }, "http": { "on": true } }` in `/tmp/gallery/konae.json`, then run `bun run konae -- publish --dir /tmp/gallery`. Invite the curator over MCP with `app_invitations_create`, and once they accept, add their account ID, which `app_users_list` shows, to the studio:
 
 ```sh
 bun run konae -- sql --dir /tmp/gallery --prod "INSERT INTO studio (user_id) VALUES ('<account id>')"
@@ -81,7 +81,7 @@ The replay runs these flows and exits 0 when all of them pass:
 - `contact.send` works for a signed-out visitor, from the page and over MCP. The 31st call from one address in 10 seconds answered `rate-limited` with `Retry-After: 1`, and a second address went through at once. Each sent message recorded one `contact.received` Signal with only `{ topic }`, and the curator read every message through `studio.messages`.
 - `GET /feed.json` answers any program with no signature and no key: 200, `application/json`, the four published photographs newest first, with image paths that load. `HEAD` answers 405 with `Allow: GET`. `POST` answers 405 with `Allow: GET` and `No route accepts POST on this path.`
 - A mutation with `RETURNING` is refused at `release_plan`.
-- `usage_read` counted `GET /feed.json` once; the refused 400 and 405 requests counted nothing.
+- `usage_summary` counted `GET /feed.json` once; the refused 400 and 405 requests counted nothing.
 - `konae build` publishes the three pages, `styles.css`, `app.js` and the SDK, and leaves out `schema.sql` and `actions.json`. The replay publishes that artifact as it is.
 - `about.html` serves its own page at `/about.html` and `/about`, and the SDK and the contact form run on it with no policy violation.
 - Every path the artifact does not hold answers 404 with `404.html`, never the home page. `HEAD /styles.css` answers 200 with `text/css`.

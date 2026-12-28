@@ -33,8 +33,19 @@ Repetimos cuatro tareas en árboles desechables de `3c33c789` y `85f67eb7`. Cada
 
 Medimos cinco ejecuciones después de calentar la caché en la misma máquina. La mediana del grupo común fue de 8,55 s en la base y 7,66 s en la rama. El grupo incluía tipos, SDK, SQL, inventario, Gate y dos filtros Rust. El comando completo de la rama, con los casos de módulos ya separados, tardó 7,65 s de mediana sin las pruebas de Docker en paralelo. Con Docker y navegador en paralelo subió a 17,98 s. Estas cifras miden la máquina local.
 
+## Segunda pasada
+
+Partimos de `fc16a4a0`. La revisión encontró ejemplos que seguían compilando aunque pedían permisos equivocados, cambiaban la petición que pretendían probar o daban por buena una escritura sin leerla.
+
+- [Módulos](../../kernel-rs/kernel/src/modules/mod.rs). Los casos compartidos ejercitan decisiones que toman tanto el Gate como el Kernel. Las pruebas de `module_set` comprueban en el Kernel qué ocurre con opciones inválidas, revisiones antiguas y acciones publicadas. El rechazo identifica la acción a partir de la misma versión que bloqueó el cambio.
+- [Publicación](../../examples/replay-support.ts). Los ejemplos y las pruebas leen la revisión, envían los módulos que declaró el autor y comprueban el recibo del plan. [Gallery](../../tests/gallery-release.integration.test.ts) prueba la diferencia entre omitir Files y desactivarlo.
+- [Editor](../../tests/e2e/local-platform.e2e.ts). El guardado y las propuestas comparan rutas, bytes y codificación. Las pruebas leen los archivos guardados. Una recarga de Vite conserva la inicialización de esbuild.
+- [Avisos](../../examples/probes/notify-rows/replay.ts). La primera ejecución manual cambia cinco filas y envía a cada cuenta sus tareas en el buzón local. La segunda cambia cero filas y no duplica avisos.
+- [Paquetes](../../scripts/package-files.test.ts). Una descarga incompleta deja libre el destino para reintentar. Un archivo anterior se conserva.
+
+Para repetir la comprobación rápida, ejecuta `bun run test:contracts`. Para probar las apps en instalaciones temporales, ejecuta `bun examples/showcase/replay-all.ts`, `bun examples/probes/replay-all.ts` y `bun examples/product-fit/smoke.ts`.
+
 ## Próxima revisión
 
-- Antes de integrar G01, el responsable revisa el texto que leerán los agentes. En cada versión, repite una tarea sin dar rutas y revisa las excepciones pendientes.
-- En [module-state.ts](../../src/lib/module-state.ts), algunas reglas como `option-invalid` e `in-use-action` solo tienen consumidores de prueba. Al cambiar esas reglas, prueba la decisión a través de `module_set` y separa los casos exclusivos del Kernel. Así un agente puede distinguir lo que valida el editor de lo que comprueba el servidor.
+- En cada versión, repite una tarea sin dar rutas y revisa las excepciones pendientes.
 - Si se añade instrumentación de SQL a las acciones normales, amplía la prueba de Gallery para contar las sentencias internas por intento. Conserva el caso con dos usuarios para detectar una consulta de autorización previa.

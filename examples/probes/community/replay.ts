@@ -1,3 +1,5 @@
+import type { Signal } from "../../../src/lib/what-happened";
+import { sqlText } from "../../../src/lib/sql-literal";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -7,7 +9,12 @@ const here = import.meta.dir;
 
 await probe("community", 23030, async (kit) => {
   const { owner } = kit;
-  const app = await kit.publish(here, { projectId: "probe_community", visibility: "public", signup: { mode: "open" } });
+  const app = await kit.publish(here, {
+    projectId: "probe_community", visibility: "public", signup: { mode: "open" },
+    initialModules: { files: { on: true } },
+  });
+  const { modules } = await owner.call<{ modules: { files: { state: { on: boolean } } } }>("modules_read", { projectId: app.projectId });
+  assert.equal(modules.files.state.on, true);
   const people = { edith: "edith@probe.example", ana: "ana@probe.example", rui: "rui@probe.example" };
   const cookies = Object.fromEntries(await Promise.all(Object.entries(people).map(async ([name, email]) => [name, await kit.signup(app.host, email)])));
   const as = (name: keyof typeof people) => kit.runtime(app.host, cookies[name]);
@@ -20,7 +27,7 @@ await probe("community", 23030, async (kit) => {
 
   const early = await kit.errorText(act("ana", "posts.create", { title: "Hello", status: "published" }));
   assert.equal(early, "Only a publisher can post.");
-  await owner.call("database_execute", { deploymentId: app.deploymentId, operation: "sql", input: { sql: `UPDATE members SET role = 'editor' WHERE user_id = '${ids.edith}'` } });
+  await owner.call("database_execute", { projectId: app.projectId, operation: "sql", input: { sql: `UPDATE members SET role = 'editor' WHERE user_id = ${sqlText(ids.edith)}` } });
   const listed = await act<any[]>("edith", "members.list");
   assert.deepEqual(listed.map((row) => row.display_name), ["Ana", "Edith", "Rui"]);
   const byReader = await kit.errorText(act("rui", "members.promote", { member: ids.ana }));
@@ -57,7 +64,7 @@ await probe("community", 23030, async (kit) => {
   assert.deepEqual(next.map((row) => row.title), ["Letter two"]);
   kit.pass("Realtime by polling", "posts.feed with after=<last id> returns [] until Ana publishes, then only Letter two. Nothing is pushed: the page asks again, within 30 calls per 10 seconds per visitor address and 120 per signed-in user.");
 
-  const signals = await owner.call<{ signals: any[] }>("signals_read", { deploymentId: app.deploymentId });
+  const signals = await owner.call<{ signals: Signal[] }>("signals_read", { projectId: app.projectId });
   const created = signals.signals.filter((signal) => signal.name === "post.created");
   assert.equal(created.length, 3);
   assert(created.every((signal) => signal.properties.actor === ids.ana));

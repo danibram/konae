@@ -1,3 +1,4 @@
+import type { Signal } from "../../../src/lib/what-happened";
 import assert from "node:assert/strict";
 import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,12 +7,14 @@ import initSqlJs from "sql.js";
 import { chromium } from "playwright";
 import { McpClient } from "../../../src/mcp/client";
 import { signRoute } from "../../../src/lib/route-signature";
-import { appDir, buildLocal, publishLocal } from "../../../scripts/konae";
+import { appDir, buildLocal, configOf, publishLocal, setSecret } from "../../../scripts/konae";
+import { KERNEL_VERSION } from "../../../src/lib/app-folder";
 import { kernelTarget } from "../../../scripts/conform";
 import { createCapsuleValidator } from "../../../src/agent/gate";
 import { generateActionContract } from "../../../src/lib/action-contract";
 import { formatConformanceReport, runConformance } from "../../../src/lib/action-conformance";
-import { buildKernel, ownerSession, runCli, setSignupPolicy, spawnKernel, waitForKernel } from "../../replay-support";
+import { buildKernel, ownerSession, publishFixture, readUsage, runCli, setSignupPolicy, spawnKernel, waitForKernel } from "../../replay-support";
+import { showcaseSettings } from "../settings";
 
 const source = import.meta.dir;
 const port = Number(process.env.KONAE_SHOWCASE_PORT ?? 19470);
@@ -60,7 +63,7 @@ try {
   };
   assert.notEqual(variants["a mutation that starts with WITH"]["actions.json"], capsule["actions.json"]);
   await owner.call("project_create", { projectId: "showcase_booking_probe", name: "Booking probe", slug: "booking-probe", manifest: { version: 1, visibility: "public" } });
-  await owner.call("secret_set", { projectId: "showcase_booking_probe", name: "panel_hook", value: `probe_${panelSecret}` });
+  await setSecret(owner, "showcase_booking_probe", "panel_hook", `probe_${panelSecret}`);
   const refusals: Record<string, { gate: string; kernel: string }> = {};
   for (const [name, change] of Object.entries(variants)) {
     const files = { ...capsule, ...change };
@@ -76,13 +79,13 @@ try {
   await owner.call("project_create", { projectId: "showcase_booking", name: "Room board", slug: "booking", manifest: { version: 1, visibility: "public" } });
   const unset = await refusal(publishWithCli("showcase_booking", "booking"));
   assert.match(unset, /signs with the secret panel_hook, which is not set/);
-  await owner.call("secret_set", { projectId: "showcase_booking", name: "panel_hook", value: panelSecret });
-  const receipt = await publishWithCli("showcase_booking", "booking", { mode: "allowlist", allowlist: ["@office.example"] });
-  const deploymentId = receipt.id;
-  const policy = (await owner.call<any>("modules_read", { projectId: deploymentId })).modules.auth.state.signupPolicy;
+  await setSecret(owner, "showcase_booking", "panel_hook", panelSecret);
+  const receipt = await publishWithCli("showcase_booking", "booking");
+  const projectId = receipt.id;
+  const policy = (await owner.call<any>("modules_read", { projectId })).modules.auth.state.signupPolicy;
   assert.equal(policy.mode, "allowlist");
   assert.deepEqual(policy.allowlist, ["@office.example"]);
-  const sql = (statement: string) => owner.call<any>("database_execute", { deploymentId, operation: "sql", input: { sql: statement } });
+  const sql = (statement: string) => owner.call<any>("database_execute", { projectId, operation: "sql", input: { sql: statement } });
   await sql("INSERT INTO rooms (id, name, seats) VALUES ('oak', 'Oak', 6), ('birch', 'Birch', 4), ('cedar', 'Cedar', 10), ('pine', 'Pine', 2)");
   check("Publish", `Refused first with "${unset}"; published public with konae publish at ${receipt.url} after secret_set, with konae.json's signupPolicy allowlist @office.example installed on the first release. The owner seeds rooms with database_execute.`);
 
@@ -100,18 +103,18 @@ try {
   assert.equal(benSignup.status, 200, JSON.stringify(benSignup.body));
   const outsider = await signup("pat@elsewhere.example");
   const subdomain = await signup("sam@sub.office.example");
-  await setSignupPolicy(owner, deploymentId, { mode: "invitation", allowlist: [] });
-  const closed = await signup("cara@office.example");
-  const loginWhileClosed = await fetch(`${url}/_konae/auth/login`, {
+  await setSignupPolicy(owner, projectId, { mode: "invitation", allowlist: [] });
+  const invitationOnly = await signup("cara@office.example");
+  const loginByInvitation = await fetch(`${url}/_konae/auth/login`, {
     method: "POST", headers: { host, "content-type": "application/json", "x-forwarded-for": freshAddress() },
     body: JSON.stringify({ email: "ana@office.example", password }),
   });
-  await setSignupPolicy(owner, deploymentId, { mode: "allowlist", allowlist: ["@office.example"] });
+  await setSignupPolicy(owner, projectId, { mode: "allowlist", allowlist: ["@office.example"] });
   assert.equal(outsider.status, 403);
-  assert.deepEqual(outsider, closed, "An address outside the domain must get the same answer as Closed.");
-  assert.deepEqual(subdomain, closed, "A subdomain must not match a domain entry.");
-  assert.equal(loginWhileClosed.status, 200, "Closed must not sign out existing staff.");
-  check("Allowlist signup", `@office.example signs up. pat@elsewhere.example, sam@sub.office.example and, under Closed, cara@office.example all get ${closed.status} ${JSON.stringify(closed.body)}. Existing staff still sign in under Closed.`);
+  assert.deepEqual(outsider, invitationOnly, "An address outside the domain must get the same answer as invitation-only signup.");
+  assert.deepEqual(subdomain, invitationOnly, "A subdomain must not match a domain entry.");
+  assert.equal(loginByInvitation.status, 200, "Invitation-only signup must not sign out existing staff.");
+  check("Allowlist signup", `@office.example signs up. pat@elsewhere.example, sam@sub.office.example and, under invitation-only signup, cara@office.example all get ${invitationOnly.status} ${JSON.stringify(invitationOnly.body)}. Existing staff still sign in under invitation-only signup.`);
 
   const runtime = (cookie?: string, bearer?: string) => new McpClient(`${url}/_konae/mcp`, { token: bearer, fetch: (input, init) => {
     const headers = new Headers(init?.headers); headers.set("host", host); headers.set("x-forwarded-for", freshAddress());
@@ -201,10 +204,10 @@ try {
   const held = await sql(`SELECT count(*) AS n FROM bookings WHERE room_id = 'pine' AND day = '${crowdDay}' AND cancelled_at IS NULL`);
   check("Double booking under concurrency", `${raceWins} rounds of two overlapping bookings sent together: one wins with 2 rows, the other is refused with the guard (${[...new Set(outcomes)].join(", ")}, 0 standing for the guard). Ten requests for one hour: ${crowdChanges.join(",")}. Owner SQL counts ${held.rows[0].n} holder.`);
 
-  const signals: any[] = [];
+  const signals: Signal[] = [];
   let cursor: string | undefined;
   do {
-    const page = await owner.call<{ signals: any[]; nextCursor?: string }>("signals_read", { deploymentId, name: "booking.created", ...(cursor ? { cursor } : {}) });
+    const page = await owner.call<{ signals: Signal[]; nextCursor?: string }>("signals_read", { projectId, name: "booking.created", ...(cursor ? { cursor } : {}) });
     signals.push(...page.signals);
     cursor = page.nextCursor ?? undefined;
   } while (cursor);
@@ -214,10 +217,10 @@ try {
   const staffIds = new Set((await sql("SELECT DISTINCT user_id FROM bookings")).rows.map((row: any) => row.user_id));
   assert(signals.every((signal) => staffIds.has(signal.properties.actor)), "Each Signal names the staff member who booked.");
   const today = new Date().toISOString().slice(0, 10);
-  const usage = await owner.call<{ totals: Array<{ kind: string; name: string; count: number }> }>("usage_read", { deploymentId, from: today, to: today });
+  const usage = await readUsage(owner, { projectId, from: today, to: today });
   const refusedCount = usage.totals.find((row) => row.kind === "refused" && row.name === "bookings.create")?.count ?? 0;
   assert.equal(refusedCount, createRefused, "Usage counts each guard refusal under refused.");
-  const cancelled = await owner.call<{ signals: any[] }>("signals_read", { deploymentId, name: "booking.cancelled" });
+  const cancelled = await owner.call<{ signals: Signal[] }>("signals_read", { projectId, name: "booking.cancelled" });
   assert.deepEqual(cancelled.signals.map((signal) => signal.properties.ref), [planning.ref]);
   assert(staffIds.has(cancelled.signals[0].properties.actor) && cancelled.signals[0].properties.actor !== null, "booking.cancelled names who cancelled.");
   check("Signals", `${createCalls} bookings.create calls: ${booked} bookings made and ${booked} booking.created Signals, each naming the booker as actor. One booking.cancelled names the canceller. Usage counts the ${refusedCount} guard refusals under refused.`);
@@ -231,7 +234,7 @@ try {
     }
     throw Error(`No ${purpose} email reached ${to}.`);
   };
-  const invited = await owner.call<{ results: Array<{ status: string }> }>("app_invitations_create", { deploymentId, emails: ["cara@office.example"], idempotencyKey: "booking-cara-invite" });
+  const invited = await owner.call<{ results: Array<{ status: string }> }>("app_invitations_create", { projectId, emails: ["cara@office.example"], idempotencyKey: "booking-cara-invite" });
   assert.equal(invited.results[0].status, "invited");
   const invitation = await mailFor("invitation", "cara@office.example");
   const accepted = await fetch(`${url}/_konae/auth/accept`, {
@@ -249,16 +252,16 @@ try {
   assert.equal(notices.length, 1, "Only the booker with a proven address gets a confirmation, once.");
   assert.equal(confirmation.subject, `Booked: pine on ${confirmDay} at 15:00`);
   assert.equal(confirmation.action, "bookings.create");
-  assert.equal(confirmation.scope, `deployment:${deploymentId}`);
+  assert.equal(confirmation.scope, `deployment:${projectId}`);
   assert(confirmation.text.startsWith(`2 h in pine on ${confirmDay} from 15:00, titled "Customer call".\nCancel it on the room board if plans change.\n`), confirmation.text);
-  const usageAfter = await owner.call<{ totals: Array<{ kind: string; name: string; count: number }> }>("usage_read", { deploymentId, from: today, to: today });
+  const usageAfter = await readUsage(owner, { projectId, from: today, to: today });
   const noticeLines = Object.fromEntries(usageAfter.totals.filter((row) => row.kind === "notify").map((row) => [row.name, row.count]));
   assert.deepEqual(noticeLines, { "bookings.create: queued": 1, "bookings.create: unverified-email": booked });
   const mailStatus = await owner.call<any>("mail_status", {});
   assert.equal(mailStatus.queue.notices.delivered, 1);
-  check("Booking confirmation", `bookings.create declares "notify": { "to": "actor" }. Cara accepts an invitation, which proves her address, books pine and gets "${confirmation.subject}" in the development mailbox; her overlapping booking is refused with the guard and sends nothing. The ${booked} bookings Ana and Ben made after a local signup sent nothing, and usage_read says why: ${JSON.stringify(noticeLines)}. mail_status counts ${mailStatus.queue.notices.delivered} delivered notice.`);
+  check("Booking confirmation", `bookings.create declares "notify": { "to": "actor" }. Cara accepts an invitation, which proves her address, books pine and gets "${confirmation.subject}" in the development mailbox; her overlapping booking is refused with the guard and sends nothing. The ${booked} bookings Ana and Ben made after a local signup sent nothing, and usage_summary says why: ${JSON.stringify(noticeLines)}. mail_status counts ${mailStatus.queue.notices.delivered} delivered notice.`);
 
-  const panel = await owner.call<{ key: string; id?: string; keyId?: string }>("api_keys_create", { deploymentId, name: "Door panel", actions: ["panel.checkin"] });
+  const panel = await owner.call<{ key: string; id?: string; keyId?: string }>("api_keys_create", { projectId, name: "Door panel", actions: ["panel.checkin"] });
   const post = async (body: object, headers: Record<string, string> = {}) => {
     const response = await fetch(`${url}/api/checkin`, { method: "POST", headers: { host, "content-type": "application/json", "x-forwarded-for": freshAddress(), ...headers }, body: JSON.stringify(body) });
     return { status: response.status, body: await response.json() };
@@ -303,13 +306,13 @@ try {
   assert.equal(releasedByBen, "Action bookings.release runs only on its schedule.", "A scheduled mutation with no route refuses every caller.");
   const cancelledAhead = Number((await sql(`SELECT count(*) AS n FROM bookings WHERE cancelled_at IS NOT NULL AND day >= '${utcDay(0)}'`)).rows[0].n);
   assert.equal(cancelledAhead, 2, "Only Ana's cancelled planning hours are cancelled from today on.");
-  const releaseUsage = await owner.call<{ totals: Array<{ kind: string; name: string; count: number }>; scheduled: Array<{ action: string; outcome: string; changes: number }> }>("usage_read", { deploymentId, from: today, to: today });
+  const releaseUsage = await readUsage(owner, { projectId, from: today, to: today });
   assert(releaseUsage.scheduled.length > 0 && releaseUsage.scheduled.every((run) => run.action === "bookings.release" && run.outcome === "ok"), JSON.stringify(releaseUsage.scheduled));
-  assert.equal(releaseUsage.scheduled.reduce((sum, run) => sum + run.changes, 0), 1, "Exactly one hour was released.");
+  assert.equal(releaseUsage.scheduled.reduce((sum, run) => sum + (run.changes ?? 0), 0), 1, "Exactly one hour was released.");
   assert(!releaseUsage.totals.some((row) => row.kind === "refused" && row.name === "bookings.release"));
-  const releasedSignals = await owner.call<{ signals: any[] }>("signals_read", { deploymentId, name: "booking.released" });
+  const releasedSignals = await owner.call<{ signals: Signal[] }>("signals_read", { projectId, name: "booking.released" });
   assert.deepEqual(releasedSignals.signals.map((signal) => signal.properties), [{}]);
-  check("Release unclaimed bookings", `bookings.release, declared every 15 minutes and run here every 2 seconds, released Ana's unclaimed 09:00 booking for ${yesterday} with nobody calling; GET availability for that day now holds only the checked-in ${JSON.stringify(yesterdayHeld[0])}, and no booking from today on was touched. Ben calling bookings.release himself is refused with "${releasedByBen}". usage_read lists ${releaseUsage.scheduled.length} runs, all ok, that changed 1 row between them, and one booking.released Signal records the run that did.`);
+  check("Release unclaimed bookings", `bookings.release, declared every 15 minutes and run here every 2 seconds, released Ana's unclaimed 09:00 booking for ${yesterday} with nobody calling; GET availability for that day now holds only the checked-in ${JSON.stringify(yesterdayHeld[0])}, and no booking from today on was touched. Ben calling bookings.release himself is refused with "${releasedByBen}". usage_summary lists ${releaseUsage.scheduled.length} runs, all ok, that changed 1 row between them, and one booking.released Signal records the run that did.`);
 
   const contractDir = await copyOf("contract");
   const cli = async (args: string[]) => {
@@ -415,17 +418,16 @@ async function publish(projectId: string, slug: string, files: Record<string, st
   const owner = new McpClient(`${url}/mcp`, { fetch: ownerFetch });
   const upload = await owner.upload(new TextEncoder().encode(JSON.stringify({ project, visibility: "public", artifact: compiled.artifact, ...(initialSignupPolicy ? { initialSignupPolicy } : {}) })), projectId);
   try {
-    const plan = await owner.call<{ planId: string }>("release_plan", { transferId: upload.transferId });
-    return await owner.call<{ id: string; hostname: string; url: string }>("release_apply", { planId: plan.planId });
+    return await publishFixture(owner, projectId, upload.transferId);
   } finally { await owner.cancel(upload.transferId); }
 }
 
-async function publishWithCli(projectId: string, slug: string, signupPolicy?: { mode: string; allowlist: string[] }) {
+async function publishWithCli(projectId: string, slug: string) {
   const root = await copyOf(`cli-${projectId}-${crypto.randomUUID()}`);
   const owner = new McpClient(`${url}/mcp`, { fetch: ownerFetch });
   const { token } = await owner.call<{ token: string }>("token_create", { scopes: ["read", "write", "publish"], ttlSeconds: 600 });
-  const project = { id: projectId, name: projectId, slug, manifest: { version: 1, visibility: "public" } };
-  return await publishLocal(root, { url, project, ...(signupPolicy ? { modules: { auth: { on: true, signupPolicy } } } : {}) }, token) as { id: string; hostname: string; url: string };
+  const settings = { id: projectId, name: "Room board", slug, manifest: { version: 1 }, kernel: KERNEL_VERSION, ...showcaseSettings.booking };
+  return await publishLocal(root, configOf(settings, url), token) as { id: string; hostname: string; url: string };
 }
 
 function ownerFetch(input: RequestInfo | URL, init?: RequestInit) {
