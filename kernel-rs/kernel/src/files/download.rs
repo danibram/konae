@@ -37,7 +37,7 @@ impl VerifiedReader {
     fn poll_source(&mut self, context: &mut Context<'_>, bytes: &mut [u8]) -> Poll<io::Result<usize>> {
         let mut part = ReadBuf::new(bytes);
         if let Err(failure) = ready!(self.source.as_mut().poll_read(context, &mut part)) {
-            eprintln!("konae: could not finish reading file {}: {failure:#}", self.id);
+            eprintln!("konae: could not finish reading file {}: {failure}", self.id);
             self.progress = Progress::Refused("The stored file could not be read.");
             return Poll::Ready(Err(failure));
         }
