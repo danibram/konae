@@ -304,7 +304,7 @@ The check does not run for `disk-async`, for separate copy targets or for a buck
 
 The check cannot prove that a store is safe in every failure. Test other stores before you keep data in them.
 
-If the Kernel exits because it could not check the bucket, read the cause below that line. The store may be unreachable, or the credentials may not allow reading, writing and deleting objects in that folder.
+If the Kernel exits because it could not check the bucket, read the cause below that line. The store may be unreachable or limiting requests, or the credentials may not allow reading, writing and deleting objects in that folder.
 
 If the Kernel refuses a store that already holds your installation:
 

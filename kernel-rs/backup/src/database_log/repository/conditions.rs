@@ -24,7 +24,8 @@ impl Repository {
         let first = self.probe_etag(key).await?;
         let recreated = self.accepts(key, "created again", None).await?;
         self.accepts(key, "replaced", Some(&first)).await?;
-        let current = self.probe_etag(key).await?;
+        let seen_by_rivals = join_all((0..RIVAL_WRITERS).map(|_| self.probe_etag(key))).await;
+        let current = seen_by_rivals.into_iter().flatten().next().context("The S3 store did not return the replaced object.")?;
         ensure!(current != first, "The S3 store did not replace an object whose ETag matched.");
         let replaced_late = self.accepts(key, "replaced late", Some(&first)).await?;
         if recreated || replaced_late {
