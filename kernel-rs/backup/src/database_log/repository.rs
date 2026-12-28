@@ -1545,7 +1545,8 @@ impl Repository {
                 self.publish_head(lease, proposed).await?;
                 return Ok(last);
             }
-            // Claim first, so that a replaced writer stops before it uploads anything.
+            // If this writer stalls after an upload, its lease expires before a sweep can delete the
+            // unnamed segment, and `advance` refuses to publish a head that names it.
             proposed.epoch = self.reclaim_if_unchanged(lease).await?;
         }
         self.renew_during(lease, self.store_tail(objects)).await?;
