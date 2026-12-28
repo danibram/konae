@@ -1,7 +1,8 @@
 import { expect, type Page } from "playwright/test";
+import type { MiniAppProject } from "../../src/lib/types";
 import { McpClient, type Transfer } from "../../src/mcp/client.ts";
 
-export const templates = { tasks: "Shared list", notes: "Private notes" } as const;
+export const templates = { tasks: "Shared list", notes: "Private notes", scratch: "No template" } as const;
 
 export async function signupOwner(page: Page, client: string, email: string, password = "Owner-test-password-2026") {
   const response = await page.request.post("/_konae/owner/signup", {
@@ -39,17 +40,19 @@ export async function createProjectFromList(page: Page, name: string, template: 
   await page.getByRole("textbox", { name: "Project name", exact: true }).fill(name);
   await page.getByText("Start from a template instead", { exact: true }).click();
   await page.getByRole("radio", { name: new RegExp(`^${templates[template]}`) }).check();
-  const saved = page.waitForResponse((response) => {
-    const body = response.request().postData() ?? "";
-    return new URL(response.url()).pathname === "/mcp" && response.ok()
-      && (body.includes('"project_sources_save"') || (body.includes('"project_create"') && body.includes('"sourcesTransferId"')));
-  });
+  return confirmProjectCreation(page, name);
+}
+
+export async function confirmProjectCreation(page: Page, name?: string) {
   await page.getByRole("button", { name: /^Create/ }).click();
   await expect(page).toHaveURL(/\/app\/[^/]+$/);
-  await expect(page.getByRole("banner").locator(".project-crumb-current").getByText(name, { exact: true })).toBeVisible();
-  await saved;
-  await expect(page.getByRole("banner").getByText("Saving")).toHaveCount(0);
-  await expect(page.getByRole("banner").getByText("Not saved")).toHaveCount(0);
+  const projectId = new URL(page.url()).pathname.split("/").at(-1)!;
+  const client = await mcpClientFor(page);
+  const saved = await client.call<{ project: { id: string; name: string }; sourcesRevision: number }>("project_inspect", { projectId });
+  expect(saved.project.id).toBe(projectId);
+  expect(saved.sourcesRevision).toBeGreaterThan(0);
+  if (name !== undefined) expect(saved.project.name).toBe(name);
+  await expect(page.getByRole("banner").locator(".project-crumb-current").getByText(saved.project.name, { exact: true })).toBeVisible();
   return new URL(page.url()).pathname;
 }
 
@@ -59,17 +62,15 @@ export async function createProject(page: Page, name: string, template: keyof ty
 }
 
 export async function mcpClientFor(page: Page) {
-  const cookie = (await page.context().cookies()).map(({ name, value }) => `${name}=${value}`).join("; ");
-  return new McpClient(new URL("/mcp", page.url()).href, {
+  const endpoint = new URL("/mcp", page.url()).href;
+  const cookie = (await page.context().cookies(endpoint)).map(({ name, value }) => `${name}=${value}`).join("; ");
+  return new McpClient(endpoint, {
     fetch: (input, init) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), cookie } }),
   });
 }
 
 export async function seedRetainedBinary(page: Page, projectId: string) {
-  const client = await mcpClientFor(page);
-  const inspected = await client.call<{ sourcesRevision: number }>("project_inspect", { projectId });
-  const saved = await client.call<{ revision: number; transfer: Transfer }>("project_sources_read", { projectId });
-  const source = JSON.parse(new TextDecoder().decode(await client.download(saved.transfer))) as { files: Record<string, string>; encodings?: Record<string, "base64"> };
+  const source = await readSavedSources(page, projectId);
   const asset = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pWQAAAAASUVORK5CYII=";
   source.files["public/retained.png"] = asset;
   source.files["public/applied.png"] = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGO4I6fxHxkzkC4AAIMIIhELyVVQAAAAAElFTkSuQmCC";
@@ -79,28 +80,48 @@ export async function seedRetainedBinary(page: Page, projectId: string) {
   source.files["public/disabled.css"] = '.media-disabled-probe { background-color: rgb(16, 32, 48); }';
   source.files["index.html"] += '<link rel="stylesheet" href="/theme.css"><link rel="stylesheet" href="/print.css" media="print"><link rel="stylesheet" href="/disabled.css" media="screen" disabled><p id="stylesheet-probe" class="asset-stylesheet-probe">Stylesheet proof</p><p id="media-default-probe">Default screen style</p><p class="media-print-probe">Print only</p><p class="media-disabled-probe">Initially disabled</p><img id="asset-image" alt="Applied public asset" width="48" height="48" src="/applied.png?version=applied#preview">';
   source.encodings = { ...source.encodings, "public/retained.png": "base64", "public/applied.png": "base64", "public/candidate.png": "base64" };
-  const transfer = await client.upload(new TextEncoder().encode(JSON.stringify(source)), projectId);
-  await client.call("project_sources_save", { projectId, transferId: transfer.transferId, expectedRevision: inspected.sourcesRevision });
+  await saveFixtureSources(page, source);
   return asset;
 }
 
 export async function readSavedSources(page: Page, projectId: string) {
   const client = await mcpClientFor(page);
   const saved = await client.call<{ revision: number; transfer: Transfer }>("project_sources_read", { projectId });
-  const document = JSON.parse(new TextDecoder().decode(await client.download(saved.transfer))) as { files: Record<string, string>; encodings?: Record<string, "base64"> };
+  const document = JSON.parse(new TextDecoder().decode(await client.download(saved.transfer))) as MiniAppProject;
+  expect(document.id).toBe(projectId);
   return { ...document, revision: saved.revision };
 }
 
-export async function saveFixtureSources(page: Page, projectId: string, revision: number, source: { files: Record<string, string>; encodings?: Record<string, "base64"> }) {
+export async function saveFixtureSources(page: Page, { revision, ...source }: MiniAppProject & { revision: number }) {
   const client = await mcpClientFor(page);
-  const transfer = await client.upload(new TextEncoder().encode(JSON.stringify(source)), projectId);
-  await client.call("project_sources_save", { projectId, transferId: transfer.transferId, expectedRevision: revision });
+  const transfer = await client.upload(new TextEncoder().encode(JSON.stringify(source)), source.id);
+  try {
+    const saved = await client.call<{ revision: number }>("project_sources_save", {
+      projectId: source.id, transferId: transfer.transferId, expectedRevision: revision,
+    });
+    const observed = await readSavedSources(page, source.id);
+    expect(observed.revision).toBe(saved.revision);
+    expect(observed.files).toEqual(source.files);
+    expect(observed.encodings ?? {}).toEqual(source.encodings ?? {});
+    return observed;
+  } finally {
+    await client.cancel(transfer.transferId);
+  }
 }
 
-export async function waitForKernelSave(page: Page) {
-  await page.waitForTimeout(1_000);
-  await expect(page.getByRole("banner").getByText("Saving")).toHaveCount(0, { timeout: 30_000 });
-  await expect(page.getByRole("banner").getByText("Not saved")).toHaveCount(0);
+type SavedExpectation =
+  | { files: Record<string, string | ReturnType<typeof expect.stringContaining>> }
+  | { manifest: Pick<MiniAppProject["manifest"], "visibility"> };
+
+export async function expectSavedSources(page: Page, expected: SavedExpectation) {
+  const projectId = new URL(page.url()).pathname.split("/").at(-1)!;
+  let saved: Awaited<ReturnType<typeof readSavedSources>>;
+  await expect.poll(async () => {
+    saved = await readSavedSources(page, projectId);
+    return saved;
+  }, { timeout: 30_000, message: `Checking saved sources for ${projectId}` }).toMatchObject(expected);
+  await expect(page.getByRole("banner").getByText(/^(Saving|Not saved)/)).toHaveCount(0);
+  return saved!;
 }
 
 export async function showSection(page: Page, name: "Preview" | "Describe" | "Settings" | "Files" | "Data" | "Uploads") {
@@ -198,10 +219,12 @@ export async function writeTypedPreview(page: Page, message: string) {
   await explorer.getByRole("button", { name: "New file" }).click();
   await page.getByLabel("File path").fill("src/greeting.ts");
   await page.getByRole("button", { name: "Create", exact: true }).click();
-  await page.getByLabel("src/greeting.ts code editor").fill(`export const greeting: string = ${JSON.stringify(message)};`);
+  const greeting = `export const greeting: string = ${JSON.stringify(message)};`;
+  const script = 'import { greeting } from "./src/greeting.ts"; document.body.innerHTML = `<h1>${greeting}</h1>`;';
+  await page.getByLabel("src/greeting.ts code editor").fill(greeting);
   await explorer.getByRole("button", { name: "app.js" }).click();
-  await page.getByLabel("app.js code editor").fill('import { greeting } from "./src/greeting.ts"; document.body.innerHTML = `<h1>${greeting}</h1>`;');
-  await waitForKernelSave(page);
+  await page.getByLabel("app.js code editor").fill(script);
+  await expectSavedSources(page, { files: { "src/greeting.ts": greeting, "app.js": script } });
 }
 
 export async function publish(page: Page, options: { signup?: "open" } = {}) {
