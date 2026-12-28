@@ -8,7 +8,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Changed
 
-- With [S3 installation storage](./docs/operate.md#installation-storage-in-s3), browsers receive files over 64 KiB while S3 sends them. Before, the Kernel read the whole file into memory first. If the stored bytes do not match their SHA-256, the Kernel closes the connection before the last byte and the browser reports an incomplete download. These responses carry a weak `ETag`, so an interrupted download starts again. Smaller files and range requests still answer HTTP 503.
+- With [S3 installation storage](./docs/operate.md#installation-storage-in-s3), browsers receive files over 64 KiB while S3 sends them. Before, the Kernel read the whole file into memory first. If the stored bytes do not match their SHA-256, the Kernel closes the connection before the last byte and the browser reports an incomplete download. These responses carry a weak `ETag`, so a browser starts an interrupted download again. A client that resumes with `Range` and no `If-Range` can keep damaged bytes. Smaller files and range requests still answer HTTP 503.
 - After a pause, the Kernel checks the installation and the app in S3 at the same time instead of one after the other. This covers an app's hostname and its custom domain. A path address keeps the old order.
 - A small write whose lease expired claims it with the request that saves the data. Before, the claim took two more S3 requests.
 
