@@ -364,6 +364,7 @@ jobs:
           scripts/ci-test.sh backup 1 publication_after_a_short_write_or_failed_sync
           scripts/ci-test.sh backup 8 database_log::
           scripts/ci-test.sh kernel 7 copies::tests::activation
+          scripts/ci-test.sh kernel 6 file_store::paused_reads_tests:: file_store::tests::a_r
           scripts/ci-test.sh kernel 2 \
             common_cut_timeout_and_abort_reopen_admission_in_drain \
             abort_while_preparing_remote_files_leaves_admission_open
