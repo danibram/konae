@@ -14,7 +14,7 @@ use crate::CopyKey;
 use anyhow::{Context, Result, bail, ensure};
 use aws_sdk_s3::Client;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use futures_util::future::{join_all, try_join_all};
+use futures_util::{StreamExt, TryStreamExt, future::{join_all, try_join_all}, stream::{self, FuturesUnordered}};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -43,6 +43,7 @@ const ENVELOPE_BYTES: usize = 29;
 const SOURCE_OBJECT_BYTES: usize = 64 * 1024 * 1024;
 const APP_CUT_BYTES: usize = 8 * 1024 * 1024;
 const APP_BLOCK_BYTES: usize = 4 * 1024 * 1024;
+const OBJECT_WRITES: usize = 8;
 const APP_DATA: &str = "app-data/";
 /// Beside the database's folder, where the app serves its uploads.
 const UPLOADS: &str = "files/";
@@ -1155,6 +1156,7 @@ impl Repository {
             ensure!(self.uploads_folder().is_some() && file.is_in_place(), "App-cut upload {} is not in place.", file.path);
             ensure!(files.insert(file.path.clone(), file).is_none(), "Duplicate app-cut path.");
         }
+        let mut writes = FuturesUnordered::new();
         for (relative, path) in app_files(staging)? {
             ensure!(
                 relative != "data/database.sqlite"
@@ -1173,7 +1175,10 @@ impl Repository {
                     Some(key) => key.clone(),
                     None => {
                         let key = self.layout.app_data_key(&sha256);
-                        self.put_app_data(&key, &sha256, bytes).await?;
+                        if writes.len() == OBJECT_WRITES {
+                            writes.try_next().await?;
+                        }
+                        writes.push(self.put_app_data(key.clone(), sha256.clone(), bytes));
                         stored.insert(sha256.clone(), key.clone());
                         key
                     }
@@ -1192,6 +1197,7 @@ impl Repository {
             };
             ensure!(files.insert(relative, file).is_none(), "Duplicate app-cut path.");
         }
+        writes.try_collect::<()>().await?;
         let package = AppCutPackage {
             version: 1,
             metadata,
@@ -2167,6 +2173,14 @@ impl Repository {
         Ok(bytes)
     }
 
+    pub async fn put_source_objects(&self, objects: impl IntoIterator<Item = Vec<u8>>) -> Result<()> {
+        stream::iter(objects)
+            .map(|bytes| async move { self.put_source_object(&bytes).await })
+            .buffer_unordered(OBJECT_WRITES)
+            .try_for_each(|_| async { Ok(()) })
+            .await
+    }
+
     pub async fn put_source_object(&self, bytes: &[u8]) -> Result<String> {
         ensure!(bytes.len() <= SOURCE_OBJECT_BYTES, "Source object exceeds 64 MiB.");
         let sha256 = hex::encode(Sha256::digest(bytes));
@@ -2207,12 +2221,12 @@ impl Repository {
         Some(format!("{app}/{UPLOADS}"))
     }
 
-    async fn put_app_data(&self, key: &str, sha256: &str, bytes: Vec<u8>) -> Result<()> {
-        let result = self.prepare_conditional_put(key, bytes, None)?.send().await;
+    async fn put_app_data(&self, key: String, sha256: String, bytes: Vec<u8>) -> Result<()> {
+        let result = self.prepare_conditional_put(&key, bytes, None)?.send().await;
         match result {
             Ok(_) => Ok(()),
             Err(failure) if crate::s3_status(&failure) == Some(412) => {
-                self.get_verified(key, sha256, APP_BLOCK_BYTES).await?;
+                self.get_verified(&key, &sha256, APP_BLOCK_BYTES).await?;
                 Ok(())
             }
             Err(failure) => Err(failure).context("Could not write immutable app-cut block."),
