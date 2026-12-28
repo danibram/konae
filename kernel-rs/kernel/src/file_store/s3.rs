@@ -1,8 +1,10 @@
 use crate::boxed_async::boxed_async;
 mod layout;
+mod object_read;
 
 use futures_util::{StreamExt, TryStreamExt, stream};
 use layout::{FILE_ID, Layout};
+use object_read::{ObjectRead, http_range};
 use std::{
     collections::HashMap,
     ops::Range,
@@ -232,11 +234,8 @@ impl S3Store {
                 return Ok(Some((Blob { length: 0, reader: Box::pin(tokio::io::empty()), }, None)));
             }
         }
-        let mut request = self.client.get_object().bucket(&self.settings.bucket).key(self.key(deployment, file));
-        if let Some(range) = &range {
-            request = request.range(format!("bytes={}-{}", range.start, range.end - 1));
-        }
-        let object = match request.send().await {
+        let request = self.client.get_object().bucket(&self.settings.bucket).key(self.key(deployment, file));
+        let object = match request.clone().set_range(range.as_ref().map(http_range)).send().await {
             Ok(object) => object,
             Err(error) if not_found(&error) => return Ok(None),
             Err(error) => {
@@ -255,13 +254,9 @@ impl S3Store {
                 "The store answered a different range than the one asked for.");
         }
         let version = self.version_proof(deployment, file, object.version_id());
-        Ok(Some((
-            Blob {
-                length,
-                reader: Box::pin(object.body.into_async_read()),
-            },
-            version,
-        )))
+        let start = range.map_or(0, |range| range.start);
+        let read = ObjectRead { request, etag: object.e_tag, body: object.body, unread: start..start + length };
+        Ok(Some((Blob { length, reader: Box::pin(read.into_reader()) }, version)))
     }
 
     async fn keys(&self, prefix: &str) -> Result<(Vec<(String, Option<u64>, u64)>, Vec<String>)> {
