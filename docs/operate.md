@@ -56,7 +56,7 @@ Keep an operator-owned list of critical routes outside the served tree. Include 
 
 Run `python3 ops/verify-deployment.py /etc/konae/probes.json` through the public proxy before stopping and after starting. Supply the entire app cookie in the named environment variable. The command exits nonzero for missing probes, redirects, failures or changed results. It prints names, durations and outcomes. Keep probe names free of secrets. Stop promotion on failure. A failed baseline calls for investigation before an upgrade. For a failed candidate, check which routes failed and whether the previous binary can read the current data before reverting.
 
-Before a [server restart](#restart-on-the-same-volume), rehearse the two binaries on a disposable volume. Install MinIO and mc on PATH. The test signs in again on each version, checks both published apps, exercises a private attachment and repeats an idempotent mutation. It writes one JSON report.
+Before a [server restart](#restart-on-the-same-volume), rehearse the two binaries on a disposable volume. Use `tests/smoke/layout-upgrade.py` for installations created by 0.29.1. The round trip below uses layout 2. Install MinIO and mc on PATH. The test signs in again on each version, checks both published apps, exercises a private attachment and repeats an idempotent mutation. It writes one JSON report.
 
 ```sh
 python3 tests/smoke/with-minio.py python3 tests/smoke/upgrade.py ./previous/konae ./candidate/konae --report upgrade.json
@@ -172,7 +172,7 @@ Rollback checks every backup checksum before it restores databases and sidecars.
 
 ### Installation storage in S3
 
-Set `KONAE_DATA_DIR` and configure one private S3 bucket that supports conditional writes with ETags. The bucket holds confirmed installation and app state, saved drafts, published sources and uploads. Read `version` in `$KONAE_DATA_DIR/.s3-storage-enrollment` to identify the layout.
+Set `KONAE_DATA_DIR` and configure one private S3 bucket on a [store that enforces conditional writes](#stores-that-enforce-conditional-writes). The bucket holds confirmed installation and app state, saved drafts, published sources and uploads. Read `version` in `$KONAE_DATA_DIR/.s3-storage-enrollment` to identify the layout.
 
 | Version | Published builds | Scheduled protection in this bucket |
 | --- | --- | --- |
@@ -181,7 +181,11 @@ Set `KONAE_DATA_DIR` and configure one private S3 bucket that supports condition
 
 In both layouts, SQLite runs on local disk. Each protected database has its own S3 confirmation record.
 
-For a slow save, measure the time until the authenticated action replies. In 0.31.0 a writer that already holds its lease usually uploads a WAL segment and then updates the confirmation record with a second request. Up to eight eligible mutations waiting for the same app can share those requests. Compare single writes and concurrent writes separately. A fast read can reuse a verified local image. Increasing the [read verification window](#writer-leases-in-s3) does not remove either write. See [how S3 confirms a write](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#authoritative-wal-history-and-conditional-head).
+For a small write to the business database, a writer with a lease normally sends one conditional PUT. The [confirmation record](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#keep-the-active-wal-tail-in-the-head) contains the latest WAL pages. Filling a segment or saving a large transaction requires extra requests. Up to eight eligible queued mutations can share one confirmation.
+
+Existing buckets, copies and points need no conversion. During a slow WAL transfer the writer renews its lease on the last confirmed state. The new rows become durable when S3 accepts the final conditional update. If another Kernel takes over, the old writer cannot confirm the write.
+
+Before switching back to the previous release, follow [Return to 0.31.0](#return-to-0310). Stopping the server leaves the latest WAL pages in S3.
 
 The installation keeps the routing catalog, deadlines and shared services available. A request, an owner operation or due work can open an app. Its four stores have independent heads. S3 confirms protected writes before success is reported. Closing the app releases resources without deferring durability until shutdown.
 
@@ -277,6 +281,40 @@ Retry after that lease expires. Keep the data directory's `kernel.lock`
 on the original volume so a restart retains its node identity. A replacement
 volume receives its own identity. Stop the current version completely
 before rolling back to a version with unconditional startup takeover.
+
+#### Stores that enforce conditional writes
+
+Each database has a `head` object in the bucket. A Kernel replaces it only if no other Kernel has changed it, using `If-Match` and `If-None-Match`. On a store that ignores those headers, a replaced Kernel can overwrite saves that the new one already confirmed.
+
+Before opening databases in installation storage or `KONAE_DURABILITY_*` app recovery, the Kernel tries conflicting writes on a temporary object under `installation/condition-probes/` or the equivalent folder of the older layout. If the store accepts a write that it had to reject, the Kernel exits with this error and leaves the installation unchanged:
+
+```text
+The S3 store of bucket konae accepted a conditional write that it had to reject.
+```
+
+The check does not run for `disk-async`, for separate copy targets or for a bucket that only holds files.
+
+| Store | Version tested | Result |
+| --- | --- | --- |
+| MinIO | 2025-09-07 | Starts |
+| RustFS | Image `ed9210d6411d` | Starts |
+| SeaweedFS | 4.59 | Starts |
+| Versity Gateway on a local folder | 1.12.0 | Starts |
+| Garage | 2.4.1 | Refused. It replaces the object in both cases. |
+
+The check cannot prove that a store is safe in every failure. Test other stores before you keep data in them.
+
+If the Kernel exits because it could not check the bucket, read the cause below that line. The store may be unreachable or limiting requests, or the credentials may not allow reading, writing and deleting objects in that folder.
+
+If the Kernel refuses a store that already holds your installation:
+
+1. Leave the Kernel stopped. Keep the bucket and the data directory.
+2. Copy every object, with its key and metadata, to a new private bucket on a store that enforces conditional writes.
+3. Point the settings at the new bucket and keep the same encryption secret.
+   - For installation storage, change `KONAE_STORAGE_S3_*` and start on an empty `KONAE_DATA_DIR` with `KONAE_STORAGE_BOOTSTRAP` unset. The original directory stays bound to the original bucket.
+   - For `KONAE_DURABILITY_*`, change `KONAE_DURABILITY_S3_*` and start on the original `KONAE_DATA_DIR` with `KONAE_DURABILITY_BOOTSTRAP` unset. That bucket holds one app. The accounts of the owners and the other apps are only in that directory.
+4. If an app waits for its published build, [rebuild the publication](#rebuild-a-recovered-publication).
+5. Check a known row and a private file before routing traffic.
 
 #### Recover the latest confirmed state
 
@@ -441,9 +479,9 @@ Recovery retires queued deliveries whose outcome is unknown. Check the recipient
 
 Each protected database has one writer. Set `KONAE_STORAGE_LEASE_SECONDS` to a value from 15 to 300 seconds. The default is 15 seconds.
 
-With `KONAE_STORAGE_*`, each app database claims its own lease on demand. A write publishes the new S3 head with `If-Match` and extends the lease. Long writes and snapshots can renew it while active. A clean close releases the lease. After a crash, only a Kernel holding the same volume lock and node identity can reclaim a live app lease. A replacement volume must wait for release or expiry.
+With `KONAE_STORAGE_*`, each app database claims its own lease on demand. A write publishes the new S3 head with `If-Match` and extends the lease. A small write after a pause claims the expired lease in that same request. Long writes and snapshots can renew it while active. A clean close releases the lease. After a crash, only a Kernel holding the same volume lock and node identity can reclaim a live app lease. A replacement volume must wait for release or expiry.
 
-Protected app reads can reuse a verified head for `KONAE_STORAGE_REVALIDATE_SECONDS`, five seconds by default. Once that window expires, the next read checks S3. If the check fails, the Kernel refuses the read. If the confirmed image changed, the Kernel must recover it before serving new reads. A longer window lets pages load through a longer S3 stall, but delays detecting another writer. Writes always wait for S3. See [app database ownership](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#claim-each-database-head-on-write).
+Protected app reads can reuse a verified head for `KONAE_STORAGE_REVALIDATE_SECONDS`, five seconds by default. Once that window expires, the next read checks S3. If the check fails, the Kernel refuses the read. If the confirmed image changed, the Kernel must recover it before serving new reads. A longer window lets pages load through a longer S3 stall, but delays detecting another writer. A write that changes a row always waits for S3. See [app database ownership](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#claim-each-database-head-on-write).
 
 The installation database checks its exact head and ETag. Reads share that check for `KONAE_STORAGE_REVALIDATE_SECONDS`, even after the lease expires. A read never extends the lease, and the next write reclaims it. A background worker checks whether a snapshot is due. It sends no periodic lease renewals. The [legacy single-app writer](./app-recovery.md) and offline maintenance commands still renew active leases.
 
@@ -466,7 +504,7 @@ Check `copies.targets` in [copy health](#copy-health). The `points` target keeps
 
 #### Restore points in the bucket
 
-Layout 2 keeps restore points beside the data. A point refers to history the bucket already holds. Each round checks open apps, apps opened since the last round and projects whose sources or publication changed. The Kernel skips unchanged sleeping apps. It writes a point only when the recorded state changes. A round runs every hour by default. Set `KONAE_COPY_INTERVAL_SECONDS` to change the interval.
+Layout 2 keeps restore points beside the data. A point keeps a reference to the complete WAL segment at capture time. Each round checks open apps, apps opened since the last round and projects whose sources or publication changed. The Kernel skips unchanged sleeping apps. It writes a point only when the recorded state changes. A round runs every hour by default. Set `KONAE_COPY_INTERVAL_SECONDS` to change the interval.
 
 The Kernel keeps the newest installation point. When another replaces it, the old point stays for 48 hours, or 30 days if it was the last of its UTC day. App points get one extra day. [Project deletion](./reference/projects-and-releases.md#delete-a-project) retains the final data even after the points expire. Health reports the target `points`.
 
@@ -710,6 +748,15 @@ KONAE_DATA_DIR=/data konae reconcile --without-record
 Stop the Kernel before you run `reconcile`. For a held restore of an encrypted S3 copy, supply the same copy key and the signed S3 record. Start the Kernel after the command finishes.
 
 An app that was in maintenance before the copy stays in maintenance after a restore, because its state travels in the copy.
+
+#### Return to 0.31.0
+
+Version 0.31.0 cannot read a live head that contains WAL pages. Rehearse the rollback on a disposable installation first. Restoring ends active sessions and discards changes after the selected point.
+
+1. Pause writes. Confirm that a complete restore point or independent copy includes the last write to every app.
+2. Stop the server. Use the **new Kernel** to verify and restore the whole installation. Follow the steps for [a point](#restore-an-earlier-point) or [verify the copy](#check-a-complete-installation-copy-in-isolation) and [restore it](#restore-an-earlier-s3-copy). Leave out `--app`. Verification alone leaves the live heads unchanged. Wait until the next step before restarting the server.
+3. Check standard error before starting 0.31.0. A full restore seals the last WAL segment of deleted projects so the old Kernel can sweep them. If you see `Do not roll back to 0.31.0`, keep the new Kernel even if the command exited successfully. It can recover active apps while a deleted project remains unreadable. Resolve the storage or lease error and repeat the restore while writes remain paused.
+4. Once the restore succeeds without that warning, start 0.31.0. Sign in again, check the last confirmed rows and private files, and check the next sweep for errors before resuming writes.
 
 #### Restore an earlier point
 

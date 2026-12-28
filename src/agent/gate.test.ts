@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import initSqlJs, { type SqlJsStatic } from "sql.js";
+import { moduleCheckOrder } from "../lib/module-state";
 import { withPrivateNotes } from "../lib/private-notes";
 import { cloneStarter, starterProject } from "../lib/starter";
 import type { CapsuleFiles, LiveDatabase } from "./contracts";
@@ -84,14 +83,11 @@ describe("validation gate", () => {
     expect(result.errors[0]).toMatchObject({ code: "module.off", message: "Module files is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run." });
   });
   test("module use refusals follow the shared release check order", async () => {
-    const cases = JSON.parse(readFileSync(path.resolve(import.meta.dir, "../../kernel-rs/kernel/src/module-cases.json"), "utf8")) as Array<{ rule: string; order?: string[] }>;
-    const order = cases.find((item) => item.rule === "release-order")?.order;
-    expect(order).toEqual(["files", "actions", "http", "calls", "mcp", "documents", "file-intake"]);
     const files = capsule({
       "app.js": "await miniapp.files.list();",
       "actions.json": JSON.stringify({ version: 1, actions: { "hooks.receive": { kind: "mutation", http: { method: "POST", path: "/hooks" } } } }),
     });
-    const modules = Object.fromEntries(order!.map((module) => [module, { on: false }]));
+    const modules = Object.fromEntries(moduleCheckOrder.map((module) => [module, { on: false }]));
     const result = await validator.validate(files, { state: "absent" }, { modules });
     expect(result.errors[0]).toMatchObject({ code: "module.off", message: "Module files is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run." });
   });

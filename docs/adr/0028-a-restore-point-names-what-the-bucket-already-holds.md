@@ -4,7 +4,7 @@ Status: accepted.
 
 Until 0.30 an installation in S3 copied itself every hour into `copies/`, in the same bucket. Each round read the heads of every app, asked the bucket for every object they named, and wrote a manifest that grew with the installation. An app that nobody opened still cost requests 24 times a day. The history that no copy and no head named stayed in the bucket forever, because nothing could tell which objects were in use.
 
-The bucket already holds the history of every database as immutable objects. A copy inside the same bucket protects from a mistake, such as a bad migration or a deleted row. It never protected from losing the bucket.
+A point in the same bucket protects against a mistake, such as a bad migration or a deleted row. Losing the bucket also loses its points.
 
 ## Decision
 
@@ -32,7 +32,9 @@ A restore reads the chosen point first. Then it writes a point with the current 
 
 ### The sweep
 
-A restore point keeps the captured [WAL tail](0018-s3-holds-the-confirmed-sqlite-history.md#keep-the-active-wal-tail-in-the-head) with its head. Verification only reads the bucket. Before deleting, the sweep checks the exact segment keys reachable from the live head and every retained point. An unrelated segment ending at the same sequence could hide a missing link from a check that only counts objects.
+When an app changes, the Kernel stores the [captured WAL tail](0018-s3-holds-the-confirmed-sqlite-history.md#keep-the-active-wal-tail-in-the-head) under its reserved key before publishing the point. The saved head names that immutable segment. Verification only reads the bucket.
+
+The sweep protects a live tail's prefix and follows its predecessor. It also checks the segments that every retained point names. Before deleting, it checks the exact keys along each chain. A saved segment can end inside a longer live segment, so an object count alone cannot show whether every link is present.
 
 A sweep removes the objects of one folder that neither the current heads nor a kept point can reach. In an app's folder that includes the uploads that no app cut names.
 
@@ -41,7 +43,7 @@ A sweep removes the objects of one folder that neither the current heads nor a k
 3. It writes down the objects that nothing names and that are older than `KONAE_STORAGE_SWEEP_SECONDS`.
 4. The next visit, at least that long after, removes the ones that nothing names yet.
 
-A write never names an object that the current head does not name, so an object that both visits found unused cannot come back. Two kinds of object are the exception. The name of a saved source is the hash of its content, and an import or a restore can bring back a deleted upload under its ID. Writing one of them and removing one exclude each other. Before each batch of removals the Kernel checks that it still holds the installation's lease.
+A write never names an object that the current head does not name, so an object that both visits found unused cannot come back. Two kinds of object are the exception. The name of a saved source is the hash of its content, so writing one and removing one exclude each other. An upload keeps its ID, so an import, a restore or a retry can bring back one that is still stored. The store records that upload before it reuses it, and a sweep that read the heads earlier keeps it. Before each batch of removals the Kernel checks that it still holds the installation's lease.
 
 By default, the sweep waits a day before its first visit. On a quiet app it schedules further visits at least five days apart while objects or points await removal. [Changing the delay](../operate.md#restore-points-in-the-bucket) changes that schedule. A zero delay disables the sweep.
 

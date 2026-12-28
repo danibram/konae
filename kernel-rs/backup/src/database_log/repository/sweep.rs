@@ -12,7 +12,7 @@ use std::{
 use tokio::sync::{RwLock, RwLockReadGuard};
 
 const POINTS: &str = "points/";
-const MANAGED: [&str; 7] = ["segments/", "snapshots/", "app-cuts/", APP_DATA, "sources/", UPLOADS, POINTS];
+const MANAGED: [&str; 8] = ["segments/", "snapshots/", "app-cuts/", APP_DATA, "sources/", UPLOADS, POINTS, conditions::PROBES];
 const DELETE_BATCH: usize = 256;
 
 /// A source is named after its content and an upload keeps its ID, so a save, an import
@@ -21,6 +21,16 @@ const DELETE_BATCH: usize = 256;
 static REWRITES: LazyLock<RwLock<()>> = LazyLock::new(RwLock::default);
 static REWRITTEN: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Mutex::default);
 
+pub async fn spare_from_sweep(object: String) {
+    let _between_batches = REWRITES.read().await;
+    mark_rewritten(object);
+}
+
+fn mark_rewritten(object: String) {
+    REWRITTEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(object, now_ms().unwrap_or(u64::MAX));
+}
+
 struct Stored {
     key: String,
     bytes: u64,
@@ -28,9 +38,9 @@ struct Stored {
 }
 
 /// What must survive a sweep of one database folder.
-#[derive(Default)]
 pub struct Roots {
-    heads: Vec<Head>,
+    read_at_ms: u64,
+    chains: Vec<WalChain>,
     keys: HashSet<String>,
     /// Uploads that a kept app cut lists. Its bytes can be elsewhere, so a missing
     /// one is no fault here.
@@ -38,7 +48,24 @@ pub struct Roots {
     cuts: Vec<serde_json::Value>,
 }
 
+struct WalChain {
+    snapshot: u64,
+    sequence: u64,
+    external: Option<SegmentRef>,
+    count: u32,
+}
+
 impl Roots {
+    pub fn none() -> Result<Self> {
+        Ok(Self {
+            read_at_ms: now_ms()?,
+            chains: Vec::new(),
+            keys: HashSet::new(),
+            uploads: HashSet::new(),
+            cuts: Vec::new(),
+        })
+    }
+
     /// The metadata of every app cut that a root names.
     pub fn cut_metadata(&self) -> &[serde_json::Value] {
         &self.cuts
@@ -52,9 +79,9 @@ impl Roots {
         self.keys.insert(format!("{POINTS}{name}"));
     }
 
-    /// Whether a root replays this segment, judged by the sequence in its name.
+    /// Whether a root could replay a segment ending at this sequence.
     fn replays(&self, last: u64) -> bool {
-        self.heads.iter().any(|head| head.replays(last))
+        self.chains.iter().any(|chain| chain.snapshot < last && last <= chain.sequence)
     }
 }
 
@@ -69,12 +96,6 @@ pub struct Swept {
     pub removed_bytes: u64,
     pub kept: usize,
     pub kept_bytes: u64,
-}
-
-impl Head {
-    fn replays(&self, last: u64) -> bool {
-        self.snapshot.at < last && last <= self.sequence
-    }
 }
 
 impl ConfirmedHead {
@@ -120,6 +141,7 @@ impl Repository {
     /// Reads the current head and everything that it and the given heads need.
     pub async fn roots(&self, earlier: &[ConfirmedHead]) -> Result<Roots> {
         self.ensure_layout_2()?;
+        let read_at_ms = now_ms()?;
         let mut heads = vec![self.versioned_head().await?.head];
         for captured in earlier {
             ensure!(captured.scope == self.scope, "A restore point names another database.");
@@ -144,8 +166,24 @@ impl Repository {
             keys.insert(key.clone());
             cuts.push(package.metadata);
         }
-        keys.extend(heads.iter().filter_map(|head| Some(head.tail.as_ref()?.object.key.clone())));
-        Ok(Roots { heads, keys, uploads, cuts })
+        let mut chains = Vec::with_capacity(heads.len());
+        for head in heads {
+            let (external, count) = if let Some(inline) = &head.inline {
+                let tail = head.tail.as_ref().context("Missing inline WAL tail.")?;
+                let (metadata, _, _) = self.open_inline(&head, inline, tail).await?;
+                if let Some(prefix) = &inline.prefix {
+                    keys.insert(prefix.key.clone());
+                }
+                (metadata.prev, head.segments - 1)
+            } else {
+                (head.tail, head.segments)
+            };
+            if let Some(tail) = &external {
+                keys.insert(tail.object.key.clone());
+            }
+            chains.push(WalChain { snapshot: head.snapshot.at, sequence: head.sequence, external, count });
+        }
+        Ok(Roots { read_at_ms, chains, keys, uploads, cuts })
     }
 
     /// Removes a head whose history only restore points need. They name that history
@@ -187,16 +225,18 @@ impl Repository {
             bail!("{} needs {missing} and the bucket does not hold it. The sweep removed nothing.", self.scope);
         }
         let segments = stored.iter().filter_map(|object| segment_end(&object.key)).collect::<Vec<_>>();
-        for head in &roots.heads {
-            let found = segments.iter().filter(|last| head.replays(**last)).count();
-            ensure!(found >= head.segments as usize,
-                "{} needs {} log segments up to commit {} and the bucket holds {found}. The sweep removed nothing.",
-                self.scope, head.segments, head.sequence);
+        for chain in &roots.chains {
+            let through = chain.external.as_ref().map_or(chain.snapshot, |tail| tail.last);
+            let needed = chain.count;
+            let found = segments.iter().filter(|last| chain.snapshot < **last && **last <= through).count();
+            ensure!(found >= needed as usize,
+                "{} needs {needed} log segments up to commit {through} and the bucket holds {found}. The sweep removed nothing.",
+                self.scope);
         }
-        let oldest_write = now_ms()?.saturating_sub(u64::try_from(quiet.as_millis())?);
+        let oldest_write = roots.read_at_ms.saturating_sub(u64::try_from(quiet.as_millis())?);
         let mut swept = Swept::default();
         let (mut rewritable, mut others) = (Vec::new(), Vec::new());
-        for object in stored {
+        for object in &stored {
             let live = roots.keys.contains(&object.key)
                 || roots.uploads.contains(&object.key)
                 || !MANAGED.iter().any(|group| object.key.starts_with(group))
@@ -211,14 +251,17 @@ impl Repository {
             swept.kept += 1;
             swept.kept_bytes += object.bytes;
             if !live {
-                swept.condemned.insert(object.key);
+                swept.condemned.insert(object.key.clone());
             }
+        }
+        if !others.is_empty() || !rewritable.is_empty() {
+            self.verify_sweep_chains(roots, &names).await?;
         }
         // A point goes before the objects it names, so no point outlives them.
         others.sort_by_key(|object| !object.key.starts_with(POINTS));
         for batch in others.chunks(DELETE_BATCH) {
             still_owner().await?;
-            self.remove(batch.iter(), &mut swept).await?;
+            self.remove(batch.iter().copied(), &mut swept).await?;
         }
         for batch in rewritable.chunks(DELETE_BATCH) {
             let _alone = REWRITES.write().await;
@@ -228,10 +271,48 @@ impl Repository {
                 written.retain(|_, at| *at > oldest_write);
                 written.clone()
             };
-            let unused = batch.iter().filter(|object| !written.contains_key(&self.object_name(&object.key)));
+            let unused = batch.iter().copied().filter(|object| !written.contains_key(&self.object_name(&object.key)));
             self.remove(unused, &mut swept).await?;
         }
         Ok(swept)
+    }
+
+    // A copy may have materialized an earlier, shorter tail in the same range.
+    // Before deleting anything, check the exact links once per shared history.
+    async fn verify_sweep_chains(&self, roots: &Roots, names: &HashSet<&str>) -> Result<()> {
+        let mut verified = HashMap::<&str, (SegmentRef, u64, u32)>::new();
+        'heads: for chain in &roots.chains {
+            let mut next = chain.external.clone();
+            let mut last = next.as_ref().map_or(chain.snapshot, |tail| tail.last);
+            let mut remaining = chain.count;
+            while let Some(reference) = next {
+                let key = reference.object.key.as_str();
+                let Some(&listed) = names.get(key) else {
+                    bail!("{} needs {key} and the bucket does not hold it. The sweep removed nothing.", self.scope);
+                };
+                ensure!(
+                    remaining > 0 && remaining as usize <= MAX_CHAIN
+                        && reference.first > chain.snapshot && reference.first <= last
+                        && reference.last == last && segment_end(key) == Some(last),
+                    "Invalid WAL sequence at {key}. The sweep removed nothing."
+                );
+                if let Some((prior, base, count)) = verified.get(key) {
+                    ensure!(
+                        prior == &reference && *base == chain.snapshot && *count == remaining,
+                        "Conflicting WAL references at {key}. The sweep removed nothing."
+                    );
+                    continue 'heads;
+                }
+                next = self.get_segment(&reference).await
+                    .with_context(|| format!("Cannot verify {key}. The sweep removed nothing."))?.0.prev;
+                last = reference.first - 1;
+                verified.insert(listed, (reference, chain.snapshot, remaining));
+                remaining -= 1;
+            }
+            ensure!(remaining == 0 && last == chain.snapshot,
+                "Incomplete WAL chain. The sweep removed nothing.");
+        }
+        Ok(())
     }
 
     async fn remove(&self, objects: impl Iterator<Item = &Stored>, swept: &mut Swept) -> Result<()> {
@@ -250,18 +331,15 @@ impl Repository {
         Ok(())
     }
 
-    /// Holds the sweep back while an import or a restore brings this upload back,
-    /// also when its object is still there.
-    pub async fn write_upload(&self, file: &str) -> RwLockReadGuard<'static, ()> {
-        self.rewrite(&format!("{UPLOADS}{file}")).await
+    pub async fn spare_upload(&self, file: &str) {
+        spare_from_sweep(self.object_name(&format!("{UPLOADS}{file}"))).await;
     }
 
     /// Holds the sweep back while a save writes a source whose key can exist already.
     pub(super) async fn rewrite(&self, key: &str) -> RwLockReadGuard<'static, ()> {
         let guard = REWRITES.read().await;
         if self.has_points() {
-            REWRITTEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(self.object_name(key), now_ms().unwrap_or(u64::MAX));
+            mark_rewritten(self.object_name(key));
         }
         guard
     }

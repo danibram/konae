@@ -508,13 +508,12 @@ impl AppRecovery {
         }
     }
 
-    pub(crate) async fn verify_blob_digest(&self, app_id: &str, id: &str, bytes: &[u8]) -> Result<()> {
-        let Some(cut) = self.confirmed_cut(app_id).await? else { return Ok(()) };
+    pub(crate) async fn confirmed_blob_digest(&self, app_id: &str, id: &str, size: u64) -> Result<Option<String>> {
+        let Some(cut) = self.confirmed_cut(app_id).await? else { return Ok(None) };
         let path = format!("apps/{app_id}/data/files/{id}.blob");
         let file = cut.file(&path).context("The confirmed app has no such file.")?;
-        ensure!(file.size == bytes.len() as u64 && file.sha256 == crate::digest(bytes),
-            "Stored file differs from its confirmed digest.");
-        Ok(())
+        ensure!(file.size == size, "Stored file differs from its confirmed size.");
+        Ok(Some(file.sha256.clone()))
     }
 
     pub async fn publish_app_cut(&self, state: &crate::AppState, app_id: &str) -> Result<()> {
@@ -601,6 +600,15 @@ impl AppRecovery {
     pub(crate) async fn verify_request(&self, app_id: &str, scope: RequiredStores) -> Result<()> {
         self.admit_request(app_id, scope).await?;
         self.verify(app_id, scope, ReadVerification::Connection).await
+    }
+
+    pub(crate) fn check_heads_early(&self, app_id: &str, scope: RequiredStores) {
+        let registry = self.registry();
+        for id in std::iter::once(app_id).chain(registry.required(app_id, scope).map(String::as_str)) {
+            if let Some(app) = registry.protected.get(id) {
+                app.database.check_head_early();
+            }
+        }
     }
 
     pub(crate) async fn verify_read_response(&self, app_id: &str) -> Result<()> {

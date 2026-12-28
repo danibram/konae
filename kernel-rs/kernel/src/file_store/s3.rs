@@ -1,8 +1,12 @@
 use crate::boxed_async::boxed_async;
 mod layout;
+mod object_read;
+mod own_connection;
 
 use futures_util::{StreamExt, TryStreamExt, stream};
 use layout::{FILE_ID, Layout};
+use object_read::{ObjectRead, http_range};
+use own_connection::OwnConnectionPerRequest;
 use std::{
     collections::HashMap,
     ops::Range,
@@ -17,6 +21,8 @@ use aws_sdk_s3::{
     config::{retry::RetryConfig, timeout::TimeoutConfig},
     operation::head_object::builders::HeadObjectFluentBuilder,
 };
+use axum::http::Uri;
+use hyper_util::client::proxy::matcher::Matcher;
 
 use konae_backup::database_log::BucketLayout;
 
@@ -24,6 +30,7 @@ use super::{Blob, BoxFuture, FileStore, StoredObject, Vars, env_var};
 
 const OWNER_METADATA: &str = "konae-owner";
 const OWNER_VERSION: &str = "files-v1";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn immutable_version(version: Option<&str>) -> Option<&str> {
     version.filter(|id| !id.is_empty() && *id != "null")
@@ -33,6 +40,7 @@ pub struct S3Store {
     layout: tokio::sync::OnceCell<Layout>,
     discover_layout: bool,
     pub(super) client: S3Client,
+    file_reads: S3Client,
     pub settings: S3Settings,
     pub(super) key_prefix: String,
 }
@@ -130,6 +138,7 @@ impl S3Store {
             layout: tokio::sync::OnceCell::new(),
             discover_layout: false,
             client: s3_client(&settings),
+            file_reads: shared_client(&settings, Connections::for_file_reads(&settings)),
             settings,
             key_prefix: String::new(),
         }
@@ -167,7 +176,8 @@ impl S3Store {
         Self {
             layout: tokio::sync::OnceCell::new(),
             discover_layout: false,
-            client: s3_client(&settings),
+            client: build_s3_client(&settings, Connections::Shared),
+            file_reads: build_s3_client(&settings, Connections::for_file_reads(&settings)),
             settings,
             key_prefix,
         }
@@ -200,6 +210,16 @@ impl S3Store {
         }
     }
 
+    async fn keep_same_upload(&self, deployment: &str, file: &str, source: &Path) -> Result<()> {
+        konae_backup::database_log::spare_from_sweep(self.key(deployment, file)).await;
+        let source = source.to_owned();
+        let expected = tokio::task::spawn_blocking(move || crate::copies::checksum_file(&source)).await??;
+        let (stored, _) = self.read_object(deployment, file, None).await?
+            .with_context(|| format!("File {file} left the store while it was being stored."))?;
+        ensure!(super::blob_digest(stored).await? == expected, "File {file} already holds other contents.");
+        Ok(())
+    }
+
     fn version_proof(&self, deployment: &str, file: &str, version: Option<&str>) -> Option<String> {
         use sha2::Digest;
         let version = immutable_version(version)?;
@@ -222,11 +242,8 @@ impl S3Store {
                 return Ok(Some((Blob { length: 0, reader: Box::pin(tokio::io::empty()), }, None)));
             }
         }
-        let mut request = self.client.get_object().bucket(&self.settings.bucket).key(self.key(deployment, file));
-        if let Some(range) = &range {
-            request = request.range(format!("bytes={}-{}", range.start, range.end - 1));
-        }
-        let object = match request.send().await {
+        let request = self.file_reads.get_object().bucket(&self.settings.bucket).key(self.key(deployment, file));
+        let object = match request.clone().set_range(range.as_ref().map(http_range)).send().await {
             Ok(object) => object,
             Err(error) if not_found(&error) => return Ok(None),
             Err(error) => {
@@ -245,13 +262,9 @@ impl S3Store {
                 "The store answered a different range than the one asked for.");
         }
         let version = self.version_proof(deployment, file, object.version_id());
-        Ok(Some((
-            Blob {
-                length,
-                reader: Box::pin(object.body.into_async_read()),
-            },
-            version,
-        )))
+        let start = range.map_or(0, |range| range.start);
+        let read = ObjectRead { file: file.to_owned(), request, etag: object.e_tag, body: object.body, unread: start..start + length };
+        Ok(Some((Blob { length, reader: Box::pin(read.into_reader()) }, version)))
     }
 
     async fn keys(&self, prefix: &str) -> Result<(Vec<(String, Option<u64>, u64)>, Vec<String>)> {
@@ -293,16 +306,35 @@ impl S3Store {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Connections {
+    Shared,
+    OnePerRequest,
+    OnePerRequestThroughProxy,
+}
+
+impl Connections {
+    fn for_file_reads(settings: &S3Settings) -> Self {
+        let proxied = settings.endpoint.parse::<Uri>().is_ok_and(|endpoint| Matcher::from_env().intercept(&endpoint).is_some());
+        if proxied { Self::OnePerRequestThroughProxy } else { Self::OnePerRequest }
+    }
+}
+
 pub fn s3_client(settings: &S3Settings) -> S3Client {
-    static CLIENTS: OnceLock<Mutex<HashMap<S3Settings, S3Client>>> = OnceLock::new();
-    let cache = CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(existing) = cache
+    shared_client(settings, Connections::Shared)
+}
+
+fn shared_client(settings: &S3Settings, connections: Connections) -> S3Client {
+    static CLIENTS: OnceLock<Mutex<HashMap<(S3Settings, Connections), S3Client>>> = OnceLock::new();
+    CLIENTS.get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .get(settings)
-    {
-        return existing.clone();
-    }
+        .entry((settings.clone(), connections))
+        .or_insert_with(|| build_s3_client(settings, connections))
+        .clone()
+}
+
+fn build_s3_client(settings: &S3Settings, connections: Connections) -> S3Client {
     let credentials = aws_credential_types::Credentials::new(
         &settings.access_key,
         &settings.secret_key,
@@ -323,20 +355,16 @@ pub fn s3_client(settings: &S3Settings) -> S3Client {
         )
         .timeout_config(
             TimeoutConfig::builder()
-                .connect_timeout(Duration::from_secs(5))
+                .connect_timeout(CONNECT_TIMEOUT)
                 .read_timeout(Duration::from_secs(10))
                 .build(),
         )
         .request_checksum_calculation(aws_sdk_s3::config::RequestChecksumCalculation::WhenRequired)
-        .response_checksum_validation(aws_sdk_s3::config::ResponseChecksumValidation::WhenRequired)
-        .build();
-    let client = S3Client::from_conf(config);
-    cache
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .entry(settings.clone())
-        .or_insert_with(|| client)
-        .clone()
+        .response_checksum_validation(aws_sdk_s3::config::ResponseChecksumValidation::WhenRequired);
+    S3Client::from_conf(match connections {
+        Connections::Shared | Connections::OnePerRequestThroughProxy => config.build(),
+        Connections::OnePerRequest => config.http_client(OwnConnectionPerRequest::new(CONNECT_TIMEOUT)).build(),
+    })
 }
 
 fn file_id_matches(metadata: Option<&HashMap<String, String>>, expected: &str) -> bool {
@@ -384,12 +412,17 @@ impl FileStore for S3Store {
                 let head = self.mapped_head(deployment, file).await?;
                 let etag = head.as_ref().map(|head| head.e_tag().context("Mapped S3 object lacks an ETag.")).transpose()?;
                 request = konae_backup::put_if_current(request, etag);
+            } else if self.keeps_uploads_for_cuts() {
+                request = request.if_none_match("*");
             }
-            request.send().await.with_context(|| {
-                format!(
-                    "Storing file {file} in s3://{} failed",
-                    self.settings.bucket) })?;
-            Ok(())
+            match request.send().await {
+                Ok(_) => Ok(()),
+                Err(error) if self.keeps_uploads_for_cuts() && konae_backup::s3_status(&error) == Some(412) => {
+                    self.keep_same_upload(deployment, file, source).await
+                }
+                Err(error) => Err(anyhow::Error::new(error)
+                    .context(format!("Storing file {file} in s3://{} failed", self.settings.bucket))),
+            }
         }
 
         async fn get<'a>(

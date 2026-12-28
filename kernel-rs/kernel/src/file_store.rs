@@ -45,6 +45,16 @@ pub struct Blob {
     pub reader: Pin<Box<dyn AsyncRead + Send>>,
 }
 
+pub(crate) struct UntilOpened<G> {
+    _guard: Option<G>,
+}
+
+impl<G> UntilOpened<G> {
+    pub(crate) fn hold(store: &dyn FileStore, guard: G) -> Self {
+        Self { _guard: (!store.keeps_uploads_for_cuts()).then_some(guard) }
+    }
+}
+
 pub trait FileStore: Send + Sync {
     fn kind(&self) -> &'static str;
     fn put<'a>(&'a self, deployment: &'a str, file: &'a str, source: &'a Path) -> BoxFuture<'a, Result<()>>;
@@ -813,6 +823,9 @@ pub async fn operator_command(installation: &crate::installation::Installation) 
             ensure!(!crate::copies::disk::selected(), "Disk replication requires local files. Use storage-migrate stage-s3 to move a copy.");
             let storage = crate::app_recovery::StorageConfig::settled(&data_root).await?;
             ensure!(storage.is_none() || to == "s3", "Installation S3 storage keeps its live files in its bucket. Export app folders to carry local files elsewhere.");
+            if let Some(config) = &storage {
+                config.require_enforced_conditions().await?;
+            }
             let settings = storage.as_ref().map_or_else(S3Settings::from_env, |config| Ok(Some(config.s3.clone())))?.context("files-migrate needs the S3 settings of the bucket, in both directions.")?;
             let recorded = read_marker(&data_root).await?.unwrap_or_else(|| describe(None));
             let bucket = describe(Some(&settings));
@@ -885,5 +898,7 @@ pub async fn read_all(store: &dyn FileStore, deployment: &str, file: &str) -> Re
     Ok(Some(bytes))
 }
 
+#[cfg(test)]
+mod paused_reads_tests;
 #[cfg(test)]
 pub mod tests;

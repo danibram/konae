@@ -1,3 +1,4 @@
+import { sqlText } from "../../../src/lib/sql-literal";
 import assert from "node:assert/strict";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -5,8 +6,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { chromium } from "playwright";
 import { McpClient, type Transfer } from "../../../src/mcp/client";
-import { appDir, buildLocal, publishLocal } from "../../../scripts/konae";
-import { buildKernel, clientWithHeaders, ownerSession, png, readMailbox, repo, runCli as cli, spawnKernel, waitForKernel } from "../../replay-support";
+import { appDir, configOf, publishLocal } from "../../../scripts/konae";
+import { KERNEL_VERSION } from "../../../src/lib/app-folder";
+import { buildKernel, exportFixture, importFixture, clientWithHeaders, ownerSession, png, readMailbox, readUsage, runCli as cli, spawnKernel, waitForKernel } from "../../replay-support";
+import { showcaseSettings } from "../settings";
 
 const scratch = await mkdtemp(path.join(tmpdir(), "konae-showcase-club-"));
 const portA = Number(process.env.KONAE_SHOWCASE_PORT ?? 19470);
@@ -20,7 +23,6 @@ const refusals: { primitive: string; request: string; answer: string }[] = [];
 const kernels: ReturnType<typeof Bun.spawn>[] = [];
 let address = 0;
 const freshAddress = () => `198.18.1.${++address % 250}`;
-const json = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 
 function check(scenario: string, result: string) {
   observations.push({ scenario, result });
@@ -77,6 +79,21 @@ function app(kernel: Kernel, receipt: Receipt) {
   return { receipt, http, post, runtime, cookieOf, login };
 }
 
+async function checkVisitor(target: ReturnType<typeof app>, stage: "origin" | "destination") {
+  const shell = await target.http("/");
+  const shellText = await shell.text();
+  assert.equal(shell.status, 200);
+  assert.match(shellText, /<title>Sign in · Club<\/title>/);
+  assert.match(shellText, /Only invited people can create an account/);
+  assert(!shellText.includes("/_konae/auth/signup"));
+  const stranger = await target.post("/_konae/auth/signup", { email: "stranger@example.test", password });
+  assert.equal(stranger.status, 403);
+  refused(`Invitation only on ${stage}`, "POST /_konae/auth/signup from an uninvited address", `${stranger.status} ${JSON.stringify(await stranger.json())}`);
+  const visitorList = await target.http("/_konae/mcp", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
+  assert.equal(visitorList.status, 401);
+  check(`Visitor on ${stage}`, "GET / answers the sign-in page without a signup form, signup answers 403 and the runtime endpoint answers 401.");
+}
+
 async function mail(kernel: Kernel, to: string, purpose: string, after = 0) {
   for (const deadline = Date.now() + 10_000; Date.now() < deadline; await Bun.sleep(100)) {
     const matches = (await readMailbox(kernel.mailbox)).filter((item) => item.to === to && item.purpose === purpose);
@@ -113,52 +130,44 @@ try {
   };
   assert.equal(permissionFixture.version, 1);
   assert.equal(permissionFixture.action, "notes.mine");
-  const project = { id: "showcase_club", name: "Club", slug: "club", manifest: { version: 1, visibility: "private", signupPolicy: { mode: "invitation", allowlist: [] } } };
-  const cliProject = { ...project, modules: { auth: { on: true } } };
+  const firstSettings = { id: "showcase_club", name: "Club", slug: "club", manifest: { version: 1 }, kernel: KERNEL_VERSION, ...showcaseSettings.club };
   const publishToken = await origin.owner.call<{ token: string }>("token_create", { scopes: ["read", "write", "publish"], ttlSeconds: 600 });
-  const receiptA = await publishLocal(root, { url: origin.url, project: cliProject }, publishToken.token) as Receipt;
+  const receiptA = await publishLocal(root, configOf(firstSettings, origin.url), publishToken.token) as Receipt;
   const A = app(origin, receiptA);
   const firstModules = await origin.owner.call<any>("modules_read", { projectId: receiptA.id });
   const firstPolicy = firstModules.modules.auth.state.signupPolicy as { mode: string };
   assert.equal(firstPolicy.mode, "invitation");
   const warnings: string[] = [];
-  const openProject = { ...project, manifest: { ...project.manifest, signupPolicy: { mode: "open", allowlist: [] } }, modules: { auth: { on: true } } };
-  await publishLocal(root, { url: origin.url, project: openProject }, publishToken.token, (line) => warnings.push(line));
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /asks for signup Open, but this app has Invitation only\..*Users.*module_set on auth/);
+  const openConfig = configOf({ ...firstSettings, signupPolicy: { mode: "open", allowlist: [] } }, origin.url);
+  await publishLocal(root, openConfig, publishToken.token, (line) => warnings.push(line));
+  const signupWarning = warnings.find(line => line.includes("asks for signup"));
+  assert.match(signupWarning ?? "", /asks for signup Open, but this app has Invitation only\..*Users.*module_set on auth/);
   assert.equal((await origin.owner.call<any>("modules_read", { projectId: receiptA.id })).modules.auth.state.signupPolicy.mode, "invitation");
-  const publishOnlySet = await message(new McpClient(`${origin.url}/mcp`, { token: publishToken.token }).call("module_set", { projectId: receiptA.id, module: "auth", options: { signupPolicy: { mode: "open", allowlist: [] } } }));
+  const publishOnlySet = await message(new McpClient(`${origin.url}/mcp`, { token: publishToken.token }).call("module_set", { projectId: receiptA.id, module: "auth", expected: firstModules.modules.auth.state, options: { signupPolicy: { mode: "open", allowlist: [] } } }));
   assert.equal(publishOnlySet, "Permission denied for manage_users.");
   refused("Signup policy", "module_set on auth with the CLI publish token", publishOnlySet);
-  check("Publish", `konae publish deployed ${receiptA.url} as private with policy ${firstPolicy.mode} from konae.json, on a token without manage_users. A republish naming open warned "${warnings[0]}" and kept invitation.`);
+  check("Publish", `konae publish deployed ${receiptA.url} as private with policy ${firstPolicy.mode} from konae.json, on a token without manage_users. A republish naming open warned "${signupWarning}" and kept invitation.`);
 
-  const shell = await A.http("/");
-  const shellText = await shell.text();
-  assert.equal(shell.status, 200);
-  assert.match(shellText, /<title>Sign in · Club<\/title>/);
-  assert.match(shellText, /Only invited people can create an account/);
-  assert(!shellText.includes("/_konae/auth/signup"));
-  const stranger = await A.post("/_konae/auth/signup", { email: "stranger@example.test", password });
-  assert.equal(stranger.status, 403);
-  refused("Invitation only", "POST /_konae/auth/signup from an uninvited address", `${stranger.status} ${JSON.stringify(await stranger.json())}`);
-  const visitorList = await A.http("/_konae/mcp", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
-  assert.equal(visitorList.status, 401);
-  check("Visitor", "GET / answers the sign-in page without a signup form, signup answers 403 and the runtime endpoint answers 401.");
+  await checkVisitor(A, "origin");
 
   const people = { ana: "ana@club.example.test", ben: "ben@club.example.test", cy: "cy@club.example.test" };
   const invited = await origin.owner.call<{ results: Array<{ email: string; status: string; delivery: string }> }>("app_invitations_create", {
     projectId: receiptA.id, emails: Object.values(people).map((email) => email.replace("ana", "Ana")), idempotencyKey: "club-invites-0001",
   });
   assert.deepEqual(invited.results.map((item) => item.status), ["invited", "invited", "invited"]);
-  const cookies: Record<keyof typeof people, string> = {} as never;
-  for (const [who, email] of Object.entries(people) as [keyof typeof people, string][]) {
+  const acceptInvitation = async (email: string) => {
     const { token, link } = await mail(origin, email, "invitation");
     assert(link.includes("/_konae/invitation#invitation="));
     assert.deepEqual((await (await A.post("/_konae/auth/invitation", { token })).json()).result, { email, app: "Club", status: "new-account" });
     const accepted = await A.post("/_konae/auth/accept", { token, password });
     assert.equal(accepted.status, 200, await accepted.clone().text());
-    cookies[who] = A.cookieOf(accepted);
-  }
+    return A.cookieOf(accepted);
+  };
+  const cookies = {
+    ana: await acceptInvitation(people.ana),
+    ben: await acceptInvitation(people.ben),
+    cy: await acceptInvitation(people.cy),
+  };
   const ana = A.runtime(cookies.ana), ben = A.runtime(cookies.ben), cy = A.runtime(cookies.cy);
   assert.equal(await message(action(cy, "books.propose", { title: "Kindred", author: "Octavia E. Butler", coverFileId: null })), "Join the club before proposing a book.");
   for (const [client, display] of [[ana, "Ana"], [ben, "Ben"], [cy, "Cy"]] as const) assert.equal((await action(client, "me.join", { display })).changes, 1);
@@ -170,7 +179,7 @@ try {
   assert(anaUser && benUser, "Invited app accounts must appear in the account list.");
   const anaId = anaUser.userId;
   const benId = benUser.userId;
-  await origin.owner.call("database_execute", { projectId: receiptA.id, operation: "sql", input: { sql: `UPDATE members SET role = 'organizer' WHERE user_id = '${anaId}'` } });
+  await origin.owner.call("database_execute", { projectId: receiptA.id, operation: "sql", input: { sql: `UPDATE members SET role = 'organizer' WHERE user_id = ${sqlText(anaId)}` } });
   assert.equal((await action(ana, "me.get"))[0].role, "organizer");
   assert.equal((await action(ben, "me.get"))[0].role, "member");
   check("Organizer", "The owner mapped Ana's email to her user ID with app_users_list and promoted her with database_execute.");
@@ -189,12 +198,13 @@ try {
   assert.equal(anaNote.visibility, "private");
   assert.equal((await action(ana, "notes.add", { bookId: dispossessed, fileId: anaNote.id, name: "note-the-dispossessed.txt" })).changes, 1);
   assert.equal((await action(ben, "notes.add", { bookId: dispossessed, fileId: benNote.id, name: "note-the-dispossessed.txt" })).changes, 1);
+  assert(Number.isSafeInteger(dispossessed));
   const syntheticAnaRow = `${permissionFixture.rowPrefix}:ana`;
   const syntheticBenRow = `${permissionFixture.rowPrefix}:ben`;
   await origin.owner.call("database_execute", {
     projectId: receiptA.id,
     operation: "sql",
-    input: { sql: `INSERT INTO notes(user_id, book_id, file_id, name, created_at) VALUES ('${anaId}', ${dispossessed}, '${syntheticAnaRow}', 'synthetic permission row', 1), ('${benId}', ${dispossessed}, '${syntheticBenRow}', 'synthetic permission row', 2)` },
+    input: { sql: `INSERT INTO notes(user_id, book_id, file_id, name, created_at) VALUES (${sqlText(anaId)}, ${dispossessed}, ${sqlText(syntheticAnaRow)}, 'synthetic permission row', 1), (${sqlText(benId)}, ${dispossessed}, ${sqlText(syntheticBenRow)}, 'synthetic permission row', 2)` },
   });
 
   const benReadsAnaNote = await message(ben.call("files_read", { fileId: anaNote.id }));
@@ -264,9 +274,9 @@ try {
   let scheduled = 0;
   let refusedSchedules = 0;
   for (const deadline = Date.now() + 5_000; refusedSchedules < 2 && Date.now() < deadline; await Bun.sleep(100)) {
-    const usage = await origin.owner.call<{ usage: { totals: Array<{ kind: string; name: string; count: number }> } }>("usage_summary", { projectId: receiptA.id, from: today, to: today });
-    scheduled = usage.usage.totals.find((total) => total.kind === "action" && total.name === "books.schedule")?.count ?? 0;
-    refusedSchedules = usage.usage.totals.find((total) => total.kind === "refused" && total.name === "books.schedule")?.count ?? 0;
+    const usage = await readUsage(origin.owner, { projectId: receiptA.id, from: today, to: today });
+    scheduled = usage.totals.find((total) => total.kind === "action" && total.name === "books.schedule")?.count ?? 0;
+    refusedSchedules = usage.totals.find((total) => total.kind === "refused" && total.name === "books.schedule")?.count ?? 0;
   }
   assert.equal(scheduled, 1);
   assert.equal(refusedSchedules, 2);
@@ -370,49 +380,41 @@ try {
   refused("Recovery", "The same recovery link used twice", `${reused.status} ${await reused.text()}`);
   check("Recovery", "The emailed link reset Cy's password; her earlier session answers 401, the old password fails and the link works once.");
 
-  const exported = await origin.owner.call<{ manifest: any; downloads: Record<string, Transfer>; folder: Transfer }>("project_export", { projectId: receiptA.id });
+  const visibleNotes = (client: McpClient) => action<Array<{ file_id: string }>>(client, permissionFixture.action);
+  const anaNotesOnA = await visibleNotes(ana);
+  const benNotesOnA = await visibleNotes(ben);
+  const exported = await exportFixture(origin.owner, receiptA.id);
   assert.equal(exported.manifest.visibility, "private");
   assert.deepEqual(exported.manifest.signupPolicy, { mode: "invitation", allowlist: [] });
-  const componentBytes: Record<string, Uint8Array> = {};
-  for (const content of exported.manifest.contents) componentBytes[content.name] = await origin.owner.download(exported.downloads[content.name]);
-  const folderArchive = await origin.owner.download(exported.folder);
-  const fixtureRead = Bun.spawn(["tar", "-xOf", "-", "app/tests/portable-permission.json"], {
-    cwd: repo, stdin: new Blob([folderArchive]), stdout: "pipe", stderr: "pipe",
-  });
-  const [fixtureExit, exportedFixture] = await Promise.all([fixtureRead.exited, new Response(fixtureRead.stdout).arrayBuffer()]);
-  assert.equal(fixtureExit, 0, "The app folder export must contain the source test fixture.");
-  assert.deepEqual(new Uint8Array(exportedFixture), permissionFixtureBytes, "The exported source fixture must match the tested revision.");
-  check("Export", `project_export wrote ${exported.manifest.contents.map((c: any) => `${c.name} ${c.size} B`).join(", ")}; excluded: ${exported.manifest.excluded.join("; ")}.`);
+  const { folder } = exported;
+  const { settings, sources: source } = folder;
+  assert.equal(settings.visibility, "private");
+  assert.equal(settings.signupPolicy?.mode, "invitation");
+  const fixture = "tests/portable-permission.json";
+  assert(Object.hasOwn(source.files, fixture), "The permission fixture must travel with the source revision.");
+  assert.deepEqual(new TextEncoder().encode(source.files[fixture]), permissionFixtureBytes, "The exported source fixture must match the tested revision.");
+  assert(!Object.hasOwn(folder.dist, fixture), "The permission fixture must stay outside dist.");
+  check("Export", `project_export wrote ${exported.manifest.contents.map(c => `${c.name} ${c.size} B`).join(", ")}; excluded: ${exported.manifest.excluded.join("; ")}.`);
 
-  await destination.owner.call("project_create", { projectId: project.id, name: project.name, slug: project.slug, manifest: project.manifest });
-  const components: Record<string, string> = {};
-  for (const content of exported.manifest.contents) components[content.name] = (await destination.owner.upload(componentBytes[content.name], project.id, content.name)).transferId;
-  const { artifact, files, source } = await buildLocal(root);
-  assert(Object.hasOwn(files, "tests/portable-permission.json"), "The permission fixture must travel with the source revision.");
-  assert(!Object.hasOwn(artifact.files, "tests/portable-permission.json"), "The permission fixture must stay outside dist.");
+  const target = { id: settings.id, name: settings.name, slug: settings.slug };
+  await destination.owner.call("project_create", { projectId: target.id, name: target.name, slug: target.slug });
   const testedSourceRevision = createHash("sha256")
     .update(JSON.stringify(Object.entries(source.files).sort(([left], [right]) => left.localeCompare(right))))
     .update(JSON.stringify(Object.entries(source.encodings ?? {}).sort(([left], [right]) => left.localeCompare(right))))
     .digest("hex");
-  const payload = { project: { ...project, files }, visibility: "private", artifact, initialPackage: { manifest: exported.manifest, components } };
-  const payloadUpload = await destination.owner.upload(json(payload), project.id);
-  let receiptB: Receipt;
-  try {
-    const plan = await destination.owner.call<{ planId: string }>("release_plan", { transferId: payloadUpload.transferId });
-    receiptB = await destination.owner.call<Receipt>("release_apply", { planId: plan.planId });
-  } finally {
-    await destination.owner.cancel(payloadUpload.transferId).catch(() => {});
-    for (const id of Object.values(components)) await destination.owner.cancel(id).catch(() => {});
-  }
+  const receiptB = await importFixture(destination.owner, target, exported);
   const B = app(destination, receiptB);
+  await checkVisitor(B, "destination");
   assert.equal((await destination.owner.call<any>("modules_read", { projectId: receiptB.id })).modules.auth.state.signupPolicy.mode, "invitation");
   const anaB = await B.login(people.ana, password);
   const benB = await B.login(people.ben, password);
   const cyB = await B.login(people.cy, newPassword);
   assert.deepEqual([anaB.status, benB.status, cyB.status], [200, 200, 200]);
   const anaOnB = B.runtime(anaB.cookie), benOnB = B.runtime(benB.cookie);
-  const anaNotesOnB = await action<Array<{ file_id: string }>>(anaOnB, permissionFixture.action);
-  const benNotesOnB = await action<Array<{ file_id: string }>>(benOnB, permissionFixture.action);
+  const anaNotesOnB = await visibleNotes(anaOnB);
+  const benNotesOnB = await visibleNotes(benOnB);
+  assert.deepEqual(anaNotesOnB, anaNotesOnA, "Ana must see the same notes after import.");
+  assert.deepEqual(benNotesOnB, benNotesOnA, "Ben must see the same notes after import.");
   assert(anaNotesOnB.some((note) => note.file_id === syntheticAnaRow), permissionFixture.allow);
   assert(!anaNotesOnB.some((note) => note.file_id === syntheticBenRow), permissionFixture.deny);
   assert(benNotesOnB.some((note) => note.file_id === syntheticBenRow), permissionFixture.allow);
