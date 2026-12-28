@@ -1,3 +1,6 @@
+import initSqlJs from "sql.js";
+import { createCapsuleValidator } from "../src/agent/gate";
+import { renderCapsuleDocument } from "../src/lib/static-artifact.js";
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { Database } from "bun:sqlite";
@@ -1129,6 +1132,68 @@ describe("authenticated MCP", () => {
     await expect(scoped.cancel(elsewhere.transferId)).rejects.toThrow("outside this token's grants");
     await expect(alice.call("transfer_status", { transferId: elsewhere.transferId })).resolves.toMatchObject({ complete: true });
     await alice.cancel(elsewhere.transferId);
+  });
+
+  test("the Gate and a new release of an existing app agree when Files is off", async () => {
+    const id = "files_gate";
+    await release(id, "public", { auth: { on: true }, files: { on: false } });
+    const request = payload(id);
+    const files = { ...request.project.files, "index.html": "<main>Files</main>", "app.js": "await miniapp.files.list();" };
+    const html = renderCapsuleDocument({
+      body: files["index.html"], script: files["app.js"], styles: "", runtime: await Bun.file("src/mcp/runtime.js").text(),
+    });
+    const publish = () => publishProject(alice, {
+      project: request.project,
+      prepare: async () => ({
+        sources: { files }, visibility: "public",
+        artifact: { version: 1, entrypoint: "index.html", files: { "index.html": html } },
+        observedSourcesRevision: (await alice.call<{ sourcesRevision: number }>("project_inspect", { projectId: id })).sourcesRevision,
+      }),
+      confirm: async () => true,
+    });
+    const gate = createCapsuleValidator(() => initSqlJs());
+    const read = () => alice.call<{ modules: { files: { state: { on: boolean } } } }>("modules_read", { projectId: id });
+    const validate = (state: { on: boolean }) => gate.validate(files, { state: "absent" }, { modules: { files: state } });
+    const before = (await read()).modules.files.state;
+    expect(before.on).toBe(false);
+    const { code, message } = (await validate(before)).errors[0];
+    expect(code).toBe("module.off");
+    await expect(publish()).rejects.toMatchObject({ refusal: { code, message } });
+    await alice.call("module_set", { projectId: id, module: "files", on: true, expected: before });
+    const after = (await read()).modules.files.state;
+    expect(after.on).toBe(true);
+    expect((await validate(after)).errors).toEqual([]);
+    const { plan } = await publish();
+    expect(await alice.call("project_inspect", { projectId: id })).toMatchObject({ revision: plan.expectedRevision + 1 });
+  });
+
+  test("a lost release_apply response recovers the active revision without a second apply", async () => {
+    const request = payload("lost_release");
+    const calls: string[] = [];
+    const client = {
+      upload: alice.upload.bind(alice),
+      cancel: alice.cancel.bind(alice),
+      async call<T>(name: string, args: object) {
+        if (name.startsWith("release_")) calls.push(name);
+        const response = await alice.call<T>(name, args);
+        if (name === "release_apply") throw new TypeError("Connection closed after commit");
+        return response;
+      },
+    };
+    const { plan, receipt, sourcesRevision } = await publishProject<{ id: string; hostname: string; artifactVersion: string }>(client, {
+      project: request.project,
+      prepare: () => ({ ...request, sources: request.project, observedSourcesRevision: 0 }),
+      confirm: async () => true,
+    });
+    expect(calls).toEqual(["release_plan", "release_apply", "release_read"]);
+    expect(sourcesRevision).toBe(plan.expectedSourcesRevision + 1);
+    expect(await alice.call("project_inspect", { projectId: plan.projectId })).toMatchObject({
+      revision: plan.expectedRevision + 1, sourcesRevision,
+      deployment: { id: receipt.id, artifactVersion: receipt.artifactVersion },
+    });
+    const page = await fetch(url, { headers: { host: receipt.hostname } });
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain("<main>MCP proof</main>");
   });
 
   test("publishes, rejects stale plans, and returns the same receipt on retry", async () => {
