@@ -6,11 +6,11 @@ import path from "node:path";
 import initSqlJs from "sql.js";
 import { McpClient, McpError } from "../../../src/mcp/client";
 import { signRoute } from "../../../src/lib/route-signature";
-import { appDir, buildLocal } from "../../../scripts/konae";
+import { appDir, buildLocal, setSecret } from "../../../scripts/konae";
 import { createCapsuleValidator } from "../../../src/agent/gate";
 import { starterProject } from "../../../src/lib/starter";
 import type { CapsuleFiles } from "../../../src/agent/contracts";
-import { buildKernel, clientWithHeaders, ownerSession, spawnCli as cli, spawnKernel, waitForKernel } from "../../replay-support";
+import { buildKernel, clientWithHeaders, ownerSession, publishFixture, readUsage, spawnCli as cli, spawnKernel, waitForKernel } from "../../replay-support";
 
 const source = import.meta.dir;
 const scratch = await mkdtemp(path.join(tmpdir(), "konae-showcase-inbox-"));
@@ -73,8 +73,7 @@ try {
     const payload = { project: { ...target, files }, visibility: target.manifest.visibility, artifact, ...extra };
     const upload = await owner.upload(new TextEncoder().encode(JSON.stringify(payload)), target.id);
     try {
-      const plan = await owner.call<{ planId: string }>("release_plan", { transferId: upload.transferId });
-      return await owner.call<{ id: string; hostname: string; url: string }>("release_apply", { planId: plan.planId });
+      return await publishFixture(owner, target.id, upload.transferId);
     } finally { await owner.cancel(upload.transferId); }
   }
 
@@ -82,15 +81,19 @@ try {
   const unsetSecret = await rejects(release(project, compiled.files, compiled.artifact), /which are not set for this project/);
   for (const name of ["events.receive", "github.receive", "pages.critical", "payments.receive", "events_webhook", "github_webhook", "payments_webhook"]) assert(unsetSecret.includes(name), unsetSecret);
   refused("Publish before secret_set", unsetSecret);
-  await owner.call("secret_set", { projectId: project.id, name: "events_webhook", value: webhookSecret });
-  await owner.call("secret_set", { projectId: project.id, name: "events_feed", value: feedSecret });
-  for (const [name, value] of Object.entries(inboxProviders)) await owner.call("secret_set", { projectId: project.id, name, value });
+  await setSecret(owner, project.id, "events_webhook", webhookSecret);
+  await setSecret(owner, project.id, "events_feed", feedSecret);
+  for (const [name, value] of Object.entries(inboxProviders)) await setSecret(owner, project.id, name, value);
   const listedSecrets = await owner.call<{ secrets: Array<{ name: string; value?: string }> }>("secrets_list", { projectId: project.id });
   assert.deepEqual(listedSecrets.secrets.map((secret) => secret.name).sort(), ["events_feed", "events_webhook", "github_webhook", "payments_webhook"]);
   assert(!JSON.stringify(listedSecrets).includes(webhookSecret), "secrets_list must not return a value.");
-  const inbox = await release(project, compiled.files, compiled.artifact, { initialSignupPolicy: { mode: "invitation", allowlist: [] } });
-  const policy = (await owner.call<any>("modules_read", { projectId: inbox.id })).modules.auth.state.signupPolicy;
-  assert.equal(policy.mode, "invitation");
+  const inbox = await release(project, compiled.files, compiled.artifact, {
+    initialSignupPolicy: { mode: "invitation", allowlist: [] },
+    initialModules: { files: { on: true } },
+  });
+  const { modules } = await owner.call<{ modules: { auth: { state: { signupPolicy: { mode: string } } }; files: { state: { on: boolean } } } }>("modules_read", { projectId: inbox.id });
+  assert.equal(modules.auth.state.signupPolicy.mode, "invitation");
+  assert.equal(modules.files.state.on, true);
   pass("Publish", `The release with its three webhook secrets unset is refused with one message naming each; after secret_set it publishes private with signup by invitation at ${inbox.url}.`);
 
   const host = (extra: Record<string, string> = {}) => ({ host: inbox.hostname, "x-forwarded-for": freshAddress(), ...extra });
@@ -102,7 +105,7 @@ try {
   const action = <T = any>(client: McpClient, name: string, input: object = {}) => client.call<T>("actions_invoke", { name, input });
 
   const shell = await fetch(`${url}/`, { headers: host(), redirect: "manual" });
-  assert.match(await shell.text(), /<title>Sign in<\/title>/);
+  assert.match(await shell.text(), /<title>Sign in · Inbox<\/title>/);
   const visitorCall = await rejects(action(runtime(), "events.list"), /Sign in/);
   refused("Signed-out visitor calls events.list on the runtime endpoint", visitorCall);
   const strangerSignup = await fetch(`${url}/_konae/auth/signup`, {
@@ -188,12 +191,12 @@ try {
   const anonymousFeed = await feed();
   assert.deepEqual(anonymousFeed, { status: 401, body: { error: "authentication-required" } });
   refused("GET /api/events with no key", anonymousFeed.body.error, 401);
-  const emptyKey = await rejects(owner.call("api_keys_create", { deploymentId: inbox.id, name: "Nothing", actions: [], files: [] }), /Name at least one/);
+  const emptyKey = await rejects(owner.call("api_keys_create", { projectId: inbox.id, name: "Nothing", actions: [], files: [] }), /Name at least one/);
   refused("api_keys_create naming no action and no file visibility", emptyKey);
-  const unroutedKey = await rejects(owner.call("api_keys_create", { deploymentId: inbox.id, name: "In-app list", actions: ["events.list"] }), /.+/);
+  const unroutedKey = await rejects(owner.call("api_keys_create", { projectId: inbox.id, name: "In-app list", actions: ["events.list"] }), /.+/);
   refused("api_keys_create naming an authenticated action with no route", unroutedKey);
-  const reader = await owner.call<{ keyId: string; key: string }>("api_keys_create", { deploymentId: inbox.id, name: "Pager mirror", actions: ["events.feed"] });
-  const filesOnly = await owner.call<{ keyId: string; key: string }>("api_keys_create", { deploymentId: inbox.id, name: "Status page files", files: ["public"] });
+  const reader = await owner.call<{ keyId: string; key: string }>("api_keys_create", { projectId: inbox.id, name: "Pager mirror", actions: ["events.feed"] });
+  const filesOnly = await owner.call<{ keyId: string; key: string }>("api_keys_create", { projectId: inbox.id, name: "Status page files", files: ["public"] });
   assert.match(reader.key, /^lbk_/);
   const read = await feed("", reader.key);
   assert.equal(read.status, 200);
@@ -217,11 +220,11 @@ try {
   const keyOnRuntimeBody = await keyOnRuntime.json() as { error: string };
   assert.deepEqual({ status: keyOnRuntime.status, body: keyOnRuntimeBody }, { status: 403, body: { error: "An API key works only on the app's HTTP routes and its file read path. The runtime endpoint takes an app session." } });
   refused("An API key on the runtime MCP endpoint", keyOnRuntimeBody.error, keyOnRuntime.status);
-  await owner.call("api_keys_revoke", { deploymentId: inbox.id, keyId: reader.keyId });
+  await owner.call("api_keys_revoke", { projectId: inbox.id, keyId: reader.keyId });
   const revoked = await feed("", reader.key);
   assert.deepEqual(revoked, { status: 401, body: { error: "invalid-api-key" } });
   refused("The revoked key reads GET /api/events", revoked.body.error, 401);
-  const keys = await owner.call<{ keys: Array<{ keyId: string; revokedAt?: number | null }> }>("api_keys_list", { deploymentId: inbox.id });
+  const keys = await owner.call<{ keys: Array<{ keyId: string; revokedAt?: number | null }> }>("api_keys_list", { projectId: inbox.id });
   assert(keys.keys.find((key) => key.keyId === reader.keyId)?.revokedAt, "api_keys_list shows the revocation.");
   assert(!JSON.stringify(keys).includes(reader.key));
   const routeReads = 2;
@@ -235,15 +238,15 @@ try {
     await writeFile(path.join(appDir(variantRoot), "actions.json"), JSON.stringify(variantActions, null, 2));
     const variantProject = { id, name: slug, slug, manifest: { version: 1, visibility: "private" } };
     await owner.call("project_create", { projectId: id, name: slug, slug, manifest: variantProject.manifest });
-    for (const [name, value] of Object.entries(secrets)) await owner.call("secret_set", { projectId: id, name, value });
+    for (const [name, value] of Object.entries(secrets)) await setSecret(owner, id, name, value);
     const variantBuild = await buildLocal(variantRoot);
     const receipt = await release(variantProject, variantBuild.files, variantBuild.artifact);
-    await owner.call("database_execute", { deploymentId: receipt.id, operation: "sql", input: { sql: "INSERT INTO events(source, external_id, severity, title, body, received_at) VALUES('payroll','run-11','critical','Payroll export failed','Bank file rejected',0)" } });
+    await owner.call("database_execute", { projectId: receipt.id, operation: "sql", input: { sql: "INSERT INTO events(source, external_id, severity, title, body, received_at) VALUES('payroll','run-11','critical','Payroll export failed','Bank file rejected',0)" } });
     return { receipt, root: variantRoot };
   };
   const open = (await variant("showcase_inbox_open", "inbox-open", { method: "GET", path: "/api/events" }, { events_webhook: openWebhookSecret, ...providerSecrets("open") })).receipt;
   const openShell = await fetch(`${url}/`, { headers: { host: open.hostname } });
-  assert.match(await openShell.text(), /<title>Sign in<\/title>/);
+  assert.match(await openShell.text(), /<title>Sign in · inbox-open<\/title>/);
   const unproven = await fetch(`${url}/api/events`, { headers: { host: open.hostname, "x-forwarded-for": freshAddress() } });
   assert.deepEqual({ status: unproven.status, body: await unproven.json() }, { status: 401, body: { error: "authentication-required" } });
   pass("Unsigned read route on a private app", "With no callers and no signature, GET /api/events on a private app answers 401 authentication-required to a request with no session and no key, as its shell asks for sign-in.");
@@ -263,7 +266,7 @@ try {
   pass("Signed GET route", "A GET signed for ?after=0 answers 200 and the same header on ?after=4 answers 401 invalid-signature; a second GET in the same second with a new nonce answers 200, and the first header sent again answers 409.");
 
   const invited = await owner.call<{ policy: any; results: Array<{ email: string; status: string; invitationId: string; acceptable: boolean; delivery: string }> }>(
-    "app_invitations_create", { deploymentId: inbox.id, emails: ["ana@team.example", "ben@team.example"], idempotencyKey: "inbox-team-first-batch" });
+    "app_invitations_create", { projectId: inbox.id, emails: ["ana@team.example", "ben@team.example"], idempotencyKey: "inbox-team-first-batch" });
   assert.deepEqual(invited.results.map((result) => [result.email, result.status, result.acceptable]), [["ana@team.example", "invited", true], ["ben@team.example", "invited", true]]);
   const mailbox = async () => (await readFile(path.join(dataDir, "mailbox.jsonl"), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((message) => message.purpose === "invitation");
   let mails = await mailbox();
@@ -288,7 +291,7 @@ try {
   const reused = await appPost("/_konae/auth/accept", { token: ana.token, password });
   assert.equal(reused.status, 410);
   refused("An accepted invitation link used again", (await reused.json() as any).error, 410);
-  const users = await owner.call<{ users: Array<{ userId: string; email: string; state: string }> }>("app_users_list", { deploymentId: inbox.id });
+  const users = await owner.call<{ users: Array<{ userId: string; email: string; state: string }> }>("app_users_list", { projectId: inbox.id });
   assert.deepEqual(users.users.map((user) => [user.email, user.state]), [["ana@team.example", "active"], ["ben@team.example", "active"]]);
   const anaClient = runtime(ana.cookie);
   const benClient = runtime(ben.cookie);
@@ -297,9 +300,9 @@ try {
   for (const [client, email] of [[anaClient, "ana@team.example"], [benClient, "ben@team.example"]] as const) {
     assert.equal((await action(client, "members.hello", { email })).changes, 1);
   }
-  const invite = await rejects(anaClient.call("app_invitations_create", { deploymentId: inbox.id, emails: ["x@team.example"], idempotencyKey: "runtime-tries" }), /.+/);
+  const invite = await rejects(anaClient.call("app_invitations_create", { projectId: inbox.id, emails: ["x@team.example"], idempotencyKey: "runtime-tries" }), /.+/);
   refused("A member calls app_invitations_create on the runtime endpoint", invite);
-  const invitationsList = await owner.call<{ invitations: Array<{ email: string; status: string }> }>("app_invitations_list", { deploymentId: inbox.id });
+  const invitationsList = await owner.call<{ invitations: Array<{ email: string; status: string }> }>("app_invitations_list", { projectId: inbox.id });
   assert(invitationsList.invitations.every((invitation) => invitation.status === "accepted"));
   pass("Team by invitation", "The owner invites two addresses, both links arrive in the development mailbox scoped to the Deployment, both accept and land active, a used link answers 410, and a stranger cannot sign up.");
 
@@ -332,7 +335,7 @@ try {
   pass("What the actions let a member do", `A member calling events.receive through actions_invoke gets "${memberReceive}"; acknowledging event 999 is refused with the guard and records no Signal; members.hello still lets a member claim another member's email.`);
 
   const benId = users.users.find((user) => user.email === "ben@team.example")!.userId;
-  const suspended = await owner.call<{ state: string }>("app_user_suspend", { deploymentId: inbox.id, userId: benId });
+  const suspended = await owner.call<{ state: string }>("app_user_suspend", { projectId: inbox.id, userId: benId });
   assert.equal(suspended.state, "suspended");
   const benAfter = await rejects(action(benClient, "events.list"), /.+/);
   refused("A suspended member's existing session calls events.list", benAfter);
@@ -340,10 +343,10 @@ try {
   assert.equal(benLogin.status, 403);
   refused("A suspended member signs in with the right password", (await benLogin.json() as any).error, 403);
   const benShell = await fetch(`${url}/`, { headers: host({ cookie: ben.cookie }) });
-  assert.match(await benShell.text(), /<title>Sign in<\/title>/);
+  assert.match(await benShell.text(), /<title>Sign in · Inbox<\/title>/);
   const benAccept = await appPost("/_konae/auth/accept", { token: ben.token, password });
   assert.equal(benAccept.status, 410);
-  const reinvite = await owner.call<{ results: Array<{ status: string }> }>("app_invitations_create", { deploymentId: inbox.id, emails: ["ben@team.example"], idempotencyKey: "inbox-reinvite-ben" });
+  const reinvite = await owner.call<{ results: Array<{ status: string }> }>("app_invitations_create", { projectId: inbox.id, emails: ["ben@team.example"], idempotencyKey: "inbox-reinvite-ben" });
   assert.equal(reinvite.results[0].status, "suspended");
   assert.equal((await action<any[]>(anaClient, "events.list")).length, 5);
   const anaLogin = await appPost("/_konae/auth/login", { email: "ana@team.example", password });
@@ -368,7 +371,7 @@ try {
   assert(gateText.includes(sentence) && kernelText.includes(sentence), "The Gate and the Kernel give the same sentence.");
   pass("LIMIT in both doors", `The Validation Gate and release_plan refuse events.list without a LIMIT with the same sentence: "${sentence}"`);
 
-  const usage = await owner.call<{ totals: Array<{ kind: string; name: string; count: number }> }>("usage_read", { deploymentId: inbox.id, from: today, to: today });
+  const usage = await readUsage(owner, { projectId: inbox.id, from: today, to: today });
   const total = (kind: string, name = "") => usage.totals.find((row) => row.kind === kind && row.name === name)?.count ?? 0;
   assert.equal(total("route", "POST /hooks/events"), delivered, "Only accepted webhook calls count.");
   assert.equal(total("route", "GET /api/events"), routeReads, "Only keyed reads that ran count.");
@@ -376,16 +379,16 @@ try {
   assert.equal(total("refused", "events.acknowledge"), 2, "The guard's two refusals count under refused.");
   assert.equal(total("action", "events.receive"), 0, "The member's refused actions_invoke call counts nothing.");
   assert.equal(total("signup"), 2);
-  const received = await owner.call<{ signals: Array<{ name: string; at: number; properties: Record<string, unknown> }> }>("signals_read", { deploymentId: inbox.id, name: "event.received" });
-  const acknowledged = await owner.call<{ signals: Array<{ name: string; properties: Record<string, unknown> }> }>("signals_read", { deploymentId: inbox.id, name: "event.acknowledged" });
+  const received = await owner.call<{ signals: Array<{ name: string; at: number; properties: Record<string, unknown> }> }>("signals_read", { projectId: inbox.id, name: "event.received" });
+  const acknowledged = await owner.call<{ signals: Array<{ name: string; properties: Record<string, unknown> }> }>("signals_read", { projectId: inbox.id, name: "event.acknowledged" });
   assert.equal(received.signals.length, delivered - storedNothing, "Only a receive that stored a row records a Signal.");
   assert.deepEqual(received.signals.at(-1)!.properties, { source: "billing", severity: "critical" });
   const anaId = users.users.find((user) => user.email === "ana@team.example")!.userId;
   assert.deepEqual(acknowledged.signals.map((signal) => [signal.properties.id, signal.properties.actor]).sort((a: any, b: any) => a[0] - b[0]),
     [[id["inv-4471"], anaId], [id["rel-812"], benId]]);
-  const runtimeUsage = await rejects(anaClient.call("usage_read", { deploymentId: inbox.id, from: today, to: today }), /.+/);
-  refused("An app user calls usage_read on the runtime endpoint", runtimeUsage);
-  pass("Usage and Signals", `usage_read counts ${delivered} POST /hooks/events and ${routeReads} GET /api/events, none of the refused requests, 2 events.acknowledge and 2 refused by its guard, 2 signups; signals_read returns ${received.signals.length} event.received, one per stored event, and 2 event.acknowledged naming Ana and Ben as actor.`);
+  const runtimeUsage = await rejects(anaClient.call("usage_summary", { projectId: inbox.id, from: today, to: today }), /.+/);
+  refused("An app user calls usage_summary on the runtime endpoint", runtimeUsage);
+  pass("Usage and Signals", `usage_summary counts ${delivered} POST /hooks/events and ${routeReads} GET /api/events, none of the refused requests, 2 events.acknowledge and 2 refused by its guard, 2 signups; signals_read returns ${received.signals.length} event.received, one per stored event, and 2 event.acknowledged naming Ana and Ben as actor.`);
 
   const page = async (event: object, nonce?: string) => {
     const body = JSON.stringify(event);
@@ -412,19 +415,19 @@ try {
   assert(pageMail.text.startsWith("payroll paged the inbox with a critical event.\nPayroll export failed\nBank file rejected. Bcc: everyone@elsewhere.example\nSign in to the inbox to acknowledge it.\n"), pageMail.text);
   const [stored] = await action<any[]>(anaClient, "events.list", { severity: "critical", state: "open" });
   assert.equal(stored.external_id, "run-12");
-  const pageUsage = await owner.call<{ totals: Array<{ kind: string; name: string; count: number }> }>("usage_read", { deploymentId: inbox.id, from: today, to: today });
+  const pageUsage = await readUsage(owner, { projectId: inbox.id, from: today, to: today });
   assert.deepEqual(pageUsage.totals.filter((row) => row.kind === "notify").map((row) => [row.name, row.count]), [["pages.critical: queued", 1]]);
   assert.equal(pageUsage.totals.find((row) => row.kind === "route" && row.name === "POST /hooks/critical")?.count, 2);
   const status = await owner.call<any>("mail_status", {});
   assert.equal(status.queue.notices.delivered, 1);
-  pass("Critical page by email", `POST /hooks/critical, signed like /hooks/events, stores a critical event and pages.critical's "notify": { "to": "owner" } emails owner@inbox.example "${pageMail.subject}". The sender's body with a Bcc line arrives as one line of text. A signed retry stores nothing and sends nothing. usage_read lists "pages.critical: queued" once; mail_status counts ${status.queue.notices.delivered} delivered notice.`);
+  pass("Critical page by email", `POST /hooks/critical, signed like /hooks/events, stores a critical event and pages.critical's "notify": { "to": "owner" } emails owner@inbox.example "${pageMail.subject}". The sender's body with a Bcc line arrives as one line of text. A signed retry stores nothing and sends nothing. usage_summary lists "pages.critical: queued" once; mail_status counts ${status.queue.notices.delivered} delivered notice.`);
 
   if (process.env.KONAE_SHOWCASE_BROWSER !== "0") {
     const { chromium } = await import("playwright");
     const shots = process.env.KONAE_SHOWCASE_SCREENSHOTS;
     if (shots) await mkdir(shots, { recursive: true });
     const [before] = await action<Array<{ total: number; acknowledged: number }>>(anaClient, "events.counts");
-    const signalsBefore = (await owner.call<{ signals: unknown[] }>("signals_read", { deploymentId: inbox.id, name: "event.acknowledged" })).signals.length;
+    const signalsBefore = (await owner.call<{ signals: unknown[] }>("signals_read", { projectId: inbox.id, name: "event.acknowledged" })).signals.length;
     const browser = await chromium.launch({ channel: "chrome" });
     try {
       for (const colorScheme of ["light", "dark"] as const) {
@@ -460,7 +463,7 @@ try {
         await context.close();
       }
     } finally { await browser.close(); }
-    const afterBrowser = await owner.call<{ signals: unknown[] }>("signals_read", { deploymentId: inbox.id, name: "event.acknowledged" });
+    const afterBrowser = await owner.call<{ signals: unknown[] }>("signals_read", { projectId: inbox.id, name: "event.acknowledged" });
     assert.equal(afterBrowser.signals.length, signalsBefore + 2, "The page's Acknowledge button and Ana's other session each recorded one Signal; the refused click recorded none.");
     pass("Browser", `Chrome signs in through the Kernel's page, renders ${before.total} events in light and dark, acknowledges one from the page, keeps the guard's refusal on screen for an event acknowledged first in another session, and reports no Content Security Policy violation${shots ? `; screenshots in ${shots}` : ""}.`);
   }
@@ -517,7 +520,7 @@ try {
   const chargeRetry = await providerPost("/hooks/payments", charge, stripe(charge, Math.floor(Date.now() / 1000) + 1));
   assert.deepEqual(chargeRetry, { status: 200, body: { result: { changes: 0, lastInsertId: 0 } } });
 
-  const providerReader = await owner.call<{ key: string }>("api_keys_create", { deploymentId: inbox.id, name: "Provider check", actions: ["events.feed"] });
+  const providerReader = await owner.call<{ key: string }>("api_keys_create", { projectId: inbox.id, name: "Provider check", actions: ["events.feed"] });
   const providerRows = (await feed(`?after=${Math.max(...Object.values(id))}`, providerReader.key)).body.result
     .filter((row: any) => row.source === "github" || row.source === "payments")
     .map((row: any) => [row.source, row.external_id, row.severity, row.title]);
@@ -525,7 +528,7 @@ try {
     ["github", "I_kwDOBx1Ab84", "warning", "Checkout page shows the wrong currency"],
     ["payments", "evt_3Q9xLmAcme", "critical", "charge.failed"],
   ]);
-  const providerUsage = await owner.call<{ totals: Array<{ kind: string; name: string; count: number }> }>("usage_read", { deploymentId: inbox.id, from: today, to: today });
+  const providerUsage = await readUsage(owner, { projectId: inbox.id, from: today, to: today });
   const routeCount = (name: string) => providerUsage.totals.find((row) => row.kind === "route" && row.name === name)?.count ?? 0;
   assert.equal(routeCount("POST /hooks/github"), 1, "Only the delivery that ran counts.");
   assert.equal(routeCount("POST /hooks/payments"), 2, "The delivery and its retry ran; the refused ones count nothing.");
@@ -545,7 +548,7 @@ try {
     "events.list": { severity: "info", state: "open" },
   }));
   const anaToken = (await appPost("/_konae/auth/login", { email: "ana@team.example", password })).headers.get("set-cookie")!.split(";")[0].split("=").slice(1).join("=");
-  const conformKey = await owner.call<{ key: string }>("api_keys_create", { deploymentId: inbox.id, name: "Conformance", actions: ["events.feed", "events.receive"] });
+  const conformKey = await owner.call<{ key: string }>("api_keys_create", { projectId: inbox.id, name: "Conformance", actions: ["events.feed", "events.receive"] });
   const runConform = async (secrets: string[], target = inbox.url, contractFile = path.join(contractDir, "action-contract.json"), credentials = ["--token", anaToken, "--key", conformKey.key]) => {
     const child = cli(["conform", "--url", target, "--contract", contractFile,
       ...credentials, ...secrets.flatMap((secret) => ["--secret", secret]), "--inputs", inputsFile]);

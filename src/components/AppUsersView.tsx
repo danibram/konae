@@ -1,3 +1,4 @@
+import { sqlText } from "../lib/sql-literal";
 import { AccountPasskeyDialog } from "./AccountPasskeyDialog";
 import { MailWarning, RefreshCw, Send } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
@@ -296,10 +297,6 @@ const stateFilters: Array<{ value: "" | AppUserState; label: string }> = [
   { value: "active", label: "Active" },
   { value: "pending", label: "Pending" }, { value: "suspended", label: "Suspended" }];
 
-function sqlId(id: string) {
-  return `'${id.replaceAll("'", "''")}'`;
-}
-
 function accountNotice(user: AppUser, passkeysOnly: boolean, host?: string) {
   if (user.state === "suspended") return "";
   if (user.pendingInvitationId) return "Invitation pending";
@@ -330,7 +327,7 @@ function AccountList({ onOccupancy, mailReady, localMailbox, onChanged, manage, 
     const readers = new Set<string>();
     let inboxError = "";
     if (isFormTemplate && page.users.length) {
-      const ids = page.users.map(({ userId }) => sqlId(userId)).join(",");
+      const ids = page.users.map(({ userId }) => sqlText(userId)).join(",");
       try {
         const db = new HostedDatabaseClient(deploymentId);
         const result = await db.runSql(`SELECT user_id FROM admins WHERE user_id IN (${ids}) LIMIT ${PAGE}`);
@@ -363,7 +360,7 @@ function AccountList({ onOccupancy, mailReady, localMailbox, onChanged, manage, 
         if (!current.users.some((u) => u.userId === user.userId && u.state === "active")) throw new Error("Choose an active account.");
       }
       const db = new HostedDatabaseClient(deploymentId);
-      const id = sqlId(user.userId);
+      const id = sqlText(user.userId);
       await db.runSql(give ? `INSERT OR IGNORE INTO admins (user_id) VALUES (${id})` : `DELETE FROM admins WHERE user_id = ${id}`);
       const result = await db.runSql(`SELECT user_id FROM admins WHERE user_id = ${id} LIMIT 1`);
       reload();

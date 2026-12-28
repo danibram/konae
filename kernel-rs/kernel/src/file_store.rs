@@ -899,4 +899,6 @@ pub async fn read_all(store: &dyn FileStore, deployment: &str, file: &str) -> Re
 }
 
 #[cfg(test)]
+mod paused_reads_tests;
+#[cfg(test)]
 pub mod tests;
