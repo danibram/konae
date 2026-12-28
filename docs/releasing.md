@@ -8,6 +8,7 @@ Pushing the tag builds the `kernel` and compiled `konae` CLI binaries and the in
 
 - Check open pull requests and pending local work. Integrate every finished branch in the release scope into `main`.
 - Review the diff from the last release tag.
+- Revisit any compatibility paths flagged in review. Give a fresh agent one task in a changed area without file names. Check that it finds the owner, a current caller and a runnable example. Correct misleading examples in the [domain map](./architecture.md#domain-map).
 - Run the editor build and the checks that exercise the changed Kernel and editor paths.
 
 ## Cut a release

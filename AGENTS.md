@@ -97,6 +97,16 @@ These are not bugs to paper over. Say them when they matter.
 - For publish or import, trace the confirmation from Projects to Deployments and App Folders. For copy or recovery, start with [the stores and their owners](docs/architecture.md#who-owns-which-store).
 - For tests, benchmarks, examples and site generation, use the [repository guide](docs/architecture.md#tests-examples-and-experiments).
 
+## Gardening
+
+Before editing, find the decision owner in the [domain map](docs/architecture.md#domain-map). Read a current caller and a test that exercises the rule. Resolve conflicting examples against the accepted decision and observable behavior.
+
+Change the owner first. Keep adapters thin. When a mistake recurs, make the type, contract or test catch it. Update generated files through their source. When ownership changes, update the map in the same change.
+
+Before finishing, search for callers of the old pattern. Migrate those in scope. Keep compatibility cases explicit. Run the relevant checks and inspect the result through the entry point you changed.
+
+Review the diff as an example for the next agent. Name any remaining competing example, its location and what would allow its removal.
+
 ## Critic
 
 Judge the running editor at `http://localhost:4173` against the sentence at the top and the five jobs. The project list is `/`. A project opens at `/app/<id>`. A fresh owner has no projects and lands on the project list; projects live on the installation, not in the browser. `/design-system` is the component gallery. Owner sign-in is `/_konae/owner/login`. The editor opens it directly. `/platform-access` serves Clerk sign-in only. The docs and the architecture map are Konae apps, `examples/site` and `examples/architecture-map`; the README of each says how to publish it on a Kernel. The theme follows the system. Do not clear storage.
