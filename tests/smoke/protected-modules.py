@@ -136,17 +136,29 @@ def verify_scope(port, host, route, owner, other, expected):
 
 def query_during_download(root, port, host, member, files):
     blob = query(root, "SELECT pdf_blob FROM __konae_documents")[0][0]
-    files.arm(lambda path: urlsplit(path).path.endswith("/" + blob), "before", method="GET")
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        download = pool.submit(smoke.app_request, port, host, "/_konae/documents/invoice", cookie=member)
-        try:
-            assert files.reached.wait(20), "The PDF download did not reach S3."
-            started = time.monotonic()
-            rows = smoke.call(port, host, "actions_invoke", {"name": "invoices.read", "input": {"issueKey": "invoice"}}, member)
-            assert rows == [{"id": "invoice"}] and time.monotonic() - started < 5, rows
-        finally:
-            files.open()
-        assert download.result(timeout=20)[0].startswith(b"%PDF-")
+
+    def is_pdf(path):
+        return urlsplit(path).path.endswith("/" + blob)
+
+    def read_issue():
+        return smoke.call(port, host, "actions_invoke", {"name": "invoices.read", "input": {"issueKey": "invoice"}}, member)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for stage, waits in (("before", True), ("halfway", False)):
+            files.arm(is_pdf, stage, method="GET")
+            download = pool.submit(smoke.app_request, port, host, "/_konae/documents/invoice", cookie=member)
+            try:
+                assert files.reached.wait(20), "The PDF download did not reach S3."
+                rows = pool.submit(read_issue)
+                if waits:
+                    time.sleep(.5)
+                    assert not rows.done(), "The PDF could be replaced before its download opened it."
+                else:
+                    assert rows.result(timeout=5) == [{"id": "invoice"}]
+            finally:
+                files.open()
+            assert rows.result(timeout=20) == [{"id": "invoice"}]
+            assert download.result(timeout=20)[0].startswith(b"%PDF-")
 
 
 def verify_restore(kind, kept, root, port, host, ticket, render_gate, live_bucket, files):

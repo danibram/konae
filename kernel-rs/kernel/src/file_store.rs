@@ -45,6 +45,16 @@ pub struct Blob {
     pub reader: Pin<Box<dyn AsyncRead + Send>>,
 }
 
+pub(crate) struct UntilOpened<G> {
+    _guard: Option<G>,
+}
+
+impl<G> UntilOpened<G> {
+    pub(crate) fn hold(store: &dyn FileStore, guard: G) -> Self {
+        Self { _guard: (!store.keeps_uploads_for_cuts()).then_some(guard) }
+    }
+}
+
 pub trait FileStore: Send + Sync {
     fn kind(&self) -> &'static str;
     fn put<'a>(&'a self, deployment: &'a str, file: &'a str, source: &'a Path) -> BoxFuture<'a, Result<()>>;

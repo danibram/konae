@@ -508,20 +508,12 @@ impl AppRecovery {
         }
     }
 
-    /// The SHA-256 that the confirmed app records for a file, or `None` without an S3 writer.
     pub(crate) async fn confirmed_blob_digest(&self, app_id: &str, id: &str, size: u64) -> Result<Option<String>> {
         let Some(cut) = self.confirmed_cut(app_id).await? else { return Ok(None) };
         let path = format!("apps/{app_id}/data/files/{id}.blob");
         let file = cut.file(&path).context("The confirmed app has no such file.")?;
         ensure!(file.size == size, "Stored file differs from its confirmed size.");
         Ok(Some(file.sha256.clone()))
-    }
-
-    pub(crate) async fn verify_blob_digest(&self, app_id: &str, id: &str, bytes: &[u8]) -> Result<()> {
-        let expected = self.confirmed_blob_digest(app_id, id, bytes.len() as u64).await?;
-        ensure!(expected.is_none_or(|expected| expected == crate::digest(bytes)),
-            "Stored file differs from its confirmed digest.");
-        Ok(())
     }
 
     pub async fn publish_app_cut(&self, state: &crate::AppState, app_id: &str) -> Result<()> {
@@ -610,13 +602,12 @@ impl AppRecovery {
         self.verify(app_id, scope, ReadVerification::Connection).await
     }
 
-    /// Starts the head checks that later steps of a request wait for one after another.
-    /// Each step still runs its own check and decides, so success carries no permission.
-    /// Only a timeout fails here, because the next step would wait for the same timeout.
-    pub(crate) async fn check_ahead(&self, app_id: &str, scope: RequiredStores) -> Result<()> {
-        match self.verify(app_id, scope, ReadVerification::Connection).await {
-            Err(failure) if konae_backup::database_log::head_timed_out(&failure) => Err(failure),
-            _ => Ok(()),
+    pub(crate) fn check_heads_early(&self, app_id: &str, scope: RequiredStores) {
+        let registry = self.registry();
+        for id in std::iter::once(app_id).chain(registry.required(app_id, scope).map(String::as_str)) {
+            if let Some(app) = registry.protected.get(id) {
+                app.database.check_head_early();
+            }
         }
     }
 

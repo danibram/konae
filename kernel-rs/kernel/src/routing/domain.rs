@@ -635,7 +635,6 @@ mod tests {
         assert_eq!(active["url"], "https://notes.example.org");
         for name in ["notes.example.org", "Notes.Example.Org:443", notes.hostname.as_str()] {
             assert_eq!(deployment_for(&state, &host(name)).await.map(|d| d.id), Some(notes.id.clone()), "{name}");
-            assert_eq!(super::super::expected_app(&state, &host(name)).await.map(|d| d.id.clone()), Some(notes.id.clone()), "{name}");
         }
         assert_eq!(app_url(&state, &notes), "https://notes.example.org");
         assert_eq!(app_url(&state, &other), other.url);

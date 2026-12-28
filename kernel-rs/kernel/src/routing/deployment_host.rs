@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::http::{HeaderMap, header};
 
-use crate::{AppState, Deployment, domain, path};
+use crate::{AppState, Deployment, app_recovery::RequiredStores, domain, path};
 
 pub async fn deployment_for(state: &AppState, headers: &HeaderMap) -> Option<Deployment> {
     shared_deployment_for(state, headers).await.as_deref().cloned()
@@ -18,11 +18,19 @@ pub(crate) async fn shared_deployment_for(state: &AppState, headers: &HeaderMap)
     state.deployments.read().await.shared_by_id(id)
 }
 
-/// The app that a host probably names, without reading S3. The catalog still decides the route.
-pub(crate) async fn expected_app(state: &AppState, headers: &HeaderMap) -> Option<Arc<Deployment>> {
-    let host = headers.get(header::HOST)?.to_str().ok()?.split(':').next()?;
-    let deployments = state.deployments.read().await;
-    deployments.shared_by_host(host).or_else(|| deployments.shared_by_id(&domain::serving(state, host)?))
+pub(crate) struct LikelyApp(Arc<Deployment>);
+
+impl LikelyApp {
+    pub(crate) fn of(state: &AppState, headers: &HeaderMap) -> Option<Self> {
+        let host = headers.get(header::HOST)?.to_str().ok()?.split(':').next()?;
+        let deployments = state.deployments.try_read().ok()?;
+        let app = deployments.shared_by_host(host).or_else(|| deployments.shared_by_id(&domain::serving(state, host)?))?;
+        Some(Self(app))
+    }
+
+    pub(crate) fn check_heads_early(&self, state: &AppState, stores: RequiredStores) {
+        state.app_recovery.check_heads_early(&self.0.id, stores);
+    }
 }
 
 async fn shared_for_host(state: &AppState, headers: &HeaderMap) -> Option<Arc<Deployment>> {

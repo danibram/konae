@@ -5,11 +5,18 @@ const WINDOW: Duration = Duration::from_secs(60);
 const SHORT_LEASE: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, Default)]
-struct Requests(Arc<Mutex<Vec<String>>>);
+struct Requests {
+    seen: Arc<Mutex<Vec<String>>>,
+    stalls: Arc<Mutex<Option<&'static str>>>,
+}
 
 impl Requests {
     fn take(&self) -> Vec<String> {
-        std::mem::take(&mut self.0.lock().unwrap())
+        std::mem::take(&mut self.seen.lock().unwrap())
+    }
+
+    fn stop_the_process_past_its_lease_at(&self, request: &'static str) {
+        *self.stalls.lock().unwrap() = Some(request);
     }
 }
 
@@ -27,7 +34,12 @@ impl Intercept for Requests {
         let request = context.request();
         let path = request.uri().split('?').next().unwrap_or_default();
         let object = if path.ends_with("/head") { "head" } else if path.contains("/segments/") { "segment" } else { "other" };
-        self.0.lock().unwrap().push(format!("{} {object}", request.method()));
+        let request = format!("{} {object}", request.method());
+        let stalls = self.stalls.lock().unwrap().take_if(|stalled| *stalled == request).is_some();
+        self.seen.lock().unwrap().push(request);
+        if stalls {
+            std::thread::sleep(SHORT_LEASE + Duration::from_millis(100));
+        }
         Ok(())
     }
 }
@@ -61,7 +73,6 @@ async fn insert(database: &Database, id: i64) -> Result<()> {
 }
 
 impl Lab {
-    /// Opens an app database, commits row 1 and lets its lease expire.
     async fn expired() -> Result<Self> {
         let requests = Requests::default();
         let lost_reply = Arc::new(LoseHeadResponse::default());
@@ -99,6 +110,11 @@ impl Lab {
         volume(client, bucket, &self.folder)
     }
 
+    async fn epoch(&self) -> Result<u64> {
+        let head = serde_json::to_value(self.another_volume()?.capture_confirmed_head().await?)?;
+        head["head"]["epoch"].as_u64().context("The head has no epoch.")
+    }
+
     async fn confirmed(&self) -> Result<Vec<i64>> {
         let image = self.root.0.join(format!("{}.sqlite", Uuid::new_v4()));
         self.another_volume()?.begin_recovery(&image, HeadClaim::ReadOnly).await?;
@@ -110,13 +126,11 @@ impl Lab {
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
 async fn a_small_commit_claims_or_renews_its_lease_in_the_same_put() -> Result<()> {
     let mut lab = Lab::expired().await?;
-    let epoch = |head: serde_json::Value| head["head"]["epoch"].as_u64();
-    let before = epoch(serde_json::to_value(lab.another_volume()?.capture_confirmed_head().await?)?);
+    let before = lab.epoch().await?;
     lab.commit("INSERT INTO writes VALUES(2)").await?;
     assert_eq!(lab.requests.take(), ["PUT head"], "claiming an expired lease took another request");
-    let claimed = lab.another_volume()?;
-    assert_eq!(epoch(serde_json::to_value(claimed.capture_confirmed_head().await?)?), before.map(|epoch| epoch + 1));
-    assert!(claimed.claim().await.is_err(), "the commit published no lease");
+    assert_eq!(lab.epoch().await?, before + 1);
+    assert!(lab.another_volume()?.claim().await.is_err(), "the commit published no lease");
 
     tokio::time::sleep(SHORT_LEASE * 2 / 3).await;
     lab.commit("INSERT INTO writes VALUES(3)").await?;
@@ -199,6 +213,7 @@ async fn a_delayed_claiming_put_and_its_recovery_agree_on_one_history() -> Resul
         let database = open(volume(client.clone(), bucket.clone(), &lab.folder)?, &path).await?;
         insert(&database, 2).await?;
         lab.expire().await;
+        let expired = lab.epoch().await?;
 
         delay.armed.store(true, Ordering::Release);
         let guard = database.begin_external_commit().await?;
@@ -221,6 +236,7 @@ async fn a_delayed_claiming_put_and_its_recovery_agree_on_one_history() -> Resul
             database.restore_confirmed().await?;
             assert!(late.send().await.is_err(), "S3 accepted a commit after its writer recovered");
         }
+        assert!(lab.epoch().await? > expired, "recovery claimed an expired lease in its old epoch");
         assert_eq!(lab.confirmed().await?, rows);
         insert(&database, 4).await?;
         rows.push(4);
@@ -260,5 +276,42 @@ async fn a_group_with_several_segments_claims_before_its_first_upload() -> Resul
     assert_eq!(requests.first().map(String::as_str), Some("PUT head"), "{requests:?}");
     assert!(count("PUT segment") >= 2 && count("PUT head") >= 3, "{requests:?}");
     assert_eq!(lab.confirmed().await?, [1, 2, 3, 4]);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn an_app_cut_is_never_published_after_its_lease_expired() -> Result<()> {
+    let mut lab = Lab::expired().await?;
+    lab.commit("CREATE TABLE payload AS SELECT randomblob(262144) AS bytes").await?;
+    let stage = lab.root.0.join("late-cut");
+    std::fs::create_dir(&stage)?;
+    let cut = lab.another_volume()?.prepare_operation_payload(&stage, "late", Default::default()).await?;
+    lab.requests.take();
+
+    lab.requests.stop_the_process_past_its_lease_at("GET segment");
+    let published = lab.writer.write_with_app_cut(Some(cut), |tx| {
+        tx.execute("INSERT INTO writes VALUES(2)", [])?;
+        Ok(())
+    }).await;
+    let requests = lab.requests.take();
+    assert!(published.is_err(), "{requests:?}");
+    assert!(requests.contains(&"GET segment".to_owned()), "{requests:?}");
+    assert!(!requests.contains(&"PUT head".to_owned()), "{requests:?}");
+    assert_eq!(lab.confirmed().await?, [1]);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn a_writer_that_stalls_during_an_upload_never_names_that_segment() -> Result<()> {
+    let mut lab = Lab::expired().await?;
+    lab.requests.stop_the_process_past_its_lease_at("PUT segment");
+    let committed = lab.commit("CREATE TABLE payload AS SELECT randomblob(262144) AS bytes").await;
+    let requests = lab.requests.take();
+    assert!(committed.is_err(), "{requests:?}");
+    let upload = requests.iter().position(|request| request == "PUT segment").context("no upload")?;
+    assert!(!requests[upload..].contains(&"PUT head".to_owned()), "{requests:?}");
+    assert_eq!(lab.confirmed().await?, [1]);
     Ok(())
 }
