@@ -200,6 +200,10 @@ impl Database {
         !self.requests.is_closed() && self.external.ready()
     }
 
+    pub fn can_read_precommit_snapshot(&self) -> bool {
+        !self.requests.is_closed() && self.external.active.load(Ordering::Acquire) && self.external.fresh()
+    }
+
     pub fn needs_restore(&self) -> bool {
         matches!(self.external.availability(), super::writer::Availability::Recovering { .. })
     }

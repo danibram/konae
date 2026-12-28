@@ -28,11 +28,14 @@ pub(crate) struct BatchAdmission {
 }
 
 #[derive(Default)]
-pub(crate) struct Queues(Mutex<HashMap<String, VecDeque<Job>>>);
+pub(crate) struct Queues {
+    jobs: Mutex<HashMap<String, VecDeque<Job>>>,
+    pub(super) readers: super::confirmed::Readers,
+}
 
 impl Queues {
     fn lock(&self) -> MutexGuard<'_, HashMap<String, VecDeque<Job>>> {
-        self.0.lock().unwrap_or_else(|error| error.into_inner())
+        self.jobs.lock().unwrap_or_else(|error| error.into_inner())
     }
 }
 
@@ -244,21 +247,35 @@ fn execute_batch(state: &AppState, app: &str, batch: &mut Batch) -> Result<Vec<O
         state.app_recovery.ensure_data_and_identity(app)?;
         if connection.is_none() {
             let external = runtime.block_on(database.begin_external_commit())?;
-            let sqlite = BatchConnection::open(&crate::layout::database(&state.data_root, app))?;
-            connection = Some((sqlite, external));
+            let path = crate::layout::database(&state.data_root, app);
+            let sqlite = BatchConnection::open(&path)?;
+            let reader = if crate::installation::app_catalog::enabled(state) {
+                super::confirmed::pin(&path).ok()
+            } else {
+                None
+            };
+            connection = Some((sqlite, reader, external));
         }
         let outcome = if job.cancelled() {
             Outcome::Cancelled
         } else {
-            let (connection, _) = connection.as_mut().expect("group connection is open");
+            let (connection, _, _) = connection.as_mut().expect("group connection is open");
             Outcome::Sql(connection.transaction(&mut frames, &job.action, std::mem::take(&mut job.params))?) };
         drop(permit);
         outcomes.push(outcome);
     }
 
-    if let Some((connection, external)) = connection {
+    if let Some((connection, reader, external)) = connection {
         let confirmation = if frames.is_empty() {
-            Ok(()) } else { runtime.block_on(external.confirm_commits(frames)).map(|_| ()) };
+            drop(reader);
+            Ok(())
+        } else {
+            let _published = reader.map(|reader| {
+                let job = &batch.jobs[0];
+                state.guards.action_commits.readers.publish(app, &job.revision, job.private, reader)
+            });
+            runtime.block_on(external.confirm_commits(frames)).map(|_| ())
+        };
         drop(connection);
         if let Err(failure) = confirmation {
             if database.needs_restore() {

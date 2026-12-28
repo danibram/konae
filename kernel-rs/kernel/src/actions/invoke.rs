@@ -161,6 +161,10 @@ async fn invoke(
                 Ok(result) => result,
                 Err(failure) => return Err(failure),
             }
+        } else if verify_read_response
+            && let Some(result) = super::confirmed::try_query(state, deployment, action, &params).await?
+        {
+            result
         } else {
             let lock = action_lock(state, &deployment.id, &action.kind).await;
             let permit = state.guards.statement_permit(&deployment.id).await.map_err(ActionFailure::Busy)?;
