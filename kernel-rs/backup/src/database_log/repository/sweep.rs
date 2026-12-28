@@ -12,7 +12,7 @@ use std::{
 use tokio::sync::{RwLock, RwLockReadGuard};
 
 const POINTS: &str = "points/";
-const MANAGED: [&str; 7] = ["segments/", "snapshots/", "app-cuts/", APP_DATA, "sources/", UPLOADS, POINTS];
+const MANAGED: [&str; 8] = ["segments/", "snapshots/", "app-cuts/", APP_DATA, "sources/", UPLOADS, POINTS, conditions::PROBES];
 const DELETE_BATCH: usize = 256;
 
 /// A source is named after its content and an upload keeps its ID, so a save, an import

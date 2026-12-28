@@ -14,6 +14,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Fixed
 
+- The Kernel no longer starts with installation storage or app recovery on an S3 store that ignores conditional writes. Two Kernels could overwrite each other's confirmed saves there. Garage 2.4.1 is one of those stores. If yours is refused after the upgrade, [move the bucket to another store](./docs/operate.md#stores-that-enforce-conditional-writes).
 - Downloading a file or an issued PDF from S3 no longer makes the app's other queries and writes wait until the download ends.
 - With one folder per app in the bucket, S3 refuses an upload that would replace a stored file with other contents.
 - A `HEAD` request and a request for an empty file ignore `Range`.
