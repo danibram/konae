@@ -21,10 +21,14 @@ anyhow.workspace = true
 base64.workspace = true
 aws-credential-types.workspace = true
 aws-sdk-s3.workspace = true
+aws-smithy-runtime-api = { version = "1", features = ["client", "http-1x"] }
+aws-smithy-types = { version = "1", features = ["http-body-1-x"] }
 axum.workspace = true
 futures-util.workspace = true
 http-body-util = "0.1"
 hex.workspace = true
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 lettre.workspace = true
 libc.workspace = true
 memchr = "2"
@@ -32,6 +36,7 @@ rusqlite.workspace = true
 reqwest.workspace = true
 ring.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
 oxc_allocator = "=0.67.0"
 oxc_parser = "=0.67.0"
 oxc_span = "=0.67.0"
@@ -56,4 +61,5 @@ wasmparser = "=0.245.1"
 webauthn-rs = { version = "0.6.3", features = ["conditional-ui", "danger-allow-state-serialisation"] }
 
 [dev-dependencies]
+hyper-util = { version = "0.1", features = ["http2", "server-auto", "service"] }
 wasm-encoder = "=0.245.1"
