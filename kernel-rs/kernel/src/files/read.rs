@@ -1,5 +1,5 @@
 use super::*;
-use super::download::{VerifiedReader, body_that_reads_ahead};
+use super::download::VerifiedReader;
 use crate::file_store::{Blob, UntilOpened};
 use std::{io::Cursor, ops::Range};
 use tokio::io::AsyncReadExt;
@@ -346,6 +346,10 @@ pub fn requested_range(headers: &HeaderMap, size: u64) -> Result<Option<std::ops
     Ok(Some(range))
 }
 
+fn download_body(blob: Blob) -> Body {
+    Body::from_stream(tokio_util::io::ReaderStream::with_capacity(blob.reader, RESPONSE_CHUNK))
+}
+
 async fn file_response(file: AuthorizedFile<'_>, headers: &HeaderMap) -> Response {
     let size = file.size();
     let Some(validator) = Validator::of(&file) else {
@@ -376,13 +380,14 @@ async fn file_response(file: AuthorizedFile<'_>, headers: &HeaderMap) -> Respons
         "image/webp",
         "image/avif",
     ].contains(&content_type.as_str());
-    let streamed = file.verifies_while_sending(range.as_ref());
-    let opened = if streamed { file.open_verified().await } else { file.open(range.clone()).await };
+    let opened = if file.verifies_while_sending(range.as_ref()) {
+        file.open_verified().await
+    } else {
+        file.open(range.clone()).await
+    };
     let blob = match opened { Ok(v) => v, Err(failure) => return failure.into_response() };
     let length = blob.length;
-    let sending = tokio_util::io::ReaderStream::with_capacity(blob.reader, RESPONSE_CHUNK);
-    let body = if streamed { body_that_reads_ahead(sending) } else { Body::from_stream(sending) };
-    let mut response = Response::new(body);
+    let mut response = Response::new(download_body(blob));
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
@@ -446,6 +451,68 @@ pub fn served_type(stored: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Bytes;
+    use futures_util::{FutureExt, Stream, StreamExt};
+    use std::io;
+    use tokio::{sync::oneshot, time::timeout};
+
+    fn stored(length: u64, chunks: impl Stream<Item = io::Result<Bytes>> + Send + 'static) -> Blob {
+        Blob { length, reader: Box::pin(tokio_util::io::StreamReader::new(chunks)) }
+    }
+
+    #[tokio::test]
+    async fn a_download_reads_the_store_only_when_the_client_asks_for_more() {
+        let (asked, mut store) = oneshot::channel();
+        let first = Bytes::from_static(&[7; RESPONSE_CHUNK]);
+        let chunks = futures_util::stream::iter([Ok(first.clone())])
+            .chain(futures_util::stream::once(async move {
+                asked.send(()).unwrap();
+                Ok(Bytes::from_static(b"end"))
+            }));
+        let mut body = download_body(stored(RESPONSE_CHUNK as u64 + 3, chunks)).into_data_stream();
+        assert_eq!(body.next().await.unwrap().unwrap(), first);
+        tokio::task::yield_now().await;
+        assert_eq!(store.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        assert_eq!(body.next().await.unwrap().unwrap(), "end");
+        assert_eq!(store.try_recv(), Ok(()));
+        assert!(body.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_client_that_leaves_releases_a_store_that_stopped_answering() {
+        let (held, released) = oneshot::channel::<()>();
+        let stalled = futures_util::stream::iter([Ok(Bytes::from_static(b"start"))])
+            .chain(futures_util::stream::once(async move {
+                let _held = held;
+                std::future::pending().await
+            }));
+        let mut body = download_body(stored(8, stalled)).into_data_stream();
+        assert_eq!(body.next().await.unwrap().unwrap(), "start");
+        assert!(body.next().now_or_never().is_none());
+        drop(body);
+        assert!(timeout(Duration::from_secs(5), released).await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_body_that_nobody_reads_never_asks_the_store_for_bytes() {
+        let (asked, mut store) = oneshot::channel();
+        let body = download_body(stored(5, futures_util::stream::once(async move {
+            asked.send(()).unwrap();
+            Ok(Bytes::from_static(b"photo"))
+        })));
+        tokio::task::yield_now().await;
+        assert_eq!(store.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        drop(body);
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_ends_the_body_with_an_error() {
+        let chunks = [Ok(Bytes::from_static(b"start")), Err(io::Error::other("lost")), Ok(Bytes::from_static(b"more"))];
+        let mut body = download_body(stored(9, futures_util::stream::iter(chunks))).into_data_stream();
+        assert_eq!(body.next().await.unwrap().unwrap(), "start");
+        assert!(body.next().await.unwrap().is_err());
+        assert!(body.next().await.is_none());
+    }
 
     fn opened(bytes: &'static [u8], size: u64) -> OpenFile {
         OpenFile {
