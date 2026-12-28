@@ -52,9 +52,9 @@ async fn inline_point_survives_sweeps_snapshot_and_restart() -> Result<()> {
     writer.snapshot().await?;
     writer.write(|tx| add(tx, 4)).await?;
     let keep: ConfirmedHead = serde_json::from_slice(&repo.read_point(name).await?.unwrap())?;
+    let unused = repo.put_source_object(b"orphan").await?;
     let mut roots = repo.roots(std::slice::from_ref(&keep)).await?;
     roots.keep_point(name);
-    let unused = repo.put_source_object(b"orphan").await?;
     let first = repo
         .sweep(&roots, &Default::default(), Duration::ZERO, &owner)
         .await?;
@@ -169,8 +169,8 @@ async fn check_missing_segment(middle: bool) -> Result<()> {
             Ok(())
         })
         .await?;
-    let roots = repo.roots(&[]).await?;
     let unused = repo.put_source_object(b"orphan").await?;
+    let roots = repo.roots(&[]).await?;
     let first = repo
         .sweep(&roots, &Default::default(), Duration::ZERO, &owner)
         .await?;
