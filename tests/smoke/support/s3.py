@@ -137,8 +137,11 @@ class S3Gate:
                     if self.command != "HEAD":
                         self.send_header("Content-Length", str(len(payload)))
                     self.end_headers()
-                    if self.command == "GET" and gate.cut_next and gate.cut_next(self.path):
-                        gate.cut_next = None
+                    with gate.lock:
+                        cut = self.command == "GET" and gate.cut_next and gate.cut_next(self.path)
+                        if cut:
+                            gate.cut_next = None
+                    if cut:
                         event["cut_at"] = len(payload) // 2
                         self.wfile.write(payload[:event["cut_at"]])
                         self.close_connection = True
