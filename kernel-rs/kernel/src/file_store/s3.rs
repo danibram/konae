@@ -167,7 +167,7 @@ impl S3Store {
         Self {
             layout: tokio::sync::OnceCell::new(),
             discover_layout: false,
-            client: s3_client(&settings),
+            client: build_s3_client(&settings),
             settings,
             key_prefix,
         }
@@ -313,6 +313,16 @@ pub fn s3_client(settings: &S3Settings) -> S3Client {
     {
         return existing.clone();
     }
+    let client = build_s3_client(settings);
+    cache
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entry(settings.clone())
+        .or_insert_with(|| client)
+        .clone()
+}
+
+fn build_s3_client(settings: &S3Settings) -> S3Client {
     let credentials = aws_credential_types::Credentials::new(
         &settings.access_key,
         &settings.secret_key,
@@ -340,13 +350,7 @@ pub fn s3_client(settings: &S3Settings) -> S3Client {
         .request_checksum_calculation(aws_sdk_s3::config::RequestChecksumCalculation::WhenRequired)
         .response_checksum_validation(aws_sdk_s3::config::ResponseChecksumValidation::WhenRequired)
         .build();
-    let client = S3Client::from_conf(config);
-    cache
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .entry(settings.clone())
-        .or_insert_with(|| client)
-        .clone()
+    S3Client::from_conf(config)
 }
 
 fn file_id_matches(metadata: Option<&HashMap<String, String>>, expected: &str) -> bool {
