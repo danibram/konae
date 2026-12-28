@@ -37,6 +37,8 @@ The installation keeps internal records in `konae.sqlite`. Each app keeps separa
 
 Up to eight eligible queued SQL mutations can share a publication. Actions with Signals, notices, document issue or `subscribe` stay separate. Version 0.31.0 splits segments at 64 MiB on commit boundaries. Online snapshots rotate after 32 MiB of WAL or 64 segments. A new snapshot uploads only the blocks that differ from the current one.
 
+Under installation storage, the Kernel pins a read-only SQLite transaction before the first mutation in a group. While S3 confirms the group, a Server Action query can read that earlier state if the app revision, visibility and verification window still match. The Kernel checks the data and identity stores before sending the response. Search and queries without a usable snapshot wait for the app lock. When confirmation ends, the Kernel closes the snapshot before recovery or the next batch can use the database. A query interrupted by that close retries under the app lock.
+
 The Kernel opens a SQLite connection for each action, or group of queued mutations, on a protected app's business database. It can reuse a verified identity connection. It attaches the WAL commit fence per transaction. Synchronous durability hooks require a multithread runtime or a blocking thread.
 
 ### Keep the active WAL tail in the head

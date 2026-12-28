@@ -162,6 +162,15 @@ pub fn run_query_on_connection(
     query_rows(connection, action, params)
 }
 
+pub(super) fn query_snapshot(
+    connection: &Connection,
+    action: &ActionDefinition,
+    params: Vec<SqlValue>,
+) -> Result<Ran> {
+    let (rows, sqlite) = timed_rows(|| query_rows(connection, action, params))?;
+    Ok(Ran { answer: rows.into(), rows: Vec::new(), notify_intent: None, sqlite, recovered_slot: None })
+}
+
 fn query_rows(
     connection: &Connection,
     action: &ActionDefinition,

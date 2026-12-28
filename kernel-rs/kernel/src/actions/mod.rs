@@ -1,6 +1,7 @@
 mod http;
 mod failure;
 mod invoke;
+mod confirmed;
 pub(crate) use invoke::ActionReply;
 pub(crate) use failure::ActionFailure;
 pub(crate) use http::action_failure_response;
