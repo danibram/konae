@@ -211,9 +211,6 @@ pub fn named_sources_use_actions<'a>(files: impl IntoIterator<Item = (&'a str, &
 
 fn declares_http(action: &Value) -> bool { action["http"].is_object() }
 fn declares_call(action: &Value) -> bool { action["kind"] == "call" }
-fn declares_search(action: &Value) -> bool {
-    action["statement"].as_str().is_some_and(|sql| !crate::app_data::search::references(sql).is_empty())
-}
 
 pub fn sources_use_http<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> bool {
     named_action_use(files, declares_http)
@@ -718,20 +715,11 @@ fn prepare_change(
                     check_dependent_requires(module, dependent, true)?;
                 }
             }
-            let used = published_app_uses_module(root, &settings, deployment, module, &current);
-            if used {
-                let predicate: Option<fn(&Value) -> bool> = match module {
-                    "http" => Some(declares_http),
-                    "search" => Some(declares_search),
-                    "calls" => Some(declares_call),
-                    _ => None,
-                };
-                if let Some(predicate) = predicate {
-                    let action = released_action_name(root, id, predicate).unwrap_or_else(|| "a published action".to_owned());
-                    check_in_use_action(module, &action)?;
-                }
+            match published_module_use(root, &settings, deployment, module, &current) {
+                ModuleUse::Unused => {}
+                ModuleUse::Action(name) => check_in_use_action(module, &name)?,
+                ModuleUse::Published => require_not_in_use(module, true)?,
             }
-            require_not_in_use(module, used)?;
         }
         current["on"] = json!(on);
     }
@@ -775,37 +763,51 @@ fn prepare_change(
     Ok(settings)
 }
 
-fn published_app_uses_module(root: &std::path::Path, settings: &Settings, deployment: Option<&crate::Deployment>, module: &str, state: &Value) -> bool {
+enum ModuleUse {
+    Unused,
+    Published,
+    Action(String),
+}
+
+fn published_module_use(root: &std::path::Path, settings: &Settings, deployment: Option<&crate::Deployment>, module: &str, state: &Value) -> ModuleUse {
     let id = &settings.id;
     let released_manifest = deployment.map(|app| &app.manifest).or_else(|| settings.released.as_ref().map(|release| &release.manifest));
-    if crate::functions::published_use(root, id, module) { return true; }
+    if crate::functions::published_use(root, id, module) { return ModuleUse::Published; }
     if matches!(module, "files" | "actions" | "auth")
         && released_manifest.is_some_and(crate::files::manifest_uses_destinations) {
-        return true;
+        return ModuleUse::Published;
     }
-    match module {
+    let used = match module {
         "files" => uses_files(root, id, state) || released_manifest.is_some_and(crate::ftps_declaration::manifest_uses_member),
         "auth" => {
-            let Some(deployment) = deployment else { return uses_auth(root, id)
-                || released_manifest.is_some_and(crate::ftps_declaration::manifest_uses_member); };
-            crate::is_private(deployment)
-                || deployment.manifest["fileAccess"] == "app-users"
-                || crate::ftps_declaration::manifest_uses_member(&deployment.manifest)
-                || action_source_uses(deployment.actions.as_bytes(), |action| {
-                    action["access"] == "authenticated"
-                        || action["bindings"].as_array().into_iter().flatten().any(|binding| binding["source"] == "actor")
-                })
-                || installed_auth_use(root, id)
+            if let Some(deployment) = deployment {
+                crate::is_private(deployment)
+                    || deployment.manifest["fileAccess"] == "app-users"
+                    || crate::ftps_declaration::manifest_uses_member(&deployment.manifest)
+                    || action_source_uses(deployment.actions.as_bytes(), |action| {
+                        action["access"] == "authenticated"
+                            || action["bindings"].as_array().into_iter().flatten().any(|binding| binding["source"] == "actor")
+                    })
+                    || installed_auth_use(root, id)
+            } else {
+                uses_auth(root, id) || released_manifest.is_some_and(crate::ftps_declaration::manifest_uses_member)
+            }
         }
         "actions" => uses_actions(root, id),
-        "http" => uses_http(root, id),
-        "calls" => uses_calls(root, id),
-        "search" => deployment.map(|app| app.actions.as_str()).or_else(|| settings.released.as_ref().map(|release| release.actions.as_str())).is_some_and(crate::app_data::search::used),
-        "mcp" => released_action_use(root, id, |action| action["mcp"].is_object(), true),
+        "http" => return released_action_use(root, id, declares_http, false),
+        "calls" => return released_action_use(root, id, declares_call, false),
+        "search" => {
+            let actions = deployment.map(|app| app.actions.as_str())
+                .or_else(|| settings.released.as_ref().map(|release| release.actions.as_str()));
+            return actions.and_then(crate::app_data::search::first_action)
+                .map_or(ModuleUse::Unused, ModuleUse::Action);
+        }
+        "mcp" => !matches!(released_action_use(root, id, |action| action["mcp"].is_object(), true), ModuleUse::Unused),
         "documents" => uses_documents(root, id),
         "file-intake" => released_manifest.is_some_and(|manifest| manifest.get("fileIntake").is_some()),
         _ => false,
-    }
+    };
+    if used { ModuleUse::Published } else { ModuleUse::Unused }
 }
 
 fn action_source_uses(source: &[u8], predicate: impl Fn(&Value) -> bool) -> bool {
@@ -818,11 +820,13 @@ fn try_action_source_use(source: &[u8], predicate: impl Fn(&Value) -> bool) -> O
 
 fn released_action_use(
     root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool, missing_source: bool,
-) -> bool {
+) -> ModuleUse {
     match released_action_program(root, id) {
-        Ok(Some(actions)) => actions.values().any(predicate),
-        Ok(None) => source_action_use(root, id, predicate, missing_source),
-        Err(_) => true,
+        Ok(Some(actions)) => actions.into_iter()
+            .find_map(|(name, action)| predicate(&action).then_some(ModuleUse::Action(name)))
+            .unwrap_or(ModuleUse::Unused),
+        Ok(None) if !source_action_use(root, id, &predicate, missing_source) => ModuleUse::Unused,
+        Ok(None) | Err(_) => ModuleUse::Published,
     }
 }
 
@@ -836,11 +840,11 @@ fn released_action_program(root: &std::path::Path, id: &str) -> Result<Option<Ma
 }
 
 pub fn uses_http(root: &std::path::Path, id: &str) -> bool {
-    released_action_use(root, id, declares_http, false)
+    !matches!(released_action_use(root, id, declares_http, false), ModuleUse::Unused)
 }
 
 pub fn uses_calls(root: &std::path::Path, id: &str) -> bool {
-    released_action_use(root, id, declares_call, false)
+    !matches!(released_action_use(root, id, declares_call, false), ModuleUse::Unused)
 }
 
 pub fn folder_uses_actions(root: &std::path::Path, id: &str) -> bool {
@@ -875,11 +879,6 @@ fn source_action_use(root: &std::path::Path, id: &str, predicate: impl Fn(&Value
     }
 }
 
-fn released_action_name(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool) -> Option<String> {
-    released_action_program(root, id).ok().flatten()?.into_iter()
-        .find_map(|(name, action)| predicate(&action).then_some(name))
-}
-
 pub fn uses_actions(root: &std::path::Path, id: &str) -> bool {
     if let Ok(bytes) = std::fs::read(crate::layout::record(root, id)) {
         if let Ok(installed) = serde_json::from_slice::<Value>(&bytes) {
@@ -903,7 +902,7 @@ pub fn uses_actions(root: &std::path::Path, id: &str) -> bool {
 }
 
 pub fn uses_documents(root: &std::path::Path, id: &str) -> bool {
-    released_action_use(root, id, |action| action["issue"].is_object(), false)
+    !matches!(released_action_use(root, id, |action| action["issue"].is_object(), false), ModuleUse::Unused)
 }
 
 fn database_has_tables(path: &std::path::Path) -> bool {
@@ -1123,9 +1122,6 @@ mod tests {
             }
             let module = case["module"].as_str().unwrap();
             let outcome = match case["rule"].as_str().unwrap() {
-                "expected" => check_expected(module, &case["state"], Some(&case["expected"])),
-                "switch" => check_switch(module, case["switch"] == true),
-                "known" => check_known(module, case["known"] == true),
                 "on" => require_on(&BTreeMap::from([(module.to_owned(), case["state"].clone())]), module),
                 "passkeys" => {
                     let policy = if case["state"]["signupPolicy"].is_null() {
@@ -1136,11 +1132,6 @@ mod tests {
                     crate::app_accounts::policy::check_passkeys(&case["state"]["signInMethods"], case["state"]["on"] == true, &policy)
                 }
                 "private-auth" => check_private_auth(case["requiredState"]["on"] == true),
-                "requires" => check_requires(module, case["required"].as_str().unwrap(), case["requiredState"]["on"] == true),
-                "dependent-requires" => check_dependent_requires(module, case["dependent"].as_str().unwrap(), case["dependentState"]["on"] == true),
-                "in-use-action" => check_in_use_action(module, case["action"].as_str().unwrap()),
-                "in-use" => require_not_in_use(module, case["used"] == true),
-                "option-unknown" | "option-invalid" => check_option(module, &json!({"options":case["options"]}), case["option"].as_str().unwrap(), &case["value"]),
                 _ => panic!("unknown module case {}", case["case"]),
             };
             crate::refusal::assert_case(&case, outcome);
@@ -1391,64 +1382,98 @@ mod tests {
         let error = set(&root, "app", "seo", Some(false), None, Some(&expected)).await.unwrap_err();
         let refusal = error.downcast_ref::<crate::refusal::Refusal>().unwrap();
         assert_eq!(refusal.code, "module.changed");
+        assert_eq!(refusal.message, "Module seo changed since it was read. Read modules_read and try again.");
+        assert_eq!(Settings::read(&root, "app").unwrap().modules["seo"], observed["modules"]["seo"]["state"]);
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]
-    async fn set_accepts_actions_and_refuses_unknown_options_and_invalid_values() {
+    async fn module_set_refuses_invalid_changes_without_saving_them() -> Result<()> {
         let root = std::env::temp_dir().join(format!("konae-modules-refusals-{}", uuid::Uuid::new_v4()));
-        Settings::new("app", "App", "app", &json!({"visibility":"public"})).write(&root).await.unwrap();
-        let actions = set(&root, "app", "actions", Some(true), None, None).await.unwrap();
-        assert_eq!(actions["state"]["on"], true);
-        let unknown = set(&root, "app", "missing", Some(true), None, None).await.unwrap_err();
-        assert_eq!(unknown.downcast_ref::<crate::refusal::Refusal>().unwrap().code, "module.unknown");
-        let option = set(&root, "app", "seo", None, Some(&json!({"unknown":true})), None).await.unwrap_err();
-        assert_eq!(option.downcast_ref::<crate::refusal::Refusal>().unwrap().code, "module.option-unknown");
-        let value = set(&root, "app", "seo", None, Some(&json!({"canonical":"bogus"})), None).await.unwrap_err();
-        let refusal = value.downcast_ref::<crate::refusal::Refusal>().unwrap();
-        assert_eq!(refusal.code, "module.option-invalid");
-        assert!(refusal.message.contains("domain, hostname, path"));
-        let _ = std::fs::remove_dir_all(root);
+        Settings::new("app", "App", "app", &json!({"visibility":"public"})).write(&root).await?;
+        set(&root, "app", "actions", Some(true), None, None).await?;
+        let saved = Settings::read(&root, "app")?.modules;
+        assert_eq!(saved["actions"]["on"], true);
+        let sources = crate::layout::sources(&root, "app");
+        std::fs::create_dir_all(&sources)?;
+        std::fs::write(sources.join("schema.sql"), "CREATE TABLE notes (id INTEGER PRIMARY KEY);")?;
+        let cases: Vec<Value> = serde_json::from_str(include_str!("../module-set-cases.json"))?;
+        for case in cases {
+            let module = case["module"].as_str().unwrap();
+            let expected = case.get("expected").or_else(|| saved.get(module));
+            let error = set(&root, "app", module, case["on"].as_bool(), case.get("options"), expected)
+                .await.expect_err("the invalid change must be refused");
+            let refusal = crate::refusal::of(&error).unwrap();
+            assert_eq!(refusal.code, case["code"], "{}", case["case"]);
+            assert_eq!(refusal.message, case["error"], "{}", case["case"]);
+            assert_eq!(Settings::read(&root, "app")?.modules, saved);
+        }
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
     }
 
     #[tokio::test]
-    async fn http_cannot_turn_off_while_a_published_route_is_in_use() {
-        let root = std::env::temp_dir().join(format!("konae-http-module-in-use-{}", uuid::Uuid::new_v4()));
-        let mut settings = Settings::new("app", "App", "app", &json!({"visibility":"public"}));
-        settings.modules.insert("actions".into(), defaults()["actions"].clone());
-        settings.modules.insert("http".into(), defaults()["http"].clone());
-        settings.modules.get_mut("actions").unwrap()["on"] = json!(true);
-        settings.modules.get_mut("http").unwrap()["on"] = json!(true);
-        settings.write(&root).await.unwrap();
-        std::fs::create_dir_all(crate::layout::private(&root, "app")).unwrap();
-        let actions = r#"{"version":1,"actions":{"hooks.receive":{"kind":"mutation","http":{"method":"POST","path":"/hooks"}}}}"#;
-        let installed = crate::Installed { hostname:"app.example.test".into(), created_at:0, released_at:Some(1), source_digest:None, actions:actions.into(), artifact_version:"v1".into(), released:None };
-        std::fs::write(crate::layout::record(&root, "app"), serde_json::to_vec(&installed).unwrap()).unwrap();
-        let error = set(&root, "app", "http", Some(false), None, None).await.unwrap_err();
-        let refusal = error.downcast_ref::<crate::refusal::Refusal>().unwrap();
-        assert_eq!(refusal.code, "module.in-use");
-        assert_eq!(refusal.message, "Module http is in use by action hooks.receive, which declares an HTTP route. Remove its route before turning it off.");
-        let _ = std::fs::remove_dir_all(root);
+    async fn module_set_keeps_actions_on_for_enabled_dependents() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-module-dependencies-{}", uuid::Uuid::new_v4()));
+        Settings::new("app", "App", "app", &json!({"visibility":"public"})).write(&root).await?;
+        set(&root, "app", "actions", Some(true), None, None).await?;
+        for dependent in ["http", "calls"] {
+            set(&root, "app", dependent, Some(true), None, None).await?;
+            let saved = Settings::read(&root, "app")?.modules;
+            assert_eq!(saved[dependent]["on"], true);
+            let error = set(&root, "app", "actions", Some(false), None, saved.get("actions")).await.unwrap_err();
+            let refusal = crate::refusal::of(&error).unwrap();
+            assert_eq!(refusal.code, "module.requires");
+            assert_eq!(refusal.message, format!("Module actions is required by {dependent}, which is on. Turn {dependent} off first."));
+            assert_eq!(Settings::read(&root, "app")?.modules, saved);
+            set(&root, "app", dependent, Some(false), None, saved.get(dependent)).await?;
+        }
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
     }
 
     #[tokio::test]
-    async fn calls_cannot_turn_off_while_a_published_call_is_in_use() {
-        let root = std::env::temp_dir().join(format!("konae-calls-module-in-use-{}", uuid::Uuid::new_v4()));
-        let mut settings = Settings::new("app", "App", "app", &json!({"visibility":"public"}));
-        settings.modules.insert("actions".into(), defaults()["actions"].clone());
-        settings.modules.insert("calls".into(), defaults()["calls"].clone());
-        settings.modules.get_mut("actions").unwrap()["on"] = json!(true);
-        settings.modules.get_mut("calls").unwrap()["on"] = json!(true);
-        settings.write(&root).await.unwrap();
-        std::fs::create_dir_all(crate::layout::private(&root, "app")).unwrap();
-        let actions = r#"{"version":1,"actions":{"notify.send":{"kind":"call","method":"POST","url":"https://example.test/hook","bindings":[]}}}"#;
-        let installed = crate::Installed { hostname:"app.example.test".into(), created_at:0, released_at:Some(1), source_digest:None, actions:actions.into(), artifact_version:"v1".into(), released:None };
-        std::fs::write(crate::layout::record(&root, "app"), serde_json::to_vec(&installed).unwrap()).unwrap();
-        let error = set(&root, "app", "calls", Some(false), None, None).await.unwrap_err();
-        let refusal = error.downcast_ref::<crate::refusal::Refusal>().unwrap();
-        assert_eq!(refusal.code, "module.in-use");
-        assert_eq!(refusal.message, "Module calls is in use by action notify.send, which sends an outgoing call. Remove its call before turning it off.");
-        let _ = std::fs::remove_dir_all(root);
+    async fn module_set_keeps_modules_used_by_published_actions() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-module-actions-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(crate::layout::private(&root, "app"))?;
+        for (module, name, action, message) in [
+            ("http", "hooks.receive", json!({"kind":"mutation","http":{"method":"POST","path":"/hooks"}}),
+                "Module http is in use by action hooks.receive, which declares an HTTP route. Remove its route before turning it off."),
+            ("calls", "notify.send", json!({"kind":"call","method":"POST","url":"https://example.test/hook","bindings":[]}),
+                "Module calls is in use by action notify.send, which sends an outgoing call. Remove its call before turning it off."),
+            ("search", "notes.find", json!({"kind":"query","access":"anonymous","statement":"SELECT rowid FROM __konae_fts_notes LIMIT 10","bindings":[]}),
+                "Module search is in use by action notes.find. Remove its search query before turning it off."),
+            ("mcp", "notes.mine", json!({"kind":"query","access":"authenticated","statement":"SELECT 1","bindings":[],"mcp":{"description":"Read notes"}}),
+                "Module mcp is in use by the published app. Remove its use before turning it off."),
+            ("actions", "notes.count", json!({"kind":"query","access":"anonymous","statement":"SELECT count(*) FROM notes","bindings":[]}),
+                "Module actions is in use by actions.json, which declares Server Actions, HTTP routes, calls, schedules, notices, Signals or page paths, or by schema.sql or miniapp.actions. Remove those uses before turning it off."),
+        ] {
+            let mut settings = Settings::new("app", "App", "app", &json!({"visibility":"public"}));
+            settings.modules = auth_enabled_defaults();
+            for key in ["actions", module] {
+                settings.modules.get_mut(key).unwrap()["on"] = json!(true);
+            }
+            settings.write(&root).await?;
+            let installed = crate::Installed {
+                hostname: "app.example.test".into(), created_at: 0, released_at: Some(1), source_digest: None,
+                actions: json!({"version":1,"actions":{(name):action}}).to_string(),
+                artifact_version: "v1".into(), released: None,
+            };
+            std::fs::write(crate::layout::record(&root, "app"), serde_json::to_vec(&installed)?)?;
+            let published = settings.deployment(installed, "https://example.test");
+            let saved = Settings::read(&root, "app")?;
+            if module == "search" {
+                std::fs::remove_file(crate::layout::record(&root, "app"))?;
+            }
+            let Err(error) = prepare_change(
+                &root, saved, Some(&published), module, Some(false), None, published.modules.get(module),
+            ) else { panic!("a published action needs {module}") };
+            let refusal = crate::refusal::of(&error).unwrap();
+            assert_eq!(refusal.code, "module.in-use", "{module}");
+            assert_eq!(refusal.message, message, "{module}");
+        }
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
     }
 
     #[tokio::test]

@@ -97,8 +97,11 @@ This part is for people who change Konae itself.
 
 The schema change lives in `kernel-rs/kernel/src/app_data/schema_change.rs`. Both doors use `unbounded_query_reason` in `kernel-rs/kernel/src/actions/sql.rs`. Run `bash scripts/render-sql-checks.sh` to rebuild the editor version. The editor calls it through `src/lib/sql-checks.ts`.
 
+The Kernel alone checks [changes made with `module_set`](../kernel-rs/kernel/src/module-set-cases.json). Each refusal must leave the saved settings unchanged.
+
 Both sides parse the same case files in `kernel-rs/kernel/src`:
 
+- `module-cases.json`, for module switches, dependencies, private access, passkeys and the release check order
 - `sql-rule-cases.json`, for statements
 - `action-cases.json`, for an action's name, access, kind, bindings and size
 - `http-binding-cases.json`, for routes and their callers
