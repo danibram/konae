@@ -15,7 +15,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 ### Fixed
 
 - `konae dev` and `konae rehearse` now wait until the Kernel accepts HTTP requests. With SMTP intake configured, they could take its startup message for the Kernel's and stop too early.
-- A signed-in person who reads before their own save is confirmed now waits for it. If S3 was still confirming another person's save, that read could return the rows without their change.
+- When a signed-in person's page runs a query before their own save is confirmed, the query now waits for that save. If S3 was still confirming another person's save, that read could return the rows without their change.
 
 ## [0.34.2] - 2026-12-28
 
