@@ -12,6 +12,7 @@ pub(super) fn http_range(bytes: &Range<u64>) -> String {
 }
 
 pub(super) struct ObjectRead {
+    pub(super) file: String,
     pub(super) request: GetObjectFluentBuilder,
     pub(super) etag: Option<String>,
     pub(super) body: ByteStream,
@@ -36,7 +37,8 @@ impl ObjectRead {
             return Err(io::Error::other(cut.context("S3 failed after the last byte of the file")));
         }
         let bytes = self.resume().await.map_err(|failure| {
-            io::Error::other(failure.context(format!("After {cut:#}")).context("S3 cut the file and did not send the rest"))
+            eprintln!("konae: could not resume file {} after {cut:#}: {failure:#}", self.file);
+            io::Error::other("S3 cut the file and did not send the rest")
         })?;
         Ok(Some(self.advance(bytes)))
     }

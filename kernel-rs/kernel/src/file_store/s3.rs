@@ -255,7 +255,7 @@ impl S3Store {
         }
         let version = self.version_proof(deployment, file, object.version_id());
         let start = range.map_or(0, |range| range.start);
-        let read = ObjectRead { request, etag: object.e_tag, body: object.body, unread: start..start + length };
+        let read = ObjectRead { file: file.to_owned(), request, etag: object.e_tag, body: object.body, unread: start..start + length };
         Ok(Some((Blob { length, reader: Box::pin(read.into_reader()) }, version)))
     }
 
