@@ -162,6 +162,17 @@ def main(binary):
                     assert response.read() == PHOTO
                 print("a damaged photo ended as an incomplete response", flush=True)
 
+            def cut_photo():
+                offset = len(gate.observe())
+                gate.cut_next = is_photo
+                with download(port, photo, ana) as response:
+                    assert response.read() == PHOTO, "a photo that S3 cut arrived damaged"
+                whole, rest = [event for event in gate.observe()[offset:] if is_photo(event["path"])]
+                headers = {name.lower(): value for name, value in rest["headers"].items()}
+                assert headers["range"] == f"bytes={whole['cut_at']}-{len(PHOTO) - 1}", headers
+                assert headers["if-match"], "the rest could come from another photo"
+                print("a photo that S3 cut halfway arrived whole", flush=True)
+
             def status_of(file, cookie):
                 with download(port, file, cookie) as response:
                     return response.status
@@ -277,6 +288,7 @@ def main(binary):
 
             photos_and_actions()
             photo_conditions()
+            cut_photo()
             damaged_photo()
             access_during_download()
             checks_overlap(HOST)
