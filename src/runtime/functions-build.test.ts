@@ -1,5 +1,7 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import * as esbuild from "esbuild";
+import initSqlJs from "sql.js";
+import { createCapsuleValidator } from "../agent/gate";
 import { mkdtemp, mkdir, writeFile, readFile, rm, symlink } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,12 +27,37 @@ const cronFiles = {
   "functions.json": JSON.stringify({ version: 1, functions: { orders: { entry: "functions/orders.ts", access: "scheduled" } } }),
   "crons.json": JSON.stringify({ version: 1, crons }) };
 
-async function folder() {
+async function folder(sources: Record<string, string> = files) {
   const root = await mkdtemp(path.join(tmpdir(), "konae-functions-")); roots.push(root);
-  for (const [name, source] of Object.entries(files)) { await mkdir(path.dirname(path.join(root, "app", name)), { recursive: true }); await writeFile(path.join(root, "app", name), source); }
+  for (const [name, source] of Object.entries(sources)) { await mkdir(path.dirname(path.join(root, "app", name)), { recursive: true }); await writeFile(path.join(root, "app", name), source); }
   await writeFile(path.join(root, "konae.json"), JSON.stringify({ id: project.id, name: project.name, slug: project.slug, kernel: "0.12.1", manifest: {}, visibility: "public", modules: project.modules }));
   return root;
 }
+
+test("the cron guide builds with the scheduled Action and rejects an undeclared call", async () => {
+  const guide = await readFile("docs/functions.md", "utf8");
+  const section = guide.split("## Run a function on a cron schedule")[1].split("\n## ")[0];
+  const recipe = Object.fromEntries([...section.matchAll(/^```\w+ app\/(\S+)\n([\s\S]*?)^```$/gm)]
+    .map(([, file, source]) => [file, source]));
+  expect(Object.keys(recipe).sort()).toEqual(["actions.json", "crons.json", "functions.json", "functions/cleanup.ts", "schema.sql"]);
+  const sources = { "index.html": "<main>Bookings</main>", ...recipe };
+  const gate = createCapsuleValidator(() => initSqlJs());
+  const validation = await gate.validate(sources, { state: "absent" }, { modules: {} });
+  expect(validation.errors).toEqual([]);
+
+  const root = await folder(sources);
+  await writeFile(path.join(root, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, target: "ES2022" } }));
+  const local = await buildLocal(root);
+  const browser = await buildProjectInBrowser({ ...project, files: sources });
+  for (const artifact of [local.serverArtifact, browser.serverArtifact]) {
+    expect(artifact?.manifest.crons?.["weekday-cleanup"]).toEqual({ cron: "0 8 * * 1-5", function: "cleanup" });
+    expect(artifact?.manifest.functions.cleanup).toMatchObject({ access: "scheduled", actions: ["holds.expire"] });
+  }
+
+  const handler = "functions/cleanup.ts";
+  await writeFile(path.join(root, "app", handler), recipe[handler].replace("holds.expire", "holds.reset"));
+  await expect(buildLocal(root)).rejects.toThrow(/TS2345.*holds\.reset/);
+});
 
 test("editor builds separate ESM bytes and preview never imports server entry", async () => {
   const built = await buildProjectInBrowser(project);
@@ -350,8 +377,8 @@ test("both builders preserve aliased handle and extra exports", async () => {
   expect(browser.serverArtifact?.bundles.orders).toMatch(/export\s*\{[^}]*handle/);
 });
 
-const honoModules = path.resolve("spikes/functions-runtime/app/node_modules");
-test.skipIf(!existsSync(path.join(honoModules, "hono/package.json")))("optional Hono is bundled into one ESM file without evaluation", async () => {
+test("Hono is bundled into one ESM file without evaluation", async () => {
+  const honoModules = path.resolve("node_modules");
   const root = await folder();
   const hono = JSON.parse(await readFile(path.join(honoModules, "hono/package.json"), "utf8"));
   await writeFile(path.join(root, "app/package.json"), JSON.stringify({ dependencies: { hono: hono.version } }));
