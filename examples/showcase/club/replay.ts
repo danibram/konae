@@ -5,8 +5,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { chromium } from "playwright";
 import { McpClient, type Transfer } from "../../../src/mcp/client";
-import { appDir, buildLocal, publishLocal } from "../../../scripts/konae";
-import { buildKernel, clientWithHeaders, ownerSession, png, readMailbox, repo, runCli as cli, spawnKernel, waitForKernel } from "../../replay-support";
+import { readAppFolder, sourcesPayload } from "../../../src/lib/import-folder";
+import { appDir, publishLocal } from "../../../scripts/konae";
+import { buildKernel, clientWithHeaders, ownerSession, png, readMailbox, runCli as cli, spawnKernel, waitForKernel } from "../../replay-support";
 
 const scratch = await mkdtemp(path.join(tmpdir(), "konae-showcase-club-"));
 const portA = Number(process.env.KONAE_SHOWCASE_PORT ?? 19470);
@@ -77,6 +78,21 @@ function app(kernel: Kernel, receipt: Receipt) {
   return { receipt, http, post, runtime, cookieOf, login };
 }
 
+async function checkVisitor(target: ReturnType<typeof app>, stage: "origin" | "destination") {
+  const shell = await target.http("/");
+  const shellText = await shell.text();
+  assert.equal(shell.status, 200);
+  assert.match(shellText, /<title>Sign in · Club<\/title>/);
+  assert.match(shellText, /Only invited people can create an account/);
+  assert(!shellText.includes("/_konae/auth/signup"));
+  const stranger = await target.post("/_konae/auth/signup", { email: "stranger@example.test", password });
+  assert.equal(stranger.status, 403);
+  refused(`Invitation only on ${stage}`, "POST /_konae/auth/signup from an uninvited address", `${stranger.status} ${JSON.stringify(await stranger.json())}`);
+  const visitorList = await target.http("/_konae/mcp", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
+  assert.equal(visitorList.status, 401);
+  check(`Visitor on ${stage}`, "GET / answers the sign-in page without a signup form, signup answers 403 and the runtime endpoint answers 401.");
+}
+
 async function mail(kernel: Kernel, to: string, purpose: string, after = 0) {
   for (const deadline = Date.now() + 10_000; Date.now() < deadline; await Bun.sleep(100)) {
     const matches = (await readMailbox(kernel.mailbox)).filter((item) => item.to === to && item.purpose === purpose);
@@ -132,18 +148,7 @@ try {
   refused("Signup policy", "module_set on auth with the CLI publish token", publishOnlySet);
   check("Publish", `konae publish deployed ${receiptA.url} as private with policy ${firstPolicy.mode} from konae.json, on a token without manage_users. A republish naming open warned "${warnings[0]}" and kept invitation.`);
 
-  const shell = await A.http("/");
-  const shellText = await shell.text();
-  assert.equal(shell.status, 200);
-  assert.match(shellText, /<title>Sign in · Club<\/title>/);
-  assert.match(shellText, /Only invited people can create an account/);
-  assert(!shellText.includes("/_konae/auth/signup"));
-  const stranger = await A.post("/_konae/auth/signup", { email: "stranger@example.test", password });
-  assert.equal(stranger.status, 403);
-  refused("Invitation only", "POST /_konae/auth/signup from an uninvited address", `${stranger.status} ${JSON.stringify(await stranger.json())}`);
-  const visitorList = await A.http("/_konae/mcp", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
-  assert.equal(visitorList.status, 401);
-  check("Visitor", "GET / answers the sign-in page without a signup form, signup answers 403 and the runtime endpoint answers 401.");
+  await checkVisitor(A, "origin");
 
   const people = { ana: "ana@club.example.test", ben: "ben@club.example.test", cy: "cy@club.example.test" };
   const invited = await origin.owner.call<{ results: Array<{ email: string; status: string; delivery: string }> }>("app_invitations_create", {
@@ -370,32 +375,40 @@ try {
   refused("Recovery", "The same recovery link used twice", `${reused.status} ${await reused.text()}`);
   check("Recovery", "The emailed link reset Cy's password; her earlier session answers 401, the old password fails and the link works once.");
 
+  const visibleNotes = (client: McpClient) => action<Array<{ file_id: string }>>(client, permissionFixture.action);
+  const anaNotesOnA = await visibleNotes(ana);
+  const benNotesOnA = await visibleNotes(ben);
   const exported = await origin.owner.call<{ manifest: any; downloads: Record<string, Transfer>; folder: Transfer }>("project_export", { projectId: receiptA.id });
   assert.equal(exported.manifest.visibility, "private");
   assert.deepEqual(exported.manifest.signupPolicy, { mode: "invitation", allowlist: [] });
   const componentBytes: Record<string, Uint8Array> = {};
   for (const content of exported.manifest.contents) componentBytes[content.name] = await origin.owner.download(exported.downloads[content.name]);
   const folderArchive = await origin.owner.download(exported.folder);
-  const fixtureRead = Bun.spawn(["tar", "-xOf", "-", "app/tests/portable-permission.json"], {
-    cwd: repo, stdin: new Blob([folderArchive]), stdout: "pipe", stderr: "pipe",
-  });
-  const [fixtureExit, exportedFixture] = await Promise.all([fixtureRead.exited, new Response(fixtureRead.stdout).arrayBuffer()]);
-  assert.equal(fixtureExit, 0, "The app folder export must contain the source test fixture.");
-  assert.deepEqual(new Uint8Array(exportedFixture), permissionFixtureBytes, "The exported source fixture must match the tested revision.");
+  const folder = readAppFolder(folderArchive);
+  const { settings, sources: source } = folder;
+  assert.equal(settings.visibility, "private");
+  assert.equal(settings.signupPolicy?.mode, "invitation");
+  const fixture = "tests/portable-permission.json";
+  assert(Object.hasOwn(source.files, fixture), "The permission fixture must travel with the source revision.");
+  assert.deepEqual(new TextEncoder().encode(source.files[fixture]), permissionFixtureBytes, "The exported source fixture must match the tested revision.");
+  assert(!Object.hasOwn(folder.dist, fixture), "The permission fixture must stay outside dist.");
   check("Export", `project_export wrote ${exported.manifest.contents.map((c: any) => `${c.name} ${c.size} B`).join(", ")}; excluded: ${exported.manifest.excluded.join("; ")}.`);
 
-  await destination.owner.call("project_create", { projectId: project.id, name: project.name, slug: project.slug, manifest: project.manifest });
+  const target = { id: settings.id, name: settings.name, slug: settings.slug };
+  await destination.owner.call("project_create", { projectId: target.id, name: target.name, slug: target.slug });
   const components: Record<string, string> = {};
-  for (const content of exported.manifest.contents) components[content.name] = (await destination.owner.upload(componentBytes[content.name], project.id, content.name)).transferId;
-  const { artifact, files, source } = await buildLocal(root);
-  assert(Object.hasOwn(files, "tests/portable-permission.json"), "The permission fixture must travel with the source revision.");
-  assert(!Object.hasOwn(artifact.files, "tests/portable-permission.json"), "The permission fixture must stay outside dist.");
+  for (const content of exported.manifest.contents) components[content.name] = (await destination.owner.upload(componentBytes[content.name], target.id, content.name)).transferId;
   const testedSourceRevision = createHash("sha256")
     .update(JSON.stringify(Object.entries(source.files).sort(([left], [right]) => left.localeCompare(right))))
     .update(JSON.stringify(Object.entries(source.encodings ?? {}).sort(([left], [right]) => left.localeCompare(right))))
     .digest("hex");
-  const payload = { project: { ...project, files }, visibility: "private", artifact, initialPackage: { manifest: exported.manifest, components } };
-  const payloadUpload = await destination.owner.upload(json(payload), project.id);
+  const payload = {
+    ...sourcesPayload(folder, target, settings.visibility),
+    initialModules: settings.modules,
+    initialSignupPolicy: settings.signupPolicy,
+    initialPackage: { manifest: exported.manifest, components },
+  };
+  const payloadUpload = await destination.owner.upload(json(payload), target.id);
   let receiptB: Receipt;
   try {
     const plan = await destination.owner.call<{ planId: string }>("release_plan", { transferId: payloadUpload.transferId });
@@ -405,14 +418,17 @@ try {
     for (const id of Object.values(components)) await destination.owner.cancel(id).catch(() => {});
   }
   const B = app(destination, receiptB);
+  await checkVisitor(B, "destination");
   assert.equal((await destination.owner.call<any>("modules_read", { projectId: receiptB.id })).modules.auth.state.signupPolicy.mode, "invitation");
   const anaB = await B.login(people.ana, password);
   const benB = await B.login(people.ben, password);
   const cyB = await B.login(people.cy, newPassword);
   assert.deepEqual([anaB.status, benB.status, cyB.status], [200, 200, 200]);
   const anaOnB = B.runtime(anaB.cookie), benOnB = B.runtime(benB.cookie);
-  const anaNotesOnB = await action<Array<{ file_id: string }>>(anaOnB, permissionFixture.action);
-  const benNotesOnB = await action<Array<{ file_id: string }>>(benOnB, permissionFixture.action);
+  const anaNotesOnB = await visibleNotes(anaOnB);
+  const benNotesOnB = await visibleNotes(benOnB);
+  assert.deepEqual(anaNotesOnB, anaNotesOnA, "Ana must see the same notes after import.");
+  assert.deepEqual(benNotesOnB, benNotesOnA, "Ben must see the same notes after import.");
   assert(anaNotesOnB.some((note) => note.file_id === syntheticAnaRow), permissionFixture.allow);
   assert(!anaNotesOnB.some((note) => note.file_id === syntheticBenRow), permissionFixture.deny);
   assert(benNotesOnB.some((note) => note.file_id === syntheticBenRow), permissionFixture.allow);
