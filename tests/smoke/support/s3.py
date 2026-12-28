@@ -17,6 +17,7 @@ class S3Gate:
         self.lock = Lock()
         self.delay = 0
         self.edit_body = None
+        self.cut_next = None
         self.events = []
         self.path_matches = lambda path: False
         self.method = None
@@ -136,6 +137,12 @@ class S3Gate:
                     if self.command != "HEAD":
                         self.send_header("Content-Length", str(len(payload)))
                     self.end_headers()
+                    if self.command == "GET" and gate.cut_next and gate.cut_next(self.path):
+                        gate.cut_next = None
+                        event["cut_at"] = len(payload) // 2
+                        self.wfile.write(payload[:event["cut_at"]])
+                        self.close_connection = True
+                        return
                     if stage == "halfway":
                         half = len(payload) // 2
                         self.wfile.write(payload[:half])
