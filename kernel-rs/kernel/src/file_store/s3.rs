@@ -200,7 +200,8 @@ impl S3Store {
         }
     }
 
-    async fn confirm_same_upload(&self, deployment: &str, file: &str, source: &Path) -> Result<()> {
+    async fn keep_same_upload(&self, deployment: &str, file: &str, source: &Path) -> Result<()> {
+        konae_backup::database_log::spare_from_sweep(self.key(deployment, file)).await;
         let source = source.to_owned();
         let expected = tokio::task::spawn_blocking(move || crate::copies::checksum_file(&source)).await??;
         let (stored, _) = self.read_object(deployment, file, None).await?
@@ -399,7 +400,7 @@ impl FileStore for S3Store {
             match request.send().await {
                 Ok(_) => Ok(()),
                 Err(error) if self.keeps_uploads_for_cuts() && konae_backup::s3_status(&error) == Some(412) => {
-                    self.confirm_same_upload(deployment, file, source).await
+                    self.keep_same_upload(deployment, file, source).await
                 }
                 Err(error) => Err(anyhow::Error::new(error)
                     .context(format!("Storing file {file} in s3://{} failed", self.settings.bucket))),

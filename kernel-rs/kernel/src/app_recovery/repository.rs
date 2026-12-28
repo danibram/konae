@@ -471,7 +471,9 @@ pub(crate) async fn publish_file_blobs(
 /// points name a kept upload by its ID, so other bytes never take its place.
 pub(crate) async fn return_upload(repository: &Repository, files: &dyn FileStore, app_id: &str, blob: &RestoredBlob) -> Result<()> {
     let kept = files.keeps_uploads_for_cuts();
-    let _returning = if kept { Some(repository.write_upload(&blob.id).await) } else { None };
+    if kept {
+        repository.spare_upload(&blob.id).await;
+    }
     let expected = (blob.size, blob.sha256.clone());
     if let Some((stored, _)) = files.get_for_copy(app_id, &blob.id).await? {
         if crate::file_store::blob_digest(stored).await? == expected {
