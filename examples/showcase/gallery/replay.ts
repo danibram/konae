@@ -1,3 +1,5 @@
+import type { AppUserPage } from "../../../src/deployments/client";
+import { sqlText } from "../../../src/lib/sql-literal";
 import assert from "node:assert/strict";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,7 +11,7 @@ import { kernelTarget } from "../../../scripts/conform";
 import { generateActionContract } from "../../../src/lib/action-contract";
 import { formatConformanceReport, runConformance } from "../../../src/lib/action-conformance";
 import { fakeResolver } from "../../probes/_dns";
-import { buildKernel, clientWithHeaders, ownerSession, png, spawnCli as cli, spawnKernel, waitForKernel } from "../../replay-support";
+import { buildKernel, clientWithHeaders, ownerSession, png, publishFixture, readUsage, spawnCli as cli, spawnKernel, waitForKernel } from "../../replay-support";
 
 const here = import.meta.dir;
 const scratch = await mkdtemp(path.join(tmpdir(), "konae-showcase-gallery-"));
@@ -90,8 +92,7 @@ try {
     const bytes = new TextEncoder().encode(JSON.stringify({ project: { ...project, files }, visibility: "public", artifact, ...extra }));
     const upload = await owner.upload(bytes, project.id);
     try {
-      const plan = await owner.call<{ planId: string }>("release_plan", { transferId: upload.transferId });
-      return await owner.call<{ id: string; hostname: string; url: string }>("release_apply", { planId: plan.planId });
+      return await publishFixture(owner, project.id, upload.transferId);
     } finally { await owner.cancel(upload.transferId).catch(() => {}); }
   };
 
@@ -126,7 +127,7 @@ try {
   refused("A visitor signs up while signup is Invitation only (POST /_konae/auth/signup)", strangerBody.error, 403);
 
   const invited = await owner.call<{ policy: string; results: any[] }>("app_invitations_create", {
-    deploymentId: receipt.id, emails: [curatorEmail], idempotencyKey: crypto.randomUUID(),
+    projectId: receipt.id, emails: [curatorEmail], idempotencyKey: crypto.randomUUID(),
   });
   assert.equal(invited.policy, "invitation");
   assert.equal(invited.results[0].status, "invited");
@@ -149,7 +150,7 @@ try {
   assert.equal(strangerAgain.status, 403);
   const curatorLogin = await post("/_konae/auth/login", { email: curatorEmail, password: curatorPassword });
   assert.equal(curatorLogin.status, 200);
-  const users = await owner.call<{ users: any[] }>("app_users_list", { deploymentId: receipt.id });
+  const users = await owner.call<AppUserPage>("app_users_list", { projectId: receipt.id });
   assert.deepEqual(users.users.map((user) => user.email), [curatorEmail]);
   pass("Closed signup, one account", `A stranger's signup answers 403 "${strangerBody.error}". The owner's invitation answers acceptable: true under Closed and the curator accepts it with 200, while the curator's own signup answers 403; the policy stays Closed throughout, and the app has exactly one account and still refuses new ones.`);
 
@@ -158,7 +159,7 @@ try {
   assert.equal(curatorSession.role, "member");
   const beforeStudio = await errorText(curator.call<any>("actions_invoke", { name: "photos.add", input: { file_id: "none", title: "Before the studio row", caption: null, status: "draft" } }));
   assert.equal(beforeStudio, "Only the studio's curator can add photographs.");
-  await owner.call("database_execute", { deploymentId: receipt.id, operation: "sql", input: { sql: `INSERT INTO studio (user_id) VALUES ('${curatorSession.userId.replaceAll("'", "''")}')` } });
+  await owner.call("database_execute", { projectId: receipt.id, operation: "sql", input: { sql: `INSERT INTO studio (user_id) VALUES (${sqlText(curatorSession.userId)})` } });
 
   const upload = async (bytes: Uint8Array, name: string, visibility?: "public") => {
     const transfer = await curator.upload(bytes);
@@ -296,7 +297,7 @@ try {
   assert.match(badTopic, /CHECK constraint failed/);
   refused("contact.send with topic \"spam\"", badTopic);
   refused("A tighter limit for contact.send alone, such as 3 an hour", "No primitive: actions.json declares no rate limit; every anonymous action shares 30 calls per 10 seconds per address.");
-  const signals = await owner.call<{ signals: { name: string; properties: Record<string, unknown> }[] }>("signals_read", { deploymentId: receipt.id, name: "contact.received" });
+  const signals = await owner.call<{ signals: { name: string; properties: Record<string, unknown> }[] }>("signals_read", { projectId: receipt.id, name: "contact.received" });
   assert.equal(signals.signals.length, sent + 1);
   assert.deepEqual(Object.keys(signals.signals[0].properties), ["topic"]);
   const inbox = await action(curator, "studio.messages");
@@ -328,10 +329,10 @@ try {
   pass("Multi-page artifact", `about.html serves its own page at /about.html and /about; /missing-page, /about/, /photos/2026/fog.jpg and /feed answer 404 with 404.html ("${at("/missing-page").title}"), never the home page. HEAD /styles.css answers ${headStyles.status} text/css.`);
 
   const today = new Date().toISOString().slice(0, 10);
-  const usage = await owner.call<{ totals: { kind: string; name: string; count: number }[] }>("usage_read", { deploymentId: receipt.id, from: today, to: today });
+  const usage = await readUsage(owner, { projectId: receipt.id, from: today, to: today });
   const routeCount = usage.totals.find((row) => row.kind === "route" && row.name === "GET /feed.json")?.count ?? 0;
   assert.equal(routeCount, 1);
-  pass("Usage", `usage_read counts GET /feed.json ${routeCount} time (the 400 and 405 answers count nothing) and contact.send ${usage.totals.find((row) => row.kind === "action" && row.name === "contact.send")?.count} times.`);
+  pass("Usage", `usage_summary counts GET /feed.json ${routeCount} time (the 400 and 405 answers count nothing) and contact.send ${usage.totals.find((row) => row.kind === "action" && row.name === "contact.send")?.count} times.`);
 
   const aliasHost = `${studioDomain}:${port}`;
   const aliasOrigin = `http://${aliasHost}`;
@@ -339,18 +340,18 @@ try {
     const headers = new Headers(init.headers); headers.set("host", aliasHost); headers.set("x-forwarded-for", freshAddress());
     return fetch(url + path, { ...init, headers });
   };
-  const claim = await owner.call<{ status: string; record: { name: string; value: string } }>("domain_set", { deploymentId: receipt.id, hostname: studioDomain });
+  const claim = await owner.call<{ status: string; record: { name: string; value: string } }>("domain_set", { projectId: receipt.id, hostname: studioDomain });
   assert.equal(claim.status, "pending");
   assert.equal((await onAlias("/")).status, 404);
   dns.txt(claim.record.name, ["konae-verify-copied-from-another-app"]);
-  const wrongRecord = await errorText(owner.call("domain_set", { deploymentId: receipt.id, hostname: studioDomain }));
+  const wrongRecord = await errorText(owner.call("domain_set", { projectId: receipt.id, hostname: studioDomain }));
   assert.equal(wrongRecord, `The TXT record at ${claim.record.name} holds "konae-verify-copied-from-another-app", not this Deployment's token. Set it to ${claim.record.value} and call domain_set again.`);
   refused(`domain_set ${studioDomain} while ${claim.record.name} holds another value`, wrongRecord);
-  const underSuffix = await errorText(owner.call("domain_set", { deploymentId: receipt.id, hostname: "gallery.localhost" }));
+  const underSuffix = await errorText(owner.call("domain_set", { projectId: receipt.id, hostname: "gallery.localhost" }));
   assert.equal(underSuffix, "gallery.localhost is under this installation's app suffix localhost, where Konae names apps itself. Move the app's generated hostname there with hostname_set, or name a hostname outside the suffix.");
   refused("domain_set gallery.localhost", underSuffix);
   dns.txt(claim.record.name, [claim.record.value]);
-  const proved = await owner.call<{ status: string; url: string }>("domain_set", { deploymentId: receipt.id, hostname: studioDomain });
+  const proved = await owner.call<{ status: string; url: string }>("domain_set", { projectId: receipt.id, hostname: studioDomain });
   assert.equal(proved.status, "active");
   const aliasHome = await onAlias("/", { headers: { accept: "text/html" } });
   assert.equal(aliasHome.status, 200);
@@ -439,7 +440,7 @@ try {
       refused("miniapp.files.upload(file, { visibility: \"organizers\" }) in the page", sdk.refusal);
       await studio.page.waitForTimeout(300);
       assert.deepEqual(studio.violations, [], "Reading a file through files.url broke under the Content Security Policy.");
-      await owner.call("database_execute", { deploymentId: receipt.id, operation: "sql", input: { sql: "DELETE FROM studio" } });
+      await owner.call("database_execute", { projectId: receipt.id, operation: "sql", input: { sql: "DELETE FROM studio" } });
       await studio.page.locator("#upload input[name=file]").setInputFiles({ name: "late.png", mimeType: "image/png", buffer: Buffer.from(images[0]) });
       await studio.page.getByLabel("Title").fill("After the studio row");
       await studio.page.getByRole("button", { name: "Add photograph" }).click();
@@ -448,7 +449,7 @@ try {
       await studio.page.locator("#drafts .draft").getByRole("button", { name: "Publish" }).click();
       await studio.page.locator("#drafts .draft").filter({ hasText: "Only the studio's curator can publish" }).waitFor({ timeout: 10_000 });
       assert.equal((await get(`/_konae/files/${drafts[1].fileId}`)).status, 404, "A refused publish leaves the draft's file private.");
-      await owner.call("database_execute", { deploymentId: receipt.id, operation: "sql", input: { sql: `INSERT INTO studio (user_id) VALUES ('${curatorSession.userId.replaceAll("'", "''")}')` } });
+      await owner.call("database_execute", { projectId: receipt.id, operation: "sql", input: { sql: `INSERT INTO studio (user_id) VALUES (${sqlText(curatorSession.userId)})` } });
       assert.deepEqual(studio.violations, [], "The refused upload and publish broke under the Content Security Policy.");
       await studio.context.close();
       pass("Chrome", `The home page in light and dark, about.html with a sent contact form, and the signed-in studio load with no policy violation; with the account out of the studio table, a refused upload deletes its file and a refused publish leaves the draft private; every grid image loads from /_konae/files/<id> at 640px. In the studio, fetch(await miniapp.files.url(draft)) answers ${sdk.status} ${sdk.type} with ${sdk.bytes} bytes under connect-src 'self', files.update publishes and hides the draft, and files.upload refuses visibility "organizers" before sending anything.`);
