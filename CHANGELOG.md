@@ -6,6 +6,10 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- With [S3 installation storage](./docs/operate.md#installation-storage-in-s3), a large download now finishes after a long pause. In 0.34.0, S3 could close the connection while the client was paused, and the client received an incomplete file. The Kernel now asks S3 for the remaining bytes of the same object. If the object changed, the download still ends as incomplete.
+
 ## [0.34.0] - 2026-12-28
 
 ### Changed
