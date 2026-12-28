@@ -524,6 +524,26 @@ pub(crate) async fn import(
     crate::copies::Pending::through_catalogue(publication).await?.into_answer()
 }
 
+fn import_receipt(
+    state: &AppState,
+    target: &Deployment,
+    replace: &str,
+    backup: Value,
+    schema: Value,
+) -> Value {
+    let mut receipt = json!({"imported": true, "replace": replace, "backup": backup, "schema": schema});
+    if replace != "data" {
+        receipt["deployment"] = json!(target);
+    }
+    if replace != "sources" && target.sign_in_methods.contains(&SignInMethod::Passkey) {
+        let origin = kernel::domain::passkey_url(state, target);
+        receipt["passkeyNotice"] = json!(format!(
+            "Passkeys work at {origin}. If the hostname changed, users can sign in another way and add a new passkey. For users who rely on passkeys alone, reset access for their existing account ID."
+        ));
+    }
+    receipt
+}
+
 async fn import_into_catalogue(
     state: &Konae,
     owner: &Owner,
@@ -619,7 +639,7 @@ async fn import_into_catalogue(
         )).await?;
         return Ok(match result {
             ImportPublication::Imported { backup, deployment } => ImportCatalogueOutcome::Answer(
-                json!({"imported":true, "replace":replace, "backup":backup, "schema":change.to_json(), "deployment":deployment}),
+                import_receipt(state, &deployment, replace, backup, change.to_json()),
             ),
             ImportPublication::RestoredAfterRefusal(failure) => ImportCatalogueOutcome::RestoredAfterRefusal(failure),
         });
@@ -628,7 +648,7 @@ async fn import_into_catalogue(
     let package = package.as_ref().context("A data import requires a package.")?;
     let answer = match kernel::import::import_data(&locks, package, None, confirmation).await? {
         Outcome::NeedsConfirmation(change) => json!({"imported":false,"replace":replace,"schema":change.to_json()}),
-        Outcome::Imported { backup, change } => json!({"imported":true,"replace":replace,"backup":backup,"schema":change.to_json()}),
+        Outcome::Imported { backup, change } => import_receipt(state, &deployment, replace, backup, change.to_json()),
     };
     Ok(ImportCatalogueOutcome::Answer(answer))
 }
@@ -703,6 +723,28 @@ fn owner_email(state: &Konae, owner: &str) -> Option<String> {
 mod tests {
     use super::*;
     use rusqlite::Connection;
+
+    #[test]
+    fn data_imports_name_the_destination_for_passkeys() {
+        let root = std::env::temp_dir().join(format!("konae-import-notice-{}", Uuid::new_v4()));
+        let state = AppState::for_test(&root);
+        let installed = Installed {
+            hostname: "destination.localhost".into(), created_at: 1, released_at: None,
+            source_digest: None, actions: "{}".into(), artifact_version: "v1".into(), released: None,
+        };
+        let mut target = Settings::new("app", "App", "app", &json!({})).deployment(installed, &state.public_origin);
+        let receipt = |app: &Deployment, mode: &str| import_receipt(&state, app, mode, json!({}), json!({}));
+        assert!(receipt(&target, "data").get("passkeyNotice").is_none());
+        target.sign_in_methods.push(SignInMethod::Passkey);
+        let data = receipt(&target, "data");
+        assert!(data.get("deployment").is_none());
+        assert!(data["passkeyNotice"].as_str().unwrap().contains("http://destination.localhost"));
+        target.sign_in_methods = vec![SignInMethod::Passkey];
+        let both = receipt(&target, "both");
+        assert_eq!(both["deployment"]["id"], "app");
+        assert_eq!(both["passkeyNotice"], data["passkeyNotice"]);
+        assert!(receipt(&target, "sources").get("passkeyNotice").is_none());
+    }
 
     #[test]
     fn legacy_package_replay_survives_confirmation_before_or_after_migration() {
