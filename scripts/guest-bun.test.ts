@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -193,6 +193,16 @@ async function typeCheck(files: Record<string, string | object>, entries: string
     await rm(work, { recursive: true, force: true });
   }
 }
+
+test("the guest refuses a silent type checker failure", async () => {
+  const failed = Bun.spawn([process.execPath, "-e", "process.exit(17)"], { stdout: "pipe", stderr: "pipe" });
+  const spawn = spyOn(Bun, "spawn").mockReturnValueOnce(failed);
+  try {
+    await expect(typeCheck({ "src/main.ts": "export const count = 1;" })).rejects.toThrow("bun check exited with code 17");
+  } finally {
+    spawn.mockRestore();
+  }
+});
 
 const options = { target: "ES2022", module: "ESNext", moduleResolution: "bundler", strict: true };
 const wrong = 'export const count: number = "wrong";';

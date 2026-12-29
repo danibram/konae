@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import tempfile
 import time
@@ -184,10 +185,23 @@ def run(binary, previous, clinic, duration):
         command(binary, older, "storage-migrate", "restore", first["repository"], first["point"]["id"])
         with installation.server(binary, older) as (port, _):
             deny_login(port, app.ACCOUNTS[0], (503,))
-        with installation.server(binary, env) as (port, _):
+        gate.arm(lambda path: "/collectors/" in path, "after")
+        with installation.server(binary, env) as (port, proc):
             app.call(port, fixtures.APP_HOST, "app_user_suspend", {
                 "projectId": fixtures.APPS[0], "userId": next_user}, owner, owner=True)
             deny_login(port, late, (401, 403))
+
+            def listener_closed():
+                with socket.socket() as sock:
+                    return sock.connect_ex(("127.0.0.1", port)) != 0
+
+            try:
+                assert gate.reached.wait(15), "S3 did not receive the collector reservation"
+                proc.terminate()
+                installation.wait(listener_closed, "the server kept accepting connections", 10)
+            finally:
+                gate.open()
+            assert proc.wait(timeout=10) == 0
         command(binary, older, "reconcile", "--without-record", refused=True)
         command(binary, older, "reconcile", "--from", authority, "--reviewed-access")
         with installation.server(binary, older) as (port, _):

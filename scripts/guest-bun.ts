@@ -10,7 +10,7 @@ import { moduleRequests } from "./module-requests";
 import type { TypeProject } from "./portable-type-config";
 import type { StandardTools } from "./standard-build";
 
-async function checkGuestTypes(work: string, entries: string[], projects?: TypeProject[]) {
+export async function checkGuestTypes(work: string, entries: string[], projects?: TypeProject[]) {
   const functions = entries.filter(entry => /\.(?:[cm]?ts|tsx)$/.test(entry)).map(entry => path.join(work, "app", entry));
   const created: string[] = [];
   const checks: string[] = [];
@@ -64,7 +64,8 @@ async function runCheck(work: string, config: string, references: boolean) {
   const [code, out, err] = await Promise.all([
     check.exited, new Response(check.stdout).text(), new Response(check.stderr).text(),
   ]);
-  return code === 0 ? "" : out + err;
+  if (code === 0) return "";
+  return out + err || `bun check exited with code ${code}.\n`;
 }
 
 const globals = {
