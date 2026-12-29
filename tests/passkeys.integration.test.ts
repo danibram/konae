@@ -756,18 +756,26 @@ test("cold start upgrades legacy identity stores and fences changes against emai
     expect(await owner.call("app_users_list", { projectId: empty.id })).toMatchObject({
       users: [{ displayName: "Cold start", state: "pending", email: null }],
     });
-    const results = await Promise.allSettled([
-      change(concurrent.id, keys),
-      owner.call("app_invitations_create", {
-        projectId: concurrent.id,
-        idempotencyKey: "concurrent-invite",
-        emails: ["first@keys.test"],
-      }),
-    ]);
-    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
-    expect((await read(concurrent.id)).signInMethods).toEqual(
-      results[0].status === "fulfilled" ? ["passkey"] : ["password"],
-    );
+    const invite = async (projectId: string) => {
+      const { results } = await owner.call<{ results: { status: string; acceptUrl: string }[] }>("app_invitations_create", {
+        projectId, idempotencyKey: "first-invite", emails: ["first@keys.test"],
+      });
+      expect(results[0].status).toBe("invited");
+      const url = new URL(results[0].acceptUrl);
+      return (await appFetch(kernel, url.host, url.pathname)).text();
+    };
+    const invited = await publish("invited", "invitation");
+    expect(await invite(invited.id)).toContain("Accept and enter");
+    await expect(change(invited.id, keys)).rejects.toThrow("Keep email and password enabled");
+    expect(await invite(empty.id)).toContain("Accept with a passkey");
+
+    const [changed, invitation] = await Promise.allSettled([change(concurrent.id, keys), invite(concurrent.id)]);
+    if (invitation.status === "rejected") throw invitation.reason;
+    const passkeysOnly = changed.status === "fulfilled";
+    if (!passkeysOnly) expect(String(changed.reason)).toContain("Keep email and password enabled");
+    expect((await read(concurrent.id)).signInMethods).toEqual(passkeysOnly ? ["passkey"] : ["password"]);
+    expect(invitation.value.includes("Accept with a passkey")).toBe(passkeysOnly);
+    expect(invitation.value.includes("Accept and enter")).toBe(!passkeysOnly);
   } finally {
     await kernel.stop();
     await rm(data, { recursive: true, force: true });
