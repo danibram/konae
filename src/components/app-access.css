@@ -35,6 +35,7 @@
 .access-table td:first-child { min-width: 160px; }
 .access-date { white-space: nowrap; }
 .access-email { font-family: var(--ds-mono); overflow-wrap: anywhere; }
+.access-user-email { display: block; }
 .access-user-id { display: block; color: var(--ds-muted, inherit); opacity: .7; font-size: .75em; }
 .access-row-actions { display: flex; justify-content: flex-end; gap: var(--ds-space-2); white-space: nowrap; }
 .access-table td.access-row-actions { display: table-cell; text-align: right; }
@@ -99,8 +100,11 @@
 }
 .rules-view .access-card .ui-field .ui-select { max-width: 420px; }
 
-.personal-enrollment { display: grid; gap: var(--ds-space-3); min-width: 0; overflow-wrap: anywhere; }
-.personal-enrollment svg { max-width: 100%; height: auto; }
+.account-keys, .account-keys form, .personal-enrollment { display: grid; gap: var(--ds-space-3); min-width: 0; overflow-wrap: anywhere; }
+.account-keys summary { cursor: pointer; }
+.personal-enrollment > svg { justify-self: center; max-width: 100%; height: auto; }
+.personal-enrollment > a, .account-keys form > .ui-button { height: auto; min-height: 36px; white-space: normal; text-align: center; }
+.personal-enrollment > .access-actions { justify-content: center; }
 
 .uploads-target { padding: var(--ds-space-3) 20px; border-bottom: 1px solid var(--ds-border); }
 .cap-workspace > .published-uploads { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; justify-items: start; gap: var(--ds-space-3); padding: 20px; }

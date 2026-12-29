@@ -1681,6 +1681,7 @@ async fn owner_passkeys(
         text("action"),
         text("target"),
         text("key"),
+        a["email"].as_str().filter(|email| !email.trim().is_empty()),
     )
     .await
     .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;

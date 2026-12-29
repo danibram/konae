@@ -1,5 +1,5 @@
 import { beforeAll, test, expect } from "bun:test";
-import { chromium, type Route } from "playwright";
+import { chromium, type Page, type Route } from "playwright";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -22,6 +22,12 @@ import {
 } from "./kernel-harness";
 
 beforeAll(buildKernel, 300_000);
+
+async function openAppUsers(editor: Page) {
+  await editor.getByRole("banner").getByRole("button", { name: "More" }).click();
+  await editor.getByRole("menuitem", { name: "Settings", exact: true }).click();
+  await editor.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Users" }).click();
+}
 
 function copyTargets() {
   const endpoint = process.env.KONAE_TEST_S3_ENDPOINT;
@@ -245,16 +251,15 @@ test("a private account enrolls once and returns to a private page by discoverab
         const [name, value] = kernel.ownerCookie.split("=");
         await editor.context().addCookies([{ name, value, url: kernel.url }]);
         await editor.goto(kernel.url + "/app/" + projectId);
-        await editor.getByText("Access", { exact: true }).first().click();
-        await editor.getByText("Users", { exact: true }).first().click();
+        await openAppUsers(editor);
         await editor.getByRole("row", { name: /Dani/ }).getByRole("button", { name: "Passkeys" }).click();
         await editor.getByRole("button", { name: "Replace enrollment link" }).click();
-        const href = await editor.getByRole("link", { name: "Open on this device" }).getAttribute("href");
+        const href = await editor.getByRole("link", { name: /Create passkey on/ }).getAttribute("href");
         if (!href || !href.startsWith(new URL(receipt.url).origin + "/_konae/passkeys#enroll="))
           throw Error("Missing enrollment URL");
         expect(href === link.url).toBe(false);
         link = { userId: link.userId, url: href };
-        await editor.getByRole("row", { name: /Dani/ }).getByRole("button", { name: "Passkeys" }).click();
+        await editor.getByRole("button", { name: "Done", exact: true }).click();
       }
       const page = await browser.newPage();
       page.setDefaultTimeout(5000);
@@ -346,14 +351,13 @@ test("a private account enrolls once and returns to a private page by discoverab
       async function recover() {
         if (!editor) return manage("reset", link.userId, "", password);
         await editor.reload();
-        await editor.getByText("Access", { exact: true }).first().click();
-        await editor.getByText("Users", { exact: true }).first().click();
+        await openAppUsers(editor);
         await editor.getByRole("row", { name: /Dani/ }).getByRole("button", { name: "Passkeys" }).click();
-        await editor.getByText("Reset lost passkeys", { exact: true }).click();
-        await editor.getByLabel("Enter the ID of Dani").fill(link.userId);
+        await editor.getByText("Reset access", { exact: true }).click();
+        await editor.getByLabel("Enter the account ID").fill(link.userId);
         await editor.getByLabel("Your Konae password").fill(password);
-        await editor.getByRole("button", { name: "Reset and issue link" }).click();
-        const href = await editor.getByRole("link", { name: "Open on this device" }).getAttribute("href");
+        await editor.getByRole("button", { name: "Revoke all and issue link" }).click();
+        const href = await editor.getByRole("link", { name: /Create passkey on/ }).getAttribute("href");
         if (!href || href === link.url) throw Error("Expected a new recovery link");
         await editor.close();
         const [account] = await users();
@@ -844,8 +848,7 @@ test.each(["public", "private"] as const)("%s apps keep existing permissions whe
       const [name, value] = kernel.ownerCookie.split("=");
       await editor.context().addCookies([{ name, value, url: kernel.url }]);
       await editor.goto(kernel.url + "/app/" + projectId);
-      await editor.getByText("Access", { exact: true }).first().click();
-      await editor.getByText("Users", { exact: true }).first().click();
+      await openAppUsers(editor);
       await editor.getByRole("button", { name: "Manage passkeys for " + email }).click();
       await editor.getByRole("button", { name: "Add passkey" }).click();
       add = await readLink();
@@ -877,8 +880,10 @@ test.each(["public", "private"] as const)("%s apps keep existing permissions whe
       isUserVerified: true, automaticPresenceSimulation: true,
     } });
     const first = await device();
-    const [name, value] = cookie.split("=");
-    await page.context().addCookies([{ name, value, url: address.href }]);
+    if (visibility === "private") {
+      const [name, value] = cookie.split("=");
+      await page.context().addCookies([{ name, value, url: address.href }]);
+    }
     const confirm = async (button: string) => {
       await page.getByRole("button", { name: button, exact: true }).click();
       await page.getByText("Workspace", { exact: true }).waitFor();
@@ -886,10 +891,25 @@ test.each(["public", "private"] as const)("%s apps keep existing permissions whe
       return runtime(kernel, address.host, session.name + "=" + session.value);
     };
     await page.goto(add);
-    expect(await page.getByRole("link", { name: "Sign in to the app" }).getAttribute("href")).toBe("/_konae/login");
+    if (visibility === "public") {
+      const signIn = page.getByRole("button", { name: "Sign in", exact: true });
+      await signIn.waitFor();
+      expect(await page.getByRole("button", { name: "Add passkey" }).isVisible()).toBe(false);
+      expect(await page.getByRole("link", { name: "Sign in to the app" }).getAttribute("href")).toBe("/_konae/login");
+      await page.getByLabel("Email").fill("other@keys.test");
+      await page.getByLabel("Password", { exact: true }).fill(password);
+      await signIn.click();
+      await page.getByText(/different account/).waitFor();
+      await page.getByLabel("Email").fill(email);
+      await page.getByLabel("Password", { exact: true }).fill(password);
+      await signIn.click();
+    }
     const firstSession = await confirm("Add passkey");
     expect(await firstSession.call("auth_session", {})).toMatchObject({ userId, name: email });
     expect((await start(cookie)).status).toBe(403);
+    await page.goto(add);
+    await page.getByText(/link is no longer available/).waitFor();
+    expect(await page.getByRole("button", { name: "Add passkey" }).isVisible()).toBe(false);
     await firstSession.call("auth_logout", {});
     await page.goto(address.href);
     if (visibility === "public") {
