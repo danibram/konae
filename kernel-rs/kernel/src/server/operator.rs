@@ -386,7 +386,7 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
             let key = if action == "revoke" { words.required("credential ID")? } else { String::new() };
             ensure!(words.rest().is_empty(), "Use quotes around a display name with spaces.");
             let who = std::env::var("USER").unwrap_or_else(|_| "operator".to_owned());
-            crate::passkeys::manage(state, &deployment, &format!("local:{who}"), &action, &target, &key).await
+            crate::passkeys::manage(state, &deployment, &format!("local:{who}"), &action, &target, &key, None).await
         }
         "users" | "invite" | "suspend" | "resume" => {
             let (tool, arguments) = match name {

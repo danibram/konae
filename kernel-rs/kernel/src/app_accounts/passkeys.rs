@@ -8,7 +8,7 @@ use axum::{
     response::Response,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use webauthn_rs::prelude::*;
 
@@ -319,6 +319,53 @@ fn revocation_keys(
     Ok(ids)
 }
 
+pub(super) struct Account<'a> {
+    pub state: &'a str,
+    pub email: Option<&'a str>,
+    pub email_verified: bool,
+    pub approved: bool,
+    pub password_unset: bool,
+}
+
+pub(super) struct Access {
+    pub enroll: bool,
+    pub reset: bool,
+    pub add: bool,
+    pub needs_password: bool,
+}
+
+impl Account<'_> {
+    pub fn access(&self, app: &Deployment, keys: &[Value]) -> Access {
+        let only = policy::passkeys_only(app);
+        let active = self.state == "active";
+        let pending = self.state == "pending";
+        let first = keys.is_empty() && self.password_unset && !self.email_verified;
+        let needs_password = first && active && self.approved && self.email.is_some();
+        let allowed = self.email.is_none_or(|email| app.signup_policy.allows_invitation(email));
+        let owner_recovery = self.email.is_none()
+            || (self.password_unset && (self.approved || self.email_verified))
+            || (only && self.email_verified);
+        Access {
+            enroll: first && (pending || needs_password) && allowed,
+            reset: (pending || active) && !keys.is_empty() && owner_recovery,
+            add: active && ((!only && !self.password_unset) || keys.iter().any(|k| k["revoked"].is_null())),
+            needs_password,
+        }
+    }
+}
+
+fn prepare_enrollment(db: &Connection, user: &str, now: i64) -> Result<()> {
+    let email_account = db.execute(
+        "UPDATE app_users SET state='pending', owner_verified_at=coalesce(owner_verified_at, ?2)
+         WHERE id=?1 AND email IS NOT NULL AND verified_at IS NULL",
+        params![user, now],
+    )?;
+    if email_account != 0 {
+        super::invitations::cancel_pending(db, user, now)?;
+    }
+    Ok(())
+}
+
 pub async fn manage(
     state: &AppState,
     app: &Deployment,
@@ -326,6 +373,7 @@ pub async fn manage(
     action: &str,
     target: &str,
     key: &str,
+    email: Option<&str>,
 ) -> Result<Value> {
     let _publication =
         AppLock::lock_project_publication(state, &app.project_id, &app.id, false).await;
@@ -335,7 +383,7 @@ pub async fn manage(
         .allow_store_change(&app.id, "manage passkeys")?;
     let current = crate::find_project_deployment(&*state.deployments.read().await, &app.id)
         .context("App not published.")?;
-    manage_locked(state, &current, actor, action, target, key).await
+    manage_locked(state, &current, actor, action, target, key, email).await
 }
 
 async fn manage_locked(
@@ -345,42 +393,50 @@ async fn manage_locked(
     action: &str,
     target: &str,
     key: &str,
+    email: Option<&str>,
 ) -> Result<Value> {
     let current = app;
     let address = selected(state, current)?.origin().ascii_serialization();
-    let service = accounts::app_store(state, current)?;
+    let service = super::invitations::store(state, current)?;
     let mut pending = Vec::new();
     let (result, keys) = service.change(|db| {
         let now = auth::now_seconds();
         let mut keys = Vec::new();
         let user = if action == "enroll" {
-            let account = NewAccount::named(target)?;
-            insert_personal(db, &account, "pending")?;
-            account.id
+            if let Some(email) = email {
+                let email = auth::normalize_email(email)?;
+                ensure!(app.signup_policy.allows_invitation(&email), "Add this email to the allowlist first.");
+                ensure!(auth::account_state(db, &email)?.is_none(), "This email already has an account. Open Passkeys beside that user.");
+                let id = auth::insert_pending_account(db, &email)?;
+                db.execute("INSERT INTO app_account_names(user_id,name) VALUES(?1,?2)", params![id, display_name(target)?])?;
+                id
+            } else {
+                let account = NewAccount::named(target)?;
+                insert_personal(db, &account, "pending")?;
+                account.id
+            }
         } else {
-            let (status, email, accepted): (String, bool, bool) = db
+            let (suspended, access) = db
                 .query_row(
-                    "SELECT state,email IS NOT NULL,verified_at IS NOT NULL FROM app_users WHERE id=?1",
-                    [target],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    "SELECT state,email,verified_at IS NOT NULL,owner_verified_at IS NOT NULL,password_hash=?2
+                     FROM app_users WHERE id=?1",
+                    params![target, auth::NO_PASSWORD],
+                    |row| {
+                        let state = row.get::<_, String>(0)?;
+                        let email = row.get::<_, Option<String>>(1)?;
+                        let account = Account {
+                            state: &state, email: email.as_deref(), email_verified: row.get(2)?,
+                            approved: row.get(3)?, password_unset: row.get(4)?,
+                        };
+                        Ok((state == "suspended", account.access(app, &list(db, target)?)))
+                    },
                 )
                 .context("Choose an app account by ID.")?;
-            ensure!(
-                !email || policy::passkeys_only(current) || matches!(action, "add" | "revoke"),
-                "Use email recovery for this account."
-            );
-            ensure!(
-                !email || accepted || !matches!(action, "reset" | "restart"),
-                "This person has not accepted the invitation yet. Resend it instead."
-            );
-            ensure!(
-                status != "suspended" || action == "revoke",
-                "This account is suspended."
-            );
+            ensure!(!suspended || action == "revoke", "This account is suspended.");
             match action {
                 "add" => ensure!(
-                    status == "active",
-                    "Activate this account before adding a passkey."
+                    access.add,
+                    "This account needs a way to sign in first. Register its first passkey or recover access."
                 ),
                 "cancel" => {
                     let hash: String = db
@@ -398,10 +454,11 @@ async fn manage_locked(
                     db.execute("DELETE FROM passkey_challenges WHERE link=?1", [&hash])?;
                 }
                 "restart" => ensure!(
-                    status == "pending" && list(db, target)?.is_empty(),
-                    "Reset access to replace an existing passkey."
+                    access.enroll,
+                    "Choose an allowed account that has never had a sign-in method."
                 ),
                 "reset" | "revoke" => {
+                    ensure!(action == "revoke" || access.reset, "Use email recovery for this account.");
                     let subject = format!("{}/{target}", app.id);
                     let phase = "revoking passkeys";
                     pending =
@@ -423,20 +480,27 @@ async fn manage_locked(
                     }
                     invalidate(db, target)?;
                     if action == "reset" {
-                        db.execute("UPDATE app_users SET state='pending' WHERE id=?1", [target])?;
+                        db.execute(
+                            "UPDATE app_users SET state='pending', password_hash=?2 WHERE id=?1",
+                            params![target, auth::NO_PASSWORD],
+                        )?;
                     }
                 }
                 _ => anyhow::bail!("Choose enroll, add, restart, cancel, reset or revoke."),
             }
             target.to_owned()
         };
+        if matches!(action, "enroll" | "restart" | "reset") {
+            prepare_enrollment(db, &user, now)?;
+        }
         db.execute(
             "INSERT INTO passkey_audit VALUES(?1,?2,?3,?4)",
             params![actor, action, user, now],
         )?;
         let mut result = json!({"userId":user});
         if !matches!(action, "revoke" | "cancel") {
-            let token = secret();
+            let token = if action == "add" { format!("add_{}", secret()) } else { secret() };
+            let grant = link_grant(&token);
             let expires = now + if matches!(action, "enroll" | "restart") { auth::INVITATION_TTL_SECONDS } else { REPLACEMENT_LINK_SECONDS };
             if action == "add" {
                 db.execute("DELETE FROM passkey_links WHERE user_id=?1", [&user])?;
@@ -445,16 +509,17 @@ async fn manage_locked(
             }
             db.execute(
                 "INSERT INTO passkey_links VALUES(?1,?2,?3,?4)",
-                params![auth::hash_token(&token), user, address, expires],
+                params![grant, user, address, expires],
             )?;
             let name: String = db.query_row(
-                "SELECT coalesce(display_name,email) FROM app_users WHERE id=?1",
+                "SELECT coalesce(u.display_name,n.name,u.email) FROM app_users u
+                 LEFT JOIN app_account_names n ON n.user_id=u.id WHERE u.id=?1",
                 [&user],
                 |r| r.get(0),
             )?;
             result["name"] = json!(name);
             result["expiresAt"] = json!(expires);
-            result["enrollmentId"] = json!(auth::hash_token(&auth::hash_token(&token)));
+            result["enrollmentId"] = json!(auth::hash_token(&grant));
             let kind = if action == "add" { "add" } else { "enroll" };
             result["url"] = json!(format!("{address}/_konae/passkeys#{kind}={token}"));
         }
@@ -517,7 +582,7 @@ pub(crate) fn login_page(state: &AppState, app: &Deployment, headers: &HeaderMap
         return accounts::html_page(format!(r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>Opening the app</title><p><a href="{address}/">Open the app</a></p><script>location.replace("{address}"+location.pathname+location.search+location.hash)</script></html>"#));
     }
     accounts::html_page(
-        include_str!("passkeys.html")
+        crate::own_page::style(include_str!("passkeys.html"))
             .replace("{{signup}}", &if signup { format!("<h2>New here?</h2>{SIGNUP_FORM}") } else { JOIN_BY_LINK.to_owned() })
             .replace("{{script}}", include_str!("passkeys.js"))
             .replace("{{app}}", &crate::own_page::escape(&app.project_name)),
@@ -555,12 +620,14 @@ pub(super) async fn request(
         return refused();
     };
     let starting = input["credential"].is_null();
+    let check_addition = starting && input["purpose"] == "addition";
     let phase = if starting { "start" } else { "finish" };
-    if let Err(wait) =
-        state
-            .guards
-            .auth_attempt(&app.id, client, &format!("passkey-{phase}-{client}"))
-    {
+    let limit = if check_addition {
+        state.guards.auth_attempt(&format!("passkey-link:{}", app.id), client, "status")
+    } else {
+        state.guards.auth_attempt(&app.id, client, &format!("passkey-{phase}-{client}"))
+    };
+    if let Err(wait) = limit {
         return crate::too_many_attempts(wait);
     }
     let token = if starting {
@@ -613,6 +680,18 @@ pub(super) async fn request(
     };
     let session = super::identity::session_token(&state, &app, &headers);
     let purpose = input["purpose"].as_str().unwrap_or_default();
+    if check_addition {
+        let Some(link) = input["token"].as_str() else { return refused() };
+        let address = url.origin().ascii_serialization();
+        let Ok(status) = service.read(|db| {
+            Ok(link_status(db, &link_grant(link), &address, session.as_deref())?)
+        }) else { return refused() };
+        return crate::security::no_store(Json(json!({
+            "valid": matches!(status, Some(Link::Addition { .. })),
+            "ready": matches!(status, Some(Link::Addition { ready: true, .. })),
+            "password": !policy::passkeys_only(&app) && matches!(status, Some(Link::Addition { password: true, .. }))
+        })));
+    }
     if starting
         && (matches!(purpose, "account" | "remove")
             || (purpose == "register" && input["token"].is_null()))
@@ -651,9 +730,13 @@ pub(super) async fn request(
                 return refused();
             }
         }
-        let Ok(details) = service.change(|db| account_details(db, token)) else {
+        let Ok(mut details) = service.change(|db| account_details(db, token)) else {
             return refused();
         };
+        let can_remove_last = !policy::passkeys_only(&app) && details["personal"] == false;
+        let needs_password = can_remove_last && accounts::mail_ready(&state).is_err();
+        details["canRemoveLast"] = json!(can_remove_last);
+        details["removeLastNeedsPassword"] = json!(needs_password);
         if purpose == "account" {
             return crate::security::no_store(Json(details));
         }
@@ -662,8 +745,10 @@ pub(super) async fn request(
         }
         if purpose == "remove" {
             let key = input["key"].as_str().unwrap_or_default();
-            if details["personal"] == true
-                && details["keys"].as_array().is_none_or(|keys| keys.len() < 2)
+            if (!can_remove_last || (needs_password && password.is_empty()))
+                && details["keys"].as_array().is_none_or(|keys| {
+                    !keys.iter().any(|k| k["rp"] == url.domain().unwrap_or_default() && k["id"] != key)
+                })
             {
                 return refused();
             }
@@ -674,6 +759,7 @@ pub(super) async fn request(
                 "revoke",
                 &user.user_id,
                 key,
+                None,
             )
             .await
             {
@@ -734,11 +820,12 @@ pub(super) fn confirm(db: &Connection, token: &str) -> rusqlite::Result<()> {
 
 fn account_details(db: &Connection, token: &str) -> Result<Value> {
     let (id, name, personal, fresh): (String, String, bool, bool) = db.query_row(
-        "SELECT u.id,coalesce(u.email,u.display_name),u.email IS NULL,coalesce(s.confirmed_at>?2-300,0)
+        "SELECT u.id,coalesce(u.email,u.display_name),u.password_hash=?3,coalesce(s.confirmed_at>?2-300,0)
          FROM app_sessions s JOIN app_users u ON u.id=s.user_id
          WHERE s.token_hash=?1 AND s.entered_by IS NULL AND s.expires_at>?2 AND u.state='active'
-         AND (u.email IS NULL OR u.verified_at IS NOT NULL)",
-        params![auth::hash_token(token),auth::now_seconds()],
+         AND (u.email IS NULL OR u.verified_at IS NOT NULL OR (u.owner_verified_at IS NOT NULL
+             AND EXISTS (SELECT 1 FROM passkeys k WHERE k.user_id=u.id AND k.revoked IS NULL)))",
+        params![auth::hash_token(token),auth::now_seconds(),auth::NO_PASSWORD],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
     let keys: Vec<_> = list(db, &id)?
@@ -762,28 +849,68 @@ fn session_account(db: &Connection, grant: &str, session: Option<&str>) -> Resul
         .to_owned())
 }
 
+fn link_grant(token: &str) -> String {
+    let hash = auth::hash_token(token);
+    if token.starts_with("add_") { format!("add:{hash}") } else { hash }
+}
+
+enum Link {
+    Enrollment { user: String, email: Option<String> },
+    Addition { user: String, ready: bool, password: bool },
+}
+
+fn link_status(
+    db: &Connection,
+    grant: &str,
+    address: &str,
+    session: Option<&str>,
+) -> rusqlite::Result<Option<Link>> {
+    db.query_row(
+        "SELECT u.id, u.state, u.email, EXISTS(
+            SELECT 1 FROM app_sessions s WHERE s.user_id=u.id AND s.token_hash=?4
+            AND s.entered_by IS NULL AND s.expires_at>?3),
+            EXISTS(SELECT 1 FROM passkeys k WHERE k.user_id=u.id), u.password_hash<>?5
+         FROM passkey_links l JOIN app_users u ON u.id=l.user_id
+         WHERE l.hash=?1 AND l.origin=?2 AND l.expires>?3 AND (
+            (u.state='active' AND (u.password_hash<>?5 OR EXISTS(
+                SELECT 1 FROM passkeys k WHERE k.user_id=u.id AND k.revoked IS NULL)))
+            OR (u.state='pending' AND l.hash NOT LIKE 'add:%'
+              AND (u.email IS NULL OR u.verified_at IS NOT NULL OR
+                 (u.owner_verified_at IS NOT NULL AND u.password_hash=?5))))",
+        params![
+            grant,
+            address,
+            auth::now_seconds(),
+            session.map(auth::hash_token),
+            auth::NO_PASSWORD
+        ],
+        |r| {
+            let user = r.get(0)?;
+            if r.get::<_, String>(1)? == "active" {
+                Ok(Link::Addition { user, ready: r.get(3)?, password: r.get(5)? })
+            } else {
+                let previous = r.get::<_, bool>(4)?;
+                Ok(Link::Enrollment { user, email: if previous { None } else { r.get(2)? } })
+            }
+        },
+    ).optional()
+}
+
 fn link_account(
     db: &Connection,
     grant: &str,
     address: &str,
     session: Option<&str>,
+    policy: &policy::SignupPolicy,
 ) -> Result<String> {
-    let user = db.query_row(
-        "SELECT u.id FROM passkey_links l JOIN app_users u ON u.id=l.user_id
-         WHERE l.hash=?1 AND l.origin=?2 AND l.expires>?3 AND (
-           (u.state='pending') OR
-           (u.state='active' AND EXISTS(
-             SELECT 1 FROM app_sessions s WHERE s.user_id=u.id AND s.token_hash=?4
-             AND s.entered_by IS NULL AND s.expires_at>?3)))",
-        params![
-            grant,
-            address,
-            auth::now_seconds(),
-            session.map(auth::hash_token)
-        ],
-        |r| r.get(0),
-    )?;
-    Ok(user)
+    match link_status(db, grant, address, session)? {
+        Some(Link::Enrollment { user, email }) => {
+            ensure!(email.is_none_or(|email| policy.allows_invitation(&email)), auth::AuthError::SignupClosed);
+            Ok(user)
+        }
+        Some(Link::Addition { user, ready: true, .. }) => Ok(user),
+        _ => anyhow::bail!("Sign in with the intended account or request a new link."),
+    }
 }
 
 fn start_registration(
@@ -894,7 +1021,7 @@ fn ceremony(
                 );
             } else if let Some(grant) = grant {
                 ensure!(
-                    link_account(db, &grant, &address, session_token)? == id,
+                    link_account(db, &grant, &address, session_token, policy)? == id,
                     "Wrong account"
                 );
                 ensure!(
@@ -904,10 +1031,13 @@ fn ceremony(
                     )? == 1,
                     "Expired link"
                 );
-                db.execute(
+                let activated = db.execute(
                     "UPDATE app_users SET state='active' WHERE id=?1 AND state='pending'",
                     [&id],
                 )?;
+                if activated != 0 {
+                    super::invitations::cancel_pending(db, &id, now)?;
+                }
             }
             let name: String = db.query_row(
                 "SELECT coalesce(email,display_name) FROM app_users WHERE id=?1 AND state='active'",
@@ -956,8 +1086,8 @@ fn ceremony(
         account = Some(auth::invited_account(db, scope, policy, &grant)?);
         link = Some(grant);
     } else if purpose == "register" {
-        let grant = auth::hash_token(input["token"].as_str().context("Missing link")?);
-        account = Some(link_account(db, &grant, &address, session_token)?);
+        let grant = link_grant(input["token"].as_str().context("Missing link")?);
+        account = Some(link_account(db, &grant, &address, session_token, policy)?);
         link = Some(grant);
     }
     let signup = (purpose == "signup")
@@ -1126,7 +1256,8 @@ mod tests {
             created_at INTEGER, state TEXT, verified_at INTEGER);",
         )?;
         migrate(&db)?;
-        db.execute_batch("CREATE TABLE app_sessions(token_hash TEXT, user_id TEXT, entered_by TEXT, expires_at INTEGER);")?;
+        db.execute_batch("ALTER TABLE app_users ADD COLUMN owner_verified_at INTEGER;
+            CREATE TABLE app_sessions(token_hash TEXT, user_id TEXT, entered_by TEXT, expires_at INTEGER);")?;
         db.execute(
             "INSERT INTO app_users(id,display_name,handle,password_hash,created_at,state)
                     VALUES('a','Dani',?1,'unset',1,'pending')",
@@ -1136,6 +1267,24 @@ mod tests {
         let policy = policy::SignupPolicy::default();
         let site = |url| Site { url, scope: "", policy: &policy };
         let request = json!({"purpose":"register", "token":"link"});
+        let address = url.origin().ascii_serialization();
+        let add = link_grant("add_token");
+        db.execute(
+            "INSERT INTO passkey_links VALUES(?1,'a',?2,?3)",
+            params![add, address, auth::now_seconds() + 60],
+        )?;
+        assert!(link_status(&db, &add, &address, None)?.is_none());
+        db.execute("UPDATE app_users SET state='active'", [])?;
+        assert!(link_status(&db, &add, &address, None)?.is_none());
+        db.execute("INSERT INTO passkeys VALUES('key','a','private.example.org','{}',1,NULL,NULL)", [])?;
+        assert!(matches!(link_status(&db, &add, &address, None)?, Some(Link::Addition { ready: false, password: false, .. })));
+        db.execute("INSERT INTO app_sessions VALUES(?1,'a',NULL,?2)", params![auth::hash_token("session"), auth::now_seconds() + 60])?;
+        assert_eq!(link_account(&db, &add, &address, Some("session"), &policy)?, "a");
+        assert!(link_account(&db, &add, &address, None, &policy).is_err());
+        db.execute("UPDATE app_users SET state='pending'", [])?;
+        assert!(link_account(&db, &add, &address, None, &policy).is_err());
+        db.execute("DELETE FROM passkeys", [])?;
+        db.execute("DELETE FROM passkey_links", [])?;
         db.execute(
             "INSERT INTO passkey_links VALUES(?1,'a',?2,?3)",
             params![

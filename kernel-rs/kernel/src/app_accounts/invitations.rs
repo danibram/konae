@@ -59,6 +59,18 @@ pub fn forget_tokens(connection: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+pub(super) fn cancel_pending(db: &Connection, user: &str, now: i64) -> Result<()> {
+    if crate::table_exists(db, "app_invitations")? {
+        db.execute(
+            "UPDATE app_invitations SET state='revoked', revoked_at=?2, token_hash=NULL
+             WHERE user_id=?1 AND state='pending'",
+            params![user, now],
+        )?;
+    }
+    db.execute("DELETE FROM account_challenges WHERE user_id=?1 AND consumed_at IS NULL", [user])?;
+    Ok(())
+}
+
 pub fn store(state: &AppState, deployment: &Deployment) -> Result<AuthService, AuthError> {
     let auth = app_store(state, deployment)?;
     auth.read(|connection| install(connection).map_err(AuthError::Storage))?;
@@ -272,7 +284,7 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
         "app_users_list" => {
             let account = a["userId"].as_str().map(str::to_owned);
             let filter = a["state"].as_str().map(str::to_owned);
-            off(move || Ok(auth.read(|db| list_users(db, account.as_deref(), filter.as_deref(), cursor.as_deref(), limit))?)).await
+            off(move || Ok(auth.read(|db| list_users(db, &target, account.as_deref(), filter.as_deref(), cursor.as_deref(), limit))?)).await
         }
         "app_invitations_list" => off(move || Ok(auth.read(|db| list_invitations(db, cursor.as_deref(), limit))?)).await,
         "app_user_verify" => {
@@ -652,6 +664,7 @@ fn set_suspended(
 
 fn list_users(
     db: &Connection,
+    app: &Deployment,
     account: Option<&str>,
     state: Option<&str>,
     cursor: Option<&str>,
@@ -693,7 +706,7 @@ fn list_users(
             "verifiedAt": verified_at.or(owner_verified_at),
             "emailVerified": verified_at.is_some(),
             "ownerVerifiedAt": owner_verified_at,
-            "needsPassword": owner_verified_at.is_some() && row.get::<_, bool>(11)?,
+            "needsPassword": row.get::<_, bool>(11)?,
             "setupId": row.get::<_, Option<String>>(12)?.as_deref().map(accounts::verification_reference),
             "verificationId": row.get::<_, Option<String>>(8)?.as_deref().map(accounts::verification_reference),
             "pendingInvitationId": row.get::<_, Option<String>>(9)?,
@@ -713,6 +726,18 @@ fn list_users(
     for (user, link) in users.iter_mut().zip(links) {
         let id = user["userId"].as_str().unwrap_or_default();
         let credentials = keys.remove(id).unwrap_or_default();
+        let account = super::passkeys::Account {
+            state: user["state"].as_str().unwrap_or_default(),
+            email: user["email"].as_str(),
+            email_verified: user["emailVerified"] == true,
+            approved: !user["ownerVerifiedAt"].is_null(),
+            password_unset: user["needsPassword"] == true,
+        };
+        let access = account.access(app, &credentials);
+        user["canEnrollPasskey"] = json!(access.enroll);
+        user["canResetPasskeys"] = json!(access.reset);
+        user["canAddPasskey"] = json!(access.add);
+        user["needsPassword"] = json!(access.needs_password);
         let (enrollment, expires) = match link {
             Some((at, hash)) if at > auth::now_seconds() => (Some(auth::hash_token(&hash?)), Some(at)),
             _ => (None, None),
@@ -808,10 +833,11 @@ mod tests {
                 ('one','a@example.org','unset',1),('two','b@example.org','unset',2);
              INSERT INTO passkey_links VALUES('link','two','origin','bad');",
         )?;
-        let first = list_users(&db, None, None, None, 1)?;
+        let app = accounts::tests::deployment(APP_HOST);
+        let first = list_users(&db, &app, None, None, None, 1)?;
         assert_eq!(first["users"][0]["userId"], "one");
         assert_eq!(first["nextCursor"], "a@example.org");
-        assert!(list_users(&db, None, None, first["nextCursor"].as_str(), 1).is_err());
+        assert!(list_users(&db, &app, None, None, first["nextCursor"].as_str(), 1).is_err());
         Ok(())
     }
 
@@ -831,7 +857,8 @@ mod tests {
         let expires = auth::now_seconds() + 3600;
         db.execute("INSERT INTO passkey_links VALUES('live','b','origin',?1)", [expires])?;
 
-        let page = list_users(&db, None, None, None, 2)?;
+        let app = accounts::tests::deployment(APP_HOST);
+        let page = list_users(&db, &app, None, None, None, 2)?;
         assert_eq!(page["nextCursor"], "b");
         assert_eq!(page["users"].as_array().unwrap().len(), 2);
         let one = &page["users"][0];
@@ -853,13 +880,13 @@ mod tests {
         assert_eq!(bea["credentials"], json!([]));
         assert_eq!(bea["passkeys"], json!([]));
 
-        let last = list_users(&db, None, None, page["nextCursor"].as_str(), 2)?;
+        let last = list_users(&db, &app, None, None, page["nextCursor"].as_str(), 2)?;
         assert_eq!(last["nextCursor"], Value::Null);
         assert_eq!(last["users"].as_array().unwrap().len(), 1);
         assert_eq!(last["users"][0]["userId"], "three");
         assert_eq!(last["users"][0]["credentials"][0]["id"], "other");
         assert_eq!(last["users"][0]["enrollmentId"], Value::Null);
-        let filtered = list_users(&db, Some("one"), Some("pending"), None, 2)?;
+        let filtered = list_users(&db, &app, Some("one"), Some("pending"), None, 2)?;
         assert_eq!(filtered, json!({"users":[], "nextCursor":null}));
         Ok(())
     }
@@ -878,7 +905,8 @@ mod tests {
                 )?;
                 db.execute("INSERT INTO passkeys VALUES(?1,?1,'rp','{}',1,NULL,NULL)", [&id])?;
             }
-            let read = || list_users(&db, None, None, None, 50).unwrap();
+            let app = accounts::tests::deployment(APP_HOST);
+            let read = || list_users(&db, &app, None, None, None, 50).unwrap();
             assert_eq!(read()["users"].as_array().unwrap().len(), count);
             for _ in 0..50 {
                 std::hint::black_box(read());
@@ -1025,6 +1053,173 @@ mod tests {
             headers.insert(header::HOST, HeaderValue::from_static(APP_HOST));
             crate::signup(State(self.state.clone()), headers, request).await.status()
         }
+    }
+
+    #[tokio::test]
+    async fn owner_enrolls_an_email_account_without_mail() -> Result<()> {
+        let mut f = fixture(SignupMode::Invitation);
+        f.state.accounts.mail = None;
+        for app in f.state.deployments.write().await.values_mut() {
+            app.sign_in_methods = vec![crate::SignInMethod::Passkey];
+        }
+        let app = f.app(APP_HOST).await;
+        let enroll = async |email: &str| {
+            crate::passkeys::manage(&f.state, &app, OWNER, "enroll", "Dani", "", Some(email)).await
+        };
+        let email = "dani@example.test";
+        f.set_policy(SignupMode::Allowlist, &["else@example.test"]).await;
+        assert!(enroll(email).await.is_err());
+        f.set_policy(SignupMode::Invitation, &[]).await;
+        let link = enroll("Dani@example.test").await?;
+        assert!(enroll(email).await.is_err());
+        let all = f.call("app_users_list", json!({})).await?;
+        let row = &all["users"][0];
+        assert_eq!(row["userId"], link["userId"]);
+        assert_eq!(row["email"], email);
+        assert_eq!(row["name"], "Dani");
+        assert_eq!(row["state"], "pending");
+        assert_eq!(row["canEnrollPasskey"], true);
+        assert_eq!(row["emailVerified"], false);
+        assert_eq!(row["enrollmentId"], link["enrollmentId"]);
+        let token = link["url"].as_str().unwrap().split_once("#enroll=").unwrap().1;
+        let register = async || {
+            let body = json!({"purpose":"register", "token":token});
+            let req = accounts::tests::request("POST", APP_HOST, "/_konae/passkeys", body);
+            let mut headers = accounts::tests::host_headers(APP_HOST);
+            headers.insert(header::ORIGIN, HeaderValue::from_str(&app.url).unwrap());
+            crate::passkeys::request(State(f.state.clone()), headers, req).await.status()
+        };
+        assert_eq!(register().await, StatusCode::OK);
+        f.set_policy(SignupMode::Allowlist, &["else@example.test"]).await;
+        assert_eq!(register().await, StatusCode::FORBIDDEN);
+        f.set_policy(SignupMode::Invitation, &[]).await;
+        let id = row["userId"].as_str().unwrap();
+        let enrollment = row["enrollmentId"].as_str().unwrap();
+        crate::passkeys::manage(&f.state, &app, OWNER, "cancel", id, enrollment, None).await?;
+        assert_eq!(register().await, StatusCode::FORBIDDEN);
+        let target = json!({"userId": id});
+        f.call("app_user_suspend", target.clone()).await?;
+        assert!(crate::passkeys::manage(&f.state, &app, OWNER, "restart", id, "", None).await.is_err());
+        f.call("app_user_resume", target.clone()).await?;
+        let accounts = f.call("app_users_list", target).await?;
+        assert_eq!(accounts["users"][0]["state"], "pending");
+        assert_eq!(accounts["users"][0]["canEnrollPasskey"], true);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn owner_can_approve_a_local_password_account_after_verification_becomes_required() -> Result<()> {
+        let mut f = fixture(SignupMode::Open);
+        f.state.accounts.mail = None;
+        f.state.accounts.verification = Verification::Local;
+        let app = f.app(APP_HOST).await;
+        let email = "local@example.test";
+        let id = store(&f.state, &app)?.signup(email, PASSWORD)?.user.user_id;
+        f.state.accounts.verification = Verification::Required;
+        let target = json!({"userId":id,"email":email});
+        let approved = f.call("app_user_verify", target).await?;
+        let token = approved["setupUrl"].as_str().unwrap().split_once("#setup=").unwrap().1;
+        let auth = store(&f.state, &app)?;
+        assert!(auth.login(email, PASSWORD).is_err());
+        let session = auth.set_initial_password(token, NewPassword::prepare("a different password")?)?;
+        assert_eq!(session.user.user_id, id);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn legacy_invitee_stays_pending_during_passkey_recovery() -> Result<()> {
+        let f = fixture(SignupMode::Invitation);
+        for app in f.state.deployments.write().await.values_mut() {
+            app.sign_in_methods = vec![crate::SignInMethod::Passkey];
+        }
+        let app = f.app(APP_HOST).await;
+        let db = f.db().await;
+        db.execute_batch(
+            "INSERT INTO app_users(id,email,password_hash,state,created_at,verified_at)
+             VALUES('legacy','legacy@example.test','legacy-random-hash','active',1,1);
+             INSERT INTO passkeys VALUES('lost','legacy','invite-test.localhost','{}',1,NULL,NULL);"
+        )?;
+        crate::passkeys::manage(&f.state, &app, OWNER, "reset", "legacy", "", None).await?;
+        let target = json!({"userId":"legacy"});
+        f.call("app_user_suspend", target.clone()).await?;
+        let resumed = f.call("app_user_resume", target.clone()).await?;
+        assert_eq!(resumed["state"], "pending");
+        for app in f.state.deployments.write().await.values_mut() {
+            app.sign_in_methods.insert(0, crate::SignInMethod::Password);
+        }
+        let accounts = f.call("app_users_list", target).await?;
+        assert_eq!(accounts["users"][0]["canResetPasskeys"], true);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn without_mail_removing_the_last_key_requires_the_password() -> Result<()> {
+        let mut f = fixture(SignupMode::Open);
+        f.state.accounts.mail = None;
+        f.state.accounts.verification = Verification::Local;
+        for app in f.state.deployments.write().await.values_mut() {
+            app.sign_in_methods.push(crate::SignInMethod::Passkey);
+        }
+        let app = f.app(APP_HOST).await;
+        let session = store(&f.state, &app)?.signup("mixed@example.test", PASSWORD)?;
+        let db = f.db().await;
+        let id = session.user.user_id;
+        db.execute("UPDATE app_users SET verified_at=1 WHERE id=?1", [&id])?;
+        db.execute("INSERT INTO passkeys VALUES('key',?1,?2,'{}',1,NULL,NULL)", params![id, APP_HOST])?;
+        crate::passkeys::confirm(&db, &session.token)?;
+        let remove = async |password: &str| {
+            let body = json!({"purpose":"remove","key":"key","password":password});
+            let req = accounts::tests::request("POST", APP_HOST, "/_konae/passkeys", body);
+            let mut headers = accounts::tests::host_headers(APP_HOST);
+            headers.insert(header::ORIGIN, HeaderValue::from_str(&app.url).unwrap());
+            headers.insert(header::AUTHORIZATION, format!("Bearer {}", session.token).parse().unwrap());
+            crate::passkeys::request(State(f.state.clone()), headers, req).await.status()
+        };
+        assert_eq!(remove("").await, StatusCode::FORBIDDEN);
+        assert_eq!(remove(PASSWORD).await, StatusCode::OK);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn first_passkey_replaces_a_password_setup_on_the_same_account() -> Result<()> {
+        let f = fixture(SignupMode::Invitation);
+        for app in f.state.deployments.write().await.values_mut() {
+            app.sign_in_methods.push(crate::SignInMethod::Passkey);
+        }
+        let app = f.app(APP_HOST).await;
+        let email = "approved@example.test";
+        f.invite(&[email], "invite-approved").await;
+        let all = f.call("app_users_list", json!({})).await?;
+        let id = all["users"][0]["userId"].as_str().unwrap();
+        let target = json!({"userId":id,"email":email});
+        let setup = f.call("app_user_verify", target.clone()).await?;
+        let token = setup["setupUrl"].as_str().unwrap().split_once("#setup=").unwrap().1;
+        let manage = async |action: &str| crate::passkeys::manage(&f.state, &app, OWNER, action, id, "", None).await;
+        let first = manage("restart").await?;
+        assert_eq!(first["userId"], id);
+        assert!(first["url"].as_str().unwrap().contains("#enroll="));
+        let accounts = f.call("app_users_list", target.clone()).await?;
+        let row = &accounts["users"][0];
+        assert_eq!(row["state"], "pending");
+        assert_eq!(row["emailVerified"], false);
+        assert_eq!(row["canEnrollPasskey"], true);
+        assert_eq!(row["canResetPasskeys"], false);
+        assert_eq!(row["needsPassword"], false);
+        assert_eq!(row["setupId"], Value::Null);
+        assert!(manage("add").await.is_err());
+        assert!(manage("reset").await.is_err());
+        let auth = store(&f.state, &app)?;
+        assert!(matches!(auth.set_initial_password(token, NewPassword::prepare(PASSWORD)?),
+            Err(AuthError::InvalidChallenge)));
+        let db = f.db().await;
+        db.execute("INSERT INTO passkeys VALUES('lost',?1,'rp','{}',1,NULL,2)", [id])?;
+        db.execute("UPDATE app_users SET state='active' WHERE id=?1", [id])?;
+        assert!(manage("restart").await.is_err());
+        assert!(manage("add").await.is_err());
+        assert!(auth.verify_by_owner(id, email, &app.signup_policy, true).is_err());
+        let accounts = f.call("app_users_list", target).await?;
+        assert_eq!(accounts["users"][0]["canResetPasskeys"], true);
+        Ok(())
     }
 
     #[tokio::test]

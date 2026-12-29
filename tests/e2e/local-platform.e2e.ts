@@ -1998,7 +1998,7 @@ test("a private Invitation only app admits the person the owner invites from Set
   await expect(page.getByRole("radio", { name: /^Private/ })).toBeChecked();
   const signup = page.getByLabel("Who can create an app account");
   await expect(signup).toHaveValue("invitation");
-  await expect(page.getByText("Only people you invite by email can create an app account", { exact: false })).toBeVisible();
+  await expect(page.getByText("Only people you invite can create an app account", { exact: false })).toBeVisible();
   await page.getByRole("button", { name: "Deploy private", exact: true }).click();
   const link = page.locator("a.published-url");
   await expect(link).toBeVisible({ timeout: 30_000 });
