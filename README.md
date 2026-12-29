@@ -230,6 +230,10 @@ bun run test:e2e:local
 bun run test:e2e:rustfs
 ```
 
+Run `bun run test:guest` to include the guest builds that the default suite skips. Bun 1.5.0 compiles one temporary CLI and runs the tests. The command verifies the Linux toolchain and installs Node and npm in the temporary directory if either is missing. The tests need network access to the npm registry.
+
+Bun distributes the test files across up to three workers. Each worker runs one test at a time.
+
 With Bun 1.5, `bun run build:bun` checks types and bundles the editor into `out/editor-bun/`. Set `KONAE_EDITOR_DIR` to that directory to try it locally. Releases still use `bun run build` with TypeScript and Vite.
 
 The local stack and the [recovery tests](./.github/workflows/recovery.yml) use RustFS. Compose starts `rustfs` and `rustfs-init` and creates the `konae` bucket at `http://127.0.0.1:9000`.
