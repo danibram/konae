@@ -18,7 +18,6 @@ import { message, observeRequest, signedOut, useAccessAction } from "./access-re
 import { CopyButton } from "./CopyButton";
 import { useConfirm } from "./useConfirm";
 import { SignInSettings } from "./SignInSettings";
-import { PersonalEnrollment } from "./PersonalEnrollment";
 import type { PublishedModules } from "./use-published-modules";
 import "./app-access.css";
 
@@ -74,7 +73,7 @@ function AppAccounts({ projectId, appName, ownerEmail, deploymentUrl, isFormTemp
     return () => document.removeEventListener("visibilitychange", refresh);
   }, [shown, onChanged]);
   const auth = modules.view?.modules.auth;
-  const { methods, policy, personal, passkeyOrigin } = signInFacts(auth);
+  const { methods, personal, passkeyOrigin } = signInFacts(auth);
 
   useEffect(() => {
     return observeRequest(readMailStatus(), setMail, (cause) => {
@@ -90,14 +89,8 @@ function AppAccounts({ projectId, appName, ownerEmail, deploymentUrl, isFormTemp
       <AccountList onOccupancy={onOccupancy} manage={setDialog} onChanged={onChanged} mailReady={readiness.ready} localMailbox={mail?.transport === "development"} key={deploymentId} deploymentId={deploymentId} changed={changed} onSignedOut={onSignedOut} personal={personal} passkeyHost={passkeyOrigin ? new URL(passkeyOrigin).hostname : undefined} isFormTemplate={isFormTemplate} />
       <Invitations projectId={projectId} deploymentId={deploymentId} localMailbox={mail?.transport === "development"}
         mailReady={readiness.ready} mailReason={readiness.reason} changed={changed} onChanged={onChanged}
-        onSignedOut={onSignedOut} focusRequest={inviteFocus}>
-        {personal && <>
-          <strong>Invite without email</strong>
-          <p className="access-note">{policy?.passkeys ? "Anyone can also create an account from the app's sign-in page." : "Only people you invite can join."} Each person creates their own passkey on the app's site.</p>
-          <PersonalEnrollment key={deploymentId} deploymentId={deploymentId} onChanged={onChanged} onSignedOut={onSignedOut} />
-        </>}
-      </Invitations>
-      {dialog && <AccountPasskeyDialog deploymentId={deploymentId} signIn={{ methods }} mailReady={readiness.ready}
+        onSignedOut={onSignedOut} focusRequest={inviteFocus} />
+      {dialog && <AccountPasskeyDialog deploymentId={deploymentId} signIn={{ methods }} mailReady={readiness.ready} onSignedOut={onSignedOut}
         user={dialog === "create" ? undefined : dialog} onClose={() => setDialog(undefined)}
         onChanged={() => { onChanged(); modules.reload(); }} />}
     </>
@@ -153,7 +146,7 @@ function InviteForm({ projectId, deploymentId, mailReady, reasonId, onInvited, o
   );
 }
 
-function Invitations({ children, projectId, localMailbox, focusRequest, deploymentId, mailReady, mailReason, changed, onChanged, onSignedOut }: { children: ReactNode; projectId: string; localMailbox: boolean; deploymentId: string; mailReady: boolean; mailReason: string; focusRequest: number; changed: number; onChanged: () => void; onSignedOut: () => void }) {
+function Invitations({ projectId, localMailbox, focusRequest, deploymentId, mailReady, mailReason, changed, onChanged, onSignedOut }: { projectId: string; localMailbox: boolean; deploymentId: string; mailReady: boolean; mailReason: string; focusRequest: number; changed: number; onChanged: () => void; onSignedOut: () => void }) {
   const read = useCallback(() => listAppInvitations(deploymentId, { limit: PAGE }), [deploymentId]);
   const [results, setResults] = useState<InvitationResult[]>([]);
   const [inviteLink, setInviteLink] = useState<{ invitationId: string; sends: number; url: string; email: string }>();
@@ -262,7 +255,6 @@ function Invitations({ children, projectId, localMailbox, focusRequest, deployme
         <h3>Invitations</h3>
         <Button size="sm" variant="ghost" aria-label="Refresh invitations" onClick={onChanged}><RefreshCw size={13} /></Button>
       </header>
-      {children}
       {!mailReady && <p id={reasonId} className="access-mail" role="status"><MailWarning size={15} /><span>{mailReason}</span></p>}
       <InviteForm projectId={projectId} deploymentId={deploymentId} mailReady={mailReady} reasonId={reasonId} onInvited={(batch) => {
         setResults(batch);
@@ -300,20 +292,17 @@ const stateFilters: Array<{ value: "" | AppUserState; label: string }> = [
 function accountNotice(user: AppUser, passkeysOnly: boolean, host?: string) {
   if (user.state === "suspended") return "";
   if (user.pendingInvitationId) return "Invitation pending";
-  if (user.ownerVerifiedAt && !user.emailVerified) {
-    return user.needsPassword ? "Verified by owner · Needs a password" : "Verified by owner";
+  if (user.state === "pending" && user.enrollmentId) return "Waiting for passkey";
+  if (user.state === "pending" && !user.credentials?.length && (!user.email || user.ownerVerifiedAt)) return "No active link";
+  if (user.needsPassword) return user.canEnrollPasskey ? "Verified by owner · Needs a passkey or password" : "Verified by owner · Needs a password";
+  if (canResetPasskeys(user, passkeysOnly) && !user.passkeys.length && user.credentials?.length) return "Reset needed";
+  if (user.passkeys.length && host && !user.passkeys.some(key => key.rp === host)) {
+    return canResetPasskeys(user, passkeysOnly) ? "Reset needed for this address" : "Add a passkey for this address";
   }
+  if (user.ownerVerifiedAt && !user.emailVerified) return "Verified by owner · Email not verified";
   if (user.email && !user.verified) return "Email not verified";
-  if (user.emailVerified && !user.passkeys?.length && !passkeysOnly) return "Email verified";
-  if (user.passkeys?.length) {
-    if (host && !user.passkeys.some((key) => key.rp === host)) {
-      return canResetPasskeys(user, passkeysOnly) ? "Reset needed for this address" : "Add a passkey for this address";
-    }
-    return "";
-  }
-  if (!canResetPasskeys(user, passkeysOnly)) return "";
-  if (user.enrollmentExpiresAt) return "Waiting for passkey";
-  return user.state === "active" || user.credentials?.length ? "Reset needed" : "No active link";
+  if (user.emailVerified && !user.passkeys.length && !passkeysOnly) return "Email verified";
+  return "";
 }
 
 function AccountList({ onOccupancy, mailReady, localMailbox, onChanged, manage, deploymentId, changed, onSignedOut, personal, passkeyHost, isFormTemplate }: { onOccupancy: AccountProps["onOccupancy"]; mailReady: boolean; localMailbox: boolean; onChanged: () => void; manage: (user: AppUser | "create") => void; personal: boolean; passkeyHost?: string; isFormTemplate?: boolean; deploymentId: string; changed: number; onSignedOut: () => void }) {
@@ -339,16 +328,19 @@ function AccountList({ onOccupancy, mailReady, localMailbox, onChanged, manage, 
     }
     return { ...page, readers, inboxError };
   }, [deploymentId, cursor, filter, isFormTemplate]);
-  const [accountVersion, setAccountVersion] = useState(0);
+  const [verification, setVerification] = useState<{ text: string; url?: string; label?: string; userId?: string; setupId?: string; verificationId?: string }>();
   const onRead = useCallback(({ users }: AppUserPage) => {
     if (users.length || (!filter && !cursor)) onOccupancy(users.length > 0);
+    setVerification(current => {
+      if (!current?.url) return current;
+      const user = users.find(row => row.userId === current.userId);
+      if (!user || (current.setupId ? user.setupId !== current.setupId : user.verificationId !== current.verificationId)) return;
+      return current;
+    });
   }, [filter, cursor, onOccupancy]);
-  const { list, pending: accountsPending, error, setError, reload } = useAccessList(read, onSignedOut, changed + accountVersion, onRead);
-  const [selectedId, setSelectedId] = useState("");
+  const { list, pending: accountsPending, error, setError, reload } = useAccessList(read, onSignedOut, changed, onRead);
   const [inbox, setInbox] = useState("");
   const rows = list?.users ?? null;
-  const refreshAccounts = useCallback(() => { setInbox(""); setAccountVersion((n) => n + 1); }, []);
-  const selected = rows?.find((user) => user.userId === selectedId);
   const updateInbox = (user: AppUser, give: boolean) => confirm.ask({
     title: give ? "Give this person access to the inbox?" : "Remove this person's inbox access?",
     description: `${user.name} · ${user.userId} ${give ? "will be able to read all messages sent through this form." : "will lose access to the inbox. Their account and the messages will stay."}`,
@@ -371,14 +363,13 @@ function AccountList({ onOccupancy, mailReady, localMailbox, onChanged, manage, 
   const next = list?.nextCursor ?? null;
   const confirm = useConfirm(onSignedOut);
 
-  const [verification, setVerification] = useState<{ text: string; url?: string; label?: string }>();
   const verifyAsOwner = (user: AppUser) => {
     const { email, needsPassword } = user;
     if (!email) return;
     const effect = needsPassword
       ? "The old password link will stop working."
       : user.state === "pending"
-        ? "This activates the account and cancels earlier links. You will get a private link for this person to choose a password."
+        ? "This cancels earlier links and lets this person choose a password. To set up a passkey instead, close this dialog and choose Passkeys."
         : "The current password will keep working. Only verify this account if you know who controls it.";
     confirm.ask({
       title: needsPassword ? "Replace the password link?" : "Verify this user now?",
@@ -391,7 +382,7 @@ function AccountList({ onOccupancy, mailReady, localMailbox, onChanged, manage, 
         setVerification(link ? {
           text: `Verified ${email}. Share this link privately. Anyone with it can set the password until ${new Date(link.expiresAt * 1000).toLocaleString()}.`,
           url: link.url,
-          label: "Password setup link",
+          label: "Password setup link", userId: user.userId, setupId: link.setupId,
         } : { text: `You verified ${email}. The account is active.` });
       },
     });
@@ -404,11 +395,11 @@ function AccountList({ onOccupancy, mailReady, localMailbox, onChanged, manage, 
       ? `This server sends no email. Copy the link and share it only with ${email}.`
       : `Konae will email a new link to ${email}.`;
     const effect = user.state === "active"
-      ? "Choosing a new password verifies the address and ends previous sessions. The current password works until then."
+      ? "Choosing a new password verifies the address and ends previous sessions."
       : "The new link replaces the previous verification link. Choosing a password activates the account.";
     confirm.ask({
       title: localMailbox ? "Create a verification link?" : "Send a verification link?",
-      description: `${delivery} ${effect}`,
+      description: `${delivery} ${effect}${user.passkeys.length ? " Confirming this email revokes the existing passkeys." : ""}`,
       action: localMailbox ? "Create link" : "Send link",
       run: async () => {
         setVerification(undefined);
@@ -419,7 +410,7 @@ function AccountList({ onOccupancy, mailReady, localMailbox, onChanged, manage, 
         } else if (result.delivery === "local-mailbox") {
           setVerification({
             text: `No email left this server. Share this one-time link only with ${email}. It expires at ${new Date(result.expiresAt * 1000).toLocaleString()}.`,
-            url: result.url,
+            url: result.url, userId: user.userId, verificationId: result.verificationId,
           });
         } else {
           const kind = result.purpose === "recovery" ? "password reset" : "verification";
@@ -434,7 +425,7 @@ function AccountList({ onOccupancy, mailReady, localMailbox, onChanged, manage, 
     confirm.clear();
     try {
       const { state } = await resumeAppUser(deploymentId, user.userId);
-      setInbox(state === "active" ? `${user.name ?? user.email} can sign in again.` : `${user.name ?? user.email} is no longer suspended. ${user.email ? "They still have to accept an invitation, so send a new one." : `They still need a passkey. Choose Passkeys beside the account and ${user.credentials?.length ? "reset the lost passkeys" : "replace the enrollment link"}.`}`);
+      setInbox(`${user.name ?? user.email} is no longer suspended.${state === "pending" ? " Choose Passkeys beside the account to finish setup." : ""}`);
       reload();
     } catch (cause) {
       if (signedOut(cause)) onSignedOut();
@@ -460,7 +451,7 @@ function AccountList({ onOccupancy, mailReady, localMailbox, onChanged, manage, 
       <header className="access-card-head">
         <h3>App accounts</h3>
         <Button size="sm" variant="ghost" aria-label="Refresh app accounts" onClick={() => { setVerification(undefined); onChanged(); }}><RefreshCw size={13} /></Button>
-        {!personal && <Button onClick={() => manage("create")}>Create user</Button>}
+        <Button onClick={() => manage("create")}>Create user</Button>
         <Select aria-label="Show app accounts" value={filter} onChange={(event) => { setFilter(event.target.value as "" | AppUserState); setCursors([undefined]); }}>
           {stateFilters.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
         </Select>
@@ -484,7 +475,11 @@ function AccountList({ onOccupancy, mailReady, localMailbox, onChanged, manage, 
             <tbody>
               {rows.map((user) => (
                 <tr key={user.userId}>
-                  <td className="access-email">{user.name ?? user.email}<small className="access-user-id" title="The account ID an action binds as actor.id">{user.userId}</small></td>
+                  <td className="access-email">
+                    {user.name ?? user.email}
+                    {user.email && user.name !== user.email && <small className="access-user-email">{user.email}</small>}
+                    <small className="access-user-id" title="The account ID an action binds as actor.id">{user.userId}</small>
+                  </td>
                   <td>
                     <Badge tone={userStateView[user.state].tone} title={personal && user.state === "pending" ? "This person needs to register a passkey to sign in." : userStateView[user.state].sentence}>
                       {userStateView[user.state].label}
@@ -500,9 +495,10 @@ function AccountList({ onOccupancy, mailReady, localMailbox, onChanged, manage, 
                       <Button size="sm" variant="primary" aria-label={`${user.needsPassword ? "Replace password link for" : "Verify user"} ${user.email}`} onClick={() => verifyAsOwner(user)}>
                         {user.needsPassword ? "Replace password link" : "Verify user"}
                       </Button>}
-                    {!personal && user.email && !(user.emailVerified ?? user.verified) && !user.pendingInvitationId && user.state !== "suspended" &&
+                    {!personal && user.email && !(user.emailVerified ?? user.verified) && !user.pendingInvitationId &&
+                      (user.state === "active" || (user.state === "pending" && !user.ownerVerifiedAt)) &&
                       <Button size="sm" disabled={!mailReady} aria-label={`Send verification to ${user.email}`} onClick={() => verify(user)}>Send verification</Button>}
-                    {user.email ? <Button size="sm" aria-label={`Manage passkeys for ${user.email}`} onClick={() => manage(user)}>Passkeys</Button> : <Button size="sm" onClick={() => setSelectedId(selectedId === user.userId ? "" : user.userId)}>Passkeys</Button>}
+                    <Button size="sm" aria-label={user.email ? `Manage passkeys for ${user.email}` : undefined} onClick={() => manage(user)}>Passkeys</Button>
                     {!personal && user.email && user.state === "active" && <Button size="sm" variant="ghost" aria-label={`Open the app as ${user.email}`} onClick={() => void enter(user)}>Open as</Button>}
                     {user.state === "suspended"
                       ? <Button size="sm" aria-label={`Resume ${user.name ?? user.email}`} onClick={() => void resume(user)}>Resume</Button>
@@ -526,7 +522,6 @@ function AccountList({ onOccupancy, mailReady, localMailbox, onChanged, manage, 
           <Button size="sm" disabled={!next} onClick={() => next && setCursors((current) => [...current, next])}>Next</Button>
         </nav>
       )}
-      {selected && <PersonalEnrollment key={selected.userId} deploymentId={deploymentId} account={selected} onSignedOut={onSignedOut} onChanged={refreshAccounts} />}
       {confirm.dialog}
     </Card>
   );

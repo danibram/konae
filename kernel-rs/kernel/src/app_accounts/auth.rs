@@ -536,6 +536,10 @@ impl AuthService {
             ).optional()?.ok_or_else(|| anyhow::anyhow!("Check the account ID and email in this app."))?;
             ensure!(state != "suspended", AuthError::AccountSuspended);
             ensure!(!verified, "This email is already verified.");
+            if state == "pending" || (replace_link && unset) {
+                ensure!(!db.prepare("SELECT 1 FROM passkeys WHERE user_id=?1")?.exists([user_id])?,
+                    "This account had a passkey. Send email verification instead.");
+            }
             if replace_link {
                 ensure!(approved && unset && state == "active", "Only an approved account without a password needs a setup link.");
             } else {
@@ -576,7 +580,8 @@ impl AuthService {
                 "SELECT u.id, u.email FROM account_challenges c JOIN app_users u ON u.id=c.user_id
                  WHERE c.token_hash=?1 AND c.scope=?2 AND c.purpose='verification'
                    AND c.consumed_at IS NULL AND c.expires_at>?3 AND u.email=c.email
-                   AND u.state='active' AND u.owner_verified_at IS NOT NULL AND u.password_hash=?4",
+                   AND u.state='active' AND u.owner_verified_at IS NOT NULL AND u.password_hash=?4
+                   AND NOT EXISTS(SELECT 1 FROM passkeys k WHERE k.user_id=u.id)",
                 params![hash, format!("setup:{}", self.scope), now, NO_PASSWORD],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             ).optional()?.ok_or(AuthError::InvalidChallenge)?;
@@ -733,14 +738,23 @@ impl AuthService {
                     [&email],
                     |row| row.get(0),
 ).optional()?.ok_or(AuthError::InvalidCredentials)?;
-            let approved = self.scope.starts_with("deployment:") && transaction.query_row(
+            let app = self.scope.starts_with("deployment:");
+            let approved = app && transaction.query_row(
                 "SELECT owner_verified_at IS NOT NULL FROM app_users WHERE id=?1", [&user_id], |r| r.get::<_, bool>(0),
+            )?;
+            let waiting_for_passkey = app && transaction.query_row(
+                "SELECT password_hash=?2
+                    AND EXISTS(SELECT 1 FROM passkey_audit WHERE user_id=?1 AND operation IN ('enroll','restart','reset'))
+                    AND NOT EXISTS(SELECT 1 FROM passkeys WHERE user_id=?1 AND revoked IS NULL)
+                 FROM app_users WHERE id=?1",
+                params![user_id, NO_PASSWORD], |r| r.get::<_, bool>(0),
             )?;
             transaction.execute(
                     "UPDATE app_users SET state = CASE
+                       WHEN ?5 THEN 'pending'
                        WHEN verified_at IS NOT NULL OR ?4 OR (?2 AND password_hash <> ?3) THEN 'active' ELSE 'pending' END
                      WHERE id = ?1",
-                    params![user_id, self.verification == Verification::Local, NO_PASSWORD, approved],
+                    params![user_id, self.verification == Verification::Local, NO_PASSWORD, approved, waiting_for_passkey],
                 )?;
             let state: String = transaction
                 .query_row("SELECT state FROM app_users WHERE id = ?1", [&user_id], |row| row.get(0))?;
@@ -1009,7 +1023,7 @@ pub(super) fn accept_without_password(db: &Connection, user: &str, token_hash: &
     retire_unverified_keys(db, user)?;
     db.execute(
         "UPDATE app_users SET password_hash = ?1, state = 'active', verified_at = COALESCE(verified_at, ?2) WHERE id = ?3",
-        params![unusable_password_hash()?, now, user],
+        params![NO_PASSWORD, now, user],
     )?;
     delete_pending_challenges(db, user)?;
     delete_user_sessions(db, user)?;
