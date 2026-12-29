@@ -13,6 +13,7 @@
     "build": "tsc -b && vite build --config vite.config.ts",
     "build:bun": "bun check -b && bun scripts/build-editor.ts",
     "test": "bun test --timeout 30000",
+    "test:guest": "bun scripts/test-guest.ts",
     "test:contracts": "bash scripts/test-contracts.sh",
     "test:e2e": "playwright test",
     "test:durable-mvp": "VITE_KONAE_DURABLE_STAGING=true bun run build && RUSTUP_TOOLCHAIN=1.91.0 cargo build --locked --manifest-path kernel-rs/Cargo.toml --bin konae && playwright test --config tests/durable-mvp/playwright.config.ts",
