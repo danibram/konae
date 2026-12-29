@@ -778,7 +778,7 @@ async fn v3_split_streams_restore_required_apps_from_s3_when_the_combined_point_
 }
 
 #[tokio::test]
-#[ignore = "requires isolated loopback S3 from tests/smoke/with-minio.py"]
+#[ignore = "requires isolated loopback S3 from tests/smoke/with-rustfs.py"]
 async fn interrupted_split_publication_retries_without_signing_a_partial_installation_point() {
     let root = scratch("v3-split-interrupted-publication");
     let live = root.join("live");

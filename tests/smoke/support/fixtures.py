@@ -12,7 +12,7 @@ SLEEPER = "startup-idle-beta.localhost"
 
 def storage(root, endpoint):
     if not endpoint.startswith("http://127.0.0.1:"):
-        raise ValueError("use with-minio.py")
+        raise ValueError("use with-rustfs.py")
     env = dict(os.environ, **installation.setting(root))
     env.update(KONAE_DOMAIN="localhost", KONAE_PUBLIC_ORIGIN="http://app.localhost",
                KONAE_STORAGE_SECRET="synthetic durable startup fixture key",

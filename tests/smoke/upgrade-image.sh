@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run only against the temporary volume and loopback MinIO created by upgrade.py.
 set -euo pipefail
 case "${0##*/}" in
   previous) image=$PREVIOUS_IMAGE ;;

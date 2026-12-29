@@ -1,5 +1,7 @@
+import json
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +14,19 @@ qualify, release_failures = module["qualify"], module["release_failures"]
 
 
 class SmokeCommands(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("rustfs") and shutil.which("mc"), "requires rustfs and mc on PATH")
+    def test_rustfs_meter_counts_upload_and_preserves_command_output(self):
+        command = [sys.executable, smoke / "with-rustfs.py", sys.executable, smoke / "s3-measure.py",
+                   "sh", "-ec", "mc pipe lab/konae-test/files/probe >/dev/null && mc cat lab/konae-test/files/probe"]
+        result = subprocess.run(command, input=b"probe\n", capture_output=True, timeout=60, check=True)
+        payload, report = result.stdout.splitlines(keepends=True)
+        self.assertEqual(payload, b"probe\n")
+        counts = json.loads(report)["s3ProxyCounters"]
+        self.assertGreaterEqual(counts["PUT"], 1)
+        self.assertGreaterEqual(counts["GET"], 1)
+        self.assertGreaterEqual(counts["receivedBytes"], len(payload))
+        self.assertGreaterEqual(counts["sentBytes"], len(payload))
+
     def test_require_assertions_before_starting_a_drill(self):
         for script in ("app-recovery.py", "block-retention.py", "copy-health.py", "upgrade.py"):
             with self.subTest(script=script):
@@ -23,7 +38,7 @@ class SmokeCommands(unittest.TestCase):
 class Placement(unittest.TestCase):
     def test_isolation_groups_smt_threads_and_keeps_small_workers_shared(self):
         with patch.object(sys, "path", [str(smoke), *sys.path]):
-            isolate = runpy.run_path(str(smoke / "with-minio.py"))["isolate_load_generator"]
+            isolate = runpy.run_path(str(smoke / "with-rustfs.py"))["isolate_load_generator"]
         with patch.object(sys, "platform", "linux"), \
                 patch("os.sched_getaffinity", create=True, side_effect=[{0, 1}, {0, 1, 2, 3}]), \
                 patch("os.sched_setaffinity", create=True) as place, \

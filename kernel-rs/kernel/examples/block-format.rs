@@ -32,7 +32,7 @@ async fn main() -> Result<()> {
         let bucket = env::var("KONAE_TEST_S3_BUCKET")?;
         ensure!(
             url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && bucket == "konae-test",
-            "Use a disposable loopback MinIO.");
+            "Use a disposable RustFS server on loopback.");
         let client = s3_client(&S3Settings {
             endpoint,
             bucket: bucket.clone(),

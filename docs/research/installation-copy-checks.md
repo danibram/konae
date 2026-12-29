@@ -23,11 +23,11 @@ cargo build --offline --locked --manifest-path kernel-rs/Cargo.toml --bin kernel
 python3 tests/smoke/copy-health.py kernel-rs/target/debug/kernel
 ```
 
-The tests under `copies::tests::integrity` use an in-process S3 server by default. To repeat them on MinIO, supply the endpoint, bucket and credentials of a disposable server through `KONAE_TEST_S3_ENDPOINT`, `KONAE_TEST_S3_BUCKET`, `KONAE_TEST_S3_ACCESS_KEY` and `KONAE_TEST_S3_SECRET_KEY`. Each run uses a fresh prefix. The mbpd lab's `with-minio` command creates the bucket, supplies these variables and removes the server and its storage when the command exits.
+The tests under `copies::tests::integrity` use an in-process S3 server by default. To repeat them on RustFS, supply the endpoint, bucket and credentials of a disposable server through `KONAE_TEST_S3_ENDPOINT`, `KONAE_TEST_S3_BUCKET`, `KONAE_TEST_S3_ACCESS_KEY` and `KONAE_TEST_S3_SECRET_KEY`. Each run uses a fresh prefix. The `tests/smoke/with-rustfs.py` launcher creates the bucket, supplies these variables and removes the server and its storage when the command exits.
 
 ```sh
-with-minio cargo test --offline --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib copies::tests::integrity
-with-minio bun test tests/copy-restore.integration.test.ts
+python3 tests/smoke/with-rustfs.py cargo test --offline --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib copies::tests::integrity
+python3 tests/smoke/with-rustfs.py bun test tests/copy-restore.integration.test.ts --timeout 120000
 ```
 
 The historical limit is the first trusted hash. If an old index has only a size and neither the cache nor a target manifest has a hash, a first capture can detect a missing or truncated blob. A same-length replacement made before that capture needs an independent reference. The copy checks read each indexed blob and each destination file. This run did not measure the cost at installation scale. The RPO calculation uses the beginning of capture as the conservative cut time across the installation.

@@ -393,7 +393,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+    #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
     async fn protected_search_reuses_and_invalidates_after_a_confirmed_commit() -> Result<()> {
         use aws_credential_types::Credentials;
         use aws_sdk_s3::{ Client, config::{BehaviorVersion, Region}, };

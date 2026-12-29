@@ -10,7 +10,7 @@ pub(super) fn ids(path: &Path) -> Result<Vec<i64>> {
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn inline_point_survives_sweeps_snapshot_and_restart() -> Result<()> {
     let (client, bucket) = store()?;
     let folder = format!("apps/{}/data", Uuid::new_v4().simple());
@@ -101,13 +101,13 @@ pub(super) async fn app_writer(repo: &Repository, root: &Scratch) -> Result<Writ
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn inline_tail_requires_its_exact_external_predecessor_before_sweeping() -> Result<()> {
     check_missing_segment(false).await
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn old_inline_tail_cannot_hide_a_missing_middle_segment() -> Result<()> {
     check_missing_segment(true).await
 }
@@ -209,7 +209,7 @@ async fn check_missing_segment(middle: bool) -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn sealing_a_closed_database_keeps_its_history_and_refuses_a_live_lease() -> Result<()> {
     for payload in [16, 262144] {
         let fault = Arc::new(LoseHeadResponse::default());
@@ -270,7 +270,7 @@ async fn sealing_a_closed_database_keeps_its_history_and_refuses_a_live_lease() 
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn split_tail_survives_sweep_and_a_copy_survives_prefix_loss() -> Result<()> {
     let (client, bucket) = store()?;
     let folder = format!("apps/{}/data", Uuid::new_v4().simple());

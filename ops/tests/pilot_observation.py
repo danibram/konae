@@ -1,19 +1,14 @@
 """Observe the pilot process, its staging tree and the disposable S3 server."""
-from collections import Counter, defaultdict
 from contextlib import contextmanager
 import ctypes
-import http.client
-import json
 import os
 from pathlib import Path
 import re
 import socket
 import subprocess
 import tempfile
-from threading import Condition, Event, Thread
+from threading import Event, Thread
 import time
-from urllib.parse import parse_qs, urlsplit
-import uuid
 
 
 def tree_bytes(root):
@@ -106,98 +101,3 @@ def observed_server(binary, env, request, result, ready_event=None):
                                           rb"Copy released writers after (\d+) ms \(drain (\d+) ms\)\. The file index changed", output)]
             result["materializeMs"] = [int(ms) for ms in re.findall(
                 rb"Copy materialized the pinned database and file views in (\d+) ms", output)]
-
-
-class Traffic:
-    """Count MinIO trace records at the server, grouped by phase and object prefix."""
-    def __init__(self, mc):
-        self.mc = mc
-        endpoint = urlsplit(os.environ["KONAE_TEST_S3_ENDPOINT"])
-        if endpoint.scheme != "http" or endpoint.hostname != "127.0.0.1" or not endpoint.port:
-            raise ValueError("Traffic observation requires disposable loopback MinIO")
-        self.port = endpoint.port
-        self.phase = "setup"
-        self.counters = {}
-        self.before = None
-        self.stats = defaultdict(lambda: defaultdict(Counter))
-        self.marker = "pilot-marker-" + uuid.uuid4().hex
-        self.seen = 0
-        self.condition = Condition()
-
-    def consume(self):
-        for line in self.proc.stdout:
-            row = json.loads(line)
-            key = row["path"].removeprefix("/konae-test/") or parse_qs(row["query"]).get("prefix", [""])[0]
-            with self.condition:
-                if key == self.marker:
-                    self.seen += 1
-                    self.condition.notify_all()
-                    continue
-                group = key.split("/", 1)[0]
-                target = {"files": "source", "copies": "s3", "copies-v3": "s3-v3"}.get(group, "bucket")
-                counts = self.stats[self.phase][target]
-                counts[row["api"]] += 1
-                counts["receivedBytes"] += row["callStats"]["rx"]
-                counts["sentBytes"] += row["callStats"]["tx"]
-
-    def snapshot(self):
-        metrics = subprocess.check_output([self.mc, "admin", "prometheus", "metrics", "--api-version", "v3",
-                                           "lab", "api"], text=True, timeout=10)
-        counters = {}
-        for line in metrics.splitlines():
-            name = line.partition("{")[0]
-            if 'type="s3"' not in line:
-                continue
-            if name == "minio_api_requests_total":
-                name = re.search(r'name="([^"]+)"', line)[1]
-            elif name in {"minio_api_requests_traffic_received_bytes", "minio_api_requests_traffic_sent_bytes"}:
-                name = name.removeprefix("minio_api_requests_traffic_")
-            else:
-                continue
-            counters[name] = int(float(line.rsplit(" ", 1)[1]))
-        return counters
-
-    def boundary(self, phase):
-        if self.before is not None:
-            after = self.snapshot()
-            assert all(after.get(k, 0) >= v for k, v in self.before.items()), "MinIO counter reset"
-            self.counters[self.phase] = {k: v - self.before.get(k, 0) for k, v in after.items()
-                                         if v != self.before.get(k, 0)}
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            with self.condition:
-                previous = self.seen
-            # Keep the observer's requests separate from the operations under test.
-            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-            try:
-                conn.request("HEAD", "/konae-test/" + self.marker)
-                response = conn.getresponse()
-                response.read()
-                if response.status not in (403, 404):
-                    raise RuntimeError("Unexpected response to the MinIO trace marker")
-            finally:
-                conn.close()
-            with self.condition:
-                if self.condition.wait_for(lambda: self.seen > previous, .4):
-                    self.phase = phase
-                    self.before = self.snapshot()
-                    return
-        raise TimeoutError("MinIO trace missed the phase marker")
-
-    def __enter__(self):
-        self.proc = subprocess.Popen([self.mc, "admin", "trace", "--json", "--call", "s3", "lab"],
-                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        self.thread = Thread(target=self.consume)
-        self.thread.start()
-        try:
-            self.boundary("setup")
-        except BaseException:
-            self.__exit__(None, None, None)
-            raise
-        return self
-
-    def __exit__(self, *_):
-        self.proc.terminate()
-        self.proc.wait(timeout=10)
-        self.thread.join(timeout=10)
-        self.proc.stdout.close()

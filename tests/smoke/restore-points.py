@@ -1,4 +1,4 @@
-"""Restore apps and a whole installation from the points kept beside the data. Use with-minio.py."""
+"""Restore apps and a whole installation from the points kept beside the data. Use with-rustfs.py."""
 import argparse
 import hashlib
 import json

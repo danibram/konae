@@ -2,7 +2,7 @@ import { defineConfig } from "playwright/test";
 
 export default defineConfig({
   testDir: "./tests/e2e",
-  testMatch: "**/minio-deployment.e2e.ts",
+  testMatch: "**/rustfs-deployment.e2e.ts",
   fullyParallel: false,
   workers: 1,
   timeout: 60_000,

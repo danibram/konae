@@ -289,7 +289,7 @@ def main():
         assert alias.scheme == "http" and alias.hostname == "127.0.0.1"
         remote = Remote(args.mc,uuid.uuid4().hex)
     else:
-        print("SKIP S3 destination (pass --mc inside with-minio)", flush=True)
+        print("SKIP S3 destination (pass --mc inside with-rustfs.py)", flush=True)
         if args.require_s3 or args.marker:
             parser.error("S3 destination required")
     if not args.marker:

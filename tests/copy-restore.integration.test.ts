@@ -17,10 +17,10 @@ const s3Env = {
   KONAE_S3_ENDPOINT: s3Endpoint ?? "",
   KONAE_S3_ACCESS_KEY: process.env.KONAE_TEST_S3_ACCESS_KEY ?? "",
   KONAE_S3_SECRET_KEY: process.env.KONAE_TEST_S3_SECRET_KEY ?? "", KONAE_S3_BUCKET: s3Bucket };
-const minio = Boolean(s3Endpoint);
-if (!minio) console.warn("SKIP S3 restore: no disposable KONAE_TEST_S3_ENDPOINT supplied.");
+const rustfs = Boolean(s3Endpoint);
+if (!rustfs) console.warn("SKIP S3 restore: no disposable KONAE_TEST_S3_ENDPOINT supplied.");
 else if (new URL(s3Endpoint!).hostname !== "127.0.0.1" || Object.values(s3Env).some(value => !value)) {
-  throw Error("Provide a loopback MinIO endpoint and its disposable bucket and credentials.");
+  throw Error("Provide a loopback RustFS endpoint and its disposable bucket and credentials.");
 }
 
 beforeAll(async () => {
@@ -348,7 +348,7 @@ describe("copies off the volume", () => {
     }
   }, 240_000);
 
-  test.skipIf(!minio)("an S3 copy restores into an empty data directory and serves the same app", async () => {
+  test.skipIf(!rustfs)("an S3 copy restores into an empty data directory and serves the same app", async () => {
     const scratch = await mkdtemp(path.join(tmpdir(), "konae-copy-s3-"));
     const bucket = new Bun.S3Client({ endpoint: s3Endpoint, bucket: s3Bucket, accessKeyId: s3Env.KONAE_S3_ACCESS_KEY, secretAccessKey: s3Env.KONAE_S3_SECRET_KEY });
     const keys = async (prefix: string) => {

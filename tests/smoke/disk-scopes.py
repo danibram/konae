@@ -1,4 +1,4 @@
-"""Check the exact contents of partial repositories using a loopback MinIO."""
+"""Check the exact contents of partial repositories with RustFS on loopback."""
 import json
 import os
 from pathlib import Path
