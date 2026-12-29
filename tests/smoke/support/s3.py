@@ -1,9 +1,10 @@
 """Forward signed S3 requests and interrupt selected requests for recovery drills."""
 import time
+from collections import Counter, defaultdict
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Lock, Thread
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 
 class S3Gate:
@@ -66,7 +67,7 @@ class S3Gate:
                                      if name.lower() not in {"authorization", "x-amz-security-token"}},
                          "body": body}
                 with gate.lock:
-                    gate.events.append(event)
+                    counter = gate.record(event)
                     should_gate = (gate.path_matches(self.path) and gate.method in (None, self.command)
                                    and gate.stage is not None
                                    and not gate.waiting_puts
@@ -105,6 +106,9 @@ class S3Gate:
                     if gate.edit_body:
                         payload = gate.edit_body(self.path, payload)
                     event["finished"] = time.monotonic()
+                    if counter is not None:
+                        with gate.lock:
+                            counter["sentBytes"] += len(payload)
                     event["status"] = response.status
                     if self.command == "PUT" and not gate.path_matches(self.path) and 200 <= response.status < 300:
                         with gate.lock:
@@ -171,6 +175,9 @@ class S3Gate:
         self.thread.start()
         return self
 
+    def record(self, event):
+        self.events.append(event)
+
     def observe(self):
         with self.lock:
             return list(self.events)
@@ -214,3 +221,30 @@ class S3Gate:
     def __exit__(self, *_exc):
         self.open()
         self.close()
+
+
+class S3Meter(S3Gate):
+    """Count requests and body bytes by phase without keeping the test objects."""
+
+    def __init__(self, upstream):
+        super().__init__(upstream)
+        self.phase = "setup"
+        self.stats = defaultdict(lambda: defaultdict(Counter))
+
+    def boundary(self, phase):
+        with self.lock:
+            self.phase = phase
+
+    def record(self, event):
+        url = urlsplit(event["path"])
+        key = url.path.strip("/").partition("/")[2] or parse_qs(url.query).get("prefix", [""])[0]
+        group = key.split("/", 1)[0]
+        target = {"files": "source", "copies": "s3", "copies-v3": "s3-v3"}.get(group, "bucket")
+        counts = self.stats[self.phase][target]
+        counts[event["method"]] += 1
+        counts["receivedBytes"] += len(event["body"])
+        return counts
+
+    def totals(self):
+        with self.lock:
+            return {phase: sum(groups.values(), Counter()) for phase, groups in self.stats.items()}

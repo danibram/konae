@@ -479,13 +479,13 @@ async fn common_cut_timeout_and_abort_reopen_admission_in_drain() {
 }
 
 #[tokio::test]
-#[ignore = "requires an exclusive empty MinIO bucket through with-minio"]
-async fn common_cut_minio_reuses_an_id_with_and_without_bucket_versions() {
+#[ignore = "requires an exclusive empty RustFS bucket through with-rustfs.py"]
+async fn common_cut_rustfs_reuses_an_id_with_and_without_bucket_versions() {
     use crate::file_store::{S3Settings, S3Store};
     use aws_sdk_s3::types::{BucketVersioningStatus, VersioningConfiguration};
     let settings =
         S3Settings::files(&|name| std::env::var(name.replacen("KONAE_", "KONAE_TEST_", 1)).ok())
-.unwrap().expect("Run with-minio to supply the disposable bucket and credentials.");
+.unwrap().expect("Run with-rustfs.py to supply the disposable bucket and credentials.");
     assert!(settings.endpoint.starts_with("http://127.0.0.1:"));
     let client = crate::file_store::s3_client(&settings);
     let bucket = &settings.bucket;
@@ -550,7 +550,7 @@ async fn common_cut_minio_reuses_an_id_with_and_without_bucket_versions() {
 }
 
 #[tokio::test]
-#[ignore = "requires an exclusive empty MinIO bucket through with-minio"]
+#[ignore = "requires an exclusive empty RustFS bucket through with-rustfs.py"]
 async fn confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_pause() -> Result<()> {
     use crate::app_recovery::{StorageConfig, Store, auxiliary::{self, Kind}};
     use crate::file_store::{FileStore, S3Settings, S3Store, s3_client};
@@ -558,7 +558,7 @@ async fn confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_
 
     let settings = S3Settings::files(&|name| {
         std::env::var(name.replacen("KONAE_", "KONAE_TEST_", 1)).ok()
-    })?.context("MinIO test credentials are unavailable.")?;
+    })?.context("RustFS test credentials are unavailable.")?;
     let storage = StorageConfig {
         bootstrap: false,
         s3: settings,
@@ -567,7 +567,7 @@ async fn confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_
     };
     let scratch = crate::temporary::TemporaryDirectory::create(
         &std::env::temp_dir(),
-        ".konae-app-history-minio-",
+        ".konae-app-history-rustfs-",
     )?;
     let root = scratch.0.clone();
     let live = root.join("live");
@@ -925,7 +925,7 @@ async fn confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_
         &signed_restore,
     )
     .await
-    .context("Could not restore the exact signed app point from MinIO.")?;
+    .context("Could not restore the exact signed app point from RustFS.")?;
     crate::copies::validation::check_materialized(&signed_restore, &signed_inventory.files)?;
     crate::copies::restore_portable_app_history(
         &signed_restore,

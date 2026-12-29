@@ -227,12 +227,21 @@ bun run build
 bun test --timeout 30000
 bun run test:e2e:local
 # Needs the Docker stack
-bun run test:e2e:minio
+bun run test:e2e:rustfs
 ```
 
 With Bun 1.5, `bun run build:bun` checks types and bundles the editor into `out/editor-bun/`. Set `KONAE_EDITOR_DIR` to that directory to try it locally. Releases still use `bun run build` with TypeScript and Vite.
 
-Some integration tests copy to an S3 store. They read `KONAE_TEST_S3_ENDPOINT`, `http://127.0.0.1:9000` by default, with the `konae` credentials and the `konae` bucket that `docker compose up minio minio-init` creates.
+The local stack and the [recovery tests](./.github/workflows/recovery.yml) use RustFS. Compose starts `rustfs` and `rustfs-init` and creates the `konae` bucket at `http://127.0.0.1:9000`.
+
+For an isolated test on Linux x86-64, Linux ARM64 or Apple silicon, install RustFS and the `mc` client in a temporary directory. The launcher creates an empty bucket with fresh credentials, sets `KONAE_TEST_S3_*` for the command and removes the store on exit.
+
+```bash
+lab=$(mktemp -d)
+bash tests/smoke/install-rustfs.sh "$lab"
+export PATH="$lab:$PATH"
+python3 tests/smoke/with-rustfs.py bun test tests/copy-restore.integration.test.ts --timeout 120000
+```
 
 ## Status
 
@@ -243,8 +252,6 @@ Konae runs as a self-hosted installation. A version tag publishes `ghcr.io/danib
 - App release history. A publish replaces the app's built files, with no rollback.
 - Quotas shown to owners, alerts and account closing.
 - `"access": "granted"` on an action. Both doors refuse it until the Kernel supports deployment grants.
-
-The local stack uses RustFS. The [recovery tests](./.github/workflows/recovery.yml) run against MinIO.
 
 ## License
 

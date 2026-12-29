@@ -1,6 +1,6 @@
-"""Crash durable wake producers and cron slot claims against disposable MinIO.
+"""Crash durable wake producers and cron slot claims against disposable RustFS.
 
-Run through tests/smoke/with-minio.py. The script publishes one synthetic app,
+Run through tests/smoke/with-rustfs.py. The script publishes one synthetic app,
 then kills the Kernel at the app-head PUT before or after its S3 confirmation.
 All application effects are checked through normal app actions/download routes;
 the durable deadline and receipt rows are read back from their owning stores.
@@ -733,8 +733,6 @@ def main():
         env.pop("KONAE_STORAGE_BOOTSTRAP", None)
         with sqlite3.connect(root / "konae.sqlite") as db:
             assert db.execute("SELECT COUNT(*) FROM installation_app_wake_migrations").fetchone()[0] == 4
-        # Exercise the documented recovery path with no prior local build to
-        # retain. This is an isolated app tree in the temporary MinIO fixture.
         shutil.rmtree(root / "apps" / APP)
         rebuild = rebuild_recovered_app(kernel_binary, env, root, source_builder, bun)
         assert rebuild["rebuilt"], rebuild

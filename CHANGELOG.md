@@ -6,6 +6,11 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+
+- The [S3 tests and recovery drills](./README.md#tests) now use RustFS 1.0.4. Run `bun run test:e2e:rustfs` against the local stack or `python3 tests/smoke/with-rustfs.py <command>` for an isolated bucket. Compose now calls the services `rustfs` and `rustfs-init` and keeps the existing `minio-data` volume.
+- The [copy tests](./docs/reference/block-copies.md#repeat-the-lab) now count HTTP requests and body bytes through a local proxy. The new counts exclude headers, so they differ from earlier MinIO server metrics.
+
 ## [0.35.1] - 2026-12-29
 
 ### Fixed

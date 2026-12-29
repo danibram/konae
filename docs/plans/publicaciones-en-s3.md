@@ -64,7 +64,7 @@ Mantener en disco SQLite y sus diarios, la identidad y el bloqueo del nodo, conf
 
 ## Cómo aprobar cada cambio
 
-Ampliar la [prueba de reinicio con MinIO](../../tests/smoke/durable-restart.py). Hoy cubre dos apps, sesiones, fallos de caché, un adjunto ausente y conexiones en espera. Falta medir el relevo completo con el supervisor de la instalación. Usar una app sintética antes de migrar una con usuarios.
+Ampliar la [prueba de reinicio con RustFS](../../tests/smoke/durable-restart.py). Hoy cubre dos apps, sesiones, fallos de caché, un adjunto ausente y conexiones en espera. Falta medir el relevo completo con el supervisor de la instalación. Usar una app sintética antes de migrar una con usuarios.
 
 | Prueba | Criterio para avanzar |
 | --- | --- |

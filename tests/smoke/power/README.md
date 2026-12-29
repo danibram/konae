@@ -4,10 +4,10 @@ Run these drills on disposable fixtures. The tests use synthetic credentials, ro
 
 ## Simulate loss and concurrent writers
 
-Use the native Konae binary, MinIO and mc. Run from the repository root.
+Use the native Konae binary, RustFS and mc. Run from the repository root.
 
 ```sh
-python3 -B tests/smoke/with-minio.py python3 -Bu tests/smoke/disk-loss.py "$binary"
+python3 -B tests/smoke/with-rustfs.py python3 -Bu tests/smoke/disk-loss.py "$binary"
 ```
 
 The drill keeps an independent authority while it destroys disposable data directories. It checks the same disk, a clone, a changed provider ID and a paused writer. It revokes an invitation and suspends an active session during the outage. After recovery, it checks that foreign, missing, incomplete and damaged records keep the service closed. Only one of two staged restores can take over. Count the rows lost since the last S3 cut separately from the access checks.

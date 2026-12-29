@@ -10,7 +10,7 @@ elif [[ $# == 1 ]]; then
 else
   exit 2
 fi
-arch=$(bash tests/smoke/install-minio.sh "$work" | tail -1)
+arch=$(bash tests/smoke/install-rustfs.sh "$work" | tail -1)
 for role in previous candidate; do
   install -m 755 tests/smoke/upgrade-image.sh "$work/$role"
 done
@@ -21,7 +21,7 @@ if [[ $# == 1 && -z "${KONAE_RELEASE_EVIDENCE:-}" && "$CANDIDATE_IMAGE" =~ ^sha2
 else
   docker pull "$CANDIDATE_IMAGE"
 fi
-python3 tests/smoke/with-minio.py python3 tests/smoke/upgrade.py \
+python3 tests/smoke/with-rustfs.py python3 tests/smoke/upgrade.py \
   "$work/previous" "$work/candidate" --image --report "$report"
 if [[ $# == 4 ]]; then
   [[ "$arch" == "$3" ]]

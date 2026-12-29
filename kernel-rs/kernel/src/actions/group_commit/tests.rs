@@ -210,7 +210,7 @@ impl Intercept for ObservePublication {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn protected_actions_reply_after_publication_and_fence_reads_on_failure() -> Result<()> {
     use axum::{ Router, body::{Body, to_bytes}, http::Request, };
     use tower::ServiceExt;

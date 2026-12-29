@@ -34,13 +34,12 @@ async fn read_pilot_cut() -> Result<()> {
     Ok(())
 }
 
-/// Replay the local cut on an empty MinIO so a failed live S3 cut cannot mask a format defect.
 #[tokio::test]
 #[ignore = "run through ops/tests/writer-pilot.py with disposable repositories"]
 async fn replay_pilot_cut() -> Result<()> {
     let endpoint = url::Url::parse(&std::env::var("KONAE_S3_ENDPOINT")?)?;
     ensure!(endpoint.scheme() == "http" && endpoint.host_str() == Some("127.0.0.1"));
-    let (client, bucket) = crate::copy_bucket_from_env()?.context("Missing MinIO")?;
+    let (client, bucket) = crate::copy_bucket_from_env()?.context("Missing RustFS")?;
     ensure!(bucket == "konae-test");
     let scope = pilot_scope(&std::env::var("PILOT_BINARY")?);
     let id = std::env::var("PILOT_COPY")?;

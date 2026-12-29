@@ -1,4 +1,4 @@
-"""Check an idle S3 app with a private file using with-minio.py."""
+"""Check an idle S3 app with a private file using with-rustfs.py."""
 import os
 import subprocess
 import sys

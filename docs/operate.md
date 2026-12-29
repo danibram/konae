@@ -56,14 +56,14 @@ Keep an operator-owned list of critical routes outside the served tree. Include 
 
 Run `python3 ops/verify-deployment.py /etc/konae/probes.json` through the public proxy before stopping and after starting. Supply the entire app cookie in the named environment variable. The command exits nonzero for missing probes, redirects, failures or changed results. It prints names, durations and outcomes. Keep probe names free of secrets. Stop promotion on failure. A failed baseline calls for investigation before an upgrade. For a failed candidate, check which routes failed and whether the previous binary can read the current data before reverting.
 
-Before a [server restart](#restart-on-the-same-volume), rehearse the two binaries on a disposable volume. Use `tests/smoke/layout-upgrade.py` for installations created by 0.29.1. The round trip below uses layout 2. Install MinIO and mc on PATH. The test signs in again on each version, checks both published apps, exercises a private attachment and repeats an idempotent mutation. It writes one JSON report.
+Before a [server restart](#restart-on-the-same-volume), rehearse the two binaries on a disposable volume. Use `tests/smoke/layout-upgrade.py` for installations created by 0.29.1. The round trip below uses layout 2. Put [RustFS and `mc`](../README.md#tests) on PATH. The test signs in again on each version, checks both published apps, exercises a private attachment and repeats an idempotent mutation. It writes one JSON report.
 
 ```sh
-python3 tests/smoke/with-minio.py python3 tests/smoke/upgrade.py ./previous/konae ./candidate/konae --report upgrade.json
-python3 tests/smoke/with-minio.py python3 tests/smoke/traffic-restart.py ./candidate/konae --cycles 30 --report traffic.json
+python3 tests/smoke/with-rustfs.py python3 tests/smoke/upgrade.py ./previous/konae ./candidate/konae --report upgrade.json
+python3 tests/smoke/with-rustfs.py python3 tests/smoke/traffic-restart.py ./candidate/konae --cycles 30 --report traffic.json
 ```
 
-Release automation rehearses both Konae image architectures on Linux against the last published release before moving the tags. For a different installed version run `bash tests/smoke/rehearse-images.sh upgrade.json` on a disposable Linux Docker host with `PREVIOUS_IMAGE` and `CANDIDATE_IMAGE` set to full image references pinned by digest. The test uses host networking to reach loopback MinIO. The standalone Kernel image has no owner project API and uses the separate recovery tests.
+Release automation rehearses both Konae image architectures on Linux against the last published release before moving the tags. For a different installed version run `bash tests/smoke/rehearse-images.sh upgrade.json` on a disposable Linux Docker host with `PREVIOUS_IMAGE` and `CANDIDATE_IMAGE` set to full image references pinned by digest. The test uses host networking to reach loopback RustFS. The standalone Kernel image has no owner project API and uses the separate recovery tests.
 
 ### Update the editor independently
 
@@ -652,7 +652,7 @@ The command stages the installation, replays the app histories, checks the files
 
 #### Verify one app while other apps run
 
-Use an isolated recovery host with temporary disk space, read access to a signed split v3 copy and an empty disposable MinIO bucket named `konae-restore-drill` on 127.0.0.1. Set `KONAE_COPY_S3_*` for the copy source, `KONAE_COPY_SECRET` for the copy, the original `KONAE_STORAGE_SECRET` and `KONAE_STORAGE_S3_*` for the disposable bucket. Leave bootstrap unset. Use a private temporary directory and keep the live volume unmounted.
+Use an isolated recovery host with temporary disk space, read access to a signed split v3 copy and an empty disposable RustFS bucket named `konae-restore-drill` on 127.0.0.1. Set `KONAE_COPY_S3_*` for the copy source, `KONAE_COPY_SECRET` for the copy, the original `KONAE_STORAGE_SECRET` and `KONAE_STORAGE_S3_*` for the disposable bucket. Leave bootstrap unset. Use a private temporary directory and keep the live volume unmounted.
 
 ```sh
 konae restore --verify-only --app "$APP_ID" --copy "$COPY_ID" --from "$COPY_SOURCE"
@@ -1212,7 +1212,7 @@ Published apps get addresses such as `http://tiny-tasks.localhost:8080`, or `htt
 
 Compose publishes the gateway and the S3 API on `127.0.0.1` only. The Konae container binds `0.0.0.0` inside the Compose network with the development setup key, so the Compose file sets `KONAE_ALLOW_DEFAULT_KEY=1`. Do not copy that setting to a reachable installation.
 
-The S3 store is RustFS, in the Compose service named `minio`. Its API answers at [http://localhost:9000](http://localhost:9000) with the development credentials `konae` and `konae-secret`. Compose creates one private `konae` bucket and names it in `KONAE_S3_BUCKET`, so file bytes go under `<app id>/<file id>` at the bucket root. Set `KONAE_COPY_S3=1` to send copies under `copies/` as well. The bucket must exist before the Kernel starts. `docker compose down -v` starts the stack with empty volumes.
+The `rustfs` service keeps the existing `minio-data` volume so the file index still points to the same objects. Its API answers at [http://localhost:9000](http://localhost:9000) with the development credentials `konae` and `konae-secret`. Compose creates one private `konae` bucket and names it in `KONAE_S3_BUCKET`, so file bytes go under `<app id>/<file id>` at the bucket root. Set `KONAE_COPY_S3=1` to send copies under `copies/` as well. The bucket must exist before the Kernel starts. `docker compose down -v` starts the stack with empty volumes.
 
 Without `KONAE_STORAGE_*`, the Kernel's volume stays the authority. Every app folder lives there, and mutations run against the live database. A Kernel started on an empty volume serves nothing until `restore` installs a copy. See [Data directory and copies](#data-directory-and-copies).
 
@@ -1394,11 +1394,11 @@ Use `apply` within 24 hours with the same configuration. A broken baseline, lost
 
 ## Measure two apps on the same writer
 
-Build the release binary. Install MinIO and mc on the test host. The helper starts a temporary loopback bucket and the test creates two synthetic apps with separate accounts. Run this on a test volume with room for the publications and their recovery histories.
+Build the release binary. Install [RustFS and `mc`](../README.md#tests) on the test host. The helper starts a temporary loopback bucket and the test creates two synthetic apps with separate accounts. Run this on a test volume with room for the publications and their recovery histories.
 
 ```sh
 cargo build --manifest-path kernel-rs/Cargo.toml --release --locked --bin konae
-TOKIO_WORKER_THREADS=2 python3 tests/smoke/with-minio.py --isolate-cpus \
+TOKIO_WORKER_THREADS=2 python3 tests/smoke/with-rustfs.py --isolate-cpus \
   python3 tests/smoke/operating-capacity.py kernel-rs/target/release/konae \
   --delay-ms 30 --dormant 1 --report capacity.json
 ```
@@ -1407,7 +1407,7 @@ The test runs one writer, eight writers and a client alternating 32 KiB and 1 Mi
 
 Compare `neighborP95Ratio` with the idle sample in the same run. Check `alphaHeadPuts` and `writesPerHeadPut` for batching. The report sets `ok` to false if the idle p95 reaches 10 ms or a loaded p95 reaches 1.20 times the idle p95. Pass `--enforce` to make these failures exit nonzero. Short PR runs exercise the workload without qualifying the binary. A release uses [another rule](./releasing.md#how-the-workflow-builds-it), which compares two versions on the same worker.
 
-On Linux workers with enough cores, `--isolate-cpus` runs the Kernel on a separate CPU set from MinIO and the load generator. The reader runs in its own process so the simulated store and the writers cannot hold its Python interpreter lock. The report lists the server CPUs, reader CPU and remaining generator CPUs. A null `serverCpus` means the processes shared the worker. Compare trials with the same placement and inspect any failures before promotion.
+On Linux workers with enough cores, `--isolate-cpus` runs the Kernel on a separate CPU set from RustFS and the load generator. The reader runs in its own process so the simulated store and the writers cannot hold its Python interpreter lock. The report lists the server CPUs, reader CPU and remaining generator CPUs. A null `serverCpus` means the processes shared the worker. Compare trials with the same placement and inspect any failures before promotion.
 
 The report separates HTTP time from the delay before dispatch. The loopback drill sets `KONAE_TEST_TIMING` to `1` on a test process bound to `127.0.0.1`. Its runtime responses include `Server-Timing` values for installation admission, routing, caller lookup, action handling and final checks. Leave that setting off on a serving installation. The upload report measures reservation, the object PUT, the interval from the object store response to confirmation, and download. Percentiles of separate phases do not add up to the percentile of a whole request.
 

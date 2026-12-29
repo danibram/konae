@@ -6,7 +6,7 @@ networks:
         - subnet: 172.30.10.0/24
 
 services:
-  minio:
+  rustfs:
     image: rustfs/rustfs@sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2
     environment:
       RUSTFS_ACCESS_KEY: konae
@@ -16,17 +16,17 @@ services:
     volumes:
       - minio-data:/data
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/minio/health/live"]
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/health/ready"]
       interval: 2s
       timeout: 2s
       retries: 30
     networks:
       - konae
 
-  minio-init:
+  rustfs-init:
     image: amazon/aws-cli:2.39.5
     depends_on:
-      minio:
+      rustfs:
         condition: service_healthy
     environment:
       AWS_ACCESS_KEY_ID: konae
@@ -35,8 +35,8 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - >-
-        aws --endpoint-url http://minio:9000 s3 mb s3://konae ||
-        aws --endpoint-url http://minio:9000 s3api head-bucket --bucket konae
+        aws --endpoint-url http://rustfs:9000 s3 mb s3://konae ||
+        aws --endpoint-url http://rustfs:9000 s3api head-bucket --bucket konae
     networks:
       - konae
 
@@ -62,7 +62,7 @@ services:
         FUNCTIONS_PREPARER_SHA256: ${KONAE_FUNCTIONS_PREPARER_SHA256:?run scripts/dev-compose.sh or set the preparer hash}
         FUNCTIONS_DENO_RUNNER_SHA256: ${KONAE_FUNCTIONS_DENO_RUNNER_SHA256:?run scripts/dev-compose.sh or set the Deno runner hash}
     depends_on:
-      minio-init:
+      rustfs-init:
         condition: service_completed_successfully
     environment:
       KONAE_BIND: "0.0.0.0"
@@ -72,7 +72,7 @@ services:
       KONAE_KERNEL_PORT: "8787"
       KONAE_DOMAIN: localhost
       KONAE_PUBLIC_PORT: "8080"
-      KONAE_S3_ENDPOINT: http://minio:9000
+      KONAE_S3_ENDPOINT: http://rustfs:9000
       KONAE_S3_REGION: us-east-1
       KONAE_S3_ACCESS_KEY: konae
       KONAE_S3_SECRET_KEY: konae-secret

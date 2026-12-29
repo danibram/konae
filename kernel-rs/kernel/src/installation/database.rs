@@ -205,7 +205,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "requires isolated loopback S3 from tests/smoke/with-minio.py"]
+    #[ignore = "requires isolated loopback S3 from tests/smoke/with-rustfs.py"]
     async fn installation_database_routes_by_path_and_waits_for_the_writer() -> Result<()> {
         use crate::app_recovery::storage::INSTALLATION_ID;
         use crate::file_store::{S3Settings, s3_client};

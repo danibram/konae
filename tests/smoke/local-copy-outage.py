@@ -1,4 +1,4 @@
-"""Run with with-minio.py and a Konae binary. Use only a disposable copy bucket."""
+"""Run with with-rustfs.py and a Konae binary. Use only a disposable copy bucket."""
 import os
 from pathlib import Path
 import subprocess

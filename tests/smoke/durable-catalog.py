@@ -1,6 +1,6 @@
-"""Exercise durable route and Call recovery through the Kernel on loopback MinIO.
+"""Exercise durable route and Call recovery through the Kernel on loopback RustFS.
 
-Run with tests/smoke/with-minio.py and pass the Konae binary. Optionally pass
+Run with tests/smoke/with-rustfs.py and pass the Konae binary. Optionally pass
 --bootstrap-binary to start with a build that predates the route catalog.
 """
 import argparse

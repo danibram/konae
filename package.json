@@ -23,7 +23,7 @@
     "test:durable-mvp:native-profile": "bun tests/durable-mvp/native-handoff-profile.mjs \"$PWD/kernel-rs/target/debug/konae\"",
     "test:durable-mvp:native-profile:bounded": "KONAE_PROFILE_NATIVE_LIMIT=250 KONAE_PROFILE_NATIVE_BYTES=786432 bun tests/durable-mvp/native-handoff-profile.mjs \"$PWD/kernel-rs/target/debug/konae\"",
     "test:durable-mvp:providers": "bun scripts/durable-provider-smoke.mjs \"$PWD\"",
-    "test:e2e:minio": "playwright test --config playwright.minio.config.ts",
+    "test:e2e:rustfs": "playwright test --config playwright.rustfs.config.ts",
     "test:e2e:local": "playwright test --config playwright.local.config.ts",
     "konae": "bun run scripts/konae.ts",
     "docs:site": "bun run scripts/docs-site.ts",

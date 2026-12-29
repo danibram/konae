@@ -115,13 +115,13 @@ impl Intercept for HoldHeadWrites {
 struct HoldHeadWrites(Arc<DelayRenewal>);
 
 #[tokio::test(start_paused = true)]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn late_renewal_after_a_retry_is_still_our_own_head() -> Result<()> {
     hold_clock(late_renewal(false)).await
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn late_renewal_cannot_extend_the_original_deadline() -> Result<()> {
     hold_clock(late_renewal(true)).await
 }
@@ -438,7 +438,7 @@ impl Drop for Scratch {
 }
 
 #[test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 fn a_clean_writer_recovers_all_confirmed_writes_after_sigkill() -> Result<()> {
     let root = Scratch::new()?;
     let id = Uuid::new_v4().simple().to_string();
@@ -479,7 +479,7 @@ fn a_clean_writer_recovers_all_confirmed_writes_after_sigkill() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn an_expired_writer_is_fenced_and_a_missing_segment_prevents_startup() -> Result<()> {
     let root = Scratch::new()?;
     let id = Uuid::new_v4().simple().to_string();
@@ -514,7 +514,7 @@ async fn an_expired_writer_is_fenced_and_a_missing_segment_prevents_startup() ->
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_successful_head_with_a_lost_response_is_confirmed_by_readback() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -539,7 +539,7 @@ async fn a_successful_head_with_a_lost_response_is_confirmed_by_readback() -> Re
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn close_releases_only_the_owned_app_head_and_confirms_a_lost_response() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -587,7 +587,7 @@ async fn close_releases_only_the_owned_app_head_and_confirms_a_lost_response() -
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn close_cannot_release_a_replaced_or_unconfirmed_app_head() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -626,7 +626,7 @@ async fn close_cannot_release_a_replaced_or_unconfirmed_app_head() -> Result<()>
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn read_only_recovery_preserves_the_head_and_detects_a_cut_only_change() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -687,7 +687,7 @@ async fn read_only_recovery_preserves_the_head_and_detects_a_cut_only_change() -
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn startup_only_reclaims_a_live_app_head_on_the_same_volume() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -720,7 +720,7 @@ async fn startup_only_reclaims_a_live_app_head_on_the_same_volume() -> Result<()
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_recovered_app_reader_claims_on_write_after_the_foreign_lease_expires() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -746,7 +746,7 @@ async fn a_recovered_app_reader_claims_on_write_after_the_foreign_lease_expires(
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn recovery_reads_the_app_files_and_external_commit_named_by_one_head() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -818,7 +818,7 @@ async fn recovery_reads_the_app_files_and_external_commit_named_by_one_head() ->
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn confirmed_history_pins_one_authenticated_head_without_renewing_it() -> Result<()> {
     for inline in [false, true] {
         pin_confirmed_history(Repository::new, "sqlite-wal/v1/", inline).await?;
@@ -992,7 +992,7 @@ async fn pin_confirmed_history(open: OpenRepository, scope: &str, inline: bool) 
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_new_snapshot_uploads_only_the_blocks_that_changed() -> Result<()> {
     write_snapshots(Repository::new, 4 * 1024 * 1024).await?;
     write_snapshots(Repository::in_folder, 1024 * 1024).await
@@ -1082,7 +1082,7 @@ impl Intercept for CountSegmentReads {
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_cold_open_reads_the_log_together_and_ignores_segments_outside_the_chain() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -1125,7 +1125,7 @@ fn replaced() -> futures_util::future::BoxFuture<'static, Result<()>> {
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_sweep_keeps_what_the_head_and_the_points_can_restore() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -1211,7 +1211,7 @@ async fn a_sweep_keeps_what_the_head_and_the_points_can_restore() -> Result<()> 
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn an_app_cut_names_an_upload_where_the_app_serves_it() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -1304,7 +1304,7 @@ async fn an_app_cut_names_an_upload_where_the_app_serves_it() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn confirmed_history_rejects_damaged_and_missing_wal_objects() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -1369,7 +1369,7 @@ async fn confirmed_history_rejects_damaged_and_missing_wal_objects() -> Result<(
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_business_commit_and_app_cut_share_one_head_cas() -> Result<()> {
     let root = Scratch::new()?;
     let app_id = "synthetic_app";
@@ -1439,7 +1439,7 @@ async fn a_business_commit_and_app_cut_share_one_head_cas() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_local_reader_can_verify_before_a_waiting_write() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -1462,7 +1462,7 @@ async fn a_local_reader_can_verify_before_a_waiting_write() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_guarded_external_commit_cannot_be_snapshotted_or_read_before_publication() -> Result<()>
 {
     let root = Scratch::new()?;
@@ -1513,13 +1513,13 @@ async fn a_guarded_external_commit_cannot_be_snapshotted_or_read_before_publicat
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn external_commits_restore_across_wal_segments() -> Result<()> {
     verify_external_commit_batch(false).await
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn external_commits_recover_the_published_prefix_after_a_later_head_failure() -> Result<()> {
     verify_external_commit_batch(true).await
 }
@@ -1609,7 +1609,7 @@ fn counting_repository(name: &str, lease: Duration, gets: &Arc<AtomicU64>) -> Re
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_fresh_lease_serves_one_hundred_reads_without_a_head_get() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -1633,7 +1633,7 @@ async fn a_fresh_lease_serves_one_hundred_reads_without_a_head_get() -> Result<(
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_read_inside_the_margin_gets_the_head() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -1652,7 +1652,7 @@ async fn a_read_inside_the_margin_gets_the_head() -> Result<()> {
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_replaced_head_fails_the_next_read_inside_the_margin() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -1700,7 +1700,7 @@ async fn a_replaced_head_fails_the_next_read_inside_the_margin() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_startup_claim_takes_a_live_lease_and_keeps_confirmed_rows() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -1768,7 +1768,7 @@ impl Intercept for FailHeadCalls {
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn an_idle_app_revalidates_without_renewing_and_claims_on_its_next_write() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -1817,7 +1817,7 @@ async fn an_idle_app_revalidates_without_renewing_and_claims_on_its_next_write()
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn transient_head_renewal_failure_recovers_before_lease_expires() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -1881,7 +1881,7 @@ async fn transient_head_renewal_failure_recovers_before_lease_expires() -> Resul
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn transient_verify_lease_failure_does_not_poison_external_writer() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -1927,7 +1927,7 @@ async fn transient_verify_lease_failure_does_not_poison_external_writer() -> Res
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn replaced_head_poisons_database_on_next_maintenance() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -1969,7 +1969,7 @@ async fn replaced_head_poisons_database_on_next_maintenance() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn expired_lease_reclaims_automatically_when_s3_returns_unchanged() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -2039,7 +2039,7 @@ async fn expired_lease_reclaims_automatically_when_s3_returns_unchanged() -> Res
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn expired_lease_stops_permanently_when_another_kernel_took_over() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -2121,7 +2121,7 @@ mod inline;
 mod commit_claim;
 
 #[tokio::test]
-#[ignore = "requires an empty bucket from tests/smoke/with-minio.py"]
+#[ignore = "requires an empty bucket from tests/smoke/with-rustfs.py"]
 async fn installation_reads_cannot_extend_a_lease_or_follow_a_new_owner() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -2156,7 +2156,7 @@ async fn installation_reads_cannot_extend_a_lease_or_follow_a_new_owner() -> Res
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn an_expired_installation_shares_a_head_check_and_cannot_write_after_a_takeover() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
@@ -2200,7 +2200,7 @@ async fn an_expired_installation_shares_a_head_check_and_cannot_write_after_a_ta
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_failed_publication_cannot_restore_over_a_successor() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
