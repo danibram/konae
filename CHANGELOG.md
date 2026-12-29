@@ -6,6 +6,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.35.1] - 2026-12-29
+
 ### Fixed
 
 - In **Settings > Access > Users**, you can now [register a first passkey](./docs/accounts-and-access.md#register-the-first-passkey) with a name and optional email. Scan the QR code or open the one-time link on a signed-out phone. If you already invited or approved someone who still has no sign-in method, choose **Passkeys > Create first passkey**. This keeps the account ID, cancels earlier setup links and leaves the email unverified.
