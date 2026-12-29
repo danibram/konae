@@ -16,11 +16,15 @@ An owner can add a passkey without migrating existing accounts. Refuse removing 
 
 ### The owner authorizes enrollment and the user creates the passkey
 
-Use one App accounts list with a **Passkeys** control per row. For new accounts without email, offer **Invite without email** in passkeys-only apps and **Create user** in apps that offer passwords. An email address starts the invitation flow and preserves email verification. The invitation page offers a passkey wherever the app does, and the Kernel consumes the invitation and stores the key in one transaction. This works in an app whose only method is passkeys. For an active account the owner can issue an addition link. The Kernel checks a live session for that same ID at both the start and end of registration. It rejects impersonation sessions. A new addition link cancels the previous one without ending normal sessions.
+Use one App accounts list with a **Passkeys** control per row. **Create user** offers direct enrollment with a name and optional email, even without a mail service. A separate email invitation proves access to the mailbox on acceptance and offers the methods the app allows.
 
-For a new user without email:
+An active account may still lack its first credential after the owner approves it. The Kernel decides whether the owner can start first enrollment, add another key or recover access. First enrollment requires an account with no prior passkey, password or email proof. The owner can replace a pending invitation or initial password setup for that account. The Kernel cancels the competing links and keeps the account ID. An owner approval does not prove access to the email address.
 
-1. In Access > Users the owner chooses a display name and starts enrollment. The Kernel reserves a pending app account and issues a single-use enrollment link for that account and app origin. It lasts seven days, like an emailed invitation, because the pending account holds no data. A link that adds or replaces a key on an account in use lasts ten minutes. Opening the link alone grants no session.
+To add a key to an account with access, the Kernel checks a live session for that same ID at both the start and end of registration. It rejects impersonation sessions. A new addition link cancels the previous one without ending normal sessions.
+
+For a first registration:
+
+1. In **Settings > Access > Users** the owner starts enrollment. The Kernel reserves a pending app account and issues a single-use link for that account and app origin. It lasts seven days. A link that adds or replaces a key on an account in use lasts ten minutes. Opening the link alone grants no session.
 2. The link opens a Kernel page on the app's own host. The person confirms creation with their authenticator. The Kernel verifies registration, consumes the authorization and activates the account in one transaction. Cancellation leaves the owner free to restart enrollment for the same ID.
 3. A private app prompts signed-out visitors before serving a page. A public app serves its pages to everyone and can link to `/_konae/login` for sign-in. A verified assertion issues the usual app session. The person returns to the page they asked for, under the [return rule of ADR-0026](0026-apps-may-draw-their-own-access-screens.md#one-rule-for-the-return-address). Until 2026-12-23 an explicit sign-in always opened the front page. A public app can also draw that sign-in page itself.
 
@@ -46,11 +50,11 @@ Use a maintained server library for [WebAuthn registration and authentication](h
 
 Users can add a second passkey after proving possession of an existing one. Access > Users lists credentials and lets the owner revoke one. Revocation ends the account's sessions and outstanding authorizations. Warn before removing the last usable credential, but allow immediate revocation after loss.
 
-An email address can identify an invited user even when the app offers no password recovery. The editor offers [owner recovery](../accounts-and-access.md#recover-a-lost-passkey) for [accounts without email](../../src/components/PersonalEnrollment.tsx) and for [verified email accounts](../../src/components/AccountPasskeyDialog.tsx) whose app uses only `["passkey"]`. The [Kernel](../../kernel-rs/kernel/src/app_accounts/passkeys.rs) checks the live policy and account again. It refuses suspended accounts and unaccepted email invitations. When the app offers passwords, email accounts use their own recovery method.
+The [editor](../../src/components/AccountPasskeyDialog.tsx) shows owner recovery when the [Kernel](../../kernel-rs/kernel/src/app_accounts/passkeys.rs) reports `canResetPasskeys`. This includes accounts without email, owner-approved accounts that rely on passkeys, and accounts that accepted an invitation with a passkey and have no password. In passkeys-only apps, this includes older records without a password marker. A suspended account cannot reset. Accounts with a password use email recovery.
 
 The editor warns that anyone holding the new link can take over the account. The owner must confirm the account ID in their [own session](../../kernel-rs/konae/src/mcp/mod.rs). The Kernel also requires the owner's password or a Clerk sign-in within the last five minutes. Delegated credentials cannot issue enrollment or recovery links, even with `manage_users`. The Kernel audits the operation, revokes old keys, ends sessions and replaces earlier links. Keep tokens and challenges out of logs. The standalone Kernel exposes [local passkey commands](../cli.md).
 
-A reset sets the account to `pending` and preserves `verified_at`. The editor reads `verified` from `app_users_list` to distinguish a lost reset link from an invitation that nobody accepted. It checks the account ID, pending state and `enrollmentId` before showing the link. The link allows one registration within ten minutes. Registration reactivates the same ID and preserves access to its rows and files.
+A reset sets the account to `pending` and preserves `verified_at`. The editor reads `canResetPasskeys` and `canEnrollPasskey` from `app_users_list` to distinguish a lost reset link from an invitation that nobody accepted. It checks the account ID, pending state and `enrollmentId` before showing the link. The link allows one registration within ten minutes. Registration reactivates the same ID and preserves access to its rows and files.
 
 ### Moving the app
 
