@@ -1,7 +1,6 @@
-"""Run each durable wake crash case in an independent disposable MinIO bucket."""
+"""Run each durable wake crash case in an independent disposable RustFS bucket."""
 import argparse
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -23,14 +22,13 @@ def main():
     for case in cases:
         evidence = output / f"{case}.jsonl"
         log = output / f"{case}.log"
-        command = [sys.executable, "tests/smoke/with-minio.py", sys.executable,
+        command = [sys.executable, "tests/smoke/with-rustfs.py", sys.executable,
                    "tests/smoke/durable-wakes.py", "--binary", str(args.binary.resolve()),
                    "--kernel-cli", str(args.kernel_cli.resolve()), "--functions-runner",
                    str(args.functions_runner.resolve()), "--typst", str(args.typst.resolve()),
                    "--evidence", str(evidence), "--case", case]
         with log.open("wb") as stream:
-            status = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT,
-                                    env=dict(os.environ, PATH=f"/private/tmp/konae-durable-minio:{os.environ['PATH']}"))
+            status = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT)
         results.append({"case": case, "exitCode": status.returncode,
                         "command": command, "evidence": str(evidence), "log": str(log)})
         print(json.dumps(results[-1], sort_keys=True), flush=True)

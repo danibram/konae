@@ -22,8 +22,7 @@ WORKER = "blocks::tests::retention::worker"
 
 
 @contextmanager
-def list_fault(endpoint, mode):
-    """Change one response to the real MinIO client's list request."""
+def point_request_fault(endpoint, mode):
     origin = urlsplit(endpoint)
     seen = []
     release = threading.Event()
@@ -100,7 +99,7 @@ class Lab:
         self.summary["phase"] = phase
         env = dict(self.env, KONAE_LAB_PHASE=phase, **settings)
         if env["KONAE_LAB_TARGET"] == "directory":
-            env = {k:v for k,v in env.items() if not k.startswith(("AWS_", "KONAE_TEST_S3_", "MC_", "MINIO_"))}
+            env = {k:v for k,v in env.items() if not k.startswith(("AWS_", "KONAE_TEST_S3_", "MC_", "RUSTFS_", "MINIO_"))}
         command = self.command
         if self.remote and measure and self.args.measure:
             command = [self.args.measure, *command]
@@ -220,7 +219,7 @@ class Lab:
         mirror(self.args.mc, f"copies-v3/{REPO}/", self.data)
         self.cold("oldest", KONAE_LAB_TARGET="directory")
         self.cold("latest", KONAE_LAB_TARGET="directory")
-        print("PASS read-only MinIO user mirrored the stationary prefix and restored both ends offline", flush=True)
+        print("PASS read-only RustFS user mirrored the stationary prefix and restored both ends offline", flush=True)
 
     def exercise(self):
         if self.remote:
@@ -247,7 +246,7 @@ class Lab:
                                  ("full", "did not confirm"), ("timeout", "timeout")]:
                 publishing = fault in ("full", "timeout")
                 options = {"KONAE_LAB_STALL_PUT": "1"} if fault == "timeout" else {}
-                with list_fault(self.env["KONAE_TEST_S3_ENDPOINT"], fault) as endpoint:
+                with point_request_fault(self.env["KONAE_TEST_S3_ENDPOINT"], fault) as endpoint:
                     self.run("next" if publishing else "prune", error, KONAE_TEST_S3_ENDPOINT=endpoint, **options)
                 if publishing:
                     self.recover_abandoned("users")
@@ -376,7 +375,7 @@ def main():
         targets.append("s3")
     else:
         report["skipped"].append("s3")
-        print("SKIP S3 destination (requires --mc inside with-minio)", flush=True)
+        print("SKIP S3 destination (requires --mc inside with-rustfs.py)", flush=True)
         if args.require_s3 or args.historical_kernel:
             p.error("S3 destination required")
     if args.historical_kernel:

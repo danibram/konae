@@ -220,10 +220,10 @@ def main():
         endpoint = urlsplit(env["KONAE_S3_ENDPOINT"])
         alias = urlsplit(os.environ.get("MC_HOST_lab", ""))
         check(endpoint.scheme == alias.scheme == "http" and endpoint.hostname == alias.hostname == "127.0.0.1"
-              and endpoint.port == alias.port, "Point mc and the test binaries at the same loopback MinIO")
+              and endpoint.port == alias.port, "Point mc and the test binaries at the same loopback RustFS")
         remote = args.mc, {**env, "KONAE_COPY_SECRET": KEY}, env["KONAE_S3_BUCKET"]
     else:
-        print("SKIP S3 destination (pass --mc inside disposable MinIO)", flush=True)
+        print("SKIP S3 destination (pass --mc inside disposable RustFS)", flush=True)
         if args.require_s3:
             parser.error("S3 destination required")
     with tempfile.TemporaryDirectory(prefix="copy-compat-") as scratch:

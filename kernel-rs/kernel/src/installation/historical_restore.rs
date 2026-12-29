@@ -900,7 +900,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "requires isolated loopback S3 from with-minio-tmpfs.py"]
+    #[ignore = "requires isolated loopback S3 from tests/smoke/with-rustfs.py"]
     async fn interrupted_restore_survives_disk_loss_and_replaces_latest_heads() -> Result<()> {
         ensure!(StorageConfig::from_env()?.is_none(), "Run this fixture without installation storage environment variables.");
         let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;

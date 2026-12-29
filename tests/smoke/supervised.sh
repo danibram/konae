@@ -9,5 +9,5 @@ ldd "$binary" | awk '/=> \// { print $3 } $1 ~ /^\// { print $1 }' |
   while read -r library; do cp -L --parents "$library" "$root"; done
 tar -C "$root" -cf - . | sudo podman import - localhost/konae-drill:local
 sudo env GITHUB_ACTIONS=true PATH="$PATH" PYTHONDONTWRITEBYTECODE=1 \
-  python3 tests/smoke/with-minio.py python3 tests/smoke/traffic-restart.py \
+  python3 tests/smoke/with-rustfs.py python3 tests/smoke/traffic-restart.py \
   "$binary" --supervised --cycles 100 --report supervised.json

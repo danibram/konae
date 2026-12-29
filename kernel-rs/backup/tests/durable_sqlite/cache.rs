@@ -6,7 +6,6 @@ use aws_smithy_runtime_api::client::{
 };
 use std::{collections::HashMap, fs, sync::Mutex};
 
-// In-process transport for the exact same SDK requests used by the MinIO case.
 #[derive(Clone, Debug, Default)]
 struct Objects {
     store: Arc<Mutex<HashMap<String, (String, Vec<u8>)>>>,
@@ -190,8 +189,8 @@ async fn verified_cache_offline() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable loopback MinIO bucket"]
-async fn verified_cache_minio() -> Result<()> {
+#[ignore = "requires a disposable loopback RustFS bucket"]
+async fn verified_cache_rustfs() -> Result<()> {
     let (config, bucket) = s3_config()?;
     exercise(config, bucket).await
 }

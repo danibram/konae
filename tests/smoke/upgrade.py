@@ -1,4 +1,4 @@
-"""Rehearse a Konae upgrade and rollback in an empty with-minio.py laboratory."""
+"""Rehearse a Konae upgrade and rollback in an empty with-rustfs.py laboratory."""
 import argparse
 import hashlib
 import json

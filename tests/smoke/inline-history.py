@@ -1,4 +1,4 @@
-"""Use with-minio.py to check an inline WAL across independent copies, points and sweeps."""
+"""Use with-rustfs.py to check an inline WAL across independent copies, points and sweeps."""
 import argparse
 import json
 import os

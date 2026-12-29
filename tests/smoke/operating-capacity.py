@@ -1,4 +1,4 @@
-"""Measure batching, file transfers and a second app using disposable loopback MinIO."""
+"""Measure batching, file transfers and a second app using disposable loopback RustFS."""
 import argparse
 import hashlib
 import json

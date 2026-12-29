@@ -5,7 +5,6 @@ from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
-import random
 import runpy
 import shutil
 import sqlite3
@@ -17,6 +16,7 @@ from urllib.request import Request, urlopen
 smoke = Path(__file__).resolve().parents[2] / "tests/smoke"
 sys.path.insert(0, str(smoke))
 try:
+    from support.rustfs import traffic_meter
     year = runpy.run_path(str(smoke / "recovery-year.py"))
 finally:
     sys.path.pop(0)
@@ -85,7 +85,7 @@ def small_profile(binary, live, env):
         for email in year["MEMBERS"][:2]:
             model.users[email], cookie = year["account"](port, email, "signup")
             year["check_rows"](port, cookie, email, model)
-    year["import_version"](binary.with_name("kernel"), env, live, model, random.Random(45), 1)
+    year["import_version"](binary.with_name("kernel"), env, live, model, 1)
     return model
 
 

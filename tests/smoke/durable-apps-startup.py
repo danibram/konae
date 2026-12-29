@@ -1,7 +1,7 @@
 """Compare real startup app-head reads before and after lazy durable app opens.
 
-Run through tests/smoke/with-minio.py with the 53111a7b Konae binary and the
-phase 3 Konae binary. The same local volume and MinIO bucket are reused for
+Run through tests/smoke/with-rustfs.py with the 53111a7b Konae binary and the
+phase 3 Konae binary. The same local volume and RustFS bucket are reused for
 the baseline, migration/backfill startup, and post-migration startup.
 """
 import argparse

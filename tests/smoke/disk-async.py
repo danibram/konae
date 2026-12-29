@@ -1,4 +1,4 @@
-"""Run under with-minio.py. Clinic mode reads only the two source declarations."""
+"""Run under with-rustfs.py. Clinic mode reads only the two source declarations."""
 import argparse
 import json
 import os

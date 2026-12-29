@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the recovery exercise against two disposable MinIO servers on macOS."""
+"""Run the recovery exercise against two disposable RustFS servers on macOS."""
 import argparse
 import contextlib
 import hashlib
@@ -18,6 +18,9 @@ import time
 from urllib import request
 
 OPS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(OPS.parent / "tests/smoke"))
+from support.rustfs import RustFS
+
 DRILL = OPS / "recovery-drill.py"
 BUCKET = "drill-store"
 BASE_ENV = {"PATH": os.environ["PATH"], "AWS_EC2_METADATA_DISABLED": "true", "AWS_PAGER": "", "TOKIO_WORKER_THREADS": "2"}
@@ -59,28 +62,18 @@ def process(command, env, ready):
         child.wait(timeout=15)
 
 
-class Store:
-    def __init__(self, tools, root):
-        self.tools = tools
-        self.root = root
-        self.access, self.secret = secrets.token_hex(12), secrets.token_hex(24)
-        self.address = f"127.0.0.1:{free_port()}"
-        self.endpoint = "http://" + self.address
-        self.env = dict(BASE_ENV, MINIO_ROOT_USER=self.access, MINIO_ROOT_PASSWORD=self.secret,
-                        MINIO_BROWSER="off", MINIO_UPDATE="off", MC_CONFIG_DIR=str(root / "mc"),
-                        MC_HOST_lab=f"http://{self.access}:{self.secret}@{self.address}")
+class Store(RustFS):
+    def __init__(self, root):
+        super().__init__(root, BASE_ENV)
         self.reader = ("reader", secrets.token_hex(24))
         self.writer = ("writer", secrets.token_hex(24))
 
     def mc(self, *args, data=None):
-        return check([self.tools / "mc", *args], self.env, data)
+        return check(["mc", *args], self.env, data)
 
     @contextlib.contextmanager
     def running(self):
-        self.root.mkdir()
-        with process([self.tools / "minio", "server", "--address", self.address, self.root / "objects"],
-                     self.env, self.endpoint + "/minio/health/live"):
-            self.mc("mb", "lab/" + BUCKET)
+        with super().running(BUCKET):
             self.mc("version", "enable", "lab/" + BUCKET)
             self.account(self.reader, ["s3:GetObject"])
             self.account(self.writer, ["s3:PutObject"])
@@ -146,7 +139,9 @@ def check_due_jobs(live, app, binary):
         link_expires_at,state,next_attempt_at,created_at,updated_at) VALUES
         ('due','notify','job@drill.test','app','Drill','fixture',1,'pending',0,0,0)""")
     with contextlib.closing(sqlite3.connect(outbox)) as connection:
-        connection.executescript((OPS.parent / "kernel-rs/kernel/src/calls.sql").read_text())
+        schema = OPS.parent / "kernel-rs/kernel/src/integrations"
+        connection.executescript((schema / "calls.sql").read_text().format(table="calls", release_columns=""))
+        connection.executescript((schema / "calls-dispatcher.sql").read_text())
         connection.execute("""INSERT INTO calls(id,deployment,action,input,state,next_attempt_at,
             created_at,updated_at) VALUES ('due','app_legacy_schedule_route','job','{}','pending',0,0,0)""")
         connection.commit()
@@ -195,7 +190,7 @@ def capture(tmp, store, binary, secret):
                 if json.loads(manifest.read_bytes())["createdAt"] <= signed_up:
                     continue
                 point = manifest.parent.name
-                stat = subprocess.run([store.tools / "mc", "stat", f"lab/{BUCKET}/copies/{point}/manifest.json"],
+                stat = subprocess.run(["mc", "stat", f"lab/{BUCKET}/copies/{point}/manifest.json"],
                                       env=store.env, capture_output=True)
                 if stat.returncode == 0:
                     break
@@ -237,10 +232,10 @@ def check_sandbox(tmp):
     print(json.dumps({"filesystemReadDenied": True, "repositoryPortOnly": True}), flush=True)
 
 
-def lab(tmp, tools, binary):
+def lab(tmp, binary):
     check_sandbox(tmp.resolve())
-    store = Store(tools, tmp / "primary")
-    replica = Store(tools, tmp / "independent")
+    store = Store(tmp / "primary")
+    replica = Store(tmp / "independent")
     secret = secrets.token_hex(32)
     sha = runpy.run_path(str(DRILL))["digest"](binary)
 
@@ -275,7 +270,7 @@ def lab(tmp, tools, binary):
             for obj in sorted(dest.rglob("*")):
                 if obj.is_file():
                     key = f"lab/{BUCKET}/copies/{obj.relative_to(dest)}"
-                    check([tools / "mc", "pipe", key], writer_env, obj.read_bytes())
+                    check(["mc", "pipe", key], writer_env, obj.read_bytes())
             shutil.rmtree(dest)
         shutil.rmtree(directory)
         shutil.rmtree(store.root)
@@ -298,9 +293,8 @@ def lab(tmp, tools, binary):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--minio-bin-dir", type=Path, required=True)
     parser.add_argument("--binary", type=Path, default=OPS.parent / "kernel-rs/target/debug/konae")
     args = parser.parse_args()
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="konae-drill-lab-") as directory:
-        lab(Path(directory).resolve(), args.minio_bin_dir.resolve(), args.binary.resolve(strict=True))
+        lab(Path(directory).resolve(), args.binary.resolve(strict=True))

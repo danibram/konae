@@ -42,7 +42,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install the loopback lab
         run: |
-          bash tests/smoke/install-minio.sh "$RUNNER_TEMP/lab-bin"
+          bash tests/smoke/install-rustfs.sh "$RUNNER_TEMP/lab-bin"
           echo "$RUNNER_TEMP/lab-bin" >> "$GITHUB_PATH"
       - uses: actions/cache/restore@v4
         id: binary
@@ -87,12 +87,12 @@ jobs:
       - name: Build Konae and the loopback lab
         run: |
           rustup toolchain install 1.91.0 --profile minimal
-          bash tests/smoke/install-minio.sh "$RUNNER_TEMP/lab-bin"
+          bash tests/smoke/install-rustfs.sh "$RUNNER_TEMP/lab-bin"
           echo "$RUNNER_TEMP/lab-bin" >> "$GITHUB_PATH"
           cargo build --release --locked --manifest-path kernel-rs/Cargo.toml --bin konae
       - name: Publish 1000 dormant apps, load two others and restart
         run: |
-          python3 tests/smoke/with-minio.py --isolate-cpus python3 tests/smoke/operating-capacity.py \
+          python3 tests/smoke/with-rustfs.py --isolate-cpus python3 tests/smoke/operating-capacity.py \
             "$CARGO_TARGET_DIR/release/konae" --dormant 1000 --samples 500 --enforce --report capacity-1000.json
       - uses: actions/upload-artifact@v4
         if: always()
@@ -160,25 +160,25 @@ jobs:
         shell: bash
         run: |
           mkdir -p reports
-          bash tests/smoke/install-minio.sh "$RUNNER_TEMP/lab-bin"
+          bash tests/smoke/install-rustfs.sh "$RUNNER_TEMP/lab-bin"
           sh ops/install-typst.sh "$RUNNER_TEMP/lab-bin/typst"
           echo "$RUNNER_TEMP/lab-bin" >> "$GITHUB_PATH"
       - name: Restart two published apps and verify sessions after a crash
         if: matrix.shard == 'e'
-        run: python3 tests/smoke/with-minio.py python3 tests/smoke/durable-restart.py "$CARGO_TARGET_DIR/release/konae"
+        run: python3 tests/smoke/with-rustfs.py python3 tests/smoke/durable-restart.py "$CARGO_TARGET_DIR/release/konae"
       - name: Resolve rejected uploads and lost replies without restarting the Kernel
         if: matrix.shard == 'd'
         run: |
-          python3 tests/smoke/with-minio.py python3 tests/smoke/durable-demand.py "$CARGO_TARGET_DIR/release/konae"
-          python3 tests/smoke/with-minio.py python3 tests/smoke/durable-head-timing.py "$CARGO_TARGET_DIR/release/konae"
-          python3 tests/smoke/with-minio.py python3 tests/smoke/s3-waits.py "$CARGO_TARGET_DIR/release/konae"
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/durable-demand.py "$CARGO_TARGET_DIR/release/konae"
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/durable-head-timing.py "$CARGO_TARGET_DIR/release/konae"
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/s3-waits.py "$CARGO_TARGET_DIR/release/konae"
       - name: Refuse or interrupt a release and settings changes without closing the app
         if: matrix.shard == 'a'
         run: |
           failed=0
           pids=()
           for change in refused path maintenance module hostname contact release; do
-            python3 tests/smoke/with-minio.py python3 tests/smoke/setting-outage.py "$CARGO_TARGET_DIR/release/konae" "$change" &
+            python3 tests/smoke/with-rustfs.py python3 tests/smoke/setting-outage.py "$CARGO_TARGET_DIR/release/konae" "$change" &
             pids+=("$!")
           done
           for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
@@ -186,17 +186,17 @@ jobs:
       - name: Download and upload only what changed since the last copy
         if: matrix.shard == 'd'
         run: |
-          python3 tests/smoke/with-minio.py python3 tests/smoke/unchanged-copies.py "$CARGO_TARGET_DIR/release/konae"
-          python3 tests/smoke/with-minio.py scripts/ci-test.sh kernel 1 \
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/unchanged-copies.py "$CARGO_TARGET_DIR/release/konae"
+          python3 tests/smoke/with-rustfs.py scripts/ci-test.sh kernel 1 \
             confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_pause --ignored
       - name: Migrate from synchronous S3, restart offline and migrate back
         if: matrix.shard == 'a'
         run: |
-          python3 tests/smoke/with-minio.py python3 tests/smoke/disk-async.py "$CARGO_TARGET_DIR/release/konae"
-          python3 tests/smoke/with-minio.py python3 tests/smoke/disk-scopes.py "$CARGO_TARGET_DIR/release/konae"
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/disk-async.py "$CARGO_TARGET_DIR/release/konae"
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/disk-scopes.py "$CARGO_TARGET_DIR/release/konae"
       - name: Leave a due catalog snapshot to background maintenance
         if: matrix.shard == 'b'
-        run: python3 tests/smoke/with-minio.py python3 tests/smoke/snapshot-startup.py "$CARGO_TARGET_DIR/release/konae"
+        run: python3 tests/smoke/with-rustfs.py python3 tests/smoke/snapshot-startup.py "$CARGO_TARGET_DIR/release/konae"
       - name: Refuse S3 stores that accept conflicting conditional writes
         if: matrix.shard == 'b'
         run: python3 tests/smoke/unsafe-store.py "$CARGO_TARGET_DIR/release/konae"
@@ -204,23 +204,23 @@ jobs:
         if: matrix.shard == 'd'
         run: |
           scripts/ci-test.sh kernel 2 installation::source_objects::tests::startup_
-          python3 tests/smoke/with-minio.py python3 tests/smoke/idle-reopen.py "$CARGO_TARGET_DIR/release/konae"
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/idle-reopen.py "$CARGO_TARGET_DIR/release/konae"
       - name: Recover published assets and verify the storage budget
         if: matrix.shard == 'e'
         run: |
           python3 ops/tests/storage-budget.py
-          python3 tests/smoke/with-minio.py python3 tests/smoke/published-build.py "$CARGO_TARGET_DIR/release/konae"
-          python3 tests/smoke/with-minio.py python3 tests/smoke/publish-together.py "$CARGO_TARGET_DIR/release/konae"
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/published-build.py "$CARGO_TARGET_DIR/release/konae"
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/publish-together.py "$CARGO_TARGET_DIR/release/konae"
       - name: Rehearse a signed app restore and resume an interrupted store swap
         if: matrix.shard == 'c'
         run: >-
-          python3 tests/smoke/with-minio.py scripts/ci-test.sh kernel 1
+          python3 tests/smoke/with-rustfs.py scripts/ci-test.sh kernel 1
           interrupted_restore_survives_disk_loss_and_replaces_latest_heads --ignored --test-threads=1
       - name: Restore one live app and keep a second app reading
         if: matrix.shard == 'c'
         run: |
-          python3 tests/smoke/with-minio.py python3 tests/smoke/live-restore.py "$CARGO_TARGET_DIR/release/konae"
-          python3 tests/smoke/with-minio.py python3 tests/smoke/live-restore.py "$CARGO_TARGET_DIR/release/konae" --s3
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/live-restore.py "$CARGO_TARGET_DIR/release/konae"
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/live-restore.py "$CARGO_TARGET_DIR/release/konae" --s3
       - name: Check SQLite scratch images, scheduler fairness and pending work after restart
         if: matrix.shard == 'b'
         run: |
@@ -235,7 +235,7 @@ jobs:
       - name: Restore 129 apps from separate v3 streams within the writer pause limit
         if: matrix.shard == 'e'
         run: >-
-          python3 tests/smoke/with-minio.py scripts/ci-test.sh kernel 1
+          python3 tests/smoke/with-rustfs.py scripts/ci-test.sh kernel 1
           v3_split_streams_restore_required_apps_from_s3_when_the_combined_point_is_lost
           --test-threads=1 --nocapture
       - name: Exercise warm admission and dormant catalogs up to 10000 routes
@@ -249,17 +249,17 @@ jobs:
         run: |
           scripts/ci-test.sh kernel 5 actions::confirmed::tests:: \
             an_account_finds_its_latest_save_until_the_save_settles only_a_write_in_line_counts_as_waiting
-          python3 tests/smoke/with-minio.py scripts/ci-test.sh kernel 2 --ignored --test-threads=1 \
+          python3 tests/smoke/with-rustfs.py scripts/ci-test.sh kernel 2 --ignored --test-threads=1 \
             protected_actions_reply_after_publication_and_fence_reads_on_failure \
             protected_search_reuses_and_invalidates_after_a_confirmed_commit
-          python3 tests/smoke/with-minio.py python3 tests/smoke/confirmed-reads.py "$CARGO_TARGET_DIR/release/konae"
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/confirmed-reads.py "$CARGO_TARGET_DIR/release/konae"
       - name: Compare one writer, eight writers and a second app under load
         if: matrix.shard == 'b'
         run: |
           dormant=1
           samples=75
           if [[ "$YEAR" == true ]]; then dormant=100; samples=500; fi
-          python3 tests/smoke/with-minio.py --isolate-cpus python3 tests/smoke/operating-capacity.py \
+          python3 tests/smoke/with-rustfs.py --isolate-cpus python3 tests/smoke/operating-capacity.py \
             "$CARGO_TARGET_DIR/release/konae" --dormant "$dormant" --samples "$samples" --report reports/capacity.json
       - name: Keep reading and writing through clean handoffs
         if: matrix.shard == 'c'
@@ -269,12 +269,12 @@ jobs:
           python3 ops/tests/qualification.py
           cycles=3
           if [[ "$YEAR" == true ]]; then cycles=30; fi
-          python3 tests/smoke/with-minio.py python3 tests/smoke/traffic-restart.py \
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/traffic-restart.py \
             "$CARGO_TARGET_DIR/release/konae" --cycles "$cycles" --report reports/traffic.json
       - name: Check publication probes, editor activation and rollback
         if: matrix.shard == 'd'
         run: >-
-          python3 tests/smoke/with-minio.py python3 tests/smoke/upgrade.py
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/upgrade.py
           "$CARGO_TARGET_DIR/release/konae" "$CARGO_TARGET_DIR/release/konae"
           --report reports/upgrade.json
       - name: Open, restore and convert a bucket that the last release with layout 1 wrote
@@ -283,11 +283,11 @@ jobs:
           container=$(docker create ghcr.io/danibram/konae:0.29.1)
           docker cp "$container:/usr/local/bin/konae" "$RUNNER_TEMP/konae-0.29.1"
           docker rm "$container"
-          python3 tests/smoke/with-minio.py python3 tests/smoke/layout-upgrade.py \
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/layout-upgrade.py \
             "$RUNNER_TEMP/konae-0.29.1" "$CARGO_TARGET_DIR/release/konae"
-          python3 tests/smoke/with-minio.py python3 tests/smoke/convert-layout.py \
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/convert-layout.py \
             "$RUNNER_TEMP/konae-0.29.1" "$CARGO_TARGET_DIR/release/konae"
-          python3 tests/smoke/with-minio.py python3 tests/smoke/unchanged-copies.py \
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/unchanged-copies.py \
             "$CARGO_TARGET_DIR/release/konae" --previous "$RUNNER_TEMP/konae-0.29.1"
       - name: Confirm a small write in one PUT and restore across the upgrade
         if: matrix.shard == 'd'
@@ -295,22 +295,22 @@ jobs:
           container=$(docker create ghcr.io/danibram/konae:0.31.0)
           docker cp "$container:/usr/local/bin/konae" "$RUNNER_TEMP/konae-0.31.0"
           docker rm "$container"
-          python3 tests/smoke/with-minio.py python3 tests/smoke/upgrade.py \
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/upgrade.py \
             "$RUNNER_TEMP/konae-0.31.0" "$CARGO_TARGET_DIR/release/konae" --report reports/rollback-031.json
-          python3 tests/smoke/with-minio.py python3 tests/smoke/inline-history.py \
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/inline-history.py \
             "$CARGO_TARGET_DIR/release/konae" --reader "$RUNNER_TEMP/konae-0.31.0"
-          python3 tests/smoke/with-minio.py python3 tests/smoke/inline-history.py \
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/inline-history.py \
             "$CARGO_TARGET_DIR/release/konae" --reader "$RUNNER_TEMP/konae-0.31.0" --layout1 "$RUNNER_TEMP/konae-0.29.1"
       - name: Restore an app and an installation from the points in the bucket
         if: matrix.shard == 'd'
-        run: python3 tests/smoke/with-minio.py python3 tests/smoke/restore-points.py "$CARGO_TARGET_DIR/release/konae"
+        run: python3 tests/smoke/with-rustfs.py python3 tests/smoke/restore-points.py "$CARGO_TARGET_DIR/release/konae"
       - name: Move a private file to a named S3 key and reopen it by ID
         if: matrix.shard == 'c'
-        run: python3 tests/smoke/with-minio.py python3 tests/smoke/files-placement.py "$CARGO_TARGET_DIR/release/konae"
+        run: python3 tests/smoke/with-rustfs.py python3 tests/smoke/files-placement.py "$CARGO_TARGET_DIR/release/konae"
       - name: Copy a fresh S3 installation before publication and after recovery
         if: matrix.shard == 'c'
         run: >-
-          python3 tests/smoke/with-minio.py python3 scripts/s3-installation.integration.py
+          python3 tests/smoke/with-rustfs.py python3 scripts/s3-installation.integration.py
           --konae "$CARGO_TARGET_DIR/release/konae"
           --kernel "$CARGO_TARGET_DIR/release/kernel"
           --report reports/s3-publication-import.json
@@ -326,7 +326,7 @@ jobs:
       - name: Recover a publication interrupted after its app cut
         if: matrix.shard == 'e'
         run: >-
-          python3 tests/smoke/with-minio.py python3 scripts/s3-installation.integration.py
+          python3 tests/smoke/with-rustfs.py python3 scripts/s3-installation.integration.py
           --konae "$CARGO_TARGET_DIR/release/konae"
           --kernel "$CARGO_TARGET_DIR/release/kernel"
           --report reports/s3-publication-recovery.json
@@ -334,17 +334,17 @@ jobs:
       - name: Authorize an owner and publish with installation storage in S3
         if: matrix.shard == 'c'
         run: >-
-          python3 tests/smoke/with-minio.py node tests/smoke/owner-oauth-s3.mjs
+          python3 tests/smoke/with-rustfs.py node tests/smoke/owner-oauth-s3.mjs
           "$CARGO_TARGET_DIR/release/konae"
       - name: Route installation database operations in both S3 modes
         if: matrix.shard == 'c'
         run: >-
-          python3 tests/smoke/with-minio.py scripts/ci-test.sh kernel 1
+          python3 tests/smoke/with-rustfs.py scripts/ci-test.sh kernel 1
           installation_database_routes_by_path_and_waits_for_the_writer --ignored
       - name: Recheck app identity after an interrupted S3 read
         if: matrix.shard == 'e'
         run: >-
-          python3 tests/smoke/with-minio.py scripts/ci-test.sh kernel 4
+          python3 tests/smoke/with-rustfs.py scripts/ci-test.sh kernel 4
           --ignored --test-threads=1
           identity_rechecks_after_interrupted_close_verification
           an_unconfirmed_attached_commit_returns_each_database_to_its_confirmed_history
@@ -363,7 +363,7 @@ jobs:
       - name: Recover confirmed SQLite WAL after a writer is killed
         if: matrix.shard == 'b'
         run: >-
-          python3 tests/smoke/with-minio.py scripts/ci-test.sh durable_sqlite 56
+          python3 tests/smoke/with-rustfs.py scripts/ci-test.sh durable_sqlite 56
           --include-ignored --test-threads=1
       - name: Prevalidate HTTP publication, account and private file rules
         if: matrix.shard == 'b'
@@ -377,7 +377,7 @@ jobs:
           for profile in kernel konae; do
             files=()
             if [[ "$profile" == konae ]]; then files+=(--s3-files); fi
-            python3 tests/smoke/with-minio.py python3 tests/smoke/app-recovery.py \
+            python3 tests/smoke/with-rustfs.py python3 tests/smoke/app-recovery.py \
               --binary "$CARGO_TARGET_DIR/release/$profile" \
               --publisher "$CARGO_TARGET_DIR/release/konae" --recovery "${files[@]}"
           done
@@ -385,30 +385,30 @@ jobs:
         if: matrix.shard == 'e'
         run: |
           for operation in upload email; do
-            python3 tests/smoke/with-minio.py python3 tests/smoke/interrupted-publications.py \
+            python3 tests/smoke/with-rustfs.py python3 tests/smoke/interrupted-publications.py \
               "$CARGO_TARGET_DIR/release/konae" "$operation"
           done
       - name: Recover a published app that writes through Functions
         if: matrix.shard == 'b'
         run: |
-          python3 tests/smoke/with-minio.py python3 tests/smoke/app-recovery.py \
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/app-recovery.py \
             --binary "$CARGO_TARGET_DIR/release/konae" --recovery \
             --functions-runner "$CARGO_TARGET_DIR/release/konae-functions-runner"
       - name: Recover Documents, File Intake and FTPS around the S3 head update
         if: matrix.shard == 'd'
         run: |
-          python3 tests/smoke/with-minio.py python3 tests/smoke/protected-modules.py \
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/protected-modules.py \
             --binary "$CARGO_TARGET_DIR/release/konae" --typst "$RUNNER_TEMP/lab-bin/typst"
-          python3 tests/smoke/with-minio.py python3 tests/smoke/protected-modules.py \
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/protected-modules.py \
             --binary "$CARGO_TARGET_DIR/release/konae" --typst "$RUNNER_TEMP/lab-bin/typst" --s3-files
-      - name: Restore each profile from directory and MinIO
+      - name: Restore each profile from directory and RustFS
         if: matrix.shard == 'a'
         shell: bash
         run: |
           length=()
           if [[ "$YEAR" == true ]]; then length+=(--year); fi
           for profile in kernel konae; do
-            python3 tests/smoke/with-minio.py python3 tests/smoke/recovery-year.py \
+            python3 tests/smoke/with-rustfs.py python3 tests/smoke/recovery-year.py \
               --binary "$CARGO_TARGET_DIR/release/$profile" --seed 44 --s3 "${length[@]}" --report "reports/$profile.json"
           done
       - name: Interrupt writers and collectors across a year of v3 points
@@ -416,7 +416,7 @@ jobs:
         shell: bash
         run: |
           worker="$CARGO_TARGET_DIR/release/deps/backup-tests"
-          python3 tests/smoke/with-minio.py python3 tests/smoke/block-retention.py \
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/block-retention.py \
             --worker "$worker" --mc "$(command -v mc)" --require-s3 --year --report reports/retention.json
       - uses: actions/upload-artifact@v4
         if: always()
