@@ -267,16 +267,16 @@ python3 ops/writer-cutover.py retire "$RECEIPT" \
 
 ### Repeat the disposable lab
 
-To repeat the disposable lab on a Mac, put the MinIO server and `mc` binaries in one directory and make AWS CLI v2 available on PATH. The test creates two stores on separate loopback ports and issues restricted test identities. It takes a directory copy and a sealed S3 copy. Then it removes its source and primary before it exercises the independent store.
+To repeat the disposable lab on a Mac, put [RustFS and `mc`](../README.md#tests) and AWS CLI v2 on PATH. The test creates two stores on separate loopback ports and issues restricted test identities. It takes a directory copy and a sealed S3 copy. Then it removes its source and primary before it exercises the independent store.
 
 ```sh
 RUSTUP_TOOLCHAIN=1.91.0 CARGO_BUILD_JOBS=2 cargo build --offline --locked --manifest-path kernel-rs/Cargo.toml
-python3 ops/tests/recovery-drill.py --minio-bin-dir "$MINIO_BIN_DIR"
+python3 ops/tests/recovery-drill.py
 ```
 
 ### Repeat the synthetic rehearsal
 
-Use a macOS checkout, Python 3.11 or later, OpenSSL, AWS CLI v2, `sandbox-exec` and a fresh loopback MinIO for each binary. The launcher provisions an empty `konae-test` bucket, exports `KONAE_TEST_S3_*` and the matching `mc` alias `lab`, and removes the server after the command exits.
+Use a macOS checkout, Python 3.11 or later, OpenSSL, AWS CLI v2, `sandbox-exec` and a fresh RustFS server on loopback for each binary. The launcher provisions an empty `konae-test` bucket, exports `KONAE_TEST_S3_*` and the matching `mc` alias `lab`, and removes the server after the command exits.
 
 The rehearsal creates a second bucket and restricted identities on that disposable server. The primary writer and the historical cleaner must each receive an S3 AccessDenied when they try to overwrite or delete objects in the second bucket. Independent account recovery and loss of the S3 provider need a separate operational exercise.
 
@@ -290,13 +290,13 @@ build_commit=$(git rev-parse HEAD)
 cargo build --locked --offline --release --bins --manifest-path kernel-rs/Cargo.toml
 python3 -B ops/tests/writer-cutover.py
 for binary in kernel konae; do
-  "$WITH_MINIO" python3 -B ops/tests/writer-rollback.py --binary "$CARGO_TARGET_DIR/release/$binary" \
-    --build-commit "$build_commit" --baseline "$BASELINE" --mc "$MC" --pilot "${PILOT_RESULT:-pending}" \
+  python3 tests/smoke/with-rustfs.py python3 -B ops/tests/writer-rollback.py --binary "$CARGO_TARGET_DIR/release/$binary" \
+    --build-commit "$build_commit" --baseline "$BASELINE" --mc "$(command -v mc)" --pilot "${PILOT_RESULT:-pending}" \
     --report "$REPORTS/$binary.json"
 done
 ```
 
-The rehearsal advances the drill schedule through 30 synthetic days. The writers, pruning, clocks used for cuts, restore commands, access checks and permission refusals run on the host. The signed lab receipt and its signing keys expire with the fixture. The aggregate report records the refusal to retire, the cut difference, per-destination timings and S3 server traffic by phase. Each emergency RTO includes the full replica download. Run the two profiles outside another pilot's latency window.
+The rehearsal advances the drill schedule through 30 synthetic days. The writers, pruning, clocks used for cuts, restore commands, access checks and permission refusals run on the host. The signed lab receipt and its signing keys expire with the fixture. The aggregate report records the refusal to retire, the cut difference, per-destination timings and S3 proxy traffic by phase. Each emergency RTO includes the full replica download. Run the two profiles outside another pilot's latency window.
 
 ## Read next
 

@@ -25,13 +25,13 @@ Independent cold opens, automatic client receipts and a single transaction acros
 
 ## Local verification
 
-Use the serving Kernel from the repository root with `minio` and `mc` on PATH. The harness creates a fresh loopback bucket per invocation. Both probes use synthetic accounts and a private app.
+Use the serving Kernel from the repository root with `rustfs` and `mc` on PATH. The harness creates a fresh loopback bucket per invocation. Both probes use synthetic accounts and a private app.
 
 ```sh
 cargo build --locked --manifest-path kernel-rs/Cargo.toml -p konae
 binary="${CARGO_TARGET_DIR:-kernel-rs/target}/debug/konae"
-python3 tests/smoke/with-minio.py python3 tests/smoke/durable-demand.py "$binary"
-python3 tests/smoke/with-minio.py python3 tests/smoke/durable-interruptions.py "$binary"
+python3 tests/smoke/with-rustfs.py python3 tests/smoke/durable-demand.py "$binary"
+python3 tests/smoke/with-rustfs.py python3 tests/smoke/durable-interruptions.py "$binary"
 ```
 
 The selective probe checks the installation, a sibling app, identity, usage, secrets and business data. It permits duplicate request IDs in the fixture so a replay would add a visible row. It checks background recovery before the next request, rejection of a late PUT, a successful PUT whose reply and read-back were lost, and a clean restart.

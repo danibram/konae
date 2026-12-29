@@ -20,7 +20,7 @@ def commands(body, output):
         elif line.startswith(("python3 tests/smoke/", "python3 ops/tests/", "bash tests/smoke/",
                               "scripts/test-exported-functions-compose.sh", "python3 spikes/functions-performance/",
                               "cargo test ", "scripts/ci-test.sh ", "setpriv ", "run_tests ")):
-            if "install-minio.sh" in line:
+            if "install-rustfs.sh" in line:
                 continue
             line = re.split(r" \| tee | > \"\$cglog\"| \|\| diagnose", line)[0]
             line = re.sub(r"^run_tests \d+ ", "run_tests ", line)

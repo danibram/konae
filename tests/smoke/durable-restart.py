@@ -1,4 +1,4 @@
-"""Run via with-minio.py to check clean restarts and crashes on one volume."""
+"""Run via with-rustfs.py to check clean restarts and crashes on one volume."""
 import hashlib
 import json
 import os

@@ -33,7 +33,7 @@ jobs:
       - name: Install the pinned loopback object store
         run: |
           rustup toolchain install 1.91.0 --profile minimal
-          bash tests/smoke/install-minio.sh "$RUNNER_TEMP/lab-bin"
+          bash tests/smoke/install-rustfs.sh "$RUNNER_TEMP/lab-bin"
           echo "$RUNNER_TEMP/lab-bin" >> "$GITHUB_PATH"
           mkdir reports
       - name: Check catalogs with up to 10000 routes
@@ -47,7 +47,7 @@ jobs:
           if [[ "$FULL" == true ]]; then scales+=(10000); fi
           failed=0
           for n in "${scales[@]}"; do
-            python3 tests/smoke/with-minio.py --isolate-cpus python3 tests/smoke/operating-capacity.py \
+            python3 tests/smoke/with-rustfs.py --isolate-cpus python3 tests/smoke/operating-capacity.py \
               "$CARGO_TARGET_DIR/release/konae" --dormant "$n" --samples 500 --enforce \
               --report "reports/capacity-$n.json" || failed=1
           done
@@ -55,7 +55,7 @@ jobs:
       - name: Rehearse 30 changes of writer
         if: ${{ !cancelled() && hashFiles('kernel-rs/target/release/konae') != '' }}
         run: |
-          python3 tests/smoke/with-minio.py python3 tests/smoke/traffic-restart.py \
+          python3 tests/smoke/with-rustfs.py python3 tests/smoke/traffic-restart.py \
             "$CARGO_TARGET_DIR/release/konae" --cycles 30 --report reports/traffic.json
       - uses: actions/upload-artifact@v4
         if: always()

@@ -123,7 +123,7 @@ impl Lab {
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_small_commit_claims_or_renews_its_lease_in_the_same_put() -> Result<()> {
     let mut lab = Lab::expired().await?;
     let before = lab.epoch().await?;
@@ -146,7 +146,7 @@ async fn a_small_commit_claims_or_renews_its_lease_in_the_same_put() -> Result<(
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_large_commit_claims_its_lease_before_it_uploads_a_segment() -> Result<()> {
     let mut lab = Lab::expired().await?;
     lab.commit("BEGIN; INSERT INTO writes VALUES(2); CREATE TABLE payload AS SELECT randomblob(262144) AS bytes; COMMIT;").await?;
@@ -159,7 +159,7 @@ async fn a_large_commit_claims_its_lease_before_it_uploads_a_segment() -> Result
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_transaction_without_changes_leaves_an_expired_lease_free() -> Result<()> {
     let mut lab = Lab::expired().await?;
     lab.writer.begin_external_commit().await?;
@@ -171,7 +171,7 @@ async fn a_transaction_without_changes_leaves_an_expired_lease_free() -> Result<
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_takeover_before_or_during_the_transaction_refuses_the_late_commit() -> Result<()> {
     let small = "INSERT INTO writes VALUES(2)";
     let large = "CREATE TABLE payload AS SELECT randomblob(262144) AS bytes";
@@ -202,7 +202,7 @@ async fn a_takeover_before_or_during_the_transaction_refuses_the_late_commit() -
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_delayed_claiming_put_and_its_recovery_agree_on_one_history() -> Result<()> {
     for lands_before_recovery in [true, false] {
         let lab = Lab::expired().await?;
@@ -246,7 +246,7 @@ async fn a_delayed_claiming_put_and_its_recovery_agree_on_one_history() -> Resul
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_group_with_several_segments_claims_before_its_first_upload() -> Result<()> {
     let lab = Lab::expired().await?;
     let (config, bucket) = s3_config()?;
@@ -280,7 +280,7 @@ async fn a_group_with_several_segments_claims_before_its_first_upload() -> Resul
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn an_app_cut_is_never_published_after_its_lease_expired() -> Result<()> {
     let mut lab = Lab::expired().await?;
     lab.commit("CREATE TABLE payload AS SELECT randomblob(262144) AS bytes").await?;
@@ -303,7 +303,7 @@ async fn an_app_cut_is_never_published_after_its_lease_expired() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_writer_that_stalls_during_an_upload_never_names_that_segment() -> Result<()> {
     let mut lab = Lab::expired().await?;
     lab.requests.stop_the_process_past_its_lease_at("PUT segment");

@@ -15,7 +15,7 @@ TRIALS_PER_SCALE = 5
 def measure(work, name, test, binary, *args):
     path = work / (name + ".json")
     placement = ["--isolate-cpus"] if test == "operating-capacity.py" else []
-    proc = subprocess.run([sys.executable, HERE / "with-minio.py", *placement, sys.executable, HERE / test,
+    proc = subprocess.run([sys.executable, HERE / "with-rustfs.py", *placement, sys.executable, HERE / test,
                            binary, *args, "--report", path])
     report = json.loads(path.read_text()) if path.exists() else {}
     if proc.returncode:

@@ -37,7 +37,7 @@ def wrap(binary, directory, command):
     return wrapper
 
 
-class Minio:
+class RustFS:
     def __init__(self, mc, root, settings):
         self.mc = mc
         self.root = root
@@ -54,7 +54,7 @@ class Minio:
             assert result.returncode and (b"AccessDenied" in output or b"Insufficient permissions" in output or b"Access Denied" in output), args[0]
         elif result.returncode:
             # The admin user creation arguments include a disposable password.
-            raise RuntimeError("MinIO failed " + args[0])
+            raise RuntimeError("RustFS failed " + args[0])
         return result.stdout
 
     def user(self, bucket, prefix, writes):

@@ -299,7 +299,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "uses a MinIO server with conditional writes and object metadata"]
+    #[ignore = "uses a RustFS server with conditional writes and object metadata"]
     async fn moves_without_changing_file_id_and_rejects_an_occupied_key() -> Result<()> {
         let original = crate::file_store::tests::test_s3_store().await;
         let named = S3Store::with_prefix(original.settings.clone(), original.key_prefix.clone());

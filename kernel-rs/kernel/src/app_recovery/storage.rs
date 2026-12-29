@@ -715,7 +715,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "requires isolated loopback S3 from tests/smoke/with-minio.py"]
+    #[ignore = "requires isolated loopback S3 from tests/smoke/with-rustfs.py"]
     async fn installation_recovers_confirmed_rows_and_keeps_stores_independent() -> Result<()> {
         let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
         ensure!(
