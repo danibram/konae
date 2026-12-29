@@ -1,20 +1,17 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import { linkBuildTools } from "../tests/local-app-deps";
 import { readBuildGeneration } from "./build-generation";
 import { buildLocal, exportLocal } from "./konae";
 import { requirePortableTypeConfig } from "./portable-type-config";
 import { exportDirectories, readSourceTree } from "./source-tree";
-import { resolveBuildRecipe } from "./build-recipe";
-import { generatedBuildCommand, generatedBuildScript } from "../src/lib/app-folder";
-
-const folders: string[] = [];
-const settings = { id: "recipes", name: "Recipes", slug: "recipes", kernel: "0.14.4", visibility: "public", manifest: {}, modules: { functions: { on: true } } };
-const functions = Object.fromEntries(["alpha", "beta"].map(name => ([name, {
-  entry: `functions/${name}.ts`, mount: `/api/${name}`, methods: ["GET"], access: "anonymous",
-}])));
+import { generatedRecipeFiles, resolveBuildRecipe } from "./build-recipe";
+import { readFolderAssets } from "./cli-assets";
+import { writeBuildEntries } from "./standard-build";
+import { generatedBuilderFiles, generatedBuildCommand, generatedBuildScript } from "../src/lib/app-folder";
+import { folder, guestRecipe, publicBuild, put, recipe } from "./recipe-fixture";
 
 test("a root file cannot hide a similarly named empty directory", async () => {
   const root = await folder();
@@ -34,36 +31,6 @@ test("the guest accepts the generated wrapper and rejects a different script at 
   await expect(resolveBuildRecipe(root, source, { allowLegacy: false })).rejects.toThrow("custom root build script");
   await expect(resolveBuildRecipe(root, source, { allowLegacy: true })).resolves.toMatchObject({ kind: "legacy" });
 });
-async function put(root: string, file: string, contents: string | Uint8Array) {
-  const target = path.join(root, file);
-  await mkdir(path.dirname(target), { recursive: true });
-  await writeFile(target, contents);
-}
-
-async function folder() {
-  const root = await mkdtemp(path.join(tmpdir(), "konae-recipe-"));
-  folders.push(root);
-  await put(root, "konae.json", JSON.stringify(settings));
-  await put(root, "app/index.html", '<main class="label"><img src="logo.bin">Recipe</main>');
-  await put(root, "app/public/logo.bin", Uint8Array.of(0, 0xfd, 0xff));
-  await put(root, "app/src/main.tsx", 'import "./theme.css"; import { label } from "../shared"; document.body.dataset.label = label;');
-  await put(root, "app/src/theme.css", ".label { color: red }");
-  await put(root, "app/shared.ts", 'export const label = "shared-label";');
-  await put(root, "app/functions.json", JSON.stringify({ version: 1, functions }));
-  await put(root, "app/functions/alpha.ts", 'import { label } from "../shared"; export function handle() { return new Response(label); }');
-  await put(root, "app/functions/beta.ts", 'export function handle() { return new Response("source-beta"); }');
-  return root;
-}
-
-test("a local build checks assets beside app/ before leaving them out of dist", async () => {
-  const root = await folder();
-  await put(root, "app/index.html", '<main><img src="/assets/icons/logo.png"></main>');
-  await expect(buildLocal(root)).rejects.toThrow("no assets/icons/logo.png");
-  await put(root, "assets/icons/logo.png", Uint8Array.of(1, 2, 3));
-  const result = await buildLocal(root);
-  expect(result.artifact.files["index.html"]).toContain("/assets/icons/logo.png");
-  expect(result.artifact.files["assets/icons/logo.png"]).toBeUndefined();
-}, 30_000);
 
 const recipeScript = (server: boolean, end = "") => `
 import { mkdir, writeFile } from "node:fs/promises";
@@ -78,17 +45,100 @@ for (const name of ["alpha", "beta"]) {
 ${end}
 `;
 
-async function recipe(root: string, version: 1 | 2, code: string, build = "node scripts/build.mjs") {
-  const files = ["package.json", "package-lock.json"];
-  if (code) files.push("scripts/build.mjs");
-  const pkg = { name: "recipe", private: true, scripts: { build } };
-  await put(root, "app/build.json", JSON.stringify({ version, files, ...(version === 2 ? { server: "recipe" } : {}) }));
-  await put(root, "app/build/package.json", JSON.stringify(pkg));
-  await put(root, "app/build/package-lock.json", '{"name":"recipe","lockfileVersion":3,"packages":{"":{"name":"recipe"}}}');
-  if (code) await put(root, "app/build/scripts/build.mjs", code);
-}
+guestRecipe("the public CLI repeats v2 bytes and preserves its first generation when the last Function fails", async () => {
+  const root = await folder();
+  await recipe(root, 2, recipeScript(true));
+  const first = await publicBuild(root);
+  expect(first.code, first.trace).toBe(0);
+  expect(first.terminal?.status).toBe("succeeded");
+  expect(first.events.filter(event => event.text?.includes("recipe invocation"))).toHaveLength(1);
+  expect(first.terminal?.artifactDigest).toBe((await readBuildGeneration(root))?.artifactDigest);
+  for (const item of first.terminal?.inventory ?? []) {
+    const bytes = await readFile(path.join(root, item.path));
+    expect(item.size).toBe(bytes.length);
+    expect(item.sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
+  }
+  expect(await readFile(path.join(root, "server/beta.mjs"), "utf8")).toBe('export const handle = () => new Response("authored-beta");\n');
 
-afterEach(async () => { await Promise.all(folders.splice(0).map(folder => rm(folder, { recursive: true, force: true }))); });
+  const { abi, version, hashes, manifest } = JSON.parse(await readFile(path.join(root, "server/manifest.json"), "utf8"));
+  const compact = JSON.stringify({ hashes: { beta: hashes.beta, alpha: hashes.alpha }, manifest: {
+    functions: { beta: manifest.functions.beta, alpha: manifest.functions.alpha }, version: manifest.version }, abi, version });
+  await recipe(root, 2, recipeScript(true, `await writeFile("server/manifest.json", ${JSON.stringify(compact)});`));
+  const repeat = await publicBuild(root);
+  expect(repeat.code, repeat.trace).toBe(0);
+  expect(repeat.terminal?.artifactDigest).toBe(first.terminal?.artifactDigest);
+  const before = await readBuildGeneration(root);
+
+  await recipe(root, 2, recipeScript(true, 'await writeFile("dist/index.html", "partial page"); await writeFile("server/beta.mjs", "export const other = 1;");'));
+  const failed = await publicBuild(root);
+  expect(failed.code, failed.trace).toBe(1);
+  expect(failed.trace).toContain("Function beta bundle must be a self-contained ESM module exporting handle.");
+  expect(failed.terminal?.status).toBe("failed");
+  expect(failed.terminal?.inventory).toBeUndefined();
+  expect(await readBuildGeneration(root)).toEqual(before);
+  expect(await readFile(path.join(root, "dist/index.html"), "utf8")).toBe("<main>authored-page</main>");
+}, 360000);
+
+test("the generated wrapper uses the guest checker only with default TypeScript options", async () => {
+  const root = await folder();
+  linkBuildTools(root);
+  const resources = await readFolderAssets(file => readFile(file, "utf8"));
+  await writeBuildEntries(root, generatedBuilderFiles(resources));
+  const check = (diagnostic: string) => {
+    const result = Bun.spawnSync([process.execPath, "scripts/build.mjs"], {
+      cwd: root, env: { ...process.env, KONAE_PRIVATE_BUILD_OUTPUT: "1" },
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain(diagnostic);
+  };
+  const wrong = 'export function handle() { const n: number = "wrong"; return new Response(String(n)); }';
+  await put(root, "app/functions/beta.ts", wrong);
+  check("TS2322");
+  const guest = '(_, entries) => { throw Error("guest checked " + entries.sort().join(",")); }';
+  await recipe(root, 1, "");
+  const generate = async () => {
+    const source = await readSourceTree(path.join(root, "app"));
+    const build = await resolveBuildRecipe(root, source, { snapshot: true });
+    await writeBuildEntries(root, [...build.projection, ...generatedRecipeFiles(build, { ...resources, guestTypeCheck: guest })]);
+  };
+  await generate();
+  check("guest checked functions/alpha.ts,functions/beta.ts");
+
+  await put(root, "app/functions/beta.ts", 'export function handle(value) { return new Response(value); }');
+  for (const file of ["tsconfig.json", "app/tsconfig.json"]) {
+    await put(root, file, '{"compilerOptions":{"noImplicitAny":true,"skipLibCheck":true}}');
+    check("TS7006");
+    await rm(path.join(root, file));
+  }
+
+  await put(root, "app/build/package.json", JSON.stringify({
+    scripts: { build: generatedBuildCommand }, devDependencies: { typescript: "5.9.3" },
+  }));
+  await put(root, "app/functions/beta.ts", wrong);
+  await generate();
+  check("TS2322");
+
+  await recipe(root, 1, "");
+  const helper = "scripts/typecheck-app.mjs";
+  await put(root, "app/build.json", JSON.stringify({ version: 1, files: ["package.json", "package-lock.json", helper] }));
+  await put(root, "app/build/" + helper, `
+    export const needsTypeCheck = () => true;
+    export const checkAppTypes = () => { throw Error("recipe refused the app"); };
+    export const formatAppTypeDiagnostics = () => "";
+  `);
+  await generate();
+  check("recipe refused the app");
+}, 20_000);
+
+test("a local build checks assets beside app/ before leaving them out of dist", async () => {
+  const root = await folder();
+  await put(root, "app/index.html", '<main><img src="/assets/icons/logo.png"></main>');
+  await expect(buildLocal(root)).rejects.toThrow("no assets/icons/logo.png");
+  await put(root, "assets/icons/logo.png", Uint8Array.of(1, 2, 3));
+  const result = await buildLocal(root);
+  expect(result.artifact.files["index.html"]).toContain("/assets/icons/logo.png");
+  expect(result.artifact.files["assets/icons/logo.png"]).toBeUndefined();
+}, 30_000);
 
 test("native builds resolve TypeScript extends in the app folder and expire export after a base config edit", async () => {
   const root = await folder();
@@ -255,16 +305,6 @@ test("a legacy build failure restores both compatibility trees and the generatio
   expect(await readFile(path.join(root, "server/beta.mjs"))).toEqual(old);
 }, 20000);
 
-const release = process.env.KONAE_TEST_RELEASE_CLI;
-type Event = { kind: string; status?: string; text?: string; message?: string; artifactDigest?: string; inventory?: { path: string; sha256: string; size: number }[] };
-async function publicBuild(root: string, options: string[] = []) {
-  const executable = release ? [release] : [process.execPath, path.join(import.meta.dir, "konae.ts")];
-  const child = Bun.spawn([...executable, "build", "--dir", root, "--jsonl", "--offline", ...options], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-  const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-  const events: Event[] = stdout.trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
-  return { code, events, terminal: events.at(-1), trace: stdout + stderr };
-}
-
 test("the public CLI explains how to migrate a root-only standard build configuration", async () => {
   const root = await folder();
   await put(root, "tsconfig.json", '{"extends":"./tsconfig.base.json"}');
@@ -281,58 +321,6 @@ test("the public CLI explains how to migrate a root-only standard build configur
   await put(root, "app/functions.json", '{"version":1,"functions":{}}');
   await expect(requirePortableTypeConfig(root, await readSourceTree(path.join(root, "app")))).resolves.toBeUndefined();
 }, 20_000);
-
-test.skipIf(!release && !process.env.KONAE_TEST_GUEST_BUILD)("the public CLI repeats v2 bytes and preserves its first generation when the last Function fails", async () => {
-  const root = await folder();
-  await recipe(root, 2, recipeScript(true));
-  const first = await publicBuild(root);
-  expect(first.code, first.trace).toBe(0);
-  expect(first.terminal?.status).toBe("succeeded");
-  expect(first.events.filter(event => event.text?.includes("recipe invocation"))).toHaveLength(1);
-  expect(first.terminal?.artifactDigest).toBe((await readBuildGeneration(root))?.artifactDigest);
-  for (const item of first.terminal?.inventory ?? []) {
-    const bytes = await readFile(path.join(root, item.path));
-    expect(item.size).toBe(bytes.length);
-    expect(item.sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
-  }
-  expect(await readFile(path.join(root, "server/beta.mjs"), "utf8")).toBe('export const handle = () => new Response("authored-beta");\n');
-
-  const { abi, version, hashes, manifest } = JSON.parse(await readFile(path.join(root, "server/manifest.json"), "utf8"));
-  const compact = JSON.stringify({ hashes: { beta: hashes.beta, alpha: hashes.alpha }, manifest: {
-    functions: { beta: manifest.functions.beta, alpha: manifest.functions.alpha }, version: manifest.version }, abi, version });
-  await recipe(root, 2, recipeScript(true, `await writeFile("server/manifest.json", ${JSON.stringify(compact)});`));
-  const repeat = await publicBuild(root);
-  expect(repeat.code, repeat.trace).toBe(0);
-  expect(repeat.terminal?.artifactDigest).toBe(first.terminal?.artifactDigest);
-  const before = await readBuildGeneration(root);
-
-  await recipe(root, 2, recipeScript(true, 'await writeFile("dist/index.html", "partial page"); await writeFile("server/beta.mjs", "export const other = 1;");'));
-  const failed = await publicBuild(root);
-  expect(failed.code, failed.trace).toBe(1);
-  expect(failed.trace).toContain("Function beta bundle must be a self-contained ESM module exporting handle.");
-  expect(failed.terminal?.status).toBe("failed");
-  expect(failed.terminal?.inventory).toBeUndefined();
-  expect(await readBuildGeneration(root)).toEqual(before);
-  expect(await readFile(path.join(root, "dist/index.html"), "utf8")).toBe("<main>authored-page</main>");
-}, 360000);
-
-test.skipIf(!release && !process.env.KONAE_TEST_GUEST_BUILD)("the public CLI calls the generated v1 entry and holds both artifacts on a second-Function type error", async () => {
-  const root = await folder();
-  await recipe(root, 1, "", "node scripts/build.mjs");
-  const first = await publicBuild(root);
-  expect(first.code, first.trace).toBe(0);
-  expect(first.events.filter(event => event.text?.includes("Built dist/"))).toHaveLength(1);
-  expect(await readFile(path.join(root, "dist/index.html"), "utf8")).toContain(".label{color:red}");
-  expect(await readFile(path.join(root, "dist/logo.bin"))).toEqual(Buffer.from([0, 0xfd, 0xff]));
-  expect(await readFile(path.join(root, "server/alpha.mjs"), "utf8")).toContain("shared-label");
-  const before = await readBuildGeneration(root);
-  await put(root, "app/functions/beta.ts", 'export function handle() { const n: number = "wrong"; return new Response(String(n)); }');
-  const failed = await publicBuild(root);
-  expect(failed.code, failed.trace).toBe(1);
-  expect(failed.trace).toContain("app/functions/beta.ts");
-  expect(failed.trace).toContain("TS2322");
-  expect(await readBuildGeneration(root)).toEqual(before);
-}, 180000);
 
 test("using a pre-generation v1 dist for publication adds the standard ESM without running npm", async () => {
   const root = await folder();
