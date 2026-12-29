@@ -13,6 +13,7 @@ use revocations::flush_revocations;
 pub(crate) use revocations::queue_revocation;
 use serde_json::json;
 use std::fs;
+use tokio::sync::watch;
 
 const MARKER: &str = ".disk-async.json";
 const STATUS: &str = ".disk-status.json";
@@ -273,18 +274,20 @@ async fn sync(state: &AppState, c: &Config, id: &str) -> Result<()> {
 }
 
 pub(crate) fn spawn(state: AppState) {
-    state.copies.replica.started.get_or_init(|| {
-        tokio::spawn(run(state.clone()));
+    state.copies.replica.stop.get_or_init(|| {
+        let (stop, stopping) = watch::channel(false);
+        tokio::spawn(run(state.clone(), stopping));
+        stop
     });
 }
 
-async fn run(state: AppState) {
+async fn run(state: AppState, mut stopping: watch::Receiver<bool>) {
     if recovery::hold(&state.data_root).is_some() {
         return;
     }
     revocations::spawn(state.data_root.clone());
     let mut retry = 1u64;
-    loop {
+    while !*stopping.borrow() {
         let attempt = tokio::spawn(replicate(state.clone()))
             .await
             .context("Disk replication worker stopped")
@@ -300,7 +303,10 @@ async fn run(state: AppState) {
                 retry / 2 + (uuid::Uuid::new_v4().as_u128() as u64 % (retry / 2 + 1))
             }
         };
-        state.copies.replica.wait(Duration::from_secs(delay)).await;
+        tokio::select! {
+            _ = stopping.changed() => return,
+            _ = state.copies.replica.wait(Duration::from_secs(delay)) => {}
+        }
     }
 }
 
