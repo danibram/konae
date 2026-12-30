@@ -44,6 +44,7 @@
         "events": "3.3.0",
         "hono": "4.13.13",
         "playwright": "1.62.1",
+        "playwright-core": "1.62.1",
         "readable-stream": "4.7.0",
         "typescript": "5.9.3",
         "unenv": "2.0.0-rc.20",

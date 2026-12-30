@@ -1,10 +1,11 @@
 import { beforeAll, expect, test } from "bun:test";
-import { chromium, type Page } from "playwright";
+import type { Page } from "playwright";
 import { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { testPages } from "./browser-harness";
 import { appFetch, buildKernel, password, release, startKernel, type Kernel } from "./kernel-harness";
 
 beforeAll(buildKernel, 300_000);
@@ -51,9 +52,9 @@ async function publish(kernel: Kernel, data: string, projectId: string, access: 
 }
 
 async function withDevice(run: (page: Page) => Promise<void>) {
-  const browser = await chromium.launch({ executablePath: process.env.KONAE_TEST_CHROMIUM });
+  const pages = testPages();
   try {
-    const page = await browser.newPage();
+    const page = await pages.newPage();
     page.setDefaultTimeout(8000);
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("WebAuthn.enable");
@@ -62,7 +63,7 @@ async function withDevice(run: (page: Page) => Promise<void>) {
     } });
     await run(page);
   } finally {
-    await browser.close();
+    await pages.close();
   }
 }
 

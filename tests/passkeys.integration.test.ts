@@ -1,5 +1,5 @@
 import { beforeAll, test, expect } from "bun:test";
-import { chromium, type Page, type Route } from "playwright";
+import type { Page, Route } from "playwright";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,6 +8,7 @@ import type { Transfer } from "../src/mcp/client";
 import type { PackageManifest } from "../src/lib/portable-package";
 import { dataEntries } from "../src/lib/app-folder";
 import { readTar } from "../src/lib/tar";
+import { testPages } from "./browser-harness";
 import {
   type Kernel,
   account,
@@ -243,9 +244,9 @@ test("a private account enrolls once and returns to a private page by discoverab
     expect(delegated.status).toBe(403);
     await expect(owner.call("app_user_enter", { projectId, userId: link.userId })).rejects.toThrow();
     expect(await kernel.mailbox()).toHaveLength(0);
-    const browser = await chromium.launch({ executablePath: process.env.KONAE_TEST_CHROMIUM });
+    const pages = testPages();
     try {
-      const editor = process.env.KONAE_EDITOR_DIR ? await browser.newPage() : undefined;
+      const editor = process.env.KONAE_EDITOR_DIR ? await pages.newPage() : undefined;
       if (editor) {
         editor.setDefaultTimeout(8000);
         const [name, value] = kernel.ownerCookie.split("=");
@@ -261,7 +262,7 @@ test("a private account enrolls once and returns to a private page by discoverab
         link = { userId: link.userId, url: href };
         await editor.getByRole("button", { name: "Done", exact: true }).click();
       }
-      const page = await browser.newPage();
+      const page = await pages.newPage();
       page.setDefaultTimeout(5000);
       const cdp = await page.context().newCDPSession(page);
       await cdp.send("WebAuthn.enable");
@@ -649,7 +650,7 @@ test("a private account enrolls once and returns to a private page by discoverab
         }
       }
     } finally {
-      await browser.close();
+      await pages.close();
     }
   } finally {
     await kernel.stop();
@@ -789,7 +790,7 @@ test.each(["public", "private"] as const)("%s apps keep existing permissions whe
     setupKey: "mixed-test-setup-secret", ownerEmail: "mixed@owner.test",
     env: process.env.KONAE_EDITOR_DIR ? { KONAE_EDITOR_DIR: process.env.KONAE_EDITOR_DIR } : {},
   });
-  const browser = await chromium.launch({ executablePath: process.env.KONAE_TEST_CHROMIUM });
+  const pages = testPages();
   try {
     const { owner } = kernel;
     const projectId = "mixedkeys";
@@ -842,7 +843,7 @@ test.each(["public", "private"] as const)("%s apps keep existing permissions whe
       if (!response.ok) throw Error(await response.text());
       return await response.json() as { url: string };
     };
-    const editor = process.env.KONAE_EDITOR_DIR ? await browser.newPage() : undefined;
+    const editor = process.env.KONAE_EDITOR_DIR ? await pages.newPage() : undefined;
     const readLink = async () => {
       if (!editor) throw Error("Editor missing");
       const link = await editor.getByRole("link", { name: /Create passkey on/ }).getAttribute("href");
@@ -879,7 +880,7 @@ test.each(["public", "private"] as const)("%s apps keep existing permissions whe
     });
     expect(entry.status).toBe(200);
     expect((await start(entry.headers.get("set-cookie")!.split(";")[0])).status).toBe(403);
-    const page = await browser.newPage();
+    const page = await pages.newPage();
     page.setDefaultTimeout(8000);
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("WebAuthn.enable");
@@ -1034,7 +1035,7 @@ test.each(["public", "private"] as const)("%s apps keep existing permissions whe
       for (const transfer of Object.values(components)) await owner.cancel(transfer);
     }
   } finally {
-    await browser.close();
+    await pages.close();
     await kernel.stop();
     await rm(data, { recursive: true, force: true });
   }
@@ -1046,7 +1047,7 @@ test.each([["password", "passkey"], ["passkey"]])("a visitor creates an account 
     data, port: 25000 + Math.floor(Math.random() * 400),
     setupKey: "passkey-signup-setup-secret", ownerEmail: "signup@owner.test",
   });
-  const browser = await chromium.launch({ executablePath: process.env.KONAE_TEST_CHROMIUM });
+  const pages = testPages();
   try {
     const { owner } = kernel;
     const projectId = "openkeys";
@@ -1077,7 +1078,7 @@ test.each([["password", "passkey"], ["passkey"]])("a visitor creates an account 
     for (const name of ["", "   ", "x".repeat(101), "a\nb"]) expect((await post({ purpose: "signup", name })).status).toBe(400);
     expect(await users()).toEqual([]);
 
-    const page = await browser.newPage();
+    const page = await pages.newPage();
     page.setDefaultTimeout(8000);
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("WebAuthn.enable");
@@ -1143,7 +1144,7 @@ test.each([["password", "passkey"], ["passkey"]])("a visitor creates an account 
     await kernel.start();
     expect(await auth()).toMatchObject({ signInMethods, signupPolicy: open });
   } finally {
-    await browser.close();
+    await pages.close();
     await kernel.stop();
     await rm(data, { recursive: true, force: true });
   }
