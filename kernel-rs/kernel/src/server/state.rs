@@ -42,7 +42,7 @@ pub struct AppState {
 
 impl AppState {
     pub async fn shutdown_exporters(&self) {
-        self.copies.replica.shutdown().await;
+        self.copies.shutdown().await;
         // A bootstrap or enrollment can install writers before the first
         // request creates a lifecycle slot. Seal admission, drain all handles,
         // then close the actual resident databases after a single Usage flush.
