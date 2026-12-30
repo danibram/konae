@@ -3,7 +3,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import socket
 import subprocess
 import tempfile
 import time
@@ -190,18 +189,7 @@ def run(binary, previous, clinic, duration):
             app.call(port, fixtures.APP_HOST, "app_user_suspend", {
                 "projectId": fixtures.APPS[0], "userId": next_user}, owner, owner=True)
             deny_login(port, late, (401, 403))
-
-            def listener_closed():
-                with socket.socket() as sock:
-                    return sock.connect_ex(("127.0.0.1", port)) != 0
-
-            try:
-                assert gate.reached.wait(15), "S3 did not receive the collector reservation"
-                proc.terminate()
-                installation.wait(listener_closed, "the server kept accepting connections", 10)
-            finally:
-                gate.open()
-            assert proc.wait(timeout=10) == 0
+            installation.stop_during_s3_request(port, proc, gate)
         command(binary, older, "reconcile", "--without-record", refused=True)
         command(binary, older, "reconcile", "--from", authority, "--reviewed-access")
         with installation.server(binary, older) as (port, _):

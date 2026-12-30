@@ -189,6 +189,9 @@ jobs:
           python3 tests/smoke/with-rustfs.py python3 tests/smoke/unchanged-copies.py "$CARGO_TARGET_DIR/release/konae"
           python3 tests/smoke/with-rustfs.py scripts/ci-test.sh kernel 1 \
             confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_pause --ignored
+      - name: Stop during a scheduled v3 copy and restore the published point
+        if: matrix.shard == 'a'
+        run: python3 tests/smoke/with-rustfs.py python3 tests/smoke/copy-shutdown.py "$CARGO_TARGET_DIR/release/konae"
       - name: Migrate from synchronous S3, restart offline and migrate back
         if: matrix.shard == 'a'
         run: |
