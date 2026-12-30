@@ -224,13 +224,18 @@ The documentation is markdown under [`docs/`](./docs/README.md). The docs site i
 ```bash
 cargo test --manifest-path kernel-rs/Cargo.toml
 bun run build
-bun test --timeout 30000
+bun run test
+bun run test:contracts
 bun run test:e2e
 # Needs the Docker stack
 bun run test:e2e:rustfs
 ```
 
-`bun run test:e2e` and `bun run test:e2e:local` run the same editor tests. Playwright shares one editor and Kernel across two workers on machines with at least four available CPUs and 8 GiB of RAM. Smaller machines use one worker. Run `bun run test:e2e --workers=1` to run the tests in sequence.
+With at least four available CPUs and 8 GiB of RAM, `bun run test` runs `tests/` alongside the rest of the suite. Each group prints its own summary. The integration tests share one Cargo build per process. Smaller machines and commands with arguments use a single process. For example, `bun run test tests/import.integration.test.ts` runs just that file.
+
+`bun run test:contracts` runs the Bun contract tests while TypeScript checks the editor and Cargo checks the Kernel. TypeScript reuses its previous results for unchanged files.
+
+`bun run test:e2e` and `bun run test:e2e:local` run the same editor tests. Playwright uses the same CPU and memory thresholds to choose one or two workers. Run `bun run test:e2e --workers=1` to run the tests in sequence.
 
 Run `bun run test:guest` to include the guest builds that the default suite skips. Bun 1.5.0 compiles one temporary CLI and runs the tests. The command verifies the Linux toolchain and installs Node and npm in the temporary directory if either is missing. The tests need network access to the npm registry.
 
