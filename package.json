@@ -13,6 +13,7 @@
     "build": "tsc -b && vite build --config vite.config.ts",
     "build:bun": "bun check -b && bun scripts/build-editor.ts",
     "test": "bun test --timeout 30000",
+    "test:managed": "bash tests/managed-build/run.sh",
     "test:guest": "bun scripts/test-guest.ts",
     "test:contracts": "bash scripts/test-contracts.sh",
     "test:e2e": "playwright test",

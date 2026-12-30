@@ -234,6 +234,8 @@ Run `bun run test:guest` to include the guest builds that the default suite skip
 
 Bun distributes the test files across up to three workers. Each worker runs one test at a time.
 
+On Apple silicon, run [`bun run test:managed`](tests/managed-build/linux-run.md) to test publication, app transfers and the editor against a Linux build worker in Podman.
+
 With Bun 1.5, `bun run build:bun` checks types and bundles the editor into `out/editor-bun/`. Set `KONAE_EDITOR_DIR` to that directory to try it locally. Releases still use `bun run build` with TypeScript and Vite.
 
 The local stack and the [recovery tests](./.github/workflows/recovery.yml) use RustFS. Compose starts `rustfs` and `rustfs-init` and creates the `konae` bucket at `http://127.0.0.1:9000`.

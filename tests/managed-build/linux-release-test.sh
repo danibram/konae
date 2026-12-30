@@ -7,21 +7,27 @@ if [ "$#" -lt 1 ]; then
 fi
 tools=$(cd "$1" && pwd)
 shift
+. "$(dirname "$0")/linux-env.sh"
 repo=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
-builder=rust@sha256:c1e5f19e773b7878c3f7a805dd00a495e747acbdc76fb2337a4ebf0418896b33
-bun=oven/bun@sha256:06bd53b80989da758c8d2995ba711733090caf688bab09e7d4b21c6c8df728b7
 for tool in functions-prepare functions-runner-wasm; do test -x "$tools/$tool"; done
-docker run --rm --platform linux/arm64 -v konae-ci47-bun:/tools \
-  -v "$repo/package.json:/stage/package.json:ro" -v "$repo/bun.lock:/stage/bun.lock:ro" \
-  -v konae-ci47-node:/stage/node_modules -w /stage --entrypoint sh "$bun" -ec '
+node_volume=konae-ci47-node-${KONAE_TEST_RUN:-manual}
+bun_volume=konae-ci47-bun-${KONAE_TEST_RUN:-manual}
+container_run --rm -v "$bun_volume:/tools" -v "$repo:/repo:ro" -v "$tools:/export" \
+  -v "$node_volume:/stage/node_modules" -w /stage --entrypoint sh "$bun" -ec '
   install -m 755 "$(command -v bun)" /tools/bun
+  cp /repo/package.json /repo/bun.lock .
   bun install --frozen-lockfile
+  cp -R /repo/scripts .
+  cp -R /repo/src .
+  ln -s /repo/kernel-rs kernel-rs
+  KONAE_BINARY_OUTFILE=/export/build-cli bun scripts/build-konae-binary.ts
 '
-docker run --rm --platform linux/arm64 -v "$repo:/repo:ro" -w /repo \
-  -v konae-ci47-node:/repo/node_modules:ro -v "$tools:/usr/local/lib/konae:ro" -v konae-ci47-bun:/tools:ro \
+container_run --rm -v "$repo:/repo:ro" -w /repo \
+  -v "$node_volume:/repo/node_modules:ro" -v "$tools:/usr/local/lib/konae:ro" -v "$bun_volume:/tools:ro" \
   -v konae-ci47-target:/repo/kernel-rs/target -v konae-ci47-registry:/usr/local/cargo/registry \
-  -e CARGO_INCREMENTAL=0 -e CARGO_BUILD_JOBS=4 -e KONAE_FUNCTIONS_RUNNER_KIND=wasm \
+  -e CARGO_INCREMENTAL=0 -e CARGO_BUILD_JOBS=3 -e KONAE_FUNCTIONS_RUNNER_KIND=wasm \
   "$builder" sh -ec '
     cargo fetch --locked --target aarch64-unknown-linux-gnu --manifest-path kernel-rs/Cargo.toml
+    cargo test --locked --offline --manifest-path kernel-rs/Cargo.toml -p konae --bin konae --no-run
     exec /tools/bun test tests/managed-release.integration.test.ts "$@"
   ' sh "$@"

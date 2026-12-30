@@ -2,7 +2,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { defineConfig } from "playwright/test";
 
-const editor = new URL(process.env.KONAE_MANAGED_EDITOR_URL ?? "http://127.0.0.1:4189");
+const editor = new URL(process.env.KONAE_MANAGED_EDITOR_URL ?? `http://127.0.0.1:${process.env.KONAE_MANAGED_EDITOR_PORT ?? 4189}`);
 const kernel = new URL(process.env.KONAE_MANAGED_KERNEL_URL ?? "http://127.0.0.1:8899");
 for (const url of [editor, kernel]) {
   if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
