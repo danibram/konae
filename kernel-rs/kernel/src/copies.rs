@@ -183,10 +183,22 @@ pub use health::CopyStatus;
 pub(crate) use health::status_directory;
 
 
+async fn wait_unless_stopping<T>(
+    stopping: &mut tokio::sync::watch::Receiver<bool>,
+    wait: impl Future<Output = T>,
+) -> Option<T> {
+    let value = tokio::select! {
+        _ = stopping.wait_for(|stop| *stop) => return None,
+        value = wait => value,
+    };
+    (!*stopping.borrow()).then_some(value)
+}
+
 pub fn spawn_schedule(state: AppState, config: CopyConfig) {
+    let mut stopping = state.copies.stop.subscribe();
     tokio::spawn(async move {
         {
-            let _worker = state.copies.worker.lock().await;
+            let Some(_worker) = wait_unless_stopping(&mut stopping, state.copies.worker.lock()).await else { return };
             let stale = state.data_root.join(".copy-staging");
             if let Err(e) = tokio::fs::remove_dir_all(stale).await
                 && e.kind() != std::io::ErrorKind::NotFound {
@@ -207,9 +219,13 @@ pub fn spawn_schedule(state: AppState, config: CopyConfig) {
                 .collect::<Vec<_>>();
             if due.is_empty() {
                 let Some(next) = deadlines.into_iter().min() else { return };
-                tokio::time::sleep(Duration::from_millis(next.saturating_sub(now))).await;
+                let sleep = tokio::time::sleep(Duration::from_millis(next.saturating_sub(now)));
+                if wait_unless_stopping(&mut stopping, sleep).await.is_none() {
+                    return;
+                }
             } else {
-                let _ = run_copy(&state, &due).await;
+                let Some(mut worker) = wait_unless_stopping(&mut stopping, state.copies.worker.lock()).await else { return };
+                let _ = run_copy_locked(&state, &due, &mut worker).await;
             }
         }
     });
@@ -1422,6 +1438,42 @@ mod tests {
     mod activation;
     mod integrity;
     use super::*;
+
+    #[tokio::test]
+    async fn shutdown_waits_for_both_copy_workers_even_before_their_first_poll() {
+        use futures_util::FutureExt;
+
+        let root = crate::tests::TempRoot::new("copy-shutdown");
+        let state = AppState::for_test(&root);
+        disk::spawn(state.clone());
+        disk::spawn(state.clone());
+        spawn_schedule(state.clone(), CopyConfig {
+            targets: vec![Target::Directory(root.join("copies"))],
+            interval: Duration::from_secs(3600),
+        });
+        assert_eq!(state.copies.stop.receiver_count(), 2);
+
+        let mut shutdown = std::pin::pin!(state.copies.shutdown());
+        assert!(shutdown.as_mut().now_or_never().is_none());
+        tokio::time::timeout(Duration::from_secs(2), shutdown).await.unwrap();
+        assert_eq!(state.copies.stop.receiver_count(), 0);
+        assert!(!root.join("copies").exists());
+    }
+
+    #[tokio::test]
+    async fn shutdown_releases_a_schedule_queued_behind_another_copy() {
+        let root = crate::tests::TempRoot::new("copy-queued");
+        let state = AppState::for_test(&root);
+        let _worker = state.copies.worker.lock().await;
+        spawn_schedule(state.clone(), CopyConfig {
+            targets: vec![Target::Directory(root.join("copies"))],
+            interval: Duration::from_secs(3600),
+        });
+        tokio::task::yield_now().await;
+        assert_eq!(state.copies.stop.receiver_count(), 1);
+        tokio::time::timeout(Duration::from_secs(2), state.copies.shutdown()).await.unwrap();
+        assert_eq!(state.copies.stop.receiver_count(), 0);
+    }
 
     #[test]
     fn restore_takes_a_copy_id_or_a_time() {

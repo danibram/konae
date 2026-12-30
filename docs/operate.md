@@ -531,6 +531,8 @@ After a failed copy, the Kernel retries that destination one minute after the fa
 
 #### Copies to other destinations
 
+On `SIGTERM`, the Kernel stops scheduling new copies and waits for active copies and disk replication to finish. A slow S3 request can delay shutdown. If you force the process to exit, [check for abandoned reservations](./recovery-drill.md#recover-from-a-stuck-reservation) before restoring a v3 copy.
+
 A configured v3 target publishes both a combined point and split points. The signed split installation point names the exact app points it requires. A failed app prevents completion of that split installation point even if other apps completed. Older split manifests without this mapping use the latest eligible app point at or before the cut.
 
 For local storage, set `KONAE_COPY_DIR`, `KONAE_COPY_S3=1` or both to copy the data directory off the volume. A copy runs every hour by default.

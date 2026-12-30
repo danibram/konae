@@ -12,7 +12,7 @@ pub(crate) struct RequireReplica;
 
 #[derive(Default)]
 pub(crate) struct Replica {
-    pub(super) stop: OnceLock<watch::Sender<bool>>,
+    pub(super) started: OnceLock<()>,
     actions: HashMap<String, HashSet<String>>,
     pending: Mutex<Option<watch::Sender<()>>>,
     wake: Notify,
@@ -47,13 +47,6 @@ impl Replica {
 
     pub(crate) fn requires(&self, app: &str, action: &str) -> bool {
         self.actions.get(app).is_some_and(|names| names.contains(action))
-    }
-
-    pub(crate) async fn shutdown(&self) {
-        if let Some(stop) = self.stop.get() {
-            let _ = stop.send(true);
-            stop.closed().await;
-        }
     }
 
     pub(crate) async fn confirm(&self) -> Result<()> {
