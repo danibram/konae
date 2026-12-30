@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { buildKernel } from "./kernel-harness";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -142,8 +143,7 @@ async function http(method: string, kernel: { url: string; port: number }, route
 }
 
 beforeAll(async () => {
-  const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", path.join(repo, "kernel-rs/Cargo.toml")], { stdout: "ignore", stderr: "inherit" });
-  expect(await build.exited).toBe(0);
+  await buildKernel();
   root = await mkdtemp(path.join(tmpdir(), "konae-walkthrough-"));
   await mkdir(app());
   a = await startKernel(ports.a, path.join(root, "kernel-a"), setupKey);

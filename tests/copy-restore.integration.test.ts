@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test";
+import { buildKernel } from "./kernel-harness";
 import { mkdtemp, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -23,10 +24,7 @@ else if (new URL(s3Endpoint!).hostname !== "127.0.0.1" || Object.values(s3Env).s
   throw Error("Provide a loopback RustFS endpoint and its disposable bucket and credentials.");
 }
 
-beforeAll(async () => {
-  const build = Bun.spawn(["cargo", "build", "--locked", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], { stdout: "ignore", stderr: "inherit" });
-  expect(await build.exited).toBe(0);
-}, 300_000);
+beforeAll(buildKernel, 300_000);
 
 function kernelEnv(root: string, extra: Record<string, string> = {}) {
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_")));

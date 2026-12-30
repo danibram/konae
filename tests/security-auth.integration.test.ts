@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { buildKernel } from "./kernel-harness";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,10 +10,7 @@ const roots: string[] = [];
 const password = "security-auth-password-2026";
 let sequence = Math.floor(Math.random() * 180);
 
-beforeAll(async () => {
-  const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], { stdout: "ignore", stderr: "inherit" });
-  expect(await build.exited).toBe(0);
-}, 120_000);
+beforeAll(buildKernel, 120_000);
 
 afterAll(async () => {
   for (const child of processes) if (child.exitCode === null) child.kill();

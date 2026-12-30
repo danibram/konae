@@ -1,6 +1,7 @@
-import { availableParallelism, tmpdir, totalmem } from "node:os";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { defineConfig } from "playwright/test";
+import { localTestWorkers } from "./scripts/local-test-workers";
 
 const baseURL = process.env.KONAE_EDITOR_URL ?? "http://127.0.0.1:4176";
 const editorPort = new URL(baseURL).port || "4176";
@@ -12,7 +13,7 @@ export default defineConfig({
   testDir: "./tests/e2e",
   testMatch: ["**/publish-access.e2e.ts", "**/local-platform.e2e.ts", "**/page-paths.e2e.ts", "**/database-studio.e2e.ts"],
   fullyParallel: true,
-  workers: availableParallelism() >= 4 && totalmem() >= 8 * 1024 ** 3 ? 2 : 1,
+  workers: localTestWorkers,
   timeout: 90_000,
   expect: { timeout: 15_000 },
   use: {
