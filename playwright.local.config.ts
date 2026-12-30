@@ -1,4 +1,4 @@
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir, totalmem } from "node:os";
 import path from "node:path";
 import { defineConfig } from "playwright/test";
 
@@ -11,7 +11,8 @@ process.env.KONAE_E2E_DATA_DIR = dataRoot;
 export default defineConfig({
   testDir: "./tests/e2e",
   testMatch: ["**/publish-access.e2e.ts", "**/local-platform.e2e.ts", "**/page-paths.e2e.ts", "**/database-studio.e2e.ts"],
-  workers: 1,
+  fullyParallel: true,
+  workers: availableParallelism() >= 4 && totalmem() >= 8 * 1024 ** 3 ? 2 : 1,
   timeout: 90_000,
   expect: { timeout: 15_000 },
   use: {

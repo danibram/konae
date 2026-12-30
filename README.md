@@ -225,10 +225,12 @@ The documentation is markdown under [`docs/`](./docs/README.md). The docs site i
 cargo test --manifest-path kernel-rs/Cargo.toml
 bun run build
 bun test --timeout 30000
-bun run test:e2e:local
+bun run test:e2e
 # Needs the Docker stack
 bun run test:e2e:rustfs
 ```
+
+`bun run test:e2e` and `bun run test:e2e:local` run the same editor tests. Playwright shares one editor and Kernel across two workers on machines with at least four available CPUs and 8 GiB of RAM. Smaller machines use one worker. Run `bun run test:e2e --workers=1` to run the tests in sequence.
 
 Run `bun run test:guest` to include the guest builds that the default suite skips. Bun 1.5.0 compiles one temporary CLI and runs the tests. The command verifies the Linux toolchain and installs Node and npm in the temporary directory if either is missing. The tests need network access to the npm registry.
 
