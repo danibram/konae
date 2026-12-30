@@ -274,15 +274,14 @@ async fn sync(state: &AppState, c: &Config, id: &str) -> Result<()> {
 }
 
 pub(crate) fn spawn(state: AppState) {
-    state.copies.replica.stop.get_or_init(|| {
-        let (stop, stopping) = watch::channel(false);
+    state.copies.replica.started.get_or_init(|| {
+        let stopping = state.copies.stop.subscribe();
         tokio::spawn(run(state.clone(), stopping));
-        stop
     });
 }
 
 async fn run(state: AppState, mut stopping: watch::Receiver<bool>) {
-    if recovery::hold(&state.data_root).is_some() {
+    if *stopping.borrow() || recovery::hold(&state.data_root).is_some() {
         return;
     }
     revocations::spawn(state.data_root.clone());
@@ -303,9 +302,9 @@ async fn run(state: AppState, mut stopping: watch::Receiver<bool>) {
                 retry / 2 + (uuid::Uuid::new_v4().as_u128() as u64 % (retry / 2 + 1))
             }
         };
-        tokio::select! {
-            _ = stopping.changed() => return,
-            _ = state.copies.replica.wait(Duration::from_secs(delay)) => {}
+        let wait = state.copies.replica.wait(Duration::from_secs(delay));
+        if wait_unless_stopping(&mut stopping, wait).await.is_none() {
+            return;
         }
     }
 }
