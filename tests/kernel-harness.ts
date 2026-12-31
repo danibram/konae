@@ -6,7 +6,7 @@ import type { PackageManifest } from "../src/lib/portable-package";
 
 export { kernelBinary, setSignupPolicy, type Deployment } from "../examples/replay-support";
 
-let kernelBuild: Promise<void> | undefined;
+let kernelBuild = process.env.KONAE_TEST_BUILT_KERNEL === kernelBinary ? Promise.resolve() : undefined;
 export function buildKernel() {
   return kernelBuild ??= compileKernel();
 }

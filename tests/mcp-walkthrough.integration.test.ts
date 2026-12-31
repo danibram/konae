@@ -11,7 +11,7 @@ import { Recorder, callTool, cli, renderDocument, startKernel, type KernelProces
 
 const repo = path.resolve(import.meta.dir, "..");
 const docPath = path.join(repo, "docs/mcp-walkthrough.md");
-const base = Number(process.env.KONAE_WALKTHROUGH_PORT) || 19300 + Math.floor(Math.random() * 300) * 3;
+const base = Number(process.env.KONAE_WALKTHROUGH_PORT) || 21000 + Math.floor(Math.random() * 300) * 3;
 const ports = { a: base, b: base + 1, dev: base + 2 };
 const setupKey = "walkthrough-installation-key";
 const setupKeyB = "walkthrough-second-installation-key";

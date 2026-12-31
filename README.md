@@ -231,11 +231,13 @@ bun run test:e2e
 bun run test:e2e:rustfs
 ```
 
-With at least four available CPUs and 8 GiB of RAM, `bun run test` runs `tests/` alongside the rest of the suite. Each group prints its own summary. The integration tests share one Cargo build per process. Smaller machines and commands with arguments use a single process. For example, `bun run test tests/import.integration.test.ts` runs just that file.
+Run `bun run test` for the whole suite. To check one file, run `bun run test tests/import.integration.test.ts`. Passing a filter or flag keeps Bun in one process.
+
+On machines with at least four available CPUs and 8 GiB of RAM, Bun runs `tests/` alongside the rest of the suite. With eight CPUs and 16 GiB, it splits `tests/` into three groups that share one Kernel build. Each group prints its own summary. Setting a `KONAE_*_PORT` override keeps the integrations together so two groups cannot claim the same port.
 
 `bun run test:contracts` runs the Bun contract tests while TypeScript checks the editor and Cargo checks the Kernel. TypeScript reuses its previous results for unchanged files.
 
-`bun run test:e2e` and `bun run test:e2e:local` run the same editor tests. Playwright uses the same CPU and memory thresholds to choose one or two workers. Run `bun run test:e2e --workers=1` to run the tests in sequence.
+`bun run test:e2e` and `bun run test:e2e:local` run the same editor tests. Playwright uses two workers with at least four available CPUs and 8 GiB of RAM, and one otherwise. Run `bun run test:e2e --workers=1` to run the tests in sequence.
 
 Run `bun run test:guest` to include the guest builds that the default suite skips. Bun 1.5.0 compiles one temporary CLI and runs the tests. The command verifies the Linux toolchain and installs Node and npm in the temporary directory if either is missing. The tests need network access to the npm registry.
 
