@@ -114,7 +114,7 @@ fn copy_source(target: &Connection, path: &Path) -> Result<()> {
     let version: i64 = source.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     ensure!(version == 0, "Unsupported legacy schema version {version}.");
     let objects = crate::query_rows(&source,
-        "SELECT type, name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name",
+        "SELECT type, name, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' AND sql IS NOT NULL ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name",
         [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?;
     for (kind, name, sql) in objects {
         let collision: bool = target.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=?1)", [&name], |row| row.get(0))?;

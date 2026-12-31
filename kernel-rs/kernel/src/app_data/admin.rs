@@ -90,7 +90,7 @@ fn database_result(result: Result<impl serde::Serialize>, failure: StatusCode) -
 
 pub fn inspect_database(path: &Path) -> Result<Vec<Value>> {
     let db = crate::app_recovery::open_read_write(path)?;
-    let sql = format!("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND lower(name) NOT IN ({}) AND lower(name) NOT GLOB '__konae_fts_*' ORDER BY name", crate::modules::reserved_sql_names());
+    let sql = format!("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' AND lower(name) NOT IN ({}) AND lower(name) NOT GLOB '__konae_fts_*' ORDER BY name", crate::modules::reserved_sql_names());
     let names = crate::query_rows(&db, &sql, [], |row| row.get::<_, String>(0))?;
     names.into_iter().map(|name| {
         anyhow::ensure!(!schema_transform::is_internal_table(&name), "Reserved Kernel table.");
@@ -347,7 +347,12 @@ pub fn run_admin_sql(path: &Path, sql: &str) -> Result<Value> {
     restrict_database(&db)?;
     let started = std::time::Instant::now();
     let first = sql.trim().split_whitespace().next().unwrap_or("SQL").to_ascii_uppercase();
-    if ["SELECT", "PRAGMA", "EXPLAIN", "WITH"].contains(&first.as_str()) {
+    let reads = match first.as_str() {
+        "SELECT" | "PRAGMA" | "EXPLAIN" => true,
+        "WITH" => db.prepare(sql)?.readonly(),
+        _ => false,
+    };
+    if reads {
         query_result(db.prepare(sql)?, &first, started)
     } else {
         let mut db = db;
@@ -377,6 +382,7 @@ pub fn admin_update_cell(path: &Path, body: &Value) -> Response {
         if let Some(edits) = body.get("edits") {
             return grid::update(db, table, columns, edits);
         }
+        grid::require_implicit_rowid(columns)?;
         let column = body.get("columnName").and_then(Value::as_str).unwrap_or("");
         require_columns(columns, [column])?;
         let sql = format!("UPDATE {table} SET {}=?1 WHERE rowid=?2", quote_identifier(column));
@@ -401,7 +407,8 @@ pub fn admin_insert_row(path: &Path, body: &Value) -> Response {
 }
 
 pub fn admin_delete_row(path: &Path, body: &Value) -> Response {
-    mutate_row(path, body, |db, table, _| {
+    mutate_row(path, body, |db, table, columns| {
+        grid::require_implicit_rowid(columns)?;
         let row_id = value_to_sql(body.get("rowId"))?;
         Ok(db.execute(&format!("DELETE FROM {table} WHERE rowid=?1"), [row_id])?)
     })
@@ -423,7 +430,8 @@ fn mutate_row(
         limit_database_size(&db, MAX_APP_DATABASE_BYTES)?;
         let table = body.get("tableName").and_then(Value::as_str).unwrap_or("");
         let columns = table_columns(&db, table)?;
-        write(&db, &quote_identifier(table), &columns)?;
+        let changed = write(&db, &quote_identifier(table), &columns)?;
+        anyhow::ensure!(changed > 0, "The row no longer exists. Reload the table.");
         Ok(json!({"ok": true})) })();
     database_result(result, StatusCode::BAD_REQUEST)
 }
