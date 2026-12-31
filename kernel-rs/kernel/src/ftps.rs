@@ -696,7 +696,10 @@ pub async fn start(state: &AppState) -> Result<Option<Runtime>> {
                             }
                         });
                     }
-                    Err(error) => eprintln!("FTPS listener accept failed: {error}"),
+                    Err(error) => {
+                        eprintln!("FTPS listener accept failed: {error}");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
                 },
                 Some(result) = sessions.join_next(), if !sessions.is_empty() => {
                     if let Err(error) = result {

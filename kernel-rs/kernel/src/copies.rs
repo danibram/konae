@@ -517,7 +517,7 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
     let mut rest = args[1..].iter();
     while let Some(flag) = rest.next() {
         match flag.as_str() {
-            "--from" => from = rest.next().cloned(),
+            "--from" => from = Some(rest.next().with_context(restore_usage)?.clone()),
             "--copy" => copy = Some(as_copy_id(rest.next().with_context(restore_usage)?)),
             "--verify-only" => verify_only = true,
             "--list" => list = true,
@@ -2216,6 +2216,7 @@ mod tests {
         let now = now_ms();
         let home = copy_id(now - 40 * DAY_MS);
         let expired = copy_id(now - 41 * DAY_MS);
+        let unfinished = copy_id(now - 3_600_000);
         let retained = copy_id(now);
         let path = "apps/app/data/files/one.blob";
         let content = b"retained bytes";
@@ -2226,6 +2227,7 @@ mod tests {
             (format!("copies/{home}/{path}"), content.to_vec()),
             (format!("copies/{home}/unused.bin"), b"unused".to_vec()),
             (format!("copies/{expired}/old.bin"), b"old".to_vec()),
+            (format!("copies/{unfinished}/apps/app/app/{MANIFEST}"), b"{}".to_vec()),
         ] {
             client.put_object().bucket("data").key(key).body(ByteStream::from(bytes)).send().await.unwrap();
         }

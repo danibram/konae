@@ -159,10 +159,10 @@ pub async fn prune_s3_cached(s3: &S3Client, bucket: &str, prefix: &str, current:
             groups.entry(id.to_owned()).or_default().push(key);
         }
     }
-    let manifest_suffix = format!("/{MANIFEST}");
+    let manifest_key = |id: &str| format!("{prefix}{id}/{MANIFEST}");
     let complete = groups
         .iter()
-        .filter(|(_, keys)| keys.iter().any(|key| key.ends_with(&manifest_suffix)))
+        .filter(|(id, keys)| keys.contains(&manifest_key(id)))
 .map(|(id, _)| id.clone()).collect::<Vec<_>>();
     let expired = expired_copies(&complete, now);
     let mut keep = complete.iter().filter(|id| !expired.contains(id)).cloned().collect::<HashSet<_>>();
@@ -180,12 +180,11 @@ pub async fn prune_s3_cached(s3: &S3Client, bucket: &str, prefix: &str, current:
         }
     }
     for id in &expired {
-        let key = format!("{prefix}{id}/{MANIFEST}");
-        s3.delete_object().bucket(bucket).key(key).send().boxed().await?;
+        s3.delete_object().bucket(bucket).key(manifest_key(id)).send().boxed().await?;
     }
     for (id, keys) in &groups {
         for key in keys {
-            if key.ends_with(&manifest_suffix) {
+            if *key == manifest_key(id) {
                 if !keep.contains(id) && !expired.contains(id) {
                     s3.delete_object().bucket(bucket).key(key).send().boxed().await?;
                 }
