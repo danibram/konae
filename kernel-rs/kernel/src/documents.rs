@@ -245,7 +245,7 @@ pub(crate) fn blob_references_from_view(db: &Connection) -> Result<Vec<(String, 
         return Ok(Vec::new());
     }
     let sql = "SELECT pdf_blob,pdf_size FROM __konae_documents WHERE state='ready' AND pdf_blob IS NOT NULL ORDER BY pdf_blob";
-    Ok(crate::query_rows(&db, sql, [], |row| {
+    Ok(crate::query_rows(db, sql, [], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64))
     })?)
 }

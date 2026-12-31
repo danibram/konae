@@ -222,7 +222,7 @@ fn perform(state: &Konae, headers: &HeaderMap, origin: &str, action: Action) -> 
                 &db,
                 "SELECT credential FROM owner_passkeys WHERE owner=?1 AND rp=?2",
                 params![user.user_id, rp],
-                |r| Ok(r.get::<_, Vec<u8>>(0)?.into()),
+                |r| r.get::<_, Vec<u8>>(0),
             )?;
             db.verify_read()?;
             ensure!(ids.len() < MAX_KEYS, "Passkey limit reached");

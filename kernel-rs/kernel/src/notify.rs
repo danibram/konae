@@ -251,7 +251,7 @@ fn queue_notices(
 }
 
 fn verified_email(state: &AppState, deployment_id: &str, account: &str) -> anyhow::Result<Option<String>> {
-    let path = crate::layout::identity(&state.data_root, &deployment_id);
+    let path = crate::layout::identity(&state.data_root, deployment_id);
     if !path.try_exists()? {
         return Ok(None);
     }

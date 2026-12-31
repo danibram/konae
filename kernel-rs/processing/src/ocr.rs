@@ -161,7 +161,7 @@ async fn pdf_text(
         .lines()
 .find_map(|line| line.strip_prefix("Pages:")).and_then(|value| value.trim().parse().ok()).ok_or(Error::Invalid)?;
     if pages == 0 || pages > MAX_PAGES {
-        return Err(Error::Limit.into());
+        return Err(Error::Limit);
     }
     let raster = directory.join("page");
     let image = raster.with_extension("png");
@@ -184,7 +184,7 @@ async fn pdf_text(
         }
         result.push_str(page_text.trim());
         if result.len() > MAX_TEXT_BYTES {
-            return Err(Error::Limit.into());
+            return Err(Error::Limit);
         }
     }
     Ok(result)

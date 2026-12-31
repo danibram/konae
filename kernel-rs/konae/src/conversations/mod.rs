@@ -796,7 +796,7 @@ async fn commit(
             if kind.starts_with("document.") {
                 let document_id = if kind == "document.create" {
                     projection.record.as_ref().and_then(|r| r.id) } else { projection.id };
-                if document_id.is_none_or(|id| id < 0 || id > MAX_SAFE_INTEGER) {
+                if document_id.is_none_or(|id| !(0..=MAX_SAFE_INTEGER).contains(&id)) {
                     refusal = Some(
                         "Pi document StorageWrite must preserve its native safe integer record id.".into());
                     break 'batches;
@@ -2306,7 +2306,7 @@ mod tests {
             &alice,
             alice_id,
             "DELETE",
-            &format!("{base}"),
+            base,
             None,
             None,
 ).await;

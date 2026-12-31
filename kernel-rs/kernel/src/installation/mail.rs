@@ -660,7 +660,7 @@ impl MailQueue {
             return Some(self.data_root.join(account.file));
         }
         let id = scope.strip_prefix("deployment:")?;
-        (!id.is_empty() && !id.contains(['/', '\\', '.'])).then(|| crate::layout::identity(&self.data_root, &id))
+        (!id.is_empty() && !id.contains(['/', '\\', '.'])).then(|| crate::layout::identity(&self.data_root, id))
     }
 
     fn read_identity(&self, scope: &str) -> Result<Option<crate::app_recovery::ProtectedConnection>> {

@@ -448,7 +448,7 @@ mod tests {
         let config = copies::CopyConfig { targets: vec![Target::Directory(target.to_owned())], interval: std::time::Duration::from_secs(3600) };
         AppState {
             copies: Arc::new(copies::CopyStatus::new(Some(&config))),
-            ..AppState::for_test(&root)
+            ..AppState::for_test(root)
         }
     }
 

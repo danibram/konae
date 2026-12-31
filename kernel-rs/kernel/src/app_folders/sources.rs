@@ -321,7 +321,7 @@ pub(crate) async fn stage_release<'a>(
     let staged = private.join(format!("app-{}", Uuid::new_v4().simple()));
     if let Err(error_value) = stage(&staged, files, directories).await {
         let _ = tokio::fs::remove_dir_all(&staged).await;
-        return Err(error_value.into());
+        return Err(error_value);
     }
     let nonce = Uuid::new_v4().simple().to_string();
     let retired = private.join(format!("app-retired-{nonce}"));

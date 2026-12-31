@@ -761,7 +761,7 @@ async fn stage_app_restore(
 ) -> Result<StagedApp> {
     let at = copy.context("Name the restore point of the app with --copy. Use --list to see them.")?;
     ensure!(parse_copy_id(at).is_some(), "Invalid restore point {at}.");
-    crate::private_dir_builder().recursive(true).create(&layout::apps(staging))?;
+    crate::private_dir_builder().recursive(true).create(layout::apps(staging))?;
     let (point, sources) = points::stage_app(storage, at, app, staging).await?;
     check_staged_app(RestoreSource::Point(storage), staging, app, installation, &sources.draft, &sources.released).await
         .with_context(|| format!("Point {point} of app {app} is not complete."))?;
@@ -1349,7 +1349,7 @@ fn ensure_empty(destination: &Path) -> Result<()> {
 
 fn sqlite_files(root: &Path, installation: &Installation) -> Result<Vec<PathBuf>> {
     let mut paths = installation.databases.iter().map(|database| root.join(database.file)).filter(|path| path.is_file()).collect::<Vec<_>>();
-    if let Ok(entries) = std::fs::read_dir(crate::layout::apps(&root)) {
+    if let Ok(entries) = std::fs::read_dir(crate::layout::apps(root)) {
         for entry in entries {
             let data = entry?.path().join("data");
             for name in crate::layout::DEPLOYMENT_DATABASES {
@@ -1384,7 +1384,7 @@ fn invalidate_sessions(root: &Path, installation: &Installation) -> Result<usize
             clear(&root.join(file), names)?;
         }
     }
-    if let Ok(entries) = std::fs::read_dir(crate::layout::apps(&root)) {
+    if let Ok(entries) = std::fs::read_dir(crate::layout::apps(root)) {
         for entry in entries {
             let identity = entry?.path().join("data").join("identity.sqlite");
             if identity.is_file() {
@@ -1672,7 +1672,7 @@ mod tests {
     }
 
     fn state(root: &Path) -> AppState {
-        AppState::for_test(&root)
+        AppState::for_test(root)
     }
 
     struct CountingStore {
@@ -1767,7 +1767,7 @@ mod tests {
             modules: crate::modules::auth_enabled_defaults(),
             released_schema: String::new(), server: None,
         };
-        let folder = crate::layout::folder(&root, &deployment.id);
+        let folder = crate::layout::folder(root, &deployment.id);
         std::fs::create_dir_all(folder.join("dist")).unwrap();
         std::fs::write(folder.join("dist/index.html"), "<main>copied app</main>").unwrap();
         crate::write_record_for_test(root, &deployment);

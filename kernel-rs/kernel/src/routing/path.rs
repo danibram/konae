@@ -389,7 +389,7 @@ mod tests {
             public_origin: "https://app.konae.es".into(),
             host_suffix: "konae.es".into(),
             path_origin: origin.map(str::to_owned),
-            ..AppState::for_test(&root)
+            ..AppState::for_test(root)
         }
     }
 
@@ -407,7 +407,7 @@ mod tests {
             "visibility": "public",
             "artifact": {"version": 1, "entrypoint": "index.html", "files": {"index.html": "<p>shell</p>"}}
         });
-        assert_eq!(deploy(&state, body.to_string().as_bytes()).await.status(), StatusCode::OK);
+        assert_eq!(deploy(state, body.to_string().as_bytes()).await.status(), StatusCode::OK);
         state.deployments.read().await.values().find(|d| d.project_id == project).cloned().unwrap()
     }
 

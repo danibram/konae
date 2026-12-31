@@ -59,7 +59,7 @@ async fn invoke(
     if let Err(refused) = modules::require_on(&deployment.modules, "actions") {
         return Err(ActionFailure::Refused(refused));
     }
-    let program = match super::program_cache::get(&state.data_root, &deployment) {
+    let program = match super::program_cache::get(&state.data_root, deployment) {
         Ok(value) => value,
         Err(_) => {
             return Err(ActionFailure::Internal("Stored action program is invalid.".to_owned()));

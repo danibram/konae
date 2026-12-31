@@ -666,7 +666,7 @@ mod tests {
         }
 
         fn identity(&self, deployment_id: &str) -> Connection {
-            Connection::open(crate::layout::identity(&self.root, &deployment_id)).unwrap()
+            Connection::open(crate::layout::identity(&self.root, deployment_id)).unwrap()
         }
 
         /// Starts a flow on `host` and returns the browser cookie and the

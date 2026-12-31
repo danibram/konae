@@ -235,7 +235,8 @@ pub fn json_path(path: &str) -> Option<Vec<Step>> {
             }
             steps.push(Step::Key(key.to_owned()));
             rest = &after[end..];
-        } else if let Some(after) = rest.strip_prefix('[') {
+        } else {
+            let after = rest.strip_prefix('[')?;
             let end = after.find(']')?;
             let digits = &after[..end];
             if digits.is_empty() || digits.len() > 3 || !digits.bytes().all(|byte| byte.is_ascii_digit()) || (digits.len() > 1 && digits.starts_with('0')) {
@@ -243,8 +244,6 @@ pub fn json_path(path: &str) -> Option<Vec<Step>> {
             }
             steps.push(Step::Index(digits.parse().ok()?));
             rest = &after[end + 1..];
-        } else {
-            return None;
         }
     }
     (!steps.is_empty() && steps.len() <= MAX_PATH_STEPS).then_some(steps)
@@ -389,7 +388,7 @@ pub fn verify(scheme: &Scheme, signature_header: &str, secret: &str, header: &dy
             }
         }
         Scheme::Svix => {
-            let [id, sent, signatures] = SVIX_HEADERS.map(|name| header(name));
+            let [id, sent, signatures] = SVIX_HEADERS.map(header);
             let (Some(id), Some(sent), Some(signatures)) = (id, sent, signatures) else { return Delivery::Invalid };
             let Some(timestamp) = digits(&sent) else { return Delivery::Invalid };
             if id.is_empty() || id.len() > 128 || id.bytes().any(|byte| !byte.is_ascii_graphic()) {

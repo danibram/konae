@@ -429,7 +429,7 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
                 "off" => false,
                 _ => bail!("Say maintenance on or maintenance off."),
             };
-            let _publication = crate::AppLock::lock_project_publication(state, &deployment.project_id, &id, true).await;
+            let _publication = crate::AppLock::lock_project_publication(state, &deployment.project_id, id, true).await;
             let result = crate::maintenance::set_for_app(state, id, on).await?;
             if !on {
                 crate::modules::wake_durable_work(state, id);

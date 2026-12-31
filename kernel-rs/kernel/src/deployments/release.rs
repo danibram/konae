@@ -212,8 +212,8 @@ async fn release_in(state: &AppState, mut input: DeployInput, entry: ReleaseEntr
     }
     let mut notices = Vec::new();
     if let Some(package) = input.initial_package.as_ref() {
-        if let Err(error_value) = package::install(&state, package, &id)
-.await { remove_staged_dist(&state, &id, &artifact_version).await;
+        if let Err(error_value) = package::install(state, package, &id)
+.await { remove_staged_dist(state, &id, artifact_version).await;
             let _ = tokio::fs::remove_dir_all(&data).await;
             file_store::forget_deployment(state.files.store.as_ref(), &id).await;
             return failed(FailureKind::Invalid, &format!("Package import failed: {error_value:#}"));
@@ -222,7 +222,7 @@ async fn release_in(state: &AppState, mut input: DeployInput, entry: ReleaseEntr
         match path::arrive(state, deployment, package.manifest.path.as_ref()).await {
             Ok(lines) => notices = lines,
             Err(error_value) => {
-                remove_staged_dist(&state, &id, &artifact_version).await;
+                remove_staged_dist(state, &id, artifact_version).await;
                 let _ = tokio::fs::remove_dir_all(&data).await;
                 return failed(FailureKind::Invalid, &format!("Package import failed: {error_value:#}"));
             }
@@ -233,7 +233,7 @@ async fn release_in(state: &AppState, mut input: DeployInput, entry: ReleaseEntr
     let actions_enabled = modules::is_on(&deployment.modules, "actions");
     if (actions_enabled || storage) && !db_path.exists() {
         if let Err(error_value) = initialize_database(&db_path) {
-            remove_staged_dist(&state, &id, &artifact_version).await;
+            remove_staged_dist(state, &id, artifact_version).await;
             return failed(FailureKind::Invalid, &format!("Database initialization failed: {error_value}"));
         }
     }
@@ -243,7 +243,7 @@ async fn release_in(state: &AppState, mut input: DeployInput, entry: ReleaseEntr
     } else {
         open_auth(state, deployment).map(drop).map_err(|error_value| anyhow::anyhow!(error_value.to_string())) };
     if let Err(error_value) = identity.and_then(|()| if modules::is_on(&deployment.modules, "auth") { release_step(&id, "open_auth") } else { Ok(()) }) {
-        remove_staged_dist(&state, &id, &artifact_version).await;
+        remove_staged_dist(state, &id, artifact_version).await;
         return failed(FailureKind::Internal, &error_value.to_string());
     }
 
@@ -252,7 +252,7 @@ async fn release_in(state: &AppState, mut input: DeployInput, entry: ReleaseEntr
         Some(crate::app_data::lock_release_switch(state, &id).await) } else { None };
     let protected = state.app_recovery.protects(&id);
     if let Err(failure) = state.app_recovery.ensure_available(&id) {
-        remove_staged_dist(state, &id, &artifact_version).await;
+        remove_staged_dist(state, &id, artifact_version).await;
         return failed(FailureKind::Unavailable, &failure.to_string());
     }
     let staged_database = layout::private(&state.data_root, &id).join(format!("release-{artifact_version}.sqlite"));
@@ -475,7 +475,7 @@ async fn release_in(state: &AppState, mut input: DeployInput, entry: ReleaseEntr
     if input.initial_package.is_some() {
         modules::wake_durable_work(state, &id);
     }
-    remove_stale_dist(&state, &id).await;
+    remove_stale_dist(state, &id).await;
     Ok(receipt)
 }
 

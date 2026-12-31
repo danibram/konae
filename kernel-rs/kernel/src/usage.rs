@@ -1087,7 +1087,7 @@ mod tests {
     fn the_writer_counts_and_records_off_the_request_path() {
         let root = scratch("writer");
         let id = "deployment-a";
-        std::fs::create_dir_all(crate::layout::data(&root, &id)).unwrap();
+        std::fs::create_dir_all(crate::layout::data(&root, id)).unwrap();
         let program = program(&json!({
             "orders.place": {"kind": "mutation", "access": "anonymous", "statement": "INSERT INTO orders (id, note) VALUES (?1, ?2)",
               "bindings": [{"source": "input", "key": "id", "type": "string"}, {"source": "input", "key": "note", "type": "string", "nullable": true}],
@@ -1104,7 +1104,7 @@ mod tests {
         signal(&root, id, "orders.place", action, &json!({"id": long}), None);
         count(&root, "deployment-gone", Operation::Session);
         flush();
-        let path = crate::layout::usage(&root, &id);
+        let path = crate::layout::usage(&root, id);
         let today = day(super::super::now_ms());
         let usage = read_usage(&path, &today, &today).unwrap();
         let totals = usage["totals"].as_array().unwrap();

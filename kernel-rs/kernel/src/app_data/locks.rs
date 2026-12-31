@@ -8,7 +8,7 @@ use crate::{AppState, app_db};
 
 pub fn database_path(state: &AppState, id: &str) -> PathBuf {
     crate::layout::database(&state
-        .data_root, &id)
+        .data_root, id)
 }
 
 pub type LockMap = Arc<std::sync::Mutex<HashMap<String, Arc<RwLock<()>>>>>;

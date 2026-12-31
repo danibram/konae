@@ -354,7 +354,7 @@ async fn s3_store_contract(layout: BucketLayout) {
 }
 
 fn index(root: &Path, deployment: &str, files: &[(&str, u64)]) {
-    let directory = crate::layout::files(&root, &deployment);
+    let directory = crate::layout::files(root, deployment);
     std::fs::create_dir_all(&directory).unwrap();
     let entries: Vec<_> = files.iter().map(|(id, size)| serde_json::json!({"id": id, "size": size, "visibility": "private"})).collect();
     std::fs::write(directory.join("index.json"), serde_json::to_vec(&entries).unwrap()).unwrap();

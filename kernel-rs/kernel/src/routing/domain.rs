@@ -355,7 +355,7 @@ pub async fn admin_call(state: &AppState, deployment: &Deployment, name: &str, a
 async fn admin_call_inner(state: &AppState, deployment: &Deployment, name: &str, a: &Value) -> Result<Value> {
     match name {
         "domain_read" => {
-            let mut value = view(state, &deployment, read_record(state, &deployment.id).as_ref(), None);
+            let mut value = view(state, deployment, read_record(state, &deployment.id).as_ref(), None);
             let rules = Rules::of(state);
             value["rules"] = json!({"suffix": rules.suffix, "installationHosts": rules.installation_hosts});
             Ok(value) } "domain_clear" => { let _domains = database_lock(state, "domains").await;
@@ -394,7 +394,7 @@ async fn set(state: &AppState, deployment: &Deployment, raw: &str, server: Resul
         ensure_free(state, &deployment.id, &hostname).await?;
         let existing = read_record(state, &deployment.id);
         if let Some(record) = existing.as_ref().filter(|record| record.hostname == hostname && record.verified) {
-            return Ok(view(state, &deployment, Some(record), None));
+            return Ok(view(state, deployment, Some(record), None));
         }
         ensure!(!existing.as_ref().is_some_and(|r| routes_passkeys(deployment, r)), MOVE_FIRST);
         let token = existing.as_ref().map(|record| record.token.clone()).unwrap_or_else(new_token);
@@ -411,13 +411,13 @@ async fn set(state: &AppState, deployment: &Deployment, raw: &str, server: Resul
     };
     let values = match found {
         Ok(Some(values)) => values,
-        Ok(None) => return Ok(view(state, &deployment, Some(&record), Some(format!("No TXT record at {name} yet.")))),
-        Err(error_value) => return Ok(view(state, &deployment, Some(&record), Some(format!("The DNS lookup of {name} failed: {error_value:#}")))),
+        Ok(None) => return Ok(view(state, deployment, Some(&record), Some(format!("No TXT record at {name} yet.")))),
+        Err(error_value) => return Ok(view(state, deployment, Some(&record), Some(format!("The DNS lookup of {name} failed: {error_value:#}")))),
     };
     let Some(proof) = TxtProof::from_answer(&deployment.id, &record, &values) else {
         let shown = values.iter().map(|value| format!("\"{}\"", value.chars().take(80).collect::<String>())).collect::<Vec<_>>().join(", ");
         if fresh {
-            return Ok(view(state, &deployment, Some(&record), Some(format!("The TXT record at {name} holds {shown}, not this token yet."))));
+            return Ok(view(state, deployment, Some(&record), Some(format!("The TXT record at {name} holds {shown}, not this token yet."))));
         }
         bail!("The TXT record at {name} holds {shown}, not this Deployment's token. Set it to {} and call domain_set again.", record.token);
     };
@@ -463,9 +463,9 @@ pub async fn arrive(state: &AppState, id: &str, hostname: Option<&str>) -> Resul
     let Some(raw) = hostname else { return Ok(()) };
     let hostname = check_hostname(raw, &Rules::of(state)).map_err(|message| anyhow::anyhow!("The export's custom domain: {message}"))?;
     let _domains = database_lock(state, "domains").await;
-    ensure_free(state, &id, &hostname).await?;
+    ensure_free(state, id, &hostname).await?;
     let record = Record::pending(hostname, new_token());
-    RECORDS.write(state, &id, Some(&record)).await
+    RECORDS.write(state, id, Some(&record)).await
 }
 #[cfg(test)]
 mod tests {
@@ -549,7 +549,7 @@ mod tests {
         AppState {
             public_origin: "https://konae.example.com".into(),
             host_suffix: "apps.example.com".into(),
-            ..AppState::for_test(&root)
+            ..AppState::for_test(root)
         }
     }
 
@@ -562,7 +562,7 @@ mod tests {
             "visibility": "public",
             "artifact": {"version": 1, "entrypoint": "index.html", "files": {"index.html": "<p>shell</p>"}}
         });
-        assert_eq!(deploy(&state, body.to_string().as_bytes()).await.status(), StatusCode::OK);
+        assert_eq!(deploy(state, body.to_string().as_bytes()).await.status(), StatusCode::OK);
         state.deployments.read().await.values().find(|d| d.project_id == project).cloned().unwrap()
     }
 

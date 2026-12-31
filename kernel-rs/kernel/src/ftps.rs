@@ -403,7 +403,7 @@ impl Backend for BackendState {
         let declaration = crate::ftps_declaration::published_destination(
             &user.deployment,
             &credential.destination,
-).ok_or_else(|| FsError::PermissionDenied)?;
+).ok_or(FsError::PermissionDenied)?;
         if credential.kind != declaration.kind.as_str() {
             return Err(FsError::PermissionDenied);
         }

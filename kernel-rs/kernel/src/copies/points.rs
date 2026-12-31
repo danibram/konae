@@ -759,7 +759,7 @@ pub(super) async fn export(
     crate::private_dir_builder().recursive(true).create(directory)?;
     let staging = Staging(directory.join(format!(".partial-{name}")));
     crate::optional_file(std::fs::remove_dir_all(&staging.0))?;
-    crate::private_dir_builder().recursive(true).create(&layout::apps(&staging.0))?;
+    crate::private_dir_builder().recursive(true).create(layout::apps(&staging.0))?;
 
     let history = repository.inventory_confirmed_head(&point.database).await?;
     let database = installation::database::path(&staging.0);

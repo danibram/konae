@@ -2324,7 +2324,7 @@ mod tests {
         AppState {
             public_origin: public_origin.into(),
             host_suffix: "apps.example.org".into(),
-            ..AppState::for_test(&root)
+            ..AppState::for_test(root)
         }
     }
 
@@ -2398,7 +2398,7 @@ mod tests {
             "visibility": "public",
             "artifact": {"version": 1, "entrypoint": "index.html", "files": {"index.html": "<p>app</p>"}}
         });
-        let response = deploy(&state, body.to_string().as_bytes()).await;
+        let response = deploy(state, body.to_string().as_bytes()).await;
         if response.status() != StatusCode::OK {
             let bytes = axum::body::to_bytes(response.into_body(), 100_000).await.unwrap();
             return Err(serde_json::from_slice::<Value>(&bytes).unwrap()["error"].as_str().unwrap_or("").to_owned());
@@ -2533,7 +2533,7 @@ mod tests {
                 Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, i64>(3)?))
             }).unwrap() };
         let logged = |root: &Path| -> Vec<(Option<i64>, Option<String>)> {
-            let db = Connection::open(crate::layout::database(&root, &app.id)).unwrap();
+            let db = Connection::open(crate::layout::database(root, &app.id)).unwrap();
             let mut query = db.prepare("SELECT status, error FROM log").unwrap();
             query.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap() };
         for attempt in 1..MAX_ATTEMPTS {

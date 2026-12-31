@@ -1010,7 +1010,7 @@ mod tests {
             "historical"
         );
         assert_eq!(
-            Connection::open_with_flags(&layout::identity(&live, app), OpenFlags::SQLITE_OPEN_READ_ONLY)?
+            Connection::open_with_flags(layout::identity(&live, app), OpenFlags::SQLITE_OPEN_READ_ONLY)?
                 .query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?,
             "newer"
         );
@@ -1293,7 +1293,7 @@ mod tests {
             "historical"
         );
         assert_eq!(
-            Connection::open_with_flags(&layout::identity(&live, app), OpenFlags::SQLITE_OPEN_READ_ONLY)?
+            Connection::open_with_flags(layout::identity(&live, app), OpenFlags::SQLITE_OPEN_READ_ONLY)?
                 .query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?,
             "latest"
         );

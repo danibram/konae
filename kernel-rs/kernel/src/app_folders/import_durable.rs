@@ -336,7 +336,7 @@ async fn replace_configured(
         }
     };
     let confirmed = ConfirmedImport::register(state, &stage, pending)?;
-    apply(state, &config, &confirmed).await?;
+    apply(state, config, &confirmed).await?;
     if let Some(prepared) = prepared_functions {
         let activated = async {
             ensure!(
@@ -773,7 +773,7 @@ mod tests {
         state.app_recovery.install_database(id.into(), layout::database(&original, id), repository, database)?;
         let identity = root.join("incoming-identity.sqlite");
         let usage = root.join("incoming-usage.sqlite");
-        AuthService::open(&layout::identity(&original, id))?;
+        AuthService::open(layout::identity(&original, id))?;
         AuthService::open(&identity)?;
         for (path, value) in [
             (layout::identity(&original, id), "before"),

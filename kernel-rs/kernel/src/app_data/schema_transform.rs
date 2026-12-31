@@ -591,7 +591,7 @@ pub fn apply_in_transaction(
                 let before_changes = transaction.total_changes();
                 transaction.execute_batch(sql).map_err(|error| {
                     refused(format!("Transition {} failed: {error}", planned.transition.id)) })?;
-                let changed = transaction.total_changes().saturating_sub(before_changes) as u64;
+                let changed = transaction.total_changes().saturating_sub(before_changes);
                 affected_rows = affected_rows.saturating_add(changed);
                 if affected_rows > planned.transition.max_rows {
                     return Err(refuse(

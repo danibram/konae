@@ -547,7 +547,7 @@ async fn capture_backup(
             super::assets::backup(layout::assets(&state.data_root, &deployment.id), &folder).await?;
             let saved = sources::read(&state.data_root, &deployment.id).await?;
             tokio::fs::write(folder.join(SOURCES_FILE), serde_json::to_vec(&saved.unwrap_or(Value::Null))?).await?;
-            let portable = crate::app_recovery::build::portable_build(state, &deployment).await?;
+            let portable = crate::app_recovery::build::portable_build(state, deployment).await?;
             let dist = portable.as_ref().map(|tmp| tmp.0.join("dist"))
                 .unwrap_or_else(|| layout::dist(&state.data_root, &deployment.id));
             let artifact = BuildArtifact::from_dist(crate::folder::read_dist(&dist)?);

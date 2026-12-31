@@ -57,7 +57,7 @@ pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response
         return database_result(prepared.restore().await, StatusCode::BAD_REQUEST);
     }
     let _locks = lock_admin_database(state, &deployment.id, &deployment.project_id).await;
-    let path = database_path(&state, &deployment.id);
+    let path = database_path(state, &deployment.id);
     match operation {
         "inspect" => database_result(inspect_database(&path), StatusCode::BAD_REQUEST),
         "browse" => database_result(browse_table(&path, &body), StatusCode::BAD_REQUEST),
@@ -72,10 +72,10 @@ pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response
         "update-cell" => admin_update_cell(&path, &body),
         "insert-row" => admin_insert_row(&path, &body),
         "delete-row" => admin_delete_row(&path, &body),
-        "list-backups" => database_result(list_backups(&state, &deployment.id).await, StatusCode::INTERNAL_SERVER_ERROR),
+        "list-backups" => database_result(list_backups(state, &deployment.id).await, StatusCode::INTERNAL_SERVER_ERROR),
         "create-backup" => {
             let label = body.get("label").and_then(Value::as_str).unwrap_or("Manual backup");
-            database_result(create_backup_held(&state, &deployment.id, label).await, StatusCode::INTERNAL_SERVER_ERROR)
+            database_result(create_backup_held(state, &deployment.id, label).await, StatusCode::INTERNAL_SERVER_ERROR)
         }
         _ => error(StatusCode::BAD_REQUEST, "Unknown database operation."),
     }
@@ -346,7 +346,7 @@ pub fn run_admin_sql(path: &Path, sql: &str) -> Result<Value> {
     let db = crate::app_recovery::open_read_write(path)?;
     restrict_database(&db)?;
     let started = std::time::Instant::now();
-    let first = sql.trim().split_whitespace().next().unwrap_or("SQL").to_ascii_uppercase();
+    let first = sql.split_whitespace().next().unwrap_or("SQL").to_ascii_uppercase();
     let reads = match first.as_str() {
         "SELECT" | "PRAGMA" | "EXPLAIN" => true,
         "WITH" => db.prepare(sql)?.readonly(),
