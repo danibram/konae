@@ -48,8 +48,8 @@ const reporter = (name: string) => ["--reporter=junit", "--reporter-outfile=" + 
 const bun = process.execPath;
 try {
   const bin = await rustfsTools();
-  await buildKernel();
   await together([
+    buildKernel,
     async () => $`${bun} scripts/test-guest.ts ${reporter("guest")}`,
     async () => $`bash tests/managed-build/run.sh --release-only ${report("managed")}`,
   ]);

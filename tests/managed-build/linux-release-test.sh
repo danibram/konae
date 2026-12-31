@@ -2,11 +2,16 @@
 set -eu
 
 if [ "$#" -lt 1 ]; then
-  echo "Usage: $0 LINUX_TOOLS [BUN_TEST_ARGS...]" >&2
+  echo "Usage: $0 LINUX_TOOLS [--no-worker] [BUN_TEST_ARGS...]" >&2
   exit 2
 fi
 tools=$(cd "$1" && pwd)
 shift
+worker=yes
+if [ "${1:-}" = --no-worker ]; then
+  worker=no
+  shift
+fi
 . "$(dirname "$0")/linux-env.sh"
 repo=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 for tool in functions-prepare functions-runner-wasm; do test -x "$tools/$tool"; done
@@ -17,11 +22,12 @@ container_run --rm -v "$bun_volume:/tools" -v "$repo:/repo:ro" -v "$tools:/expor
   install -m 755 "$(command -v bun)" /tools/bun
   cp /repo/package.json /repo/bun.lock .
   bun install --frozen-lockfile
+  if [ "$1" = no ]; then exit 0; fi
   cp -R /repo/scripts .
   cp -R /repo/src .
   ln -s /repo/kernel-rs kernel-rs
   KONAE_BINARY_OUTFILE=/export/build-cli bun scripts/build-konae-binary.ts
-'
+' sh "$worker"
 mkdir -p "$tools/reports"
 container_run --rm -v "$repo:/repo:ro" -w /repo -v "$tools/reports:/reports" \
   -v "$node_volume:/repo/node_modules:ro" -v "$tools:/usr/local/lib/konae:ro" -v "$bun_volume:/tools:ro" \

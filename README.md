@@ -233,7 +233,7 @@ bun run test:e2e:rustfs
 
 Run `bun run test` for the default Bun suite. To check one file, run `bun run test tests/import.integration.test.ts`. Passing a filter or flag keeps Bun in one process.
 
-On Apple silicon, run `bun run test:all` for every Bun test. It runs the guest files with Bun 1.5, the copy tests against a private RustFS bucket, and the managed release tests with Wasm in Linux. The other files run locally. The command checks the reports for skipped tests and missing or repeated files. Cargo tests and Playwright have separate commands.
+On Apple silicon, run `bun run test:all` for every Bun test. It runs the guest files with Bun 1.5, the copy tests against a private RustFS bucket, and the managed release tests with Wasm in Linux. The other files run locally. With at least four available CPUs and 8 GiB of RAM, Bun builds the local Kernel alongside the guest and Linux tests. The command checks the reports for skipped tests and missing or repeated files. Cargo tests and Playwright have separate commands.
 
 Start the [Podman machine](tests/managed-build/linux-run.md) first. You need the usual local test tools, Git, Python 3, jq and access to the npm registry. The first run downloads RustFS and its client, checks their hashes and caches them under `KONAE_CACHE_DIR`. The process deletes the bucket and temporary credentials on exit. The Linux tests reuse Podman's Cargo caches and leave the machine running.
 

@@ -63,7 +63,7 @@ trap 'exit 143' TERM HUP
 
 if $release_only; then
   "$suite/linux-tools.sh" "$tools" wasm
-  "$suite/linux-release-test.sh" "$tools" --reporter=junit --reporter-outfile=/reports/release.xml
+  "$suite/linux-release-test.sh" "$tools" --no-worker --reporter=junit --reporter-outfile=/reports/release.xml
   cp "$tools/reports/release.xml" "$report"
   exit 0
 fi
