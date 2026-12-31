@@ -2,6 +2,7 @@ use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
+use crate::conversations::NothingWritten;
 use crate::database::store;
 use crate::mcp::{self, Owner};
 use crate::state::Konae;
@@ -281,9 +282,9 @@ pub(crate) async fn save(
     mcp::owned_project(state, owner, id, "write")?;
     let published = kernel::find_project_deployment(&*state.deployments.read().await, id).is_some();
     let current = super::catalog::sources_revision(&store(state)?, id)?;
-    anyhow::ensure!(
-        current == a["expectedRevision"].as_u64().unwrap(),
-        "Source revision conflict. Reload the saved project before writing.");
+    if current != a["expectedRevision"].as_u64().unwrap() {
+        return Err(NothingWritten::mark(anyhow::anyhow!("Source revision conflict. Reload the saved project before writing.")));
+    }
     materialize(state, id).await?;
     let previous = crate::sources::read(&state.data_root, id).await?;
     let source = if update["format"] == "delta" {

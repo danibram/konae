@@ -15,7 +15,7 @@ use serde_json::{json, value::RawValue, Value};
 use sha2::{Digest, Sha256};
 
 mod effects;
-pub(super) use effects::{AgentExecution, guard_project_deletion};
+pub(super) use effects::{AgentExecution, NothingWritten, guard_project_deletion};
 #[cfg(test)]
 use effects::AdmittedCall;
 
@@ -298,8 +298,11 @@ fn current_conversation_row<T>(
         params![id, owner, project], read)
 }
 
-fn unavailable_conversation(_: rusqlite::Error) -> Response {
-    fail(StatusCode::NOT_FOUND, "Conversation is not available.")
+fn unavailable_conversation(failure: rusqlite::Error) -> Response {
+    match failure {
+        rusqlite::Error::QueryReturnedNoRows => fail(StatusCode::NOT_FOUND, "Conversation is not available."),
+        failure => internal(failure),
+    }
 }
 
 fn conversation_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
@@ -309,6 +312,7 @@ fn conversation_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 #[derive(Deserialize)]
 struct Page {
     before: Option<i64>,
+    #[serde(alias = "beforeId")]
     before_id: Option<String>,
     limit: Option<usize>,
 }
@@ -318,8 +322,8 @@ async fn list(
     OwnerProject { owner, db }: OwnerProject,
     request: Request,
 ) -> Result<Response, Response> {
-    let page = Query::<Page>::try_from_uri(request.uri())
-.map(|q| q.0).unwrap_or(Page { before: None, before_id: None, limit: None, });
+    let Query(page) = Query::<Page>::try_from_uri(request.uri())
+        .map_err(|_| fail(StatusCode::BAD_REQUEST, "Conversation page cursor is invalid."))?;
     let limit = page.limit.unwrap_or(50);
     if !(1..=50).contains(&limit) {
         return Err(fail(StatusCode::BAD_REQUEST, "Conversation page limit must be between 1 and 50."));
@@ -1208,7 +1212,7 @@ fn require_checkpoint_blobs(
 fn record_checkpoint_blobs(db: &Connection, conversation: &str, refs: &[String]) -> rusqlite::Result<()> {
     for digest in refs {
         let size: i64 = db
-.query_row("SELECT size FROM conversation_blobs WHERE digest=?1", [digest], |row| row.get(0)).unwrap_or(0);
+.query_row("SELECT size FROM conversation_blobs WHERE digest=?1", [digest], |row| row.get(0))?;
         db.execute(
             "INSERT OR IGNORE INTO conversation_blob_refs(conversation,digest,size) VALUES(?1,?2,?3)",
             params![conversation, digest, size],
@@ -1331,6 +1335,16 @@ async fn download(
 ) -> Result<Response, Response> {
     let (format, pi, registry, title, project_id): (i64,String,String,String,String) =
         current_conversation_row(&db, &owner, &project, &conversation, "format_version,pi_version,registry_version,title,project", |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(unavailable_conversation)?;
+    let total: i64 = db.query_row(
+        "SELECT COALESCE(SUM(b.size),0) FROM conversation_blob_refs r JOIN conversation_blobs b ON b.digest=r.digest WHERE r.conversation=?1",
+        [&conversation], |row| row.get(0),
+    ).map_err(internal)?;
+    if total > OWNER_BLOB_LIMIT {
+        return Err(fail(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "Conversation download exceeds the 64 MiB file limit.",
+        ));
+    }
     let records = query_rows(&db, "SELECT payload FROM conversation_records WHERE conversation=?1 ORDER BY seq,ordinal", [&conversation], |row| decode_stored_json(row.get(0)?, 0)).map_err(internal)?;
     let checkpoints = query_rows(&db, "SELECT checkpoint_id,seq,payload,created_at FROM conversation_checkpoints WHERE conversation=?1 ORDER BY seq,checkpoint_id", [&conversation], |r| {
         let payload = decode_stored_json(r.get(2)?, 0)?;
@@ -1343,13 +1357,6 @@ async fn download(
     }).map_err(internal)?;
     let file_values = query_rows(&db, "SELECT b.digest,b.bytes FROM conversation_blob_refs r JOIN conversation_blobs b ON b.digest=r.digest WHERE r.conversation=?1 ORDER BY b.digest", [&conversation], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)) }).map_err(internal)?;
-    let total: usize = file_values.iter().map(|(_, b)| b.len()).sum();
-    if total > OWNER_BLOB_LIMIT as usize {
-        return Err(fail(
-            StatusCode::INSUFFICIENT_STORAGE,
-            "Conversation download exceeds the 64 MiB file limit.",
-        ));
-    }
     let blobs = file_values
         .into_iter()
         .map(|(digest, bytes)| DownloadBlob {
@@ -1880,6 +1887,132 @@ mod tests {
         let receipt = call(&state, &konae, &alice, owner, "GET", &settlement, None, None).await;
         assert_eq!(json(receipt).await["state"], "acknowledged");
         assert_eq!(acknowledge().await.status(), StatusCode::CONFLICT);
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn a_storage_fault_is_not_answered_as_a_refused_sign_in() {
+        let (root, state, konae, alice, bob) = fixture().await;
+        let owner = alice.user.user_id.as_str();
+        let db = crate::database::store(&konae).unwrap();
+        let send = async |path: &str, content: &str, bearer: Option<&str>, body: String| {
+            let mut request = axum::http::Request::builder()
+                .method("POST")
+                .uri(path)
+                .header(header::HOST, "localhost")
+                .header(header::CONTENT_TYPE, content);
+            request = match bearer {
+                Some(token) => request.header(header::AUTHORIZATION, format!("Bearer {token}")),
+                None => request.header(header::COOKIE, format!("{}={}", crate::mcp::owner_cookie_name(&konae), alice.token)),
+            };
+            crate::stack(state.clone(), crate::owner_routes(konae.clone()))
+                .oneshot(request.body(Body::from(body)).unwrap()).await.unwrap()
+        };
+        let form = "application/x-www-form-urlencoded";
+
+        for (token, owner, expires) in [("damaged", owner, json!("x")), ("inactive", bob.user.user_id.as_str(), json!(u32::MAX as u64 * 1000))] {
+            db.execute(
+                "INSERT INTO credentials(hash,owner,scopes,projects,expires) VALUES(?1,?2,'[\"read\"]','[]',?3)",
+                params![kernel::digest(token.as_bytes()), owner, expires.as_str().map_or_else(|| rusqlite::types::Value::Integer(expires.as_i64().unwrap_or_default()), |text| rusqlite::types::Value::Text(text.into()))],
+            ).unwrap();
+        }
+        db.execute("UPDATE app_users SET state='suspended' WHERE id=?1", [&bob.user.user_id]).unwrap();
+        let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string();
+        assert_eq!(send("/mcp", "application/json", Some("damaged"), list.clone()).await.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(send("/mcp", "application/json", Some("inactive"), list).await.status(), StatusCode::UNAUTHORIZED);
+
+        let exchange = "grant_type=authorization_code&code=unknown".to_owned();
+        let unknown = send("/oauth/token", form, None, exchange.clone()).await;
+        assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+        let unknown = json(unknown).await;
+        assert_eq!(unknown["error"], "invalid_grant");
+        assert_eq!(unknown["error_description"], "The authorization code is unknown or expired.");
+        db.execute_batch("ALTER TABLE oauth_codes RENAME TO oauth_codes_away").unwrap();
+        let fault = send("/oauth/token", form, None, exchange).await;
+        assert_eq!(fault.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(json(fault).await["error"], "server_error");
+
+        let page = call(
+            &state, &konae, &alice, owner, "GET",
+            "/_konae/projects/project_alice/conversations?before=abc", None, None,
+        ).await;
+        assert_eq!(page.status(), StatusCode::BAD_REQUEST);
+
+        db.execute_batch("CREATE TRIGGER keep_sessions BEFORE DELETE ON app_sessions BEGIN SELECT RAISE(ABORT,'kept'); END").unwrap();
+        let kept = send("/_konae/owner/logout", "application/json", None, String::new()).await;
+        assert_eq!(kept.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(kept.headers().contains_key(header::SET_COOKIE));
+        db.execute_batch("DROP TRIGGER keep_sessions").unwrap();
+        assert_eq!(send("/_konae/owner/logout", "application/json", None, String::new()).await.status(), StatusCode::OK);
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn a_write_refused_before_it_changes_anything_does_not_block_the_next_one() {
+        use sha2::{Digest, Sha256};
+        let (root, state, konae, alice, _) = fixture().await;
+        let owner = alice.user.user_id.as_str();
+        let project = "project_alice";
+        make_conversation(&state, &konae, &alice, owner, project, "refusals").await;
+        let path = "/_konae/projects/project_alice/conversations/refusals";
+        let claimed = call(
+            &state, &konae, &alice, owner, "POST", &format!("{path}/claim"),
+            Some(json!({"expectedGeneration":0, "executorId":"device", "continueExplicitly":true})), None,
+        ).await;
+        let generation = json(claimed).await["generation"].as_i64().unwrap().to_string();
+        let agent = async |call_id: &str, name: &str, arguments: Value| {
+            let request = axum::http::Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header(header::HOST, "localhost")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, format!("{}={}", crate::mcp::owner_cookie_name(&konae), alice.token))
+                .header("x-konae-execution-project", project)
+                .header("x-konae-execution-conversation", "refusals")
+                .header("x-konae-execution-id", "device")
+                .header("x-konae-execution-generation", &generation)
+                .header("x-konae-execution-call", call_id)
+                .body(Body::from(json!({
+                    "jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":name,"arguments":arguments}
+                }).to_string())).unwrap();
+            let answer = json(crate::stack(state.clone(), crate::owner_routes(konae.clone())).oneshot(request).await.unwrap()).await;
+            let effect = crate::database::store(&konae).unwrap().query_row(
+                "SELECT state,refusal FROM conversation_effects WHERE call_id=?1", [call_id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+            ).optional().unwrap();
+            (answer.to_string(), effect.unwrap_or_else(|| panic!("{call_id} left no effect: {answer}")))
+        };
+
+        crate::database::store(&konae).unwrap().execute(
+            "INSERT INTO plans(id,owner,project,revision,transfer,expires) VALUES('expired',?1,?2,0,'upload',1)",
+            params![owner, project],
+        ).unwrap();
+        let (answer, effect) = agent("expired-plan", "release_apply", json!({"planId":"expired"})).await;
+        assert!(answer.contains("Release plan expired."), "{answer}");
+        assert_eq!(effect.0, "refused");
+
+        let (answer, effect) = agent("unknown-plan", "release_apply", json!({"planId":"missing"})).await;
+        assert!(answer.contains("Release plan not found or access denied."), "{answer}");
+        assert_eq!(effect.0, "refused");
+
+        let source = json!({"id":project}).to_string();
+        let digest = hex::encode(Sha256::digest(source.as_bytes()));
+        let principal = format!("owner:{owner}");
+        let transfer = async |tool: &str, arguments: Value| {
+            crate::transfers::transfer_call(&konae.kernel, &principal, tool, &arguments, false).await.unwrap()
+        };
+        let upload = transfer("transfer_begin", json!({"projectId":project,"size":source.len(),"sha256":digest})).await;
+        let upload = upload["transferId"].clone();
+        let data = base64::engine::general_purpose::STANDARD.encode(&source);
+        transfer("transfer_write", json!({"transferId":upload,"offset":0,"data":data})).await;
+        transfer("transfer_complete", json!({"transferId":upload})).await;
+        let (answer, effect) = agent(
+            "stale-save", "project_sources_save",
+            json!({"projectId":project,"transferId":upload,"expectedRevision":7}),
+        ).await;
+        assert!(answer.contains("Source revision conflict."), "{answer}");
+        assert_eq!(effect.0, "refused");
+        assert!(effect.1.unwrap().contains("Source revision compare-and-swap"));
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 

@@ -70,7 +70,8 @@ pub(super) async fn create_backup_held(state: &AppState, id: &str, label: &str) 
     tokio::fs::create_dir_all(&dir).await?;
     let backup_id = Uuid::new_v4().to_string();
     let snapshot_path = dir.join(format!("{backup_id}.sqlite"));
-    copies::vacuum_into(&db_path, &snapshot_path)?;
+    let snapshot = snapshot_path.clone();
+    tokio::task::spawn_blocking(move || copies::vacuum_into(&db_path, &snapshot)).await??;
     let size = tokio::fs::metadata(&snapshot_path).await?.len();
     let backup = DatabaseBackup {
         id: backup_id.clone(),
@@ -98,7 +99,7 @@ async fn recovered_record(state: &AppState, id: &str, backup_id: &str) -> Result
 }
 
 pub async fn restore_backup(state: &AppState, id: &str, backup_id: &str) -> Result<Value> {
-    BackupRestore::prepare(state, id, backup_id).await?.restore().await
+    BackupRestore::prepare(state, id, backup_id).await?.restore(|| Ok(())).await
 }
 
 pub(super) struct BackupRestore<'a> {
@@ -149,7 +150,7 @@ impl<'a> BackupRestore<'a> {
         Ok(Self { state, id, record, publication })
     }
 
-    pub(super) async fn restore(self) -> Result<Value> {
+    pub(super) async fn restore(self, before_sources_change: impl FnOnce() -> Result<()>) -> Result<Value> {
         let Self { state, id, record, publication } = self;
         let backup_id = &record.id;
         let observed = deployment_by_id(state, id).await;
@@ -161,6 +162,7 @@ impl<'a> BackupRestore<'a> {
         anyhow::ensure!(record == current, "Backup {backup_id} changed while preparing restore.");
         if !record.holds.is_empty() {
             let deployment = deployment_by_id(state, id).await.context("Deployment not found.")?;
+            if record.holds.iter().any(|part| part == "sources") { before_sources_change()?; }
             return import::restore_held(state, &deployment, &record, publication).await;
         }
         anyhow::ensure!(!state.app_recovery.protects(id), "This local backup has no confirmed S3 reference. Import its data through the app data import operation.");
@@ -168,9 +170,11 @@ impl<'a> BackupRestore<'a> {
         let live = database_path(state, id);
         let image = RestoreImage::stage(backup_path, live.with_extension("restore.sqlite"), record.size_bytes).await?;
         create_backup_held(state, id, "Before restore").await?;
-        let check = Connection::open_with_flags(&image.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        let integrity = konae_backup::sqlite_files::integrity_check(&check)?;
-        drop(check);
+        let checked = image.0.clone();
+        let integrity = tokio::task::spawn_blocking(move || -> Result<String> {
+            let check = Connection::open_with_flags(&checked, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            Ok(konae_backup::sqlite_files::integrity_check(&check)?)
+        }).await??;
         anyhow::ensure!(integrity == "ok", "The backup failed SQLite's integrity check.");
         if let Some(app) = &active {
             super::search::restore_projection(&image.0, app).context("Could not rebuild search indexes for the backup.")?;

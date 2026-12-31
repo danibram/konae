@@ -3,6 +3,34 @@ use kernel::{agent_sql_is_bounded_read, agent_sql_is_read_only};
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
+#[derive(Debug)]
+pub(crate) struct NothingWritten(anyhow::Error);
+
+impl NothingWritten {
+    pub(crate) fn mark(error: anyhow::Error) -> anyhow::Error {
+        if error.is::<Self>() { error } else { Self(error).into() }
+    }
+
+    pub(crate) fn unmark(error: anyhow::Error) -> (anyhow::Error, bool) {
+        match error.downcast::<Self>() {
+            Ok(Self(refusal)) => (refusal, true),
+            Err(error) => (error, false),
+        }
+    }
+}
+
+impl std::fmt::Display for NothingWritten {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl std::error::Error for NothingWritten {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.chain().nth(1)
+    }
+}
+
 pub(super) async fn list_effects(
     State(state): State<Konae>,
     AxumPath((project, conversation)): AxumPath<(String, String)>,
@@ -45,7 +73,7 @@ pub(super) async fn read_effect(
                     visible_effect_state(&active, &stored_state, &state, &owner, &project, &call_id);
                 Ok(json!({"callId":call_id,"tool":r.get::<_,String>(0)? ,"effectClass":r.get::<_,String>(1)? ,"state":visible_state,"result":r.get::<_,Option<String>>(3)?.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"refusal":r.get::<_,Option<String>>(4)? ,"observationCallId":r.get::<_,Option<String>>(5)? ,"createdAt":r.get::<_,i64>(6)? ,"updatedAt":r.get::<_,i64>(7)?}))
             },
-).map_err(|_| fail(StatusCode::NOT_FOUND, "Effect receipt is not available."))?;
+).optional().map_err(internal)?.ok_or_else(|| fail(StatusCode::NOT_FOUND, "Effect receipt is not available."))?;
     Ok(json_response(value))
 }
 pub(super) async fn settle_effect(

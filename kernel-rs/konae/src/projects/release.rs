@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
+use crate::conversations::NothingWritten;
 use crate::database::store;
 use crate::mcp::{self, Owner};
 use crate::projects::sources;
@@ -239,7 +240,7 @@ async fn checked_build(
     if revision != build.base_revision
         && !(build.base_revision.checked_add(1) == Some(revision) && saved.as_deref() == Some(candidate_digest))
     {
-        return Err(source_revision_refusal(build.base_revision));
+        return Err(NothingWritten::mark(source_revision_refusal(build.base_revision)));
     }
     let deployment = find_project_deployment(&*state.deployments.read().await, project);
     let activation_context = digest(&serde_json::to_vec(&deployment.as_ref().map(|d| {
@@ -326,7 +327,7 @@ pub(crate) async fn plan(
     let has_deployment = find_project_deployment(&*state.deployments.read().await, &input.project.id).is_some();
     let observed = a["observedSourcesRevision"].as_u64();
     if (managed || has_deployment || source_revision > 0) && observed != Some(source_revision) {
-        return Err(source_revision_refusal(observed.unwrap_or(0)));
+        return Err(NothingWritten::mark(source_revision_refusal(observed.unwrap_or(0))));
     }
     if let Some(package) = input.initial_package.as_ref() {
         crate::package::verify(state, principal, &input.project.id, package).await?;
@@ -421,6 +422,40 @@ async fn apply_plan(
     id: &str,
     confirmation: Option<&str>,
 ) -> Result<Value> {
+    let prepared = Box::pin(prepare_plan(state, owner, principal, id, confirmation)).await.map_err(NothingWritten::mark)?;
+    let PreparedPlan { input, release, review, _project } = match prepared {
+        PlanStep::Applied(receipt) => return Ok(receipt),
+        PlanStep::Ready(prepared) => *prepared,
+    };
+    let mut receipt = kernel::deployments::deploy_project(state, input, release).await.map_err(|error| {
+        match kernel::refusal::of(&error) {
+            Some(refusal) if refusal.code == "schema.confirmation-required" => NothingWritten::mark(error),
+            _ => error,
+        }
+    })?;
+    if let Some(review) = review { review.identify(&mut receipt); }
+    Ok(receipt)
+}
+
+enum PlanStep {
+    Applied(Value),
+    Ready(Box<PreparedPlan>),
+}
+
+struct PreparedPlan {
+    input: DeployInput,
+    release: kernel::deployments::ProjectRelease,
+    review: Option<Review>,
+    _project: kernel::NamedLockGuard,
+}
+
+async fn prepare_plan(
+    state: &Konae,
+    owner: &Owner,
+    principal: &str,
+    id: &str,
+    confirmation: Option<&str>,
+) -> Result<PlanStep> {
     let plan = store(state)?.query_row(
         "SELECT project, revision, transfer, expires, sources, source_revision, reviewed_build, managed_policy, assets_transfer
          FROM plans WHERE id=?1 AND owner=?2",
@@ -438,7 +473,7 @@ async fn apply_plan(
         }),
     )?;
     mcp::owned_project(state, owner, &plan.project, "publish")?;
-    let _guard = kernel::AppLock::Project.acquire(state, &plan.project, true).await;
+    let project = kernel::AppLock::Project.acquire(state, &plan.project, true).await;
     let (mut metadata, revision) = mcp::owned_project(state, owner, &plan.project, "publish")?;
     let receipt: Option<String> =
         store(state)?.query_row("SELECT receipt FROM plans WHERE id=?1", [id], |r| r.get(0))?;
@@ -446,7 +481,7 @@ async fn apply_plan(
     if let Some(receipt) = receipt {
         let mut receipt = serde_json::from_str(&receipt)?;
         if let Some(review) = review { review.identify(&mut receipt); }
-        return Ok(receipt);
+        return Ok(PlanStep::Applied(receipt));
     }
     if let Some(deployment) = find_project_deployment(&*state.deployments.read().await, &plan.project) {
         state.kernel.app_recovery.ensure_available(&deployment.id)?;
@@ -481,9 +516,7 @@ async fn apply_plan(
         sources_revision: source_revision,
         metadata,
     };
-    let mut receipt = kernel::deployments::deploy_project(state, input, release).await?;
-    if let Some(review) = review { review.identify(&mut receipt); }
-    Ok(receipt)
+    Ok(PlanStep::Ready(Box::new(PreparedPlan { input, release, review, _project: project })))
 }
 
 struct ReleasePlan {
