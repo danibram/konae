@@ -13,6 +13,7 @@
     "build": "tsc -b && vite build --config vite.config.ts",
     "build:bun": "bun check -b && bun scripts/build-editor.ts",
     "test": "bun scripts/run-tests.ts",
+    "test:all": "bun scripts/test-all.ts",
     "test:managed": "bash tests/managed-build/run.sh",
     "test:guest": "bun scripts/test-guest.ts",
     "test:contracts": "bash scripts/test-contracts.sh",

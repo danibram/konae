@@ -2,7 +2,11 @@ import { availableParallelism, totalmem } from "node:os";
 import { localTestWorkers } from "./local-test-workers";
 import { integrationGroups, otherGroups } from "./test-groups";
 
-const parallel = availableParallelism() >= 8 && totalmem() >= 16 * 1024 ** 3;
+export const parallel = availableParallelism() >= 8 && totalmem() >= 16 * 1024 ** 3;
+
+// Port overrides can put suites from different groups on the same address.
+const customPorts = Object.keys(process.env).some(name => /^KONAE_.*_PORT$/.test(name));
+export const splitIntegrations = parallel && !customPorts;
 
 function run(args: string[], env = process.env) {
   return Bun.spawn([process.execPath, "test", "--timeout", "30000", ...args], {
@@ -11,9 +15,7 @@ function run(args: string[], env = process.env) {
 }
 
 async function runGroups() {
-  // Port overrides can put suites from different groups on the same address.
-  const customPorts = Object.keys(process.env).some(name => /^KONAE_.*_PORT$/.test(name));
-  const integrations = parallel && !customPorts ? integrationGroups() : [["./tests/"]];
+  const integrations = integrationGroups(splitIntegrations);
 
   const { buildKernel, kernelBinary } = await import("../examples/replay-support");
   await buildKernel();
@@ -21,10 +23,12 @@ async function runGroups() {
   return Promise.all([...otherGroups(parallel), ...integrations].map(group => run(group, env)));
 }
 
-const args = Bun.argv.slice(2);
-if (args.length || localTestWorkers === 1) {
-  process.exitCode = await run(args);
-} else {
-  const results = await runGroups();
-  process.exitCode = results.find(code => code !== 0) ?? 0;
+if (import.meta.main) {
+  const args = Bun.argv.slice(2);
+  if (args.length || localTestWorkers === 1) {
+    process.exitCode = await run(args);
+  } else {
+    const results = await runGroups();
+    process.exitCode = results.find(code => code !== 0) ?? 0;
+  }
 }

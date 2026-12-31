@@ -22,7 +22,8 @@ container_run --rm -v "$bun_volume:/tools" -v "$repo:/repo:ro" -v "$tools:/expor
   ln -s /repo/kernel-rs kernel-rs
   KONAE_BINARY_OUTFILE=/export/build-cli bun scripts/build-konae-binary.ts
 '
-container_run --rm -v "$repo:/repo:ro" -w /repo \
+mkdir -p "$tools/reports"
+container_run --rm -v "$repo:/repo:ro" -w /repo -v "$tools/reports:/reports" \
   -v "$node_volume:/repo/node_modules:ro" -v "$tools:/usr/local/lib/konae:ro" -v "$bun_volume:/tools:ro" \
   -v konae-ci47-target:/repo/kernel-rs/target -v konae-ci47-registry:/usr/local/cargo/registry \
   -e CARGO_INCREMENTAL=0 -e CARGO_BUILD_JOBS=3 -e KONAE_FUNCTIONS_RUNNER_KIND=wasm \

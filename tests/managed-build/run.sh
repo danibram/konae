@@ -4,10 +4,17 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 suite=tests/managed-build
 machine=${KONAE_TEST_MACHINE:-podman-machine-default}
-for tool in podman ssh jq bun node tar curl shasum; do
+release_only=false
+if [[ ${1:-} == --release-only ]]; then
+  release_only=true
+  report=${2:?Missing JUnit output path}
+fi
+required=(podman jq bun)
+if ! $release_only; then required+=(ssh node tar curl shasum); fi
+for tool in "${required[@]}"; do
   command -v "$tool" >/dev/null || { echo "Install $tool to run test:managed." >&2; exit 1; }
 done
-if [[ ! -x node_modules/.bin/playwright ]]; then
+if ! $release_only && [[ ! -x node_modules/.bin/playwright ]]; then
   echo "Run bun install --frozen-lockfile first." >&2
   exit 1
 fi
@@ -53,6 +60,13 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
+
+if $release_only; then
+  "$suite/linux-tools.sh" "$tools" wasm
+  "$suite/linux-release-test.sh" "$tools" --reporter=junit --reporter-outfile=/reports/release.xml
+  cp "$tools/reports/release.xml" "$report"
+  exit 0
+fi
 
 echo "Checking $machine"
 config=$(podman machine inspect "$machine" --format '{{json .SSHConfig}}')
