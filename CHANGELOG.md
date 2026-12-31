@@ -15,6 +15,16 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - In the owner's data tools, a mutation that starts with `WITH` now runs in a transaction and reports its changes. Editing or deleting a row that no longer exists is refused.
 - A stored file or document that cannot be read now answers `503` instead of `404`, so an app can tell a storage failure from a deleted photo.
 - An unfinished copy in S3 no longer stops old copies from being pruned.
+- Restoring a backup that holds sources and data now changes both or neither. If the sources cannot be restored, the app keeps the rows it had.
+- An action that meets a full disk, a damaged database or a busy one now answers `503` instead of `400`, so an app can retry it. Input the action refuses still answers `400`.
+- An app on its own domain or on `/p/<name>` now answers `503` instead of `404` while the Kernel cannot read its address. If the Kernel cannot finish checking who may read a file, it answers `503` instead of a shorter list.
+- One refused message no longer stops a [File intake mailbox](./docs/file-intake.md#receive-email-attachments). The Kernel logs the reason and continues with the next one.
+- A document that keeps failing no longer holds back the other documents of the app, and scheduled work that panics no longer blocks that app until a restart.
+- [OCR](./docs/guides/extract-text-from-files.md) now refuses a damaged or password-protected document as invalid input. It keeps the unavailable answer for a missing or stopped tool.
+- When an MCP write is refused before it changes anything, such as an expired release plan or a stale source revision, the agent can continue with its next write. It no longer waits for the owner to acknowledge an unknown result.
+- A failed owner sign-out now answers `503` instead of reporting success. MCP answers `503` instead of `401` when the Kernel cannot read a credential, so a client keeps a valid token.
+- Long owner queries and backups no longer pause other requests on the same worker thread.
+- Finished file receipts and expired sign-in grants of app MCP clients are now deleted. Upload receipts last 24 hours.
 
 ## [0.35.2] - 2026-12-31
 
