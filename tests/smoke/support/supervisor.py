@@ -40,7 +40,7 @@ def stack(root, env, report):
                KONAE_TRUSTED_PROXIES="127.0.0.1")
     settings = root / "settings"
     values = "".join(f"{key}={value}\n" for key, value in env.items()
-                     if (key.startswith("KONAE_") and not key.startswith("KONAE_TEST_")) or key == "RUST_MIN_STACK")
+                     if key.startswith("KONAE_") and not key.startswith("KONAE_TEST_"))
     settings.write_text(values + "KONAE_STORAGE_BOOTSTRAP=1\n")
     config = root / "Caddyfile"
     config.write_text(f"""{{

@@ -36,7 +36,6 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/kernel-rs/target
       RUSTUP_TOOLCHAIN: 1.91.0
-      RUST_MIN_STACK: 16777216
       PYTHONDONTWRITEBYTECODE: 1
     steps:
       - uses: actions/checkout@v4
@@ -80,7 +79,6 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/kernel-rs/target
       RUSTUP_TOOLCHAIN: 1.91.0
-      RUST_MIN_STACK: 16777216
       PYTHONDONTWRITEBYTECODE: 1
     steps:
       - uses: actions/checkout@v4

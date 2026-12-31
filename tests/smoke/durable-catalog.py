@@ -81,7 +81,7 @@ def main():
         env.update(KONAE_DOMAIN='localhost', KONAE_PUBLIC_ORIGIN=f'http://{owner_host}',
                    KONAE_STORAGE_SECRET='isolated catalog recovery fixture key', KONAE_SETUP_KEY=smoke.SETUP_KEY,
                    KONAE_STORAGE_S3_ENDPOINT=gate.endpoint,
-                   KONAE_STORAGE_LEASE_SECONDS='15', TOKIO_WORKER_THREADS='4', RUST_MIN_STACK='16777216')
+                   KONAE_STORAGE_LEASE_SECONDS='15', TOKIO_WORKER_THREADS='4')
         for key in ('BUCKET', 'ACCESS_KEY', 'SECRET_KEY'):
             env['KONAE_STORAGE_S3_' + key] = os.environ['KONAE_TEST_S3_' + key]
         with installation.server(seed_binary, dict(env, KONAE_STORAGE_BOOTSTRAP='1')) as (port, proc):

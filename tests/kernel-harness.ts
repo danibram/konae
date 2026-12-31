@@ -28,10 +28,7 @@ export type Kernel = {
 
 export async function startKernel(options: { port: number; data: string; setupKey: string; ownerEmail: string; env?: Record<string, string>; signIn?: boolean }): Promise<Kernel> {
   const url = `http://127.0.0.1:${options.port}`;
-  const env = kernelEnvironment(url, options.data, options.setupKey, {
-    RUST_MIN_STACK: process.env.RUST_MIN_STACK ?? "16777216",
-    ...options.env,
-  }) as Record<string, string>;
+  const env = kernelEnvironment(url, options.data, options.setupKey, options.env ?? {}) as Record<string, string>;
   let child: ReturnType<typeof Bun.spawn> | undefined;
   const start = async () => {
     const instance = Bun.spawn([kernelBinary], { env, stdout: "pipe", stderr: "inherit" });

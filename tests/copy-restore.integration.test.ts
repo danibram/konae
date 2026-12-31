@@ -28,7 +28,7 @@ beforeAll(buildKernel, 300_000);
 
 function kernelEnv(root: string, extra: Record<string, string> = {}) {
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_")));
-  return { RUST_MIN_STACK: "16777216", ...inherited, KONAE_DATA_DIR: root, KONAE_BIND: "127.0.0.1", KONAE_SETUP_KEY: setupKey, KONAE_HOST_SUFFIX: "localhost", KONAE_DOMAIN: "paths.lab.test", ...extra };
+  return { ...inherited, KONAE_DATA_DIR: root, KONAE_BIND: "127.0.0.1", KONAE_SETUP_KEY: setupKey, KONAE_HOST_SUFFIX: "localhost", KONAE_DOMAIN: "paths.lab.test", ...extra };
 }
 
 async function startKernel(root: string, extra: Record<string, string> = {}) {

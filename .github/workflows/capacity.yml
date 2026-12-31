@@ -24,7 +24,6 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/kernel-rs/target
       RUSTUP_TOOLCHAIN: 1.91.0
-      RUST_MIN_STACK: 16777216
       TOKIO_WORKER_THREADS: 2
       PYTHONDONTWRITEBYTECODE: 1
       FULL: ${{ inputs.full }}
