@@ -6,6 +6,16 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- A release that fails before its last step no longer blocks later copies and publishes once the previous version is back in place. If a settings or source file cannot be read, the Kernel stops instead of treating it as missing.
+- With SMTP, one refused sender no longer loses the other notices that were waiting. A server that sends the same reply for every message no longer causes failed deliveries to be recorded.
+- One failing [File intake](./docs/file-intake.md) job no longer stops the others in the same app. Retries wait longer each time, up to one hour.
+- The `auth_signup` MCP tool now refuses when Auth is off or the app only accepts passkeys. Attempts to sign in through OAuth are limited per visitor instead of for the whole app.
+- In the owner's data tools, a mutation that starts with `WITH` now runs in a transaction and reports its changes. Editing or deleting a row that no longer exists is refused.
+- A stored file or document that cannot be read now answers `503` instead of `404`, so an app can tell a storage failure from a deleted photo.
+- An unfinished copy in S3 no longer stops old copies from being pruned.
+
 ## [0.35.2] - 2026-12-31
 
 ### Fixed
