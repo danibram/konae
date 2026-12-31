@@ -6,9 +6,7 @@ import { createServer, type ViteDevServer } from "vite";
 import { buildKernel, kernelBinary } from "../tests/kernel-harness";
 import { devOwnerPlugin } from "./dev-owner";
 
-const binary = process.env.KONAE_TEST_BUILT_KERNEL === kernelBinary
-  ? kernelBinary
-  : process.env.KONAE_KERNEL_BIN ?? kernelBinary;
+const binary = process.env.KONAE_OWNER_BIN ?? kernelBinary;
 let root: string;
 let kernelUrl: string;
 let kernel: ReturnType<typeof Bun.spawn>;

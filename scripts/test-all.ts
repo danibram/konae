@@ -49,17 +49,18 @@ const bun = process.execPath;
 try {
   const bin = await rustfsTools();
   await together([
-    buildKernel,
+    async () => {
+      await buildKernel();
+      // Copy tests share listener ports with the host integrations in the next phase.
+      await $`python3 tests/smoke/with-rustfs.py env KONAE_TEST_BUILT_KERNEL=${kernelBinary} ${bun} test --timeout 30000 ${reporter("copies")} ${"./" + copyFile}`
+        .env({ ...process.env, PATH: bin + ":" + process.env.PATH });
+    },
     async () => $`${bun} scripts/test-guest.ts ${reporter("guest")}`,
     async () => $`bash tests/managed-build/run.sh --release-only ${report("managed")}`,
   ]);
   const env = { ...process.env, KONAE_TEST_BUILT_KERNEL: kernelBinary };
-  await together([
-    async () => $`python3 tests/smoke/with-rustfs.py env KONAE_TEST_BUILT_KERNEL=${kernelBinary} ${bun} test --timeout 30000 ${reporter("copies")} ${"./" + copyFile}`
-      .env({ ...process.env, PATH: bin + ":" + process.env.PATH }),
-    ...hostGroups(parallel, splitIntegrations).map((args, index) => async () =>
-      $`${bun} test --timeout 30000 ${reporter("host-" + index)} ${args}`.env(env)),
-  ]);
+  await together(hostGroups(parallel, splitIntegrations).map((args, index) => async () =>
+    $`${bun} test --timeout 30000 ${reporter("host-" + index)} ${args}`.env(env)));
   await $`python3 scripts/check-test-reports.py ${reports}`;
 } finally {
   await rm(reports, { recursive: true, force: true });

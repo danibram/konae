@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 def check(directory):
     expected = set(subprocess.check_output([
         "git", "ls-files", "--cached", "--others", "--exclude-standard", "-z",
-        "*.test.ts", "*.test.tsx", "*.test.js", "*.test.jsx", "*.spec.ts", "*.spec.tsx",
+        "*.test.ts", "*.test.tsx", "*.test.js", "*.test.jsx", "*.spec.ts", "*.spec.tsx", "*.spec.js", "*.spec.jsx",
     ], text=True).strip("\0").split("\0"))
     owners = {}
     total = 0

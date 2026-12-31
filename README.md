@@ -237,7 +237,7 @@ On Apple silicon, run `bun run test:all` for every Bun test. It runs the guest f
 
 Start the [Podman machine](tests/managed-build/linux-run.md) first. You need the usual local test tools, Git, Python 3, jq and access to the npm registry. The first run downloads RustFS and its client, checks their hashes and caches them under `KONAE_CACHE_DIR`. The process deletes the bucket and temporary credentials on exit. The Linux tests reuse Podman's Cargo caches and leave the machine running.
 
-Bun runs the local integration tests by default. To run only those tests, use `bun run test scripts/*.integration.test.ts`. Cargo builds the owner server and the standalone Kernel from the checkout. The Documents test needs `typst` on your path. The FTPS test needs `curl` and `openssl`. Bun skips those tests when their tools are missing.
+Bun runs the local integration tests by default. To run only those tests, use `bun run test scripts/*.integration.test.ts`. Cargo builds the owner server and the standalone Kernel from the checkout. To test prebuilt binaries, set `KONAE_KERNEL_BIN` for the standalone Kernel and `KONAE_OWNER_BIN` for the owner server. The Documents test needs `typst` on your path. The FTPS test needs `curl` and `openssl`. Bun skips those tests when their tools are missing.
 
 On machines with at least four available CPUs and 8 GiB of RAM, Bun runs `tests/` alongside the rest of the suite. With at least eight CPUs and 16 GiB, Bun groups the CLI export tests with the local integrations and splits `tests/` into three groups. All groups share one Cargo build. Each group prints its own summary. Setting a `KONAE_*_PORT` override keeps the integrations together so two groups cannot claim the same port.
 

@@ -1592,15 +1592,18 @@ describe("authenticated MCP", () => {
     await user.connect();
     const login = (email: string, pw: string) => fetch(`${url}/_konae/auth/login`, { method: "POST", headers: { host: receipt.hostname, "content-type": "application/json", "x-forwarded-for": freshClient() }, body: JSON.stringify({ email, password: pw }) });
     expect((await login("steady@app.test", password)).status).toBe(200);
+    const started = performance.now();
     const flood = Array.from({ length: 6 }, (_, i) => login(`flood${i}@app.test`, "wrong-password-123"));
     const firstLoginFinished = Promise.race(flood).then(() => performance.now());
-    await Bun.sleep(20);
-    const started = performance.now();
+    // Give the Kernel a round trip to start the concurrent requests before logout.
+    const ready = await fetch(`${url}/_konae/health`);
+    await ready.arrayBuffer();
+    expect(ready.ok).toBe(true);
     await user.call("auth_logout");
     const logout = performance.now() - started;
     expect((await Promise.all(flood)).map(r => r.status)).toEqual(Array(6).fill(401));
-    const timeUntilFirstLogin = (await firstLoginFinished) - started;
-    expect(logout).toBeLessThan(timeUntilFirstLogin / 2);
+    const firstLogin = (await firstLoginFinished) - started;
+    expect(logout).toBeLessThan(firstLogin / 2);
   }, 60_000);
 
   test("the signup policy survives a Kernel restart", async () => {
