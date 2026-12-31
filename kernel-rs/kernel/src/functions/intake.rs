@@ -7,7 +7,7 @@ use axum::{
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
-use crate::{AppState, Deployment, Operation, file_intake::EmailIndex};
+use crate::{AppState, Deployment, Operation, file_intake::EmailIndex, file_store::Blob};
 
 use super::http::{ResponseCode, Trigger, invoke};
 
@@ -42,7 +42,7 @@ impl IntakeEvent {
         &self,
         state: &AppState,
         deployment: &Deployment,
-    ) -> anyhow::Result<crate::file_store::Blob> {
+    ) -> anyhow::Result<Blob> {
         let blob = state
             .files
             .store
@@ -92,6 +92,7 @@ pub(crate) enum IntakeResult {
     Done(u16),
     Blocked(String),
     Uncertain(Option<u16>, String),
+    NotStarted(String),
     Failed(Option<u16>, String),
 }
 
@@ -107,11 +108,16 @@ pub(crate) async fn run_intake(
     };
     let mut event = event.clone();
     if matches!(event.body, IntakeBody::Email) {
-        let index = tokio::time::timeout(state.functions.deadline, async {
-            let (_, digest) = event.stored_blob_summary().ok_or_else(|| {
-                anyhow::anyhow!("The accepted email event has an invalid digest.") })?;
-            let blob = event.open_blob(state, &deployment).await?;
-            EmailIndex::read_verified(blob, &event.version_id, digest).await }).await;
+        let Some((_, digest)) = event.stored_blob_summary() else {
+            return IntakeResult::Failed(None, "The accepted email event has an invalid digest.".into());
+        };
+        let blob = match open_accepted_blob(state, &deployment, &event).await {
+            Ok(blob) => blob,
+            Err(outcome) => return outcome,
+        };
+        let index = tokio::time::timeout(
+            state.functions.deadline, EmailIndex::read_verified(blob, &event.version_id, digest),
+        ).await;
         event.body = match index {
             Ok(Ok(index)) => {
                 let metadata = Bytes::from(index.json(event.accepted_at));
@@ -124,12 +130,14 @@ pub(crate) async fn run_intake(
             }
             Ok(Err(failure)) => return IntakeResult::Failed(None, failure.to_string()),
             Err(_) => {
-                return IntakeResult::Failed(None, "Could not read the email event before the deadline.".into());
+                return IntakeResult::NotStarted("Could not read the email event before the deadline.".into());
             }
         };
     }
-    let request = match intake_request(state, &deployment, &event).await { Ok(v) => v, Err(error) => return IntakeResult::Failed(None, error.to_string()) };
-    let mut request = request;
+    let mut request = match intake_request(state, &deployment, &event).await {
+        Ok(request) => request,
+        Err(outcome) => return outcome,
+    };
     request.extensions_mut().insert(operation);
     let Ok(response) = invoke(
         state,
@@ -162,19 +170,29 @@ pub(crate) async fn run_intake(
             | "worker_failed"
             | "function.executor-failed",
         ) => IntakeResult::Uncertain(Some(status.as_u16()), reason),
+        Some("queue_full" | "cache_busy") => IntakeResult::NotStarted(reason),
         _ => IntakeResult::Failed(Some(status.as_u16()), reason),
     }
+}
+
+async fn open_accepted_blob(
+    state: &AppState,
+    deployment: &Deployment,
+    event: &IntakeEvent,
+) -> Result<Blob, IntakeResult> {
+    tokio::time::timeout(state.functions.deadline, event.open_blob(state, deployment)).await
+        .map_err(|_| IntakeResult::NotStarted("The Kernel could not open the accepted Intake blob before the deadline.".into()))?
+        .map_err(|error| IntakeResult::NotStarted(format!("{error:#}")))
 }
 
 async fn intake_request(
     state: &AppState,
     deployment: &Deployment,
     event: &IntakeEvent,
-) -> anyhow::Result<Request> {
-    anyhow::ensure!(
-        event.stored_blob_summary().is_some()
-            && event.size <= super::http::MAX_FUNCTION_BODY_BYTES as u64,
-        "The accepted Intake version has invalid request body metadata.");
+) -> Result<Request, IntakeResult> {
+    if event.stored_blob_summary().is_none() || event.size > super::http::MAX_FUNCTION_BODY_BYTES as u64 {
+        return Err(IntakeResult::Failed(None, "The accepted Intake version has invalid request body metadata.".into()));
+    }
     let query = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("versionId", &event.version_id)
         .append_pair("sourceId", &event.source_id)
@@ -188,22 +206,17 @@ async fn intake_request(
             "application/json",
             metadata.len() as u64,
         ),
-        IntakeBody::Email => anyhow::bail!("The email event has not been opened."),
+        IntakeBody::Email => return Err(IntakeResult::Failed(None, "The email event has not been opened.".into())),
         IntakeBody::File => {
-            let blob = tokio::time::timeout(
-                state.functions.deadline,
-                event.open_blob(state, deployment),
-            )
-            .await
-            .map_err(|_| {
-                anyhow::anyhow!("The Kernel could not open the accepted Intake blob before the deadline.") })??;
+            let blob = open_accepted_blob(state, deployment, event).await?;
             let body = Body::from_stream(tokio_util::io::ReaderStream::new(blob.reader.take(event.size + 1)));
             (body, event.content_type(), event.size) } };
-    Ok(Request::builder()
+    Request::builder()
         .method("POST")
         .uri(format!("/?{query}"))
         .header("content-type", content_type)
         .header("content-length", size)
         .header("idempotency-key", format!("intake:{}", event.job_id))
-        .body(body)?)
+        .body(body)
+        .map_err(|error| IntakeResult::Failed(None, error.to_string()))
 }
