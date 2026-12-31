@@ -1,4 +1,5 @@
 use super::*;
+use futures_util::FutureExt;
 
 pub(super) const INLINE_FORMAT: u32 = 2;
 const MAX_PAYLOAD: usize = 128 * 1024;
@@ -362,7 +363,7 @@ impl Repository {
         ensure!(self.saved.is_none(), "Cannot write to a saved history.");
         let object = &tail.object;
         let request = self.prepare_conditional_put(&object.key, payload, None)?;
-        if let Err(upload) = request.send().await {
+        if let Err(upload) = request.send().boxed().await {
             // The local copy cache cannot confirm that S3 still has the reserved key.
             let (_, stored, _) = self
                 .fetch_envelope(&object.key, SEGMENT_OBJECT_BYTES, None)

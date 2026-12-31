@@ -1,6 +1,7 @@
 use crate::{CopyKey, ENCRYPTION, MANIFEST, MAX_MANIFEST_BYTES, MAX_SKIPPED_COPIES, Manifest, ManifestFile,
     PathScope, check_manifest_paths, parse_copy_id, safe_relative_path};
 use anyhow::{Context, Result};
+use futures_util::FutureExt;
 use std::path::Path;
 #[cfg(feature = "s3")]
 use crate::{ManifestCache, list_s3_keys, read_s3_bytes};
@@ -69,7 +70,7 @@ impl Source {
             }
             #[cfg(feature = "s3")]
             Source::S3 { client, bucket, prefix } => {
-                let object = client.get_object().bucket(bucket).key(format!("{prefix}{copy}/{MANIFEST}")).send().await?;
+                let object = client.get_object().bucket(bucket).key(format!("{prefix}{copy}/{MANIFEST}")).send().boxed().await?;
                 if object.content_length().is_some_and(|length| length > MAX_MANIFEST_BYTES as i64) {
                     return Ok(None);
                 }

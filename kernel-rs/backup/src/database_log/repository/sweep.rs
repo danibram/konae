@@ -4,7 +4,7 @@
 //! no app cut names. It only works on layout 2, where names say what they hold.
 
 use super::*;
-use futures_util::{StreamExt, future::BoxFuture};
+use futures_util::{FutureExt, StreamExt, future::BoxFuture};
 use std::{
     collections::BTreeSet,
     sync::{LazyLock, Mutex},
@@ -112,7 +112,7 @@ impl Repository {
     pub async fn put_point(&self, name: &str, bytes: Vec<u8>) -> Result<()> {
         self.ensure_layout_2()?;
         let key = point_key(name)?;
-        if let Err(failure) = self.prepare_conditional_put(&key, bytes.clone(), None)?.send().await {
+        if let Err(failure) = self.prepare_conditional_put(&key, bytes.clone(), None)?.send().boxed().await {
             ensure!(self.read_point(name).await?.as_ref() == Some(&bytes),
                 "Could not write restore point {name}: {failure}");
         }
@@ -194,7 +194,7 @@ impl Repository {
         if current.head.until_ms > now_ms()? {
             return Err(LeaseHeld.into());
         }
-        self.client.delete_object().bucket(&self.bucket).key(self.object_name("head")).send().await
+        self.client.delete_object().bucket(&self.bucket).key(self.object_name("head")).send().boxed().await
             .with_context(|| format!("Could not retire the head of {}.", self.scope))?;
         Ok(())
     }
@@ -319,7 +319,7 @@ impl Repository {
         let names = objects.map(|object| (self.object_name(&object.key), object.bytes)).collect::<Vec<_>>();
         let mut removals = futures_util::stream::iter(names)
             .map(|(name, bytes)| async move {
-                self.client.delete_object().bucket(&self.bucket).key(&name).send().await
+                self.client.delete_object().bucket(&self.bucket).key(&name).send().boxed().await
                     .with_context(|| format!("Could not remove {name}."))?;
                 Ok::<_, anyhow::Error>(bytes)
             })

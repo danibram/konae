@@ -796,7 +796,7 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
         return Ok(true);
     }
     if std::env::args().nth(1).as_deref() == Some("storage-migrate") {
-        copies::disk::command(installation).await?;
+        Box::pin(copies::disk::command(installation)).await?;
         return Ok(true);
     }
     if std::env::args().nth(1).as_deref() == Some("storage-config-save") {
@@ -820,7 +820,7 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
     }
     if std::env::args().nth(1).as_deref() == Some("storage-convert") {
         ensure!(std::env::args().len() == 2, "storage-convert takes no arguments.");
-        super::startup::convert_storage(&crate::Startup::from_env()?, installation.clone()).await?;
+        Box::pin(super::startup::convert_storage(&crate::Startup::from_env()?, installation.clone())).await?;
         println!("Conversion confirmed. Use KONAE_STORAGE settings for the original durability bucket and secret. Unset the legacy durability settings before starting.");
         return Ok(true);
     }
@@ -829,8 +829,8 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
         crate::app_recovery::reject_offline_command(&startup.data_root, &command)?;
     }
     Ok(copies::history::operator_command().await?
-        || copies::operator_command(installation).await?
-        || file_store::operator_command(installation).await?
-        || recovery::operator_command(installation).await?
-        || recovery::drill_check(installation).await?)
+        || Box::pin(copies::operator_command(installation)).await?
+        || Box::pin(file_store::operator_command(installation)).await?
+        || Box::pin(recovery::operator_command(installation)).await?
+        || Box::pin(recovery::drill_check(installation)).await?)
 }

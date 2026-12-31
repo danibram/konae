@@ -43,8 +43,8 @@ impl Pending {
         Ok(pending)
     }
 
-    pub(crate) async fn during_local_import<T>(id: &str, work: impl Future<Output = T>) -> T {
-        LOCAL_IMPORT.scope(id.to_owned(), work).await
+    pub(crate) fn during_local_import<T>(id: &str, work: impl Future<Output = T>) -> impl Future<Output = T> {
+        LOCAL_IMPORT.scope(id.to_owned(), work)
     }
 
     pub async fn through_catalogue<T>(work: impl Future<Output = Result<T>>) -> Result<T> {

@@ -334,7 +334,7 @@ async fn deploy_input_in(state: &AppState, mut input: DeployInput, entry: Releas
         }
     };
     let mut confirming_app_state = false;
-    let confirmation = async {
+    let confirmation = Box::pin(async {
         let mut receipt = serde_json::to_value(deployment)?;
         if !notices.is_empty() {
             receipt["notices"] = json!(notices);
@@ -390,7 +390,7 @@ async fn deploy_input_in(state: &AppState, mut input: DeployInput, entry: Releas
             journal.confirm(&tx)?;
             tx.commit()?;
         }
-        Ok::<_, anyhow::Error>(receipt) }.await;
+        Ok::<_, anyhow::Error>(receipt) }).await;
     let receipt = match confirmation {
         Ok(receipt) => receipt,
         Err(failure) => {

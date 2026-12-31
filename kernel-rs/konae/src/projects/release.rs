@@ -407,7 +407,7 @@ pub(crate) async fn apply(
     a: &Value,
 ) -> Result<Value> {
     let id = a["planId"].as_str().unwrap();
-    let receipt = apply_plan(state, owner, principal, id, a["confirmSchema"].as_str()).await?;
+    let receipt = Box::pin(apply_plan(state, owner, principal, id, a["confirmSchema"].as_str())).await?;
     if let Err(error) = cleanup_release_uploads(state, owner, principal, id).await {
         eprintln!("Could not clean up uploads for release plan {id}. {error:#}");
     }

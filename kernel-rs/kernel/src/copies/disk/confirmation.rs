@@ -67,13 +67,16 @@ impl Replica {
     }
 
     // Only requests already waiting when the worker starts this attempt may use its cut.
-    pub(super) async fn attempt<T>(&self, publish: impl Future<Output = Result<T>>) -> Result<T> {
-        let waiting = self.pending.lock().unwrap().take();
-        let result = publish.await?;
-        if let Some(waiting) = waiting {
-            let _ = waiting.send(());
+    pub(super) fn attempt<T>(&self, publish: impl Future<Output = Result<T>>) -> impl Future<Output = Result<T>> {
+        let publish = Box::pin(publish);
+        async move {
+            let waiting = self.pending.lock().unwrap().take();
+            let result = publish.await?;
+            if let Some(waiting) = waiting {
+                let _ = waiting.send(());
+            }
+            Ok(result)
         }
-        Ok(result)
     }
 
     pub(super) async fn wait(&self, delay: Duration) {

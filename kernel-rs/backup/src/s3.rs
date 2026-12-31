@@ -4,7 +4,7 @@ use crate::reader::{manifest_cache_key, read_manifest_cached};
 use crate::writer::check_legacy_blobs;
 use anyhow::{Context, Result, ensure};
 use aws_sdk_s3::{Client as S3Client, operation::put_object::builders::PutObjectFluentBuilder, primitives::ByteStream};
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
 use ring::aead::NONCE_LEN;
 use sha2::{Digest, Sha256};
 use std::{collections::{HashMap, HashSet}, path::Path};
@@ -120,14 +120,14 @@ pub async fn send_to_s3_reusing(
         .await?;
     *verified = checked;
     s3.put_object()
-.bucket(bucket).key(format!("{prefix}{id}/{MANIFEST}")).body(ByteStream::from(manifest_bytes)).send().await?;
+.bucket(bucket).key(format!("{prefix}{id}/{MANIFEST}")).body(ByteStream::from(manifest_bytes)).send().boxed().await?;
     cache.insert(manifest_cache_key(&source, id), Ok(stored));
     Ok(())
 }
 
 async fn verify_s3_file(target: &S3CopyTarget<'_>, home: &str, file: &ManifestFile) -> Result<String> {
     let object = format!("{}{home}/{}", target.prefix, file.path);
-    let response = target.client.get_object().bucket(target.bucket).key(object).send().await?;
+    let response = target.client.get_object().bucket(target.bucket).key(object).send().boxed().await?;
     let overhead = if target.key.is_some() { (NONCE_LEN + 16) as u64 } else { 0 };
     let expected = file.size.checked_add(overhead).context("Object size overflow")?;
     if let Some(length) = response.content_length() {
@@ -181,16 +181,16 @@ pub async fn prune_s3_cached(s3: &S3Client, bucket: &str, prefix: &str, current:
     }
     for id in &expired {
         let key = format!("{prefix}{id}/{MANIFEST}");
-        s3.delete_object().bucket(bucket).key(key).send().await?;
+        s3.delete_object().bucket(bucket).key(key).send().boxed().await?;
     }
     for (id, keys) in &groups {
         for key in keys {
             if key.ends_with(&manifest_suffix) {
                 if !keep.contains(id) && !expired.contains(id) {
-                    s3.delete_object().bucket(bucket).key(key).send().await?;
+                    s3.delete_object().bucket(bucket).key(key).send().boxed().await?;
                 }
             } else if !marked.contains(key) {
-                s3.delete_object().bucket(bucket).key(key).send().await?;
+                s3.delete_object().bucket(bucket).key(key).send().boxed().await?;
             }
         }
     }
@@ -213,7 +213,7 @@ pub async fn list_s3_objects(s3: &S3Client, bucket: &str, prefix: &str) -> Resul
     let mut continuation = None;
     loop {
         let page = s3.list_objects_v2().bucket(bucket).prefix(prefix)
-            .set_continuation_token(continuation.take()).send().await
+            .set_continuation_token(continuation.take()).send().boxed().await
             .with_context(|| format!("Listing s3://{bucket}/{prefix} failed"))?;
         ensure!(page.key_count() == Some(i32::try_from(page.contents().len())?),
             "Incomplete S3 list page for {prefix}.");
@@ -235,7 +235,7 @@ pub async fn list_s3_objects(s3: &S3Client, bucket: &str, prefix: &str) -> Resul
 }
 
 pub async fn read_s3_bytes(s3: &S3Client, bucket: &str, key: &str) -> Result<Vec<u8>> {
-    let object = s3.get_object().bucket(bucket).key(key).send().await?;
+    let object = s3.get_object().bucket(bucket).key(key).send().boxed().await?;
     Ok(object.body.collect().await?.into_bytes().to_vec())
 }
 

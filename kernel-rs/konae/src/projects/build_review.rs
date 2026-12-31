@@ -372,7 +372,7 @@ async fn install(root: &Path, host: &str) -> Result<(kernel::AppState, Option<St
         Vec::new(),
         None,
 ).await?;
-    let password = install_candidate(&state, input, host).await?;
+    let password = Box::pin(install_candidate(&state, input, host)).await?;
     Ok((state, password))
 }
 

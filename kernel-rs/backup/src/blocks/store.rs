@@ -1,6 +1,7 @@
 use crate::TemporaryFile;
 use crate::Source;
 use anyhow::{ensure, Context, Result};
+use futures_util::FutureExt;
 use std::{
     fs,
     io::{ErrorKind, Read, Write},
@@ -29,7 +30,7 @@ pub(super) async fn read(source: &Source, group: &str, id: &str, limit: usize) -
             bucket,
             prefix,
         } => {
-            let object = client.get_object().bucket(bucket).key(format!("{prefix}{group}/{id}")).send().await?;
+            let object = client.get_object().bucket(bucket).key(format!("{prefix}{group}/{id}")).send().boxed().await?;
             crate::s3::read_bounded_s3_body(object.body, limit, || {
                 anyhow::anyhow!("Backup object exceeds {limit} bytes.")
             }).await
@@ -81,7 +82,7 @@ pub(super) async fn put(source: &Source, group: &str, id: &str, bytes: &[u8]) ->
                 .bucket(bucket)
                 .key(format!("{prefix}{group}/{id}"))
                 .if_none_match("*")
-.checksum_sha256(STANDARD.encode(Sha256::digest(bytes))).body(bytes.to_vec().into()).send().await;
+.checksum_sha256(STANDARD.encode(Sha256::digest(bytes))).body(bytes.to_vec().into()).send().boxed().await;
             match result {
                 Ok(_) => Ok(true),
                 Err(e) if crate::s3_status(&e) == Some(412) => Ok(false),
@@ -106,7 +107,7 @@ pub(super) async fn matches(source: &Source, id: &str, bytes: &[u8]) -> Result<b
         } => {
             let response = client
                 .head_object()
-.bucket(bucket).key(format!("{prefix}objects/{id}")).checksum_mode(ChecksumMode::Enabled).send().await;
+.bucket(bucket).key(format!("{prefix}objects/{id}")).checksum_mode(ChecksumMode::Enabled).send().boxed().await;
             match response {
                 Ok(head) => {
                     ensure!(head.content_length() == Some(bytes.len() as i64), "Stored block length differs.");
@@ -220,7 +221,7 @@ pub(super) async fn remove(source: &Source, group: &str, name: &str) -> Result<(
             bucket,
             prefix,
         } => {
-            client.delete_object().bucket(bucket).key(format!("{prefix}{group}/{name}")).send().await?;
+            client.delete_object().bucket(bucket).key(format!("{prefix}{group}/{name}")).send().boxed().await?;
         }
     }
     Ok(())

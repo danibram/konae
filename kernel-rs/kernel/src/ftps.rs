@@ -224,7 +224,7 @@ async fn stage(
 .await.map_err(|error| FsError::Local(format!("Could not open FTPS staging file: {error}")))?.map_err(file_error)?;
     let mut file = tokio::fs::File::from_std(file);
     let mut total = 0u64;
-    let mut buffer = [0u8; 64 * 1024];
+    let mut buffer = vec![0u8; 64 * 1024];
     loop {
         let count = input.read(&mut buffer).await.map_err(|error| {
             FsError::Local(format!("FTPS data stream ended before completion: {error}")) })?;

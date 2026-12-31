@@ -138,8 +138,9 @@ tokio::task_local! {
     static SIGNAL_COMMITS: std::cell::RefCell<Vec<tokio::sync::oneshot::Receiver<bool>>>;
 }
 
-pub(crate) async fn confirmed_signals<T>(work: impl Future<Output = T>) -> Result<T> {
-    SIGNAL_COMMITS.scope(Default::default(), async { let result = work.await;
+pub(crate) fn confirmed_signals<T>(work: impl Future<Output = T>) -> impl Future<Output = Result<T>> {
+    let work = Box::pin(work);
+    SIGNAL_COMMITS.scope(Default::default(), async move { let result = work.await;
             let receipts = SIGNAL_COMMITS.with(|receipts| receipts.take());
             for receipt in receipts {
                 anyhow::ensure!(
@@ -148,7 +149,6 @@ pub(crate) async fn confirmed_signals<T>(work: impl Future<Output = T>) -> Resul
             }
             Ok(result)
         })
-        .await
 }
 
 fn sender() -> &'static SyncSender<Message> {

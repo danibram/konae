@@ -3,7 +3,7 @@ use std::{io, ops::Range};
 use anyhow::{Context, Result, ensure};
 use aws_sdk_s3::{operation::get_object::builders::GetObjectFluentBuilder, primitives::ByteStream};
 use axum::body::Bytes;
-use futures_util::stream;
+use futures_util::{FutureExt, stream};
 use tokio::io::AsyncRead;
 use tokio_util::io::StreamReader;
 
@@ -46,7 +46,7 @@ impl ObjectRead {
 
     async fn resume(&mut self) -> Result<Bytes> {
         let etag = self.etag.as_deref().context("The object has no ETag to resume with")?;
-        let object = self.request.clone().range(http_range(&self.unread)).if_match(etag).send().await
+        let object = self.request.clone().range(http_range(&self.unread)).if_match(etag).send().boxed().await
             .context("S3 did not resume the object")?;
         ensure!(object.e_tag() == Some(etag), "S3 resumed a different object");
         let length = object.content_length().and_then(|length| u64::try_from(length).ok());

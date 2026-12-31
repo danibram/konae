@@ -545,7 +545,7 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
             None => PointAction::Restore { witness, discard_current },
         };
         ensure!(!discard_current || matches!(action, PointAction::Restore { .. }), "{}", restore_usage());
-        restore_point(installation, action, copy.as_deref(), app.as_deref()).await?;
+        Box::pin(restore_point(installation, action, copy.as_deref(), app.as_deref())).await?;
         return Ok(true);
     };
     ensure!(!list && export.is_none() && !(discard_current && (verify_only || app.is_some())), "{}", restore_usage());

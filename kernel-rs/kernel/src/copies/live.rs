@@ -128,7 +128,7 @@ async fn handle(state: &AppState, stream: &mut UnixStream) -> Result<serde_json:
             _ => None,
         })
         .context("Use the configured split v3 copy target.")?;
-    activate(state, target, &source, &request.app, &request.point).await
+    Box::pin(activate(state, target, &source, &request.app, &request.point)).await
 }
 
 async fn activate(

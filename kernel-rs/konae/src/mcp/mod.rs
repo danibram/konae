@@ -1106,7 +1106,7 @@ async fn dispatch_admin_call(
                         let confirm = crate::projects::catalog::confirm_draft(state, &id, |tx| {
                             tx.execute("UPDATE projects SET sources=1 WHERE id=?1", [&id])?;
                             Ok(()) });
-                        super::sources::write_with_confirmation(&state.data_root, &id, &source, confirm).await?;
+                        super::sources::write_with_confirmation(&state.data_root, &id, &source, Box::pin(confirm)).await?;
                         1 };
                     project["sourcesRevision"] = json!(revision);
                 }

@@ -293,7 +293,7 @@ pub(crate) async fn save(
     validate_sources(&source, id)?;
     let revision = current.checked_add(1).ok_or_else(|| anyhow::anyhow!("Source revision exhausted."))?;
     source_objects::preserve_before_edit(&state.data_root, id).await?;
-    crate::sources::write_with_confirmation(&state.data_root, id, &source, async {
+    crate::sources::write_with_confirmation(&state.data_root, id, &source, Box::pin(async {
         let reference = source_objects::capture(&state.data_root, id).await?;
         let candidate = if crate::builds::managed() {
             let mut saved = crate::sources::read(&state.data_root, id).await?
@@ -313,6 +313,6 @@ pub(crate) async fn save(
                 tx.execute("UPDATE projects SET body=json_set(body,'$.name',?2,'$.slug',?3) WHERE id=?1",
                     params![id, source["name"].as_str(), source["slug"].as_str()])?;
             }
-            Ok(()) }) }).await?;
+            Ok(()) }) })).await?;
     Ok(json!({"revision":revision}))
 }

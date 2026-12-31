@@ -186,7 +186,7 @@ pub async fn state_from_env(
     audit: Option<runtime::AuditSink>,
 ) -> Result<(AppState, Option<copies::CopyConfig>)> {
     heap::limit_from_env()?;
-    state_from_configuration(startup, installation, mail_key, own_origins, audit, None).await
+    Box::pin(state_from_configuration(startup, installation, mail_key, own_origins, audit, None)).await
 }
 
 async fn state_from_configuration(
@@ -426,7 +426,7 @@ pub(crate) async fn enroll_staged_apps(
     crate::app_recovery::storage::validate_admission(&startup.data_root, Some(target))?;
     // Enrollment sends no email. Creating the `mail-key` file here would change the saved configuration.
     let mail_key = "enrollment-sends-no-email";
-    Ok(state_from_configuration(startup, installation, mail_key, Vec::new(), None, Some(target)).await?.0)
+    Ok(Box::pin(state_from_configuration(startup, installation, mail_key, Vec::new(), None, Some(target))).await?.0)
 }
 
 pub(crate) async fn convert_storage(startup: &Startup, installation: installation::Installation) -> Result<()> {
@@ -448,7 +448,7 @@ pub(crate) async fn convert_storage(startup: &Startup, installation: installatio
     installation::database::migrate(root)?;
     installation::source_objects::capture_conversion_draft(root, &legacy.app_id, &target).await?;
     let mail_key = crate::operator::mail_key(root)?;
-    let (state, _) = state_from_configuration(startup, installation, &mail_key, Vec::new(), None, Some(&target)).await?;
+    let (state, _) = Box::pin(state_from_configuration(startup, installation, &mail_key, Vec::new(), None, Some(&target))).await?;
     installation::source_objects::bootstrap_configured(root, &target, Some(&legacy.app_id)).await?;
     installation::configuration::preserve(root, &target).await?;
     file_store::convert_files(root, state.files.store.as_ref(), &target.s3).await?;

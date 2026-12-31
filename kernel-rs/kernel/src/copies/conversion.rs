@@ -1,4 +1,5 @@
 use super::*;
+use futures_util::FutureExt;
 use aws_sdk_s3::{Client, primitives::ByteStream};
 
 pub(crate) async fn convert_targets(
@@ -47,7 +48,7 @@ pub(crate) async fn convert_targets(
                     let source = crate::file_store::s3_client(settings);
                     for key in list_s3_keys(&source, &settings.bucket, &prefix).await? {
                         let file = scratch.join("object");
-                        let mut input = source.get_object().bucket(&settings.bucket).key(&key).send().await?.body.into_async_read();
+                        let mut input = source.get_object().bucket(&settings.bucket).key(&key).send().boxed().await?.body.into_async_read();
                         let mut output = tokio::fs::File::create(&file).await?;
                         tokio::io::copy(&mut input, &mut output).await?;
                         drop(output);
@@ -122,11 +123,11 @@ fn regular_files(root: &Path) -> Result<Vec<PathBuf>> {
 
 async fn transfer_file(client: &Client, bucket: &str, key: &str, file: &Path) -> Result<()> {
     let wanted = checksum_file(file)?;
-    let stored = match client.get_object().bucket(bucket).key(key).send().await {
+    let stored = match client.get_object().bucket(bucket).key(key).send().boxed().await {
         Ok(object) => object,
         Err(failure) if failure.as_service_error().is_some_and(|error| error.is_no_such_key()) => {
-            client.put_object().bucket(bucket).key(key).if_none_match("*").body(ByteStream::from_path(file).await?).send().await?;
-            client.get_object().bucket(bucket).key(key).send().await?
+            client.put_object().bucket(bucket).key(key).if_none_match("*").body(ByteStream::from_path(file).await?).send().boxed().await?;
+            client.get_object().bucket(bucket).key(key).send().boxed().await?
         }
         Err(failure) => return Err(failure.into()),
     };

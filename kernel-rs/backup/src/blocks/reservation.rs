@@ -2,6 +2,7 @@
 use super::store;
 use super::Source;
 use anyhow::{Context, Result};
+use futures_util::FutureExt;
 use std::fs::File;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -102,7 +103,7 @@ impl Lock {
             } => {
                 client
                     .delete_object()
-.bucket(bucket).key(&key).send().await.with_context(|| format!("Could not release reservation {key}"))?;
+.bucket(bucket).key(&key).send().boxed().await.with_context(|| format!("Could not release reservation {key}"))?;
             }
         }
         Ok(())
