@@ -161,6 +161,10 @@ enum FailureKind {
 }
 
 impl FailureKind {
+    fn refuses_message(&self) -> bool {
+        matches!(self, Self::MessageLimit | Self::Mime | Self::AttachmentLimit)
+    }
+
     fn reason(&self) -> &'static str {
         match self {
             Self::Transport => "The IMAP connection, authentication or response failed.",
@@ -246,6 +250,16 @@ async fn accept_batch(
     }
     if let Some(failure) = batch.failure {
         if let Some(uid) = failure.uid {
+            if failure.kind.refuses_message() {
+                ensure!(
+                    epoch != 0 && cursor.is_none_or(|cursor| cursor.epoch != epoch || uid > cursor.uid),
+                    "The email intake helper refused an earlier UID.");
+                checkpoint::advance(state, binding, cursor, Cursor { epoch, uid }, Vec::new()).await?;
+                eprintln!(
+                    "Email intake skipped IMAP UIDVALIDITY {epoch}, UID {uid}. {} It stays in the mailbox.",
+                    failure.kind.reason());
+                return Ok(());
+            }
             anyhow::bail!("IMAP UIDVALIDITY {epoch}, UID {uid}. {}", failure.kind.reason());
         }
         anyhow::bail!("{}", failure.kind.reason());
@@ -279,7 +293,7 @@ async fn accept_message(
             &file,
             &path,
             Some(&key),
-            || Ok(()),
+            async { Ok(()) },
 ).await?;
         versions.push(outcome.version_id);
     }

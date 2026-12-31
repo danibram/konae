@@ -36,6 +36,11 @@ pub use upload::upload_file;
 use change::BAD_VISIBILITY;
 use index::{check_file_room, find_file_metadata, read_file_index};
 
+fn permissions_unavailable(failure: &anyhow::Error) -> Response {
+    eprintln!("File permissions could not be read: {failure:#}");
+    error(StatusCode::SERVICE_UNAVAILABLE, "The file permissions could not be read. Try again.")
+}
+
 async fn files_deployment(state: &AppState, headers: &HeaderMap) -> Result<Deployment, Response> {
     let deployment = deployment_for(state, headers)
 .await.ok_or_else(|| error(StatusCode::NOT_FOUND, "Deployment not found."))?;

@@ -125,7 +125,8 @@ async fn list_visible_files(state: &AppState, headers: &HeaderMap, folder: Optio
         .into_iter()
         .filter(|file| folder.is_none_or(|value| file["folder"].as_str().unwrap_or("") == value))
 .filter(|file| file.get(super::FILE_DESTINATION).is_some() || reader.can_read(&deployment, file)).collect();
-    let mut files = super::destinations::filter_readable(state, &deployment, actor_id, candidates).await;
+    let mut files = super::destinations::filter_readable(state, &deployment, actor_id, candidates).await
+        .map_err(|failure| super::permissions_unavailable(&failure))?;
     for file in &mut files {
         super::policy::redact_file_view(&deployment, file, actor_id);
     }

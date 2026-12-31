@@ -422,24 +422,16 @@ impl Backend for BackendState {
         let auth_state = self.state.clone();
         let auth_deployment = user.deployment.clone();
         let kind = declaration.kind;
-        let authorize = move || -> Result<()> {
+        let authorize = async move {
             ensure!(
                 credentials::authorized(&root, &app_id, &auth_credential, &auth_upload)?,
                 "FTPS credential was revoked or rotated.");
             ensure!(
                 crate::maintenance::pause(&auth_state.data_root, &app_id).is_none(),
                 "FTPS uploads are paused while the app is in maintenance.");
-            let current = auth_state
-                .deployments
-                .try_read()
-                .ok()
-                .and_then(|deployments| {
-                    deployments
-                        .values()
-                        .find(|current| {
-                            current.id == app_id
-                                && current.project_id == auth_deployment.project_id
-                        }).cloned() }).context("FTPS upload Deployment is no longer active.")?;
+            let current = crate::deployment_by_id(&auth_state, &app_id).await
+                .filter(|current| current.project_id == auth_deployment.project_id)
+                .context("FTPS upload Deployment is no longer active.")?;
             ensure!(
                 current.artifact_version == auth_deployment.artifact_version,
                 "FTPS upload Deployment changed during the transfer.");
@@ -459,7 +451,8 @@ impl Backend for BackendState {
                     crate::accounts::app_store(&auth_state, &current)?.is_active(owner_id)?,
                     "Only an active app account can upload FTPS files.");
             }
-            Ok(()) };
+            Ok(())
+        };
         let accepted = match kind {
             DestinationKind::Member => crate::files::accept_ftps_staged_held(
                 &self.state,

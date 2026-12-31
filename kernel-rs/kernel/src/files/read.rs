@@ -93,8 +93,12 @@ impl<'a> FileReads<'a> {
                 eprintln!("konae: could not read the file index for {}: {failure:#}", self.deployment.id);
                 FileReadError::Index })? else { return Ok(None);
         };
-        if !reader
-.readable(self.state, self.deployment, &metadata).await { return Ok(None);
+        let readable = reader.readable(self.state, self.deployment, &metadata).await.map_err(|failure| {
+            eprintln!("konae: could not read the file permissions for {}: {failure:#}", self.deployment.id);
+            FileReadError::Index
+        })?;
+        if !readable {
+            return Ok(None);
         }
         Ok(Some(AuthorizedFile {
             state: self.state,

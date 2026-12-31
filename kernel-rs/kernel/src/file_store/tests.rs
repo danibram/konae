@@ -89,6 +89,10 @@ fn limits_default_to_todays_numbers_and_refuse_nonsense() {
         let refused = FileLimits::parse(Some(bad), None).unwrap_err().to_string();
         assert!(refused.contains("KONAE_FILES_QUOTA_BYTES must be a whole number"), "{refused}");
     }
+    let largest = MAX_ARCHIVED_FILE_BYTES.to_string();
+    FileLimits::parse(Some("8589934592"), Some(&largest)).unwrap();
+    let unarchivable = FileLimits::parse(Some("8589934592"), Some("8589934592")).unwrap_err().to_string();
+    assert!(unarchivable.contains("largest file an app export"), "{unarchivable}");
     let inverted = FileLimits::parse(Some("1048576"), Some("2097152")).unwrap_err().to_string();
     assert!(inverted.contains("(2 MiB) is larger than KONAE_FILES_QUOTA_BYTES (1 MiB)"), "{inverted}");
     assert_eq!(human_bytes(1500), "1500 bytes");

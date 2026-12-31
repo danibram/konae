@@ -83,7 +83,7 @@ impl FileSave {
             (None, None) => None,
             (Some(id), Some(input)) if options.folder.is_none() && options.visibility.is_none() => {
                 let reference = DestinationRef::new(id, input).ok_or(SaveError::InvalidInput)?;
-                upload_folder(state, deployment, actor, &reference).await.ok_or(SaveError::DestinationRefused)?;
+                upload_folder(state, deployment, actor, &reference).await.map_err(unavailable)?.ok_or(SaveError::DestinationRefused)?;
                 Some(reference) } _ => return Err(SaveError::InvalidInput), };
         let upload = Upload {
             name: Some(&options.name),
@@ -156,7 +156,7 @@ impl FileSave {
         state.app_recovery.verify_available(&deployment.id).await.map_err(unavailable)?;
         if let Some(reference) = destination {
             let folder = upload_folder(state, deployment, actor, &reference)
-.await.ok_or(SaveError::DestinationRefused)?;
+                .await.map_err(unavailable)?.ok_or(SaveError::DestinationRefused)?;
             let binding = serde_json::to_value(reference).map_err(unavailable)?;
             metadata[SAVE_FINGERPRINT] = json!(digest_fields(
                 b"konae-file-save-destination-v1",
