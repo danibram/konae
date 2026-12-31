@@ -447,3 +447,24 @@ fn the_development_mailbox_appends_one_line_per_message() {
     assert_eq!(lines[0]["link"], message.link);
     let _ = std::fs::remove_file(path);
 }
+
+#[tokio::test]
+async fn the_mcp_signup_tool_follows_the_auth_module_and_the_sign_in_methods() {
+    for verification in [Verification::Required, Verification::Local] {
+        let fixture = fixture(verification, true);
+        let signup = || rpc(&fixture, APP_HOST, None, "tools/call", json!({"name": "auth_signup", "arguments": {"email": "person@example.test", "password": PASSWORD}}));
+        let change = async |edit: &dyn Fn(&mut Deployment)| {
+            for item in fixture.state.deployments.write().await.values_mut() { edit(item); }
+        };
+
+        change(&|app| app.sign_in_methods = vec![crate::app_accounts::policy::SignInMethod::Passkey]).await;
+        assert_eq!(rpc_json(signup().await).await["result"]["isError"], true);
+        change(&|app| {
+            app.sign_in_methods = default_sign_in_methods();
+            app.modules.get_mut("auth").unwrap()["on"] = json!(false);
+        }).await;
+        assert_eq!(rpc_json(signup().await).await["result"]["isError"], true);
+        change(&|app| app.modules.get_mut("auth").unwrap()["on"] = json!(true)).await;
+        assert_eq!(rpc_json(signup().await).await["result"]["isError"], false);
+    }
+}
