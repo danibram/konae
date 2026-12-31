@@ -451,7 +451,7 @@ fn commonjs_node_module(source: &str, builtins: &[&str]) -> Option<String> {
         if bytes[index..].starts_with(b"/*") { index += 2; while index + 1 < bytes.len() && !bytes[index..].starts_with(b"*/") { index += 1; } index = (index + 2).min(bytes.len()); continue; }
         if matches!(bytes[index], b'\'' | b'"') {
             let quote = bytes[index]; index += 1; let start = index;
-            while index < bytes.len() && bytes[index] != quote { if bytes[index] == b'\\' { index += 1; } index += 1; }
+            while index < bytes.len() && bytes[index] != quote { index = (index + if bytes[index] == b'\\' { 2 } else { 1 }).min(bytes.len()); }
             tokens.push(Token::String(String::from_utf8_lossy(&bytes[start..index]).into_owned()));
             index = (index + 1).min(bytes.len()); continue;
         }
@@ -684,6 +684,13 @@ pub(crate) mod tests {
             } else {
                 assert!(result.is_ok(), "{}: {:?}", case["name"], result.err());
             }
+        }
+    }
+
+    #[test]
+    fn an_unfinished_string_at_the_end_of_a_bundle_is_read_to_its_end() {
+        for source in ["/'/;//\\", "'\\", "\"é\\"] {
+            assert_eq!(super::commonjs_node_module(source, &["fs"]), None, "{source}");
         }
     }
 
