@@ -1,6 +1,8 @@
 import { availableParallelism, totalmem } from "node:os";
 import { localTestWorkers } from "./local-test-workers";
-import { integrationGroups } from "./test-groups";
+import { integrationGroups, otherGroups } from "./test-groups";
+
+const parallel = availableParallelism() >= 8 && totalmem() >= 16 * 1024 ** 3;
 
 function run(args: string[], env = process.env) {
   return Bun.spawn([process.execPath, "test", "--timeout", "30000", ...args], {
@@ -11,7 +13,7 @@ function run(args: string[], env = process.env) {
 async function integrations() {
   // Port overrides can put suites from different groups on the same address.
   const customPorts = Object.keys(process.env).some(name => /^KONAE_.*_PORT$/.test(name));
-  if (availableParallelism() < 8 || totalmem() < 16 * 1024 ** 3 || customPorts) {
+  if (!parallel || customPorts) {
     return [await run(["./tests/"])];
   }
 
@@ -25,9 +27,9 @@ const args = Bun.argv.slice(2);
 if (args.length || localTestWorkers === 1) {
   process.exitCode = await run(args);
 } else {
-  const [rest, groups] = await Promise.all([
-    run(["--path-ignore-patterns", "tests/**"]),
+  const results = await Promise.all([
+    ...otherGroups(parallel).map(group => run(group)),
     integrations().catch(error => { console.error(error); return [1]; }),
   ]);
-  process.exitCode = rest || groups.find(code => code !== 0) || 0;
+  process.exitCode = results.flat().find(code => code !== 0) ?? 0;
 }

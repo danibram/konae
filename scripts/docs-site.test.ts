@@ -3,12 +3,19 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { slug } from "../examples/site/slug.js";
 import { descriptionOf, renderMarkdown } from "../examples/site/render.js";
-import { docsRoot, llms, readSite, renderPage, sections, seedStatements } from "./docs-site";
+import { type Page, docsRoot, llms, readSite, renderPage, sections, seedStatements } from "./docs-site";
 
 const repo = path.resolve(import.meta.dir, "..");
 const site = await readSite();
 const template = readFileSync(path.join(repo, "examples/site/docs.template"), "utf8");
 const htmlEscape = (value: string) => value.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
+
+const rendered = new Map<Page, string>();
+function htmlFor(page: Page) {
+  const html = rendered.get(page) ?? renderPage(template, site, page, "test");
+  rendered.set(page, html);
+  return html;
+}
 
 function anchors(markdown: string) {
   const seen = new Map<string, number>();
@@ -69,7 +76,7 @@ describe("the docs site", () => {
 
   test("generated pages ship their body and a description from the first paragraph", () => {
     for (const page of site.pages) {
-      const html = renderPage(template, site, page, "test");
+      const html = htmlFor(page);
       const firstParagraph = descriptionOf(page.markdown);
       expect(html).toContain("<article id=\"content\"");
       expect(firstParagraph.length).toBeLessThanOrEqual(160);
@@ -82,7 +89,7 @@ describe("the docs site", () => {
   test("every link between docs pages works without JavaScript", () => {
     const routes = new Set(site.pages.map((page) => page.route));
     for (const page of site.pages) {
-      const article = /<article[^>]*>([\s\S]*)<\/article>/.exec(renderPage(template, site, page, "test"))![1];
+      const article = /<article[^>]*>([\s\S]*)<\/article>/.exec(htmlFor(page))![1];
       for (const [, href] of article.matchAll(/<a\b[^>]*?\bhref="([^"]+)"/g)) {
         if (href.startsWith("#") || /^[a-z][a-z0-9+.-]*:/i.test(href)) continue;
         const route = new URL(href, `http://site/docs/${page.route === "index" ? "" : page.route}`).pathname.replace("/docs/", "") || "index";

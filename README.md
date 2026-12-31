@@ -233,7 +233,7 @@ bun run test:e2e:rustfs
 
 Run `bun run test` for the whole suite. To check one file, run `bun run test tests/import.integration.test.ts`. Passing a filter or flag keeps Bun in one process.
 
-On machines with at least four available CPUs and 8 GiB of RAM, Bun runs `tests/` alongside the rest of the suite. With eight CPUs and 16 GiB, it splits `tests/` into three groups that share one Kernel build. Each group prints its own summary. Setting a `KONAE_*_PORT` override keeps the integrations together so two groups cannot claim the same port.
+On machines with at least four available CPUs and 8 GiB of RAM, Bun runs `tests/` alongside the rest of the suite. With at least eight CPUs and 16 GiB, Bun runs the CLI export tests in their own process and splits `tests/` into three groups that share one Kernel build. Each group prints its own summary. Setting a `KONAE_*_PORT` override keeps the integrations together so two groups cannot claim the same port.
 
 `bun run test:contracts` runs the Bun contract tests while TypeScript checks the editor and Cargo checks the Kernel. TypeScript reuses its previous results for unchanged files.
 

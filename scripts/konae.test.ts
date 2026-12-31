@@ -1094,15 +1094,22 @@ setInterval(() => {}, 1000);
     await mkdir(path.join(folder, "node_modules"));
     await mkdir(path.join(folder, "scripts"), { recursive: true });
     await writeFile(path.join(folder, "package.json"), JSON.stringify({ name: "reload-app", private: true, scripts: { build: "node scripts/delayed-build.mjs" } }));
-    await writeFile(path.join(folder, "scripts/delayed-build.mjs"), `import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+    const hold = path.join(folder, ".konae/hold-build");
+    const finished = path.join(folder, ".konae/build-finished");
+    await writeFile(path.join(folder, "scripts/delayed-build.mjs"), `import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 appendFileSync(".konae/build-runs", "build\\n");
-await new Promise(resolve => setTimeout(resolve, 1800));
+const deadline = Date.now() + 10000;
+while (existsSync(".konae/hold-build")) {
+  if (Date.now() >= deadline) throw Error("The test did not release the build.");
+  await new Promise(resolve => setTimeout(resolve, 20));
+}
 writeFileSync("konae.json", readFileSync("konae.json"));
 mkdirSync("app/public", { recursive: true });
 writeFileSync("app/public/generated.txt", String(Date.now()));
 writeFileSync("app/public/node_modules-report.json", JSON.stringify({ builtAt: Date.now() }));
 mkdirSync("dist", { recursive: true });
 writeFileSync("dist/index.html", "<html><body>reload</body></html>");
+appendFileSync(".konae/build-finished", "x");
 `);
     const binary = path.join(directory, "reload-kernel-stub.js");
     const started = path.join(folder, ".konae/kernel/stub-started");
@@ -1153,11 +1160,13 @@ setInterval(() => {}, 1000);
       await Bun.sleep(700);
       expect((await readFile(path.join(folder, ".konae/build-runs"), "utf8")).trim().split("\n")).toHaveLength(1);
 
+      await writeFile(hold, "");
       await writeFile(path.join(folder, "app/index.html"), "<main>changed</main>");
       await waitFor(async () => (await readFile(path.join(folder, ".konae/build-runs"), "utf8").catch(() => "")).trim().split("\n").length >= 2, child, output);
-      await Bun.sleep(150);
       child.kill("SIGINT");
+      await rm(hold);
       expect(await child.exited).toBe(130);
+      expect(await readFile(finished, "utf8")).toBe("xx");
       expect(await stat(path.join(folder, ".konae/lifecycle.lock")).then(() => true, () => false)).toBe(false);
       expect((await readFile(started, "utf8")).length).toBe(1);
       expect(await pidsAreStopped()).toBe(true);
@@ -1173,16 +1182,20 @@ setInterval(() => {}, 1000);
       expect(await pidsAreStopped()).toBe(true);
 
       await rm(started, { force: true });
+      await writeFile(hold, "");
       child = launch();
       output = track(child);
       await waitFor(async () => (await readFile(path.join(folder, ".konae/build-runs"), "utf8").catch(() => "")).trim().split("\n").length >= 4, child, output);
       child.kill("SIGTERM");
+      await rm(hold);
       expect(await child.exited).toBe(143);
+      expect(await readFile(finished, "utf8")).toBe("xxxx");
       expect(await stat(started).then(() => true, () => false)).toBe(false);
       expect(await stat(path.join(folder, ".konae/lifecycle.lock")).then(() => true, () => false)).toBe(false);
       expect((await readFile(pids, "utf8")).trim().split("\n")).toHaveLength(2);
       expect(await pidsAreStopped()).toBe(true);
     } finally {
+      await rm(hold, { force: true });
       if (child && child.exitCode === null) { child.kill("SIGTERM"); await child.exited; }
     }
   }, 30_000);
