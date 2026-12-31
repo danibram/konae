@@ -80,11 +80,10 @@ function addCallRows(file: string, appId: string) {
   const db = new Database(file);
   db.exec("PRAGMA journal_mode = WAL");
   const now = Date.now();
-  const insert = db.query(`INSERT INTO calls (id, deployment, action, input, state, next_attempt_at, then_action, then_state,
+  const insert = db.query(`INSERT INTO __konae_calls (id, deployment, action, input, state, next_attempt_at, then_action, then_state,
       execution_mode, created_at, updated_at) VALUES (?, ?, 'hook.send', '{}', ?, ?, 'hook.logged', ?, 'test', ?, ?)`);
   insert.run("call-pending", appId, "pending", now, "processing", now, now);
   insert.run("call-complete", appId, "delivered", now, "done", now, now);
-  insert.run("call-other", "app_other", "pending", now, "processing", now, now);
   db.close();
 }
 
@@ -158,6 +157,12 @@ test.skipIf(!enabled)("compiled Kernel imports raw verified data and retires onl
   const identity = new Database(path.join(root, "data/identity.sqlite"));
   identity.query("UPDATE app_users SET id = ? WHERE email = ?").run(userId, oldAccount);
   identity.close();
+  const otherData = path.join(kernel.data, "apps/app_other/data");
+  await mkdir(otherData, { recursive: true });
+  const otherDatabase = path.join(otherData, "database.sqlite");
+  await cp(path.join(root, "data/database.sqlite"), otherDatabase);
+  addCallRows(otherDatabase, "app_other");
+  addCallRows(path.join(root, "data/database.sqlite"), settings.id);
   const source = await mkdtemp(path.join(tmpdir(), "konae-reset-pulled-data-"));
   roots.push(source);
   await mkdir(source, { recursive: true });
@@ -168,9 +173,8 @@ test.skipIf(!enabled)("compiled Kernel imports raw verified data and retires onl
   pulledDb.close();
   const pulled = await createPull(root, settings, source);
 
-  addCallRows(path.join(kernel.data, "calls.sqlite"), settings.id);
   addMailRows(path.join(kernel.data, "mail-test.sqlite"), settings.id, "test");
-  addMailRows(path.join(kernel.data, "mail.sqlite"), settings.id, "legacy");
+  addMailRows(path.join(kernel.data, "konae.sqlite"), settings.id, "installation");
   const originalMarker = JSON.stringify({ executionId: "old-execution", snapshotId: "old-snapshot" });
   await mkdir(path.join(root, ".konae"), { recursive: true });
   await writeFile(path.join(root, ".konae/pull-imported.json"), originalMarker);
@@ -189,23 +193,24 @@ test.skipIf(!enabled)("compiled Kernel imports raw verified data and retires onl
   await expect(resetData(root, kernel, pulled)).rejects.toThrow("no longer matches snapshot");
   await writeFile(rawDatabase, trustedRaw);
 
-  const before = new Database(path.join(root, "data/database.sqlite"));
-  before.query("SELECT id FROM tasks LIMIT 1").get();
-  before.close();
+  await expect(resetData(root, kernel, pulled)).rejects.toThrow("App transfer is blocked");
+  const notices = new Database(path.join(kernel.data, "mail-test.sqlite"));
+  notices.run("UPDATE jobs SET state = 'delivered' WHERE id = 'test-notice'");
+  notices.close();
+
   const retirementFailureKernel = { ...kernel, async run(args: string[], input?: string) {
+    const result = await kernel.run(args, input);
     if (args[0] === "test" && args[1] === "reset-effects") throw Error("retirement failure fixture");
-    return kernel.run(args, input);
+    return result;
   } };
   await expect(resetData(root, retirementFailureKernel, pulled)).rejects.toThrow("retirement failure fixture");
   expect(await readFile(path.join(root, ".konae/pull-imported.json"), "utf8")).toBe(originalMarker);
   expect(await readFile(path.join(root, ".konae/local-state.json"), "utf8")).toBe(originalMarker);
   const afterRollback = new Database(path.join(root, "data/database.sqlite"));
   expect(afterRollback.query("SELECT title FROM tasks").all()).toEqual([{ title: "old local row" }]);
+  expect((afterRollback.query("SELECT state FROM __konae_calls WHERE id = 'call-pending'").get() as { state: string }).state).toBe("pending");
   afterRollback.close();
-  const callsAfterRollback = new Database(path.join(kernel.data, "calls.sqlite"));
-  expect((callsAfterRollback.query("SELECT state FROM calls WHERE id = 'call-pending'").get() as { state: string }).state).toBe("pending");
-  callsAfterRollback.close();
-  for (const name of ["mail-test.sqlite", "mail.sqlite"]) {
+  for (const name of ["mail-test.sqlite", "konae.sqlite"]) {
     const queue = new Database(path.join(kernel.data, name));
     expect(queue.query("SELECT state, link_sealed IS NOT NULL AS sealed FROM jobs WHERE id LIKE '%-auth'").get()).toEqual({ state: "pending", sealed: 1 });
     queue.close();
@@ -215,39 +220,41 @@ test.skipIf(!enabled)("compiled Kernel imports raw verified data and retires onl
   expect(reset.snapshotId).toBe(pulled.snapshotId);
   expect(reset.packageId).toBe(pulled.manifest.packageId);
   expect(reset.callsRetired).toBe(1);
-  expect(reset.mailRetired).toBe(4);
+  expect(reset.mailRetired).toBe(3);
   expect(JSON.parse(await readFile(path.join(root, ".konae/pull-imported.json"), "utf8"))).toMatchObject({ packageId: pulled.manifest.packageId, snapshotId: pulled.snapshotId, executionId: reset.executionId });
 
   const importedDb = new Database(path.join(root, "data/database.sqlite"));
   expect(importedDb.query("SELECT title FROM tasks").all()).toEqual([{ title: "published package row" }]);
-  importedDb.close();
   const importedIdentity = new Database(path.join(root, "data/identity.sqlite"));
   expect(importedIdentity.query("SELECT email FROM app_users WHERE id = ?").get(userId)).toEqual({ email: oldAccount });
   importedIdentity.close();
   expect(await readFile(path.join(root, "data/files/index.json"), "utf8")).toContain("pulled.txt");
   expect(await readFile(path.join(root, "data/files/00000000-0000-4000-8000-000000000001.blob"), "utf8")).toBe("pulled file");
 
-  const calls = new Database(path.join(kernel.data, "calls.sqlite"));
-  expect(calls.query("SELECT state, error, then_state FROM calls WHERE id = 'call-pending'").get()).toEqual({ state: "failed", error: "local-reset", then_state: "skipped" });
-  expect(calls.query("SELECT state FROM calls WHERE id = 'call-complete'").get()).toEqual({ state: "delivered" });
-  expect(calls.query("SELECT state FROM calls WHERE id = 'call-other'").get()).toEqual({ state: "pending" });
-  calls.close();
+  expect(importedDb.query("SELECT state, error, then_state FROM __konae_calls WHERE id = 'call-pending'").get()).toEqual({ state: "failed", error: "local-reset", then_state: "skipped" });
+  expect(importedDb.query("SELECT state FROM __konae_calls WHERE id = 'call-complete'").get()).toEqual({ state: "delivered" });
+  importedDb.close();
+  const other = new Database(otherDatabase);
+  expect(other.query("SELECT state FROM __konae_calls WHERE id = 'call-pending'").get()).toEqual({ state: "pending" });
+  other.close();
 
-  for (const name of ["mail-test.sqlite", "mail.sqlite"]) {
+  for (const name of ["mail-test.sqlite", "konae.sqlite"]) {
     const mail = new Database(path.join(kernel.data, name));
-    expect(mail.query("SELECT state, error_kind, link_nonce, link_sealed FROM jobs WHERE id LIKE '%-auth' OR id LIKE '%-notice'").all())
-      .toEqual(expect.arrayContaining([
-        { state: "failed", error_kind: "local-reset", link_nonce: null, link_sealed: null },
-        { state: "failed", error_kind: "local-reset", link_nonce: null, link_sealed: null }]));
+    const retired = { state: "failed", error_kind: "local-reset", link_nonce: null, link_sealed: null };
+    const job = mail.query("SELECT state, error_kind, link_nonce, link_sealed FROM jobs WHERE id LIKE ?");
+    expect(job.get("%-auth")).toEqual(retired);
+    expect(job.get("%-notice")).toMatchObject(name === "mail-test.sqlite" ? { state: "delivered" } : retired);
     expect(mail.query("SELECT state FROM jobs WHERE id LIKE '%-done'").get()).toEqual({ state: "delivered" });
     expect(mail.query("SELECT state FROM jobs WHERE id LIKE '%-other'").get()).toEqual({ state: "pending" });
     mail.close();
   }
 
-  const callsBackup = new Database(path.join(reset.backup, "queues/calls.sqlite"));
-  expect(callsBackup.query("SELECT state FROM calls WHERE id = 'call-pending'").get()).toEqual({ state: "pending" });
+  const callsBackup = new Database(path.join(reset.backup, "data/database.sqlite"));
+  expect(callsBackup.query("SELECT state FROM __konae_calls WHERE id = 'call-pending'").get()).toEqual({ state: "pending" });
   callsBackup.close();
-  const backupMail = new Database(path.join(reset.backup, "queues/mail-test.sqlite"));
-  expect(backupMail.query("SELECT state, link_sealed IS NOT NULL AS sealed FROM jobs WHERE id = 'test-auth'").get()).toEqual({ state: "pending", sealed: 1 });
-  backupMail.close();
+  for (const name of ["mail-test.sqlite", "konae.sqlite"]) {
+    const backupMail = new Database(path.join(reset.backup, "queues", name));
+    expect(backupMail.query("SELECT state, link_sealed IS NOT NULL AS sealed FROM jobs WHERE id LIKE '%-auth'").get()).toEqual({ state: "pending", sealed: 1 });
+    backupMail.close();
+  }
 });

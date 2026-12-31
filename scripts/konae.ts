@@ -1035,7 +1035,7 @@ export async function resetData(root: string, kernel: Pick<LocalKernel, "run" | 
   }
 }
 
-const localQueueDatabases = ["mail-test.sqlite", "mail.sqlite", "calls.sqlite"].flatMap((name) =>
+const localQueueDatabases = ["konae.sqlite", "mail-test.sqlite", "mail.sqlite", "calls.sqlite"].flatMap((name) =>
   ["", "-wal", "-shm", "-journal"].map((suffix) => name + suffix));
 const IMPORTED_MARKER = ".konae/pull-imported.json";
 const localResetMarkers = [IMPORTED_MARKER, ".konae/local-state.json"];

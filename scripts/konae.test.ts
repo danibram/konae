@@ -1278,6 +1278,7 @@ await writeFile("dist/index.html", (await readFile("app/index.html")) + "<aside>
       return result.value;
     };
     createQueue(path.join(directory, "data/database.sqlite"), "app before");
+    createQueue(path.join(directory, "kernel/konae.sqlite"), "installation before");
     createQueue(path.join(directory, "kernel/mail.sqlite"), "mail before");
     createQueue(path.join(directory, "kernel/mail-test.sqlite"), "test mail before");
     createQueue(path.join(directory, "kernel/calls.sqlite"), "calls before");
@@ -1292,7 +1293,7 @@ await writeFile("dist/index.html", (await readFile("app/index.html")) + "<aside>
           return JSON.stringify({ backup: { id: "kernel-backup" } });
         }
         if (args[0] === "test") {
-          for (const file of ["mail.sqlite", "mail-test.sqlite", "calls.sqlite"]) {
+          for (const file of ["konae.sqlite", "mail.sqlite", "mail-test.sqlite", "calls.sqlite"]) {
             const db = new Database(path.join(directory, "kernel", file));
             db.query("UPDATE reset_probe SET value = 'retired'").run();
             db.close();
@@ -1304,6 +1305,7 @@ await writeFile("dist/index.html", (await readFile("app/index.html")) + "<aside>
     const pulled = await mockPulled(directory, "package_1", "snapshot_1");
     await expect(resetData(directory, kernel, pulled)).rejects.toThrow("retirement stopped");
     expect(readQueue(path.join(directory, "data/database.sqlite"))).toBe("app before");
+    expect(readQueue(path.join(directory, "kernel/konae.sqlite"))).toBe("installation before");
     expect(readQueue(path.join(directory, "kernel/mail.sqlite"))).toBe("mail before");
     expect(readQueue(path.join(directory, "kernel/mail-test.sqlite"))).toBe("test mail before");
     expect(await readFile(path.join(directory, "kernel/mail-testbox.jsonl"), "utf8")).toBe("test mailbox before");
