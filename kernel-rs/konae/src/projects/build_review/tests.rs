@@ -5,7 +5,8 @@ fn candidate(visibility: &str) -> DeployInput {
         "visibility":visibility, "project":{"id":"fixture","slug":"fixture","name":"Fixture","manifest":{}},
         "artifact":{"version":1,"entrypoint":"index.html","files":{"index.html":"review bytes"}},
         "contactEmail":"live-owner@example.org"
-    })).unwrap()
+    }))
+    .unwrap()
 }
 
 fn published(visibility: &str) -> Deployment {
@@ -16,7 +17,8 @@ fn published(visibility: &str) -> Deployment {
         "signupPolicy":{"mode":"allowlist","allowlist":["customer@example.org","signup@example.invalid"]},
         "signInMethods":["password"],"contactEmail":"live-owner@example.org",
         "modules":{"auth":{"on":true,"signupPolicy":{"mode":"allowlist","allowlist":["customer@example.org"]}}}
-    })).unwrap()
+    }))
+    .unwrap()
 }
 
 #[test]
@@ -58,11 +60,7 @@ fn only_dns_labels_under_the_review_domain_are_reserved() {
     for host in ["review.localhost", "id.review.localhost"] {
         assert!(kernel::domain::in_namespace("review.localhost", host));
     }
-    for host in [
-        "editor.localhost",
-        "id.other-review.localhost",
-        "review.localhost.example.org",
-    ] {
+    for host in ["editor.localhost", "id.other-review.localhost", "review.localhost.example.org"] {
         assert!(!kernel::domain::in_namespace("review.localhost", host));
     }
 }
@@ -89,13 +87,15 @@ async fn review_uses_its_own_route_and_call_credentials_and_rows() -> Result<()>
             "kind":"mutation","access":"anonymous","statement":"INSERT INTO notes VALUES (?1)",
             "bindings":[{"source":"input","key":"label","type":"string","maxLength":80}],
             "http":{"method":"POST","path":path,"callers":["signature"],"signature":signature}
-        }) };
+        })
+    };
     let call = |secret| {
         json!({
             "kind":"call","access":"anonymous","method":"POST",
             "url":"https://unused.example.invalid/fixture","bindings":[],
             "auth":{"key":secret}
-        }) };
+        })
+    };
     input.project.files.insert(
         "actions.json".into(),
         json!({"version":1,"actions":{
@@ -103,7 +103,9 @@ async fn review_uses_its_own_route_and_call_credentials_and_rows() -> Result<()>
             "notes.svix":mutation("/hooks/svix", json!({"provider":"svix","secret":"events"})),
             "notes.shared":mutation("/hooks/shared", json!({"header":"X-Signature","secret":"events"})),
             "notes.send":call("outbound"),
-            "notes.sendshared":call("events") }}).to_string());
+            "notes.sendshared":call("events") }})
+        .to_string(),
+    );
     let project = &input.project.id;
     let review_host = "fixture.review.localhost";
     let review_input = || kernel::functions::parse_deploy_input(payload(input.clone(), None));
@@ -123,7 +125,13 @@ async fn review_uses_its_own_route_and_call_credentials_and_rows() -> Result<()>
     let production_call = "disposable-target-call-value";
     let target_store = kernel::http::secrets_store(&target_dir.0, project)?;
     for (name, value) in [("notes", production_secret), ("events", &production_svix)] {
-        kernel::http::secrets_call(&target_store, project, None, "secret_set", &json!({"name":name,"value":value,"use":"route"}))?;
+        kernel::http::secrets_call(
+            &target_store,
+            project,
+            None,
+            "secret_set",
+            &json!({"name":name,"value":value,"use":"route"}),
+        )?;
     }
     let error = kernel::deployments::validate_release(&target, &input, None).await.unwrap_err();
     assert_eq!(kernel::refusal::of(&error).unwrap().code, "call.secret-unset");
@@ -141,11 +149,9 @@ async fn review_uses_its_own_route_and_call_credentials_and_rows() -> Result<()>
 
     let review_store = kernel::http::read_secrets(&review_dir.0, project)?;
     let listing = kernel::http::secrets_call(&review_store, project, None, "secrets_list", &Value::Null)?;
-    for (entry, name, usage, svix) in [
-        (0, "events", "route", true),
-        (1, "notes", "route", false),
-        (2, "outbound", "call", false),
-    ] {
+    for (entry, name, usage, svix) in
+        [(0, "events", "route", true), (1, "notes", "route", false), (2, "outbound", "call", false)]
+    {
         assert_eq!(listing["secrets"][entry]["name"], name);
         assert_eq!(listing["secrets"][entry]["use"], usage);
         assert_eq!(listing["secrets"][entry]["svixKey"], svix);
@@ -155,28 +161,32 @@ async fn review_uses_its_own_route_and_call_credentials_and_rows() -> Result<()>
     let svix_secret = kernel::http::project_secret(&review_store, "events")?.unwrap();
     assert!(svix_secret != production_svix);
     assert!(svix_secret.starts_with("whsec_"));
-    assert!(kernel::http::project_secret(&review_store, "outbound")?.as_deref().is_some_and(|value| value != production_call));
+    assert!(
+        kernel::http::project_secret(&review_store, "outbound")?
+            .as_deref()
+            .is_some_and(|value| value != production_call)
+    );
 
     let body = r#"{"label":"review only"}"#;
     let timestamp = now_ms() / 1000;
     let sign = |secret, path, nonce| {
-        let request = kernel::http::SignedRequest { method: "POST", path, query: "", body: body.as_bytes(), };
-        kernel::http::sign(secret, timestamp, nonce, &request) };
+        let request = kernel::http::SignedRequest { method: "POST", path, query: "", body: body.as_bytes() };
+        kernel::http::sign(secret, timestamp, nonce, &request)
+    };
     let post = |host, path, headers: &[(&str, &str)]| {
-        let mut request = Request::post(path).header(header::HOST, host).header(header::CONTENT_TYPE, "application/json");
+        let mut request =
+            Request::post(path).header(header::HOST, host).header(header::CONTENT_TYPE, "application/json");
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
-        request.body(Body::from(body)).unwrap() };
+        request.body(Body::from(body)).unwrap()
+    };
     let review_app = kernel::stack(review.clone(), axum::Router::new());
     let path = "/hooks/notes";
     let fixture_signature = sign(&signing_secret, path, "review-notes");
     for (signature, status) in [
         (None, StatusCode::UNAUTHORIZED),
-        (
-            Some(sign(production_secret, path, "target-notes")),
-            StatusCode::UNAUTHORIZED,
-        ),
+        (Some(sign(production_secret, path, "target-notes")), StatusCode::UNAUTHORIZED),
         (Some(fixture_signature.clone()), StatusCode::OK),
     ] {
         let headers = signature.as_deref().map(|value| [("x-signature", value)]);
@@ -189,15 +199,19 @@ async fn review_uses_its_own_route_and_call_credentials_and_rows() -> Result<()>
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key);
     let tag = ring::hmac::sign(&key, format!("{delivery}.{timestamp}.{body}").as_bytes());
     let signature = format!("v1,{}", STANDARD.encode(tag.as_ref()));
-    let headers = [ ("svix-id", delivery), ("svix-timestamp", &timestamp_text), ("svix-signature", &signature), ];
+    let headers = [("svix-id", delivery), ("svix-timestamp", &timestamp_text), ("svix-signature", &signature)];
     assert_eq!(review_app.oneshot(post(review_host, "/hooks/svix", &headers)).await?.status(), StatusCode::OK);
     let target_app = kernel::stack(target.clone(), axum::Router::new());
     let fixture_header = [("x-signature", fixture_signature.as_str())];
-    assert_eq!(target_app.oneshot(post(deployed.hostname.as_str(), path, &fixture_header)).await?.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        target_app.oneshot(post(deployed.hostname.as_str(), path, &fixture_header)).await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
 
     let rows = |state: &kernel::AppState| -> Result<i64> {
         let connection = rusqlite::Connection::open(kernel::database_path(state, project))?;
-        Ok(connection.query_row("SELECT COUNT(*) FROM notes", [], |row| row.get(0))?) };
+        Ok(connection.query_row("SELECT COUNT(*) FROM notes", [], |row| row.get(0))?)
+    };
     assert_eq!(rows(&review)?, 2);
     assert_eq!(rows(&target)?, 0);
     assert!(kernel::http::project_secret(&target_store, "notes")?.as_deref() == Some(production_secret));

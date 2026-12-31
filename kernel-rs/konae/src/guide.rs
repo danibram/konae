@@ -1,9 +1,8 @@
-
 use super::mcp::{Owner, OwnerToolAccess, owner_tool};
 use super::runtime::runtime_tools;
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use kernel::modules::{ConfigurationAccess, configuration_access};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub(super) const TOPICS: [&str; 11] = [
     "rules",
@@ -78,14 +77,21 @@ const RELEASE_PLAN_RESULT: &str = "Ordinary planning leaves the live Deployment 
 
 pub(super) const READ_BACK_IN_ANSWER: &[(&str, &str)] = &[
     ("project_build_review", "Its URL opens the reviewed artifact and its digest identifies the bytes."),
-    ("function_candidate_check", "Its accepted response names scratchRevision and buildFingerprint, binding the check to the current candidate and exact uploaded bytes. It changes no app state."),
-    ("transfer_write", "Its nextOffset is where the next block starts. Write the next block there; call transfer_status only to resume after an interrupted call, and transfer_complete checks the whole upload."),
+    (
+        "function_candidate_check",
+        "Its accepted response names scratchRevision and buildFingerprint, binding the check to the current candidate and exact uploaded bytes. It changes no app state.",
+    ),
+    (
+        "transfer_write",
+        "Its nextOffset is where the next block starts. Write the next block there; call transfer_status only to resume after an interrupted call, and transfer_complete checks the whole upload.",
+    ),
     ("release_plan", RELEASE_PLAN_RESULT),
 ];
 
-pub(super) const READ_BACK_EXPECT: &[(&str, &str)] = &[
-    ("transfer_cancel", "transfer_status answers \"Transfer not found or expired.\" That answer is the cancel confirmed: the transfer and its bytes are gone."),
-];
+pub(super) const READ_BACK_EXPECT: &[(&str, &str)] = &[(
+    "transfer_cancel",
+    "transfer_status answers \"Transfer not found or expired.\" That answer is the cancel confirmed: the transfer and its bytes are gone.",
+)];
 
 pub(super) const READ_BACK_GAPS: &[(&str, &str)] = &[];
 
@@ -256,7 +262,9 @@ pub(super) fn topic(name: &str) -> Result<Value> {
             "functionPreparation": "When the Capsule declares functions, the editor builds the candidate Server Artifact, uploads its exact JSON as a completed transfer scoped to the project, reads transfer_status back, then calls function_candidate_check. The tool needs write and prepares only the uploaded bytes. Its answer names the scratch revision and upload digest. A disconnected check leaves Apply pending; reconnect and validate the current candidate again.",
             "contract": "contract writes action-contract.json, its schema, action-contract.md and actions.d.ts, which types miniapp.actions.call, from actions.json and schema.sql. conform calls every action on a Deployment and checks the answers against that file, so point it at a test Deployment. The owner reads what ran with usage_summary and signals_read."
         }),
-        "actions" => json!({"filename":"actions.json","format":{"version":1,"actions":{"items.list":{"kind":"query","access":"authenticated","statement":"SELECT id,title FROM items WHERE user_id=?1 LIMIT 50","bindings":[{"source":"actor","field":"id"}]},"items.create":{"kind":"mutation","access":"authenticated","statement":"INSERT INTO items(title,user_id) VALUES(?1,?2)","bindings":[{"source":"input","key":"title","type":"string","maxLength":200},{"source":"actor","field":"id"}]}}},"rules":"SQL and typed bindings stay server-side. Declare schema in schema.sql for artifact publication. Runtime calls only send the declared action name and input. Add nullable:true to an input binding to bind omitted values or explicit null as SQL NULL; supplied strings remain non-empty and all supplied values retain their type checks. Mutations return changes and lastInsertId, so read rows with a query instead of mutation RETURNING, which publication rejects. A query that reads rows needs a top-level LIMIT. A total with count, sum, avg, min or max and no GROUP BY does not. An anonymous action may add http:{method:'GET' for a query or 'POST' for a mutation,path,signature?:{scheme?:'konae'|'hmac-body'|'timestamped'|'svix',header,secret,...},fields?:{inputKey:'$.data.object.id'},callers?:['signature'|'key'|'session']} to answer on that path of its Deployment host; a provider's scheme and fields take a webhook as GitHub, Shopify, Stripe or Resend send it; an action whose route does not answer anyone answers only there, not through actions_invoke. The sdk topic's http module describes routes, callers, signatures, API keys and secret_set. A mutation may add guard:'<sentence>' so a statement that changes no row is refused with it instead of answering changes 0. A mutation may add notify:{to:'owner' or 'actor' or {column:'<name>'},changes?:['<column>'],subject,body} to queue email when it changes a row: to the app's contact email in konae.json, which the owner sets in Settings > General or with contact_email_set and a first publish from Konae fills with the owner's email when Konae knows it, to the calling account once it has proved its email, or to each proven account of this app whose ID a changed row holds in that column, with only its own rows. The templates take {input.<key>} for its input bindings, {actor.id}, {kernel.now}, {changes.count} and, in the body, {changes}, which lists the changed rows' changes columns; it never sends to an address from the input or a row. Usage counts each notice under notify, and the owner reads each queued notice's state with notices_read. A mutation may add signal:{name:'order.placed',properties:[input keys or 'actor']} to record a Signal when it changes a row, and kind:'signal' with access, bindings and signal but no statement records one without SQL. The owner reads them with signals_read and Usage with usage_summary. kind:'call' with access, input bindings only, method:'GET'|'POST', url, body:{bodyKey:'inputKey' or {value:constant}}, auth?:{secret,header?}|{key}, then?:{action,inputs:{key:'/status'|'/body/...'|'/input/...'}} queues a request the Kernel sends from its own process and answers {callId,queued:true}; the calls module of the sdk topic gives the address rules, and the owner reads the outbox with calls_read."}),
+        "actions" => {
+            json!({"filename":"actions.json","format":{"version":1,"actions":{"items.list":{"kind":"query","access":"authenticated","statement":"SELECT id,title FROM items WHERE user_id=?1 LIMIT 50","bindings":[{"source":"actor","field":"id"}]},"items.create":{"kind":"mutation","access":"authenticated","statement":"INSERT INTO items(title,user_id) VALUES(?1,?2)","bindings":[{"source":"input","key":"title","type":"string","maxLength":200},{"source":"actor","field":"id"}]}}},"rules":"SQL and typed bindings stay server-side. Declare schema in schema.sql for artifact publication. Runtime calls only send the declared action name and input. Add nullable:true to an input binding to bind omitted values or explicit null as SQL NULL; supplied strings remain non-empty and all supplied values retain their type checks. Mutations return changes and lastInsertId, so read rows with a query instead of mutation RETURNING, which publication rejects. A query that reads rows needs a top-level LIMIT. A total with count, sum, avg, min or max and no GROUP BY does not. An anonymous action may add http:{method:'GET' for a query or 'POST' for a mutation,path,signature?:{scheme?:'konae'|'hmac-body'|'timestamped'|'svix',header,secret,...},fields?:{inputKey:'$.data.object.id'},callers?:['signature'|'key'|'session']} to answer on that path of its Deployment host; a provider's scheme and fields take a webhook as GitHub, Shopify, Stripe or Resend send it; an action whose route does not answer anyone answers only there, not through actions_invoke. The sdk topic's http module describes routes, callers, signatures, API keys and secret_set. A mutation may add guard:'<sentence>' so a statement that changes no row is refused with it instead of answering changes 0. A mutation may add notify:{to:'owner' or 'actor' or {column:'<name>'},changes?:['<column>'],subject,body} to queue email when it changes a row: to the app's contact email in konae.json, which the owner sets in Settings > General or with contact_email_set and a first publish from Konae fills with the owner's email when Konae knows it, to the calling account once it has proved its email, or to each proven account of this app whose ID a changed row holds in that column, with only its own rows. The templates take {input.<key>} for its input bindings, {actor.id}, {kernel.now}, {changes.count} and, in the body, {changes}, which lists the changed rows' changes columns; it never sends to an address from the input or a row. Usage counts each notice under notify, and the owner reads each queued notice's state with notices_read. A mutation may add signal:{name:'order.placed',properties:[input keys or 'actor']} to record a Signal when it changes a row, and kind:'signal' with access, bindings and signal but no statement records one without SQL. The owner reads them with signals_read and Usage with usage_summary. kind:'call' with access, input bindings only, method:'GET'|'POST', url, body:{bodyKey:'inputKey' or {value:constant}}, auth?:{secret,header?}|{key}, then?:{action,inputs:{key:'/status'|'/body/...'|'/input/...'}} queues a request the Kernel sends from its own process and answers {callId,queued:true}; the calls module of the sdk topic gives the address rules, and the owner reads the outbox with calls_read."})
+        }
         "sdk" => serde_json::from_str::<Value>(include_str!("sdk-guide.json"))?,
         "publishing" => json!({
             "assets": "Put static files for any app in assets/ beside app/. Choose your own paths and file formats. Keep executable code in the build. konae publish sends changed files. For MCP, read project_inspect with includeAssets:true and upload component assets with projectId. Send a UTF-8 JSON array of {path,size,sha256,reuse?} followed by LF and the raw bytes in order, skipping files marked reuse:true. Pass assetsTransferId to project_build before managed review or to release_plan for a local build. Check assets.sha256 on the plan and apply. Omit it to keep the current assets. An empty array plus LF clears them. Read back with project_inspect and includeAssets:true. The app serves /assets/<path> with page access. Limit 256 MiB and 50000 files.",
@@ -370,7 +378,9 @@ pub(super) fn session_can(owner: &Owner) -> Value {
         ("projectBuildReview", "project_build_review"),
         ("projectDependenciesEdit", "project_dependencies_edit"),
         ("createTokens", "token_create"),
-    ].into_iter().map(|(key, tool)| (key, owner_tool(tool).is_some_and(|(access, _)| access.is_listed_for(owner))));
+    ]
+    .into_iter()
+    .map(|(key, tool)| (key, owner_tool(tool).is_some_and(|(access, _)| access.is_listed_for(owner))));
     Value::Object(scopes.chain(capabilities).map(|(name, allowed)| (name.to_owned(), json!(allowed))).collect())
 }
 
@@ -393,16 +403,24 @@ pub(super) fn unlisted_tool_hint(name: &str, access: Option<OwnerToolAccess>, mo
                 ConfigurationAccess::Fixed => format!("Module {module} cannot be changed through module_set."),
             })
         }
-        Some(OwnerToolAccess::BrowserSession) => Some(format!("{name} needs the owner's browser session. Call it at /mcp with that session to manage delegated tokens.")),
-        Some(OwnerToolAccess::BrowserSessionWithScope(scope)) => Some(format!("{name} needs the owner's browser session with {scope}. Open the app's Settings > Access > Users in the editor.")),
-        None if runtime_tools().iter().any(|tool| tool["name"] == name) => Some(format!("Call {name} at /_konae/mcp under the app's URL. Keep any /p/<name> prefix. Use an app session if the app or tool requires one.")),
+        Some(OwnerToolAccess::BrowserSession) => Some(format!(
+            "{name} needs the owner's browser session. Call it at /mcp with that session to manage delegated tokens."
+        )),
+        Some(OwnerToolAccess::BrowserSessionWithScope(scope)) => Some(format!(
+            "{name} needs the owner's browser session with {scope}. Open the app's Settings > Access > Users in the editor."
+        )),
+        None if runtime_tools().iter().any(|tool| tool["name"] == name) => Some(format!(
+            "Call {name} at /_konae/mcp under the app's URL. Keep any /p/<name> prefix. Use an app session if the app or tool requires one."
+        )),
         _ => None,
     }
 }
 
 fn credential_hint(name: &str, scope: &str) -> String {
     let flag = login_flag(scope).map_or(String::new(), |flag| format!(" {flag}"));
-    format!("{name} needs a credential with {scope}. Run konae login --browser{flag} --url <installation URL> --dir <folder>, or use a token from token_create that includes it.")
+    format!(
+        "{name} needs a credential with {scope}. Run konae login --browser{flag} --url <installation URL> --dir <folder>, or use a token from token_create that includes it."
+    )
 }
 
 #[cfg(test)]
@@ -411,7 +429,13 @@ mod tests {
     use crate::mcp::{admin_tools, owner_tool};
 
     fn owner(scopes: &[&str]) -> Owner {
-        Owner { id: "o".into(), display: None, scopes: scopes.iter().map(|s| (*s).to_owned()).collect(), projects: vec![], session: false }
+        Owner {
+            id: "o".into(),
+            display: None,
+            scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+            projects: vec![],
+            session: false,
+        }
     }
 
     fn missing_permission(name: &str, owner: &Owner) -> Option<String> {
@@ -439,7 +463,8 @@ mod tests {
         );
         assert_eq!(
             missing_permission("token_create", &publisher).unwrap(),
-            "token_create needs the owner's browser session. Call it at /mcp with that session to manage delegated tokens.");
+            "token_create needs the owner's browser session. Call it at /mcp with that session to manage delegated tokens."
+        );
         assert_eq!(
             missing_permission("actions_invoke", &publisher).unwrap(),
             "Call actions_invoke at /_konae/mcp under the app's URL. Keep any /p/<name> prefix. Use an app session if the app or tool requires one."
@@ -448,19 +473,27 @@ mod tests {
         assert_eq!(missing_permission("release_plan", &publisher), None);
         assert_eq!(
             missing_permission("app_user_enter", &owner(&["manage_users"])).as_deref(),
-            Some("app_user_enter needs the owner's browser session with manage_users. Open the app's Settings > Access > Users in the editor."));
+            Some(
+                "app_user_enter needs the owner's browser session with manage_users. Open the app's Settings > Access > Users in the editor."
+            )
+        );
         let access = owner_tool("module_set").map(|(access, _)| access);
         assert_eq!(
             unlisted_tool_hint("module_set", access, Some("auth")).as_deref(),
-            Some("module_set needs a credential with manage_users. Run konae login --browser --manage-users --url <installation URL> --dir <folder>, or use a token from token_create that includes it.")
+            Some(
+                "module_set needs a credential with manage_users. Run konae login --browser --manage-users --url <installation URL> --dir <folder>, or use a token from token_create that includes it."
+            )
         );
         assert_eq!(
             unlisted_tool_hint("module_set", access, Some("files")).as_deref(),
-            Some("module_set needs a credential with publish. Run konae login --browser --url <installation URL> --dir <folder>, or use a token from token_create that includes it.")
+            Some(
+                "module_set needs a credential with publish. Run konae login --browser --url <installation URL> --dir <folder>, or use a token from token_create that includes it."
+            )
         );
         assert_eq!(
             unlisted_tool_hint("module_set", access, Some("page")).as_deref(),
-            Some("Module page cannot be changed through module_set."));
+            Some("Module page cannot be changed through module_set.")
+        );
         assert_eq!(unlisted_tool_hint("module_set", access, Some("unknown")), None);
         assert_eq!(unlisted_tool_hint("module_set", access, None), None);
     }
@@ -472,13 +505,52 @@ mod tests {
         let mut session = owner(&SCOPES);
         session.session = true;
         let served: Vec<String> = admin_tools(&session)
-.into_iter().chain(runtime_tools()).map(|tool| tool["name"].as_str().unwrap().to_owned()).collect();
-        let prefixes = ["platform_", "project_", "projects_", "database_", "release_", "signup_policy_", "sign_in_methods_", "secret_", "secrets_", "api_keys_", "usage_", "signals_", "calls_", "notices_", "contact_email_", "hostname_", "maintenance_", "app_user", "app_invitation", "transfer_", "token_", "tokens_", "auth_", "actions_", "files_", "mail_", "session_", "domain_", "path_"];
+            .into_iter()
+            .chain(runtime_tools())
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect();
+        let prefixes = [
+            "platform_",
+            "project_",
+            "projects_",
+            "database_",
+            "release_",
+            "signup_policy_",
+            "sign_in_methods_",
+            "secret_",
+            "secrets_",
+            "api_keys_",
+            "usage_",
+            "signals_",
+            "calls_",
+            "notices_",
+            "contact_email_",
+            "hostname_",
+            "maintenance_",
+            "app_user",
+            "app_invitation",
+            "transfer_",
+            "token_",
+            "tokens_",
+            "auth_",
+            "actions_",
+            "files_",
+            "mail_",
+            "session_",
+            "domain_",
+            "path_",
+        ];
         for name in TOPICS {
             let text = topic(name).unwrap().to_string();
             for word in text.split(|c: char| !(c.is_ascii_lowercase() || c == '_')) {
-                if word.contains('_') && prefixes.iter().any(|prefix| word.starts_with(prefix)) && word != "app_invitations" {
-                    assert!(served.contains(&word.to_owned()), "the {name} topic names {word}, which the Kernel does not serve");
+                if word.contains('_')
+                    && prefixes.iter().any(|prefix| word.starts_with(prefix))
+                    && word != "app_invitations"
+                {
+                    assert!(
+                        served.contains(&word.to_owned()),
+                        "the {name} topic names {word}, which the Kernel does not serve"
+                    );
                 }
             }
         }
@@ -492,12 +564,22 @@ mod tests {
         let writes: Vec<String> = admin_tools(&session)
             .into_iter()
             .chain(runtime_tools())
-.filter(|tool| tool["annotations"]["readOnlyHint"] == false).map(|tool| tool["name"].as_str().unwrap().to_owned()).collect();
+            .filter(|tool| tool["annotations"]["readOnlyHint"] == false)
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect();
         let served: Vec<String> = admin_tools(&session)
-.into_iter().chain(runtime_tools()).map(|tool| tool["name"].as_str().unwrap().to_owned()).collect();
-        let mapped: Vec<&str> = READ_BACK.iter().chain(READ_BACK_IN_ANSWER).chain(READ_BACK_GAPS).map(|(w, _)| *w).collect();
+            .into_iter()
+            .chain(runtime_tools())
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect();
+        let mapped: Vec<&str> =
+            READ_BACK.iter().chain(READ_BACK_IN_ANSWER).chain(READ_BACK_GAPS).map(|(w, _)| *w).collect();
         for write in &writes {
-            assert_eq!(mapped.iter().filter(|w| *w == write).count(), 1, "write tool {write} needs exactly one read-back, answer or gap");
+            assert_eq!(
+                mapped.iter().filter(|w| *w == write).count(),
+                1,
+                "write tool {write} needs exactly one read-back, answer or gap"
+            );
         }
         for (write, _) in READ_BACK_IN_ANSWER {
             assert!(writes.iter().any(|s| s == *write), "inAnswer names {write}, which is not a write tool");
@@ -507,7 +589,10 @@ mod tests {
         }
         for (write, read) in READ_BACK {
             assert!(served.iter().any(|s| s == *write), "read-back map names {write}, which the Kernel does not serve");
-            assert!(served.iter().any(|s| s == *read), "read-back for {write} names {read}, which the Kernel does not serve");
+            assert!(
+                served.iter().any(|s| s == *read),
+                "read-back for {write} names {read}, which the Kernel does not serve"
+            );
         }
         for (write, _) in READ_BACK_GAPS {
             assert!(served.iter().any(|s| s == *write), "gap names {write}, which the Kernel does not serve");
@@ -553,7 +638,9 @@ mod tests {
             assert!(rules["readBack"]["map"].get(write).is_none(), "{write}");
             assert!(rules["readBack"]["inAnswer"][write].is_string(), "{write}");
         }
-        assert!(rules["readBack"]["expect"]["transfer_cancel"].as_str().unwrap().contains("Transfer not found or expired."));
+        assert!(
+            rules["readBack"]["expect"]["transfer_cancel"].as_str().unwrap().contains("Transfer not found or expired.")
+        );
         assert!(rules["divergences"].as_array().unwrap().len() >= 3);
         let pieces = topic("pieces").unwrap();
         assert!(pieces["choose"].as_array().unwrap().len() >= 8);
@@ -569,10 +656,14 @@ mod tests {
         let rows: Vec<Vec<String>> = section("## Pick the smallest piece")
             .lines()
             .filter(|line| line.starts_with("| ") && !line.starts_with("| Need") && !line.starts_with("| ---"))
-.map(|line| line.trim_matches('|').split(" | ").map(|cell| cell.trim().replace('`', "")).collect()).collect();
+            .map(|line| line.trim_matches('|').split(" | ").map(|cell| cell.trim().replace('`', "")).collect())
+            .collect();
         let choose: Vec<Vec<String>> = topic("pieces").unwrap()["choose"]
             .as_array()
-.unwrap().iter().map(|row| ["need", "use", "not"].iter().map(|key| row[*key].as_str().unwrap().to_owned()).collect()).collect();
+            .unwrap()
+            .iter()
+            .map(|row| ["need", "use", "not"].iter().map(|key| row[*key].as_str().unwrap().to_owned()).collect())
+            .collect();
         assert_eq!(choose, rows);
         let divergences = section("## Named divergences").lines().filter(|line| line.starts_with("- ")).count();
         assert_eq!(topic("rules").unwrap()["divergences"].as_array().unwrap().len(), divergences);

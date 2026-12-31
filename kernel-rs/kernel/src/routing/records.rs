@@ -1,6 +1,6 @@
-use crate::{app_data::lock_release_switch, layout, write_optional, AppLock, AppState};
+use crate::{AppLock, AppState, app_data::lock_release_switch, layout, write_optional};
 use anyhow::Result;
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 use std::{
     collections::HashMap,
     future::Future,
@@ -76,7 +76,9 @@ impl<R: Serialize + DeserializeOwned, I> Store<R, I> {
         let result = async {
             let answer = change.await?;
             state.app_recovery.publish_app_cut(state, id).await?;
-            Ok(answer) }.await;
+            Ok(answer)
+        }
+        .await;
         let Err(failure) = result else { return result };
         if let Err(restore) = self.write(state, id, previous.as_ref()).await {
             state.app_recovery.reopen_from_history(id);

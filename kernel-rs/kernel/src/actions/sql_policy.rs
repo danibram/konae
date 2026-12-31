@@ -1,16 +1,10 @@
-use super::sql::{sql_tokens, SqlTok, SqlTokKind};
+use super::sql::{SqlTok, SqlTokKind, sql_tokens};
 
 fn upper_keyword(name: &str) -> String {
     if cfg!(target_arch = "wasm32") { name.to_uppercase() } else { name.to_ascii_uppercase() }
 }
 
-pub const DENIED_FUNCTIONS: &[&str] = &[
-    "load_extension",
-    "readfile",
-    "writefile",
-    "edit",
-    "fts3_tokenizer",
-];
+pub const DENIED_FUNCTIONS: &[&str] = &["load_extension", "readfile", "writefile", "edit", "fts3_tokenizer"];
 
 pub fn denied_function(name: &str) -> bool {
     DENIED_FUNCTIONS.contains(&name.to_ascii_lowercase().as_str())
@@ -36,9 +30,12 @@ pub fn check_statement(name: &str, kind: &str, source: &str) -> Result<(), (&'st
         }
     }
     if kind == "mutation" && returns_rows(&tokens) {
-        return Err(("mutation.returning", format!(
-            "Action {name} cannot use RETURNING. Mutations return changes and lastInsertId; use a query to read rows."
-        )));
+        return Err((
+            "mutation.returning",
+            format!(
+                "Action {name} cannot use RETURNING. Mutations return changes and lastInsertId; use a query to read rows."
+            ),
+        ));
     }
     Ok(())
 }
@@ -122,9 +119,13 @@ fn refused_create(tokens: &[SqlTok], words: &[String]) -> Option<String> {
     if tokens.get(index).is_some_and(|token| token.is_word("IF")) {
         index += 3;
     }
-    let name = |token: Option<&SqlTok>| token.filter(|token| matches!(token.kind, SqlTokKind::Word | SqlTokKind::Ident)).map(|token| token.text.clone());
+    let name = |token: Option<&SqlTok>| {
+        token.filter(|token| matches!(token.kind, SqlTokKind::Word | SqlTokKind::Ident)).map(|token| token.text.clone())
+    };
     if tokens.get(index + 1).is_some_and(|token| token.is_symbol(".")) {
-        if let Some(schema) = name(tokens.get(index)).filter(|schema| ["temp", "temporary"].contains(&schema.to_ascii_lowercase().as_str())) {
+        if let Some(schema) = name(tokens.get(index))
+            .filter(|schema| ["temp", "temporary"].contains(&schema.to_ascii_lowercase().as_str()))
+        {
             return Some(format!("CREATE {object} {schema}.*"));
         }
     }
@@ -181,7 +182,8 @@ pub(super) fn statement_ranges(tokens: &[SqlTok]) -> Vec<std::ops::Range<usize>>
 
 fn is_trigger(tokens: &[SqlTok]) -> bool {
     let words: Vec<&SqlTok> = tokens.iter().filter(|token| token.kind == SqlTokKind::Word).collect();
-    words.first().is_some_and(|word| word.is_word("CREATE")) && words.iter().skip(1).take(3).any(|word| word.is_word("TRIGGER"))
+    words.first().is_some_and(|word| word.is_word("CREATE"))
+        && words.iter().skip(1).take(3).any(|word| word.is_word("TRIGGER"))
 }
 
 const TRANSFORM_STATEMENTS: &str = "Write one supported SQL statement without a second statement.";
@@ -215,10 +217,8 @@ pub fn check_transform_words(mut words: Vec<String>) -> Result<(), &'static str>
 }
 
 pub fn transform_function_denied(name: &str) -> bool {
-    denied_function(name) || matches!(
-        name.to_ascii_lowercase().as_str(),
-        "http_get" | "http_post" | "http_request" | "curl" | "fetch"
-    )
+    denied_function(name)
+        || matches!(name.to_ascii_lowercase().as_str(), "http_get" | "http_post" | "http_request" | "curl" | "fetch")
 }
 
 fn transform_name(words: &[String], at: usize) -> Option<&str> {
@@ -237,11 +237,7 @@ fn validate_create(words: &[String]) -> Result<(), &'static str> {
         _ => return Err("CREATE is limited to TABLE and INDEX."),
     };
     let name_at = optional_if_not_exists(words, name_at);
-    let missing_name = if is_table {
-        "CREATE table needs a name."
-    } else {
-        "CREATE index needs a name."
-    };
+    let missing_name = if is_table { "CREATE table needs a name." } else { "CREATE index needs a name." };
     let name = transform_name(words, name_at).ok_or(missing_name)?;
     if is_qualified(name) || name == "temp" || name == "temporary" {
         return Err("Use an unqualified app table or index name.");
@@ -250,9 +246,7 @@ fn validate_create(words: &[String]) -> Result<(), &'static str> {
         && words.get(name_at + 1).is_some_and(|word| word == "as")
         && words.get(name_at + 2).is_some_and(|word| word == "select")
     {
-        return Err(
-            "CREATE TABLE AS SELECT is refused. Use CREATE TABLE and a bounded INSERT SELECT.",
-        );
+        return Err("CREATE TABLE AS SELECT is refused. Use CREATE TABLE and a bounded INSERT SELECT.");
     }
     if !is_table && !words.iter().any(|word| word == "on") {
         return Err("CREATE INDEX must name its table with ON.");
@@ -275,10 +269,7 @@ fn validate_alter(words: &[String]) -> Result<(), &'static str> {
     if is_qualified(&words[table_at]) {
         return Err("ALTER TABLE must name an unqualified app table.");
     }
-    match (
-        words.get(3).map(String::as_str),
-        words.get(4).map(String::as_str),
-    ) {
+    match (words.get(3).map(String::as_str), words.get(4).map(String::as_str)) {
         (Some("rename"), Some("to")) if words.len() == 6 => Ok(()),
         (Some("rename"), Some("column")) if words.len() == 8 && words[6] == "to" => Ok(()),
         (Some("add"), Some("column")) if words.len() >= 7 => Ok(()),
@@ -293,10 +284,7 @@ fn validate_insert(words: &[String]) -> Result<(), &'static str> {
     if words.windows(2).any(|pair| pair == ["or", "rollback"]) {
         return Err(TRANSFORM_ROLLBACK);
     }
-    let into = words
-        .iter()
-        .position(|word| word == "into")
-        .ok_or("INSERT must use INTO.")?;
+    let into = words.iter().position(|word| word == "into").ok_or("INSERT must use INTO.")?;
     let table_at = into + 1;
     let Some(table) = transform_name(words, table_at) else {
         return Err("INSERT INTO needs an app table.");
@@ -304,10 +292,7 @@ fn validate_insert(words: &[String]) -> Result<(), &'static str> {
     if is_qualified(table) {
         return Err("INSERT INTO must name an unqualified app table.");
     }
-    if !words
-        .iter()
-        .any(|word| matches!(word.as_str(), "values" | "select" | "default"))
-    {
+    if !words.iter().any(|word| matches!(word.as_str(), "values" | "select" | "default")) {
         return Err("INSERT must provide VALUES, SELECT, or DEFAULT VALUES.");
     }
     Ok(())
@@ -316,16 +301,10 @@ fn validate_insert(words: &[String]) -> Result<(), &'static str> {
 fn validate_update(words: &[String]) -> Result<(), &'static str> {
     let mut table_at = 1;
     if words.get(table_at).is_some_and(|word| word == "or") {
-        if words
-            .get(table_at + 1)
-            .is_some_and(|word| word == "rollback")
-        {
+        if words.get(table_at + 1).is_some_and(|word| word == "rollback") {
             return Err(TRANSFORM_ROLLBACK);
         }
-        if !words
-            .get(table_at + 1)
-            .is_some_and(|word| matches!(word.as_str(), "abort" | "fail" | "ignore"))
-        {
+        if !words.get(table_at + 1).is_some_and(|word| matches!(word.as_str(), "abort" | "fail" | "ignore")) {
             return Err("UPDATE OR supports ABORT, FAIL or IGNORE.");
         }
         table_at += 2;

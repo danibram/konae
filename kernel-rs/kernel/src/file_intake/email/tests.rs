@@ -16,9 +16,7 @@ print(module["json"].dumps({{"epoch": 101, "messages": [message], "failure": Non
 "#,
         helper = serde_json::to_string(HELPER).unwrap(),
     ));
-    run_helper(command, include_bytes!("mixed.eml"))
-        .await
-        .unwrap()
+    run_helper(command, include_bytes!("mixed.eml")).await.unwrap()
 }
 
 #[tokio::test]
@@ -35,7 +33,8 @@ async fn retries_after_a_partial_message_and_a_failed_checkpoint_without_duplica
         "actions": {"mail.record": {
             "kind": "mutation", "access": "anonymous",
             "statement": "INSERT INTO received(version_id) VALUES(?1)",
-            "bindings": [{"source": "input", "key": "versionId", "type": "string"}] }} }).to_string();
+            "bindings": [{"source": "input", "key": "versionId", "type": "string"}] }} })
+    .to_string();
     state.deployments.write().await.insert(deployment.hostname.clone(), deployment.clone());
     let database = crate::layout::database(&root, &deployment.id);
     {
@@ -44,7 +43,7 @@ async fn retries_after_a_partial_message_and_a_failed_checkpoint_without_duplica
     }
 
     let staging = Stage::create(&root).unwrap();
-    let binding = Binding { deployment: &deployment, source_id: "inbox", mailbox_key: "test-mailbox".into(), };
+    let binding = Binding { deployment: &deployment, source_id: "inbox", mailbox_key: "test-mailbox".into() };
     let batch = fixture(&staging.0).await;
     assert_eq!(batch.messages[0].attachments.len(), 3);
     assert_eq!(std::fs::read(staging.0.join("42.1")).unwrap(), [0, 1, 2, 3, 255]);
@@ -59,10 +58,12 @@ async fn retries_after_a_partial_message_and_a_failed_checkpoint_without_duplica
     {
         let connection = Connection::open(&database).unwrap();
         connection.execute_batch(checkpoint::SCHEMA).unwrap();
-        connection.execute_batch(
-            "CREATE TRIGGER reject_email_checkpoint BEFORE INSERT ON __konae_intake_email_checkpoints
+        connection
+            .execute_batch(
+                "CREATE TRIGGER reject_email_checkpoint BEFORE INSERT ON __konae_intake_email_checkpoints
              BEGIN SELECT RAISE(ABORT, 'simulated interruption before checkpoint'); END;",
-        ).unwrap();
+            )
+            .unwrap();
     }
     let staging = Stage::create(&root).unwrap();
     let batch = fixture(&staging.0).await;
@@ -77,7 +78,7 @@ async fn retries_after_a_partial_message_and_a_failed_checkpoint_without_duplica
     let staging = Stage::create(&root).unwrap();
     let batch = fixture(&staging.0).await;
     accept_batch(&state, &binding, &staging.0, None, batch).await.unwrap();
-    let committed = Some(Cursor { epoch: 101, uid: 42, });
+    let committed = Some(Cursor { epoch: 101, uid: 42 });
     assert_eq!(checkpoint::read(&state, &binding).await.unwrap(), committed);
     assert_eq!(crate::modules::blob_references(&root, &deployment.id).unwrap(), refs);
 
@@ -88,7 +89,10 @@ async fn retries_after_a_partial_message_and_a_failed_checkpoint_without_duplica
     {
         let connection = Connection::open(&database).unwrap();
         let counts: (u32, u32) = connection
-.query_row("SELECT count(*), count(DISTINCT version_id) FROM received", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+            .query_row("SELECT count(*), count(DISTINCT version_id) FROM received", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
         assert_eq!(counts, (3, 3));
     }
     drop(staging);
@@ -101,13 +105,15 @@ async fn a_message_the_mailbox_cannot_deliver_does_not_stop_the_next_one() {
     let (state, _) = crate::tests::login_test_state(&root, "public").await;
     let mut deployment = state.deployments.read().await.values().next().unwrap().clone();
     deployment.modules.insert("file-intake".into(), json!({"on": true}));
-    deployment.manifest["fileIntake"] = json!({"version": 1, "sources": [{"id": "inbox", "version": 1}], "consumers": []});
+    deployment.manifest["fileIntake"] =
+        json!({"version": 1, "sources": [{"id": "inbox", "version": 1}], "consumers": []});
     state.deployments.write().await.insert(deployment.hostname.clone(), deployment.clone());
     let binding = Binding { deployment: &deployment, source_id: "inbox", mailbox_key: "test-mailbox".into() };
     let staging = Stage::create(&root).unwrap();
-    let batch = |kind: &str, uid: Option<u32>| serde_json::from_value::<Batch>(
-        json!({"epoch": 101, "messages": [], "failure": {"kind": kind, "uid": uid}}),
-    ).unwrap();
+    let batch = |kind: &str, uid: Option<u32>| {
+        serde_json::from_value::<Batch>(json!({"epoch": 101, "messages": [], "failure": {"kind": kind, "uid": uid}}))
+            .unwrap()
+    };
     let mut cursor = None;
     for (uid, kind) in [(7, "messageLimit"), (8, "mime"), (9, "attachmentLimit")] {
         accept_batch(&state, &binding, &staging.0, cursor, batch(kind, Some(uid))).await.unwrap();

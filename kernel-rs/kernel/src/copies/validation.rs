@@ -22,7 +22,9 @@ pub(super) fn check_app(root: &Path, app: &str, rebuild: bool) -> Result<()> {
     ensure!(crate::runtime::valid_app_id(app), "Invalid app ID in the selected copy.");
     let settings = Settings::read(root, app)?;
     ensure!(settings.id == app, "App {app} has settings for a different app.");
-    if let Some(record) = optional_json::<Installed>(&layout::record(root, app))? && !rebuild {
+    if let Some(record) = optional_json::<Installed>(&layout::record(root, app))?
+        && !rebuild
+    {
         let dist = layout::dist(root, app);
         ensure!(dist.join("index.html").is_file(), "Published app {app} has no dist/index.html.");
         let released = record.released.as_ref().or(settings.released.as_ref());
@@ -41,8 +43,11 @@ pub(super) fn check_materialized(root: &Path, files: &[super::ManifestFile]) -> 
     for file in files {
         ensure!(seen.insert(&file.path), "Duplicate path {} in the installation copy.", file.path);
         let (size, digest) = super::checksum_file(&root.join(&file.path))?;
-        ensure!(size == file.size && digest == file.sha256,
-            "Staged file {} differs from the selected copy.", file.path);
+        ensure!(
+            size == file.size && digest == file.sha256,
+            "Staged file {} differs from the selected copy.",
+            file.path
+        );
     }
     Ok(())
 }
@@ -52,7 +57,11 @@ pub(super) fn check_cut(root: &Path, installation: &Installation) -> Result<()> 
     check_restored_cut(root, installation, &Default::default())
 }
 
-pub(super) fn check_restored_cut(root: &Path, installation: &Installation, rebuild: &std::collections::BTreeSet<String>) -> Result<()> {
+pub(super) fn check_restored_cut(
+    root: &Path,
+    installation: &Installation,
+    rebuild: &std::collections::BTreeSet<String>,
+) -> Result<()> {
     (installation.check_catalog)(root)?;
     let apps = layout::apps(root);
     if !apps.try_exists()? {
@@ -76,13 +85,18 @@ pub(super) fn check_restored_cut(root: &Path, installation: &Installation, rebui
                 ensure!(dist.join("index.html").is_file(), "Published app {id} has no dist/index.html.");
                 let released = record.released.as_ref().or(settings.released.as_ref());
                 if let Some(digest) = released.and_then(|r| r.artifact_digest.as_ref()) {
-                    ensure!(crate::folder::version_of(&crate::folder::read_dist(&dist)?) == *digest,
-                        "App {id} has different bytes from its released artifact.");
+                    ensure!(
+                        crate::folder::version_of(&crate::folder::read_dist(&dist)?) == *digest,
+                        "App {id} has different bytes from its released artifact."
+                    );
                 }
             }
             claim(&mut hosts, record.hostname.to_ascii_lowercase(), id)?;
         } else {
-            ensure!(settings.and_then(|s| s.released).is_none(), "App {id} has released settings but no deployment record.");
+            ensure!(
+                settings.and_then(|s| s.released).is_none(),
+                "App {id} has released settings but no deployment record."
+            );
         }
         if let Some(record) = optional_json::<crate::hostname::Record>(&private.join(crate::hostname::RECORD_FILE))? {
             for previous in record.previous {
@@ -93,7 +107,8 @@ pub(super) fn check_restored_cut(root: &Path, installation: &Installation, rebui
             claim(&mut hosts, record.hostname.to_ascii_lowercase(), id)?;
         }
         if let Some(record) = optional_json::<crate::path::Record>(&private.join(crate::path::RECORD_FILE))?
-            && record.enabled {
+            && record.enabled
+        {
             claim(&mut paths, id.to_owned(), id)?;
             if let Some(name) = record.name {
                 claim(&mut paths, name, id)?;
@@ -114,22 +129,32 @@ fn check_files(root: &Path, id: &str) -> Result<()> {
     let mut indexed = std::collections::HashSet::new();
     let mut accounts = None;
     for file in &index {
-    let key = file["id"].as_str().filter(|v| crate::files::valid_file_id(v)).context("Invalid indexed file ID.")?;
+        let key = file["id"].as_str().filter(|v| crate::files::valid_file_id(v)).context("Invalid indexed file ID.")?;
         ensure!(file.get("ownerOnly").is_none_or(Value::is_boolean), "File {key} has an invalid owner-only flag.");
-        ensure!(file["ownerOnly"] != true || crate::files::file_owner(file).is_some(), "Owner-only file {key} has no owner.");
+        ensure!(
+            file["ownerOnly"] != true || crate::files::file_owner(file).is_some(),
+            "Owner-only file {key} has no owner."
+        );
         ensure!(indexed.insert(key.to_owned()), "Duplicate indexed file {key}.");
         let blob = files.join(format!("{key}.blob"));
         ensure!(Some(fs::metadata(&blob)?.len()) == file["size"].as_u64(), "Indexed size differs for file {key}.");
         if let Some(digest) = file.get("sha256") {
-            ensure!(digest.as_str() == Some(&super::checksum_file(&blob)?.1), "Indexed SHA-256 differs for file {key}.");
+            ensure!(
+                digest.as_str() == Some(&super::checksum_file(&blob)?.1),
+                "Indexed SHA-256 differs for file {key}."
+            );
         }
         if !file["ownerId"].is_null() {
-    let owner = crate::files::file_owner(file).context("Invalid file owner.")?;
+            let owner = crate::files::file_owner(file).context("Invalid file owner.")?;
             if accounts.is_none() {
-                accounts = Some(Connection::open_with_flags(layout::identity(root, id), OpenFlags::SQLITE_OPEN_READ_ONLY)?);
+                accounts =
+                    Some(Connection::open_with_flags(layout::identity(root, id), OpenFlags::SQLITE_OPEN_READ_ONLY)?);
             }
             let exists: bool = accounts.as_ref().unwrap().query_row(
-                "SELECT EXISTS(SELECT 1 FROM app_users WHERE id=?1)", [owner], |r| r.get(0))?;
+                "SELECT EXISTS(SELECT 1 FROM app_users WHERE id=?1)",
+                [owner],
+                |r| r.get(0),
+            )?;
             ensure!(exists, "File {key} has no matching app user.");
         }
     }

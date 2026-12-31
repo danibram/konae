@@ -30,24 +30,17 @@ pub(crate) struct IntakeEvent {
 pub(crate) enum IntakeBody {
     File,
     Email,
-    OpenEmail {
-        index: Arc<EmailIndex>,
-        metadata: Bytes,
-        digest: [u8; 32],
-    },
+    OpenEmail { index: Arc<EmailIndex>, metadata: Bytes, digest: [u8; 32] },
 }
 
 impl IntakeEvent {
-    pub(super) async fn open_blob(
-        &self,
-        state: &AppState,
-        deployment: &Deployment,
-    ) -> anyhow::Result<Blob> {
+    pub(super) async fn open_blob(&self, state: &AppState, deployment: &Deployment) -> anyhow::Result<Blob> {
         let blob = state
             .files
             .store
             .get(&deployment.id, &self.version_id, None)
-.await?.ok_or_else(|| anyhow::anyhow!("The accepted Intake version has no blob."))?;
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("The accepted Intake version has no blob."))?;
         anyhow::ensure!(blob.length == self.size, "The Intake blob size differs from the accepted version.");
         Ok(blob)
     }
@@ -68,9 +61,7 @@ impl IntakeEvent {
         match &self.body {
             IntakeBody::File => self.stored_blob_summary(),
             IntakeBody::Email => None,
-            IntakeBody::OpenEmail {
-                metadata, digest, ..
-            } => Some((metadata.len(), *digest)),
+            IntakeBody::OpenEmail { metadata, digest, .. } => Some((metadata.len(), *digest)),
         }
     }
 
@@ -96,14 +87,10 @@ pub(crate) enum IntakeResult {
     Failed(Option<u16>, String),
 }
 
-pub(crate) async fn run_intake(
-    state: &AppState,
-    app: &str,
-    operation: Operation,
-    event: &IntakeEvent,
-) -> IntakeResult {
-    let Some(deployment) = crate::deployment_by_id(state, app).await
-        .filter(|deployment| deployment.artifact_version == event.release_id) else {
+pub(crate) async fn run_intake(state: &AppState, app: &str, operation: Operation, event: &IntakeEvent) -> IntakeResult {
+    let Some(deployment) =
+        crate::deployment_by_id(state, app).await.filter(|deployment| deployment.artifact_version == event.release_id)
+    else {
         return IntakeResult::Blocked(format!("The accepted release {} is no longer active.", event.release_id));
     };
     let mut event = event.clone();
@@ -115,18 +102,14 @@ pub(crate) async fn run_intake(
             Ok(blob) => blob,
             Err(outcome) => return outcome,
         };
-        let index = tokio::time::timeout(
-            state.functions.deadline, EmailIndex::read_verified(blob, &event.version_id, digest),
-        ).await;
+        let index =
+            tokio::time::timeout(state.functions.deadline, EmailIndex::read_verified(blob, &event.version_id, digest))
+                .await;
         event.body = match index {
             Ok(Ok(index)) => {
                 let metadata = Bytes::from(index.json(event.accepted_at));
                 let digest = Sha256::digest(&metadata).into();
-                IntakeBody::OpenEmail {
-                    index: Arc::new(index),
-                    metadata,
-                    digest,
-                }
+                IntakeBody::OpenEmail { index: Arc::new(index), metadata, digest }
             }
             Ok(Err(failure)) => return IntakeResult::Failed(None, failure.to_string()),
             Err(_) => {
@@ -139,13 +122,9 @@ pub(crate) async fn run_intake(
         Err(outcome) => return outcome,
     };
     request.extensions_mut().insert(operation);
-    let Ok(response) = invoke(
-        state,
-        &deployment,
-        event.function.clone(),
-        request,
-        Trigger::Intake(&event),
-).await else { return IntakeResult::Blocked("The accepted release could not select the Intake Function.".into());
+    let Ok(response) = invoke(state, &deployment, event.function.clone(), request, Trigger::Intake(&event)).await
+    else {
+        return IntakeResult::Blocked("The accepted release could not select the Intake Function.".into());
     };
     let status = response.status();
     let code = response.extensions().get::<ResponseCode>().map(|code| code.0.as_str());
@@ -157,12 +136,10 @@ pub(crate) async fn run_intake(
         None => format!("The Intake Function returned {status}."),
     };
     match code {
-        Some("intake.release-unavailable" | "function.artifact-changed") => {
-            IntakeResult::Blocked(format!(
-                "The Kernel could not invoke accepted release {}. {reason}",
-                event.release_id
-            ))
-        }
+        Some("intake.release-unavailable" | "function.artifact-changed") => IntakeResult::Blocked(format!(
+            "The Kernel could not invoke accepted release {}. {reason}",
+            event.release_id
+        )),
         Some(
             "mutation_outcome_unknown"
             | "deadline_exceeded"
@@ -180,8 +157,11 @@ async fn open_accepted_blob(
     deployment: &Deployment,
     event: &IntakeEvent,
 ) -> Result<Blob, IntakeResult> {
-    tokio::time::timeout(state.functions.deadline, event.open_blob(state, deployment)).await
-        .map_err(|_| IntakeResult::NotStarted("The Kernel could not open the accepted Intake blob before the deadline.".into()))?
+    tokio::time::timeout(state.functions.deadline, event.open_blob(state, deployment))
+        .await
+        .map_err(|_| {
+            IntakeResult::NotStarted("The Kernel could not open the accepted Intake blob before the deadline.".into())
+        })?
         .map_err(|error| IntakeResult::NotStarted(format!("{error:#}")))
 }
 
@@ -191,7 +171,10 @@ async fn intake_request(
     event: &IntakeEvent,
 ) -> Result<Request, IntakeResult> {
     if event.stored_blob_summary().is_none() || event.size > super::http::MAX_FUNCTION_BODY_BYTES as u64 {
-        return Err(IntakeResult::Failed(None, "The accepted Intake version has invalid request body metadata.".into()));
+        return Err(IntakeResult::Failed(
+            None,
+            "The accepted Intake version has invalid request body metadata.".into(),
+        ));
     }
     let query = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("versionId", &event.version_id)
@@ -199,18 +182,20 @@ async fn intake_request(
         .append_pair("sourceVersion", &event.source_version.to_string())
         .append_pair("path", &event.path)
         .append_pair("sha256", &event.sha256)
-.append_pair("size", &event.size.to_string()).append_pair("acceptedAt", &event.accepted_at.to_string()).finish();
+        .append_pair("size", &event.size.to_string())
+        .append_pair("acceptedAt", &event.accepted_at.to_string())
+        .finish();
     let (body, content_type, size) = match &event.body {
-        IntakeBody::OpenEmail { metadata, .. } => (
-            Body::from(metadata.clone()),
-            "application/json",
-            metadata.len() as u64,
-        ),
+        IntakeBody::OpenEmail { metadata, .. } => {
+            (Body::from(metadata.clone()), "application/json", metadata.len() as u64)
+        }
         IntakeBody::Email => return Err(IntakeResult::Failed(None, "The email event has not been opened.".into())),
         IntakeBody::File => {
             let blob = open_accepted_blob(state, deployment, event).await?;
             let body = Body::from_stream(tokio_util::io::ReaderStream::new(blob.reader.take(event.size + 1)));
-            (body, event.content_type(), event.size) } };
+            (body, event.content_type(), event.size)
+        }
+    };
     Request::builder()
         .method("POST")
         .uri(format!("/?{query}"))

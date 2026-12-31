@@ -19,8 +19,9 @@ pub(super) fn validate(event: &Value) -> Result<()> {
         Some("output") => {
             ensure!(matches!(event["stream"].as_str(), Some("stdout" | "stderr")), "Invalid build output stream.");
             ensure!(
-                event["text"]
-.as_str().is_some_and(|text| text.len() <= OUTPUT_BYTES), "Build output exceeds the chunk size limit.");
+                event["text"].as_str().is_some_and(|text| text.len() <= OUTPUT_BYTES),
+                "Build output exceeds the chunk size limit."
+            );
         }
         _ => anyhow::bail!("Invalid build event kind."),
     }
@@ -92,11 +93,7 @@ pub(super) fn append(tx: &Transaction<'_>, job: &super::Job, event: &Value) -> R
 }
 
 fn remember_diagnostic(tx: &Transaction<'_>, build_id: &str, event: Value) -> Result<()> {
-    let saved: String = tx.query_row(
-        "SELECT diagnostics FROM build_jobs WHERE id=?1",
-        [build_id],
-        |row| row.get(0),
-    )?;
+    let saved: String = tx.query_row("SELECT diagnostics FROM build_jobs WHERE id=?1", [build_id], |row| row.get(0))?;
     let mut diagnostics: Vec<Value> = serde_json::from_str(&saved)?;
     if serde_json::to_vec(&event)?.len() + 2 <= DIAGNOSTIC_BYTES {
         diagnostics.push(event);
@@ -138,13 +135,7 @@ pub(super) struct Page {
     pub events: Vec<Value>,
 }
 
-pub(super) fn page(
-    db: &Connection,
-    build_id: &str,
-    after: u64,
-    last_seq: u64,
-    budget: usize,
-) -> Result<Page> {
+pub(super) fn page(db: &Connection, build_id: &str, after: u64, last_seq: u64, budget: usize) -> Result<Page> {
     let first_seq = db.query_row(
         "SELECT coalesce(min(seq), ?2) FROM build_job_events WHERE build_id=?1",
         params![build_id, last_seq + 1],

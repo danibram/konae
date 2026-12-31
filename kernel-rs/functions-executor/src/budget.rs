@@ -64,10 +64,7 @@ pub(super) struct AbortRegistration<'a, B: ExecutionBudget> {
 impl<'a, B: ExecutionBudget> AbortRegistration<'a, B> {
     pub(super) fn new(budget: &'a B, terminate: impl Fn() + Send + Sync + 'static) -> Self {
         let active = Arc::new(Mutex::new(true));
-        let registration = Self {
-            budget,
-            active: active.clone(),
-        };
+        let registration = Self { budget, active: active.clone() };
         budget.register_abort_handler(Arc::new(move || {
             let active = active.lock().unwrap();
             if *active {
@@ -120,11 +117,7 @@ impl Budget {
     pub fn remaining(&self) -> Result<Duration, BudgetError> {
         self.check()?;
         let left = self.shared.deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            Err(BudgetError::DeadlineExceeded)
-        } else {
-            Ok(left)
-        }
+        if left.is_zero() { Err(BudgetError::DeadlineExceeded) } else { Ok(left) }
     }
     pub fn cancel(&self) -> MutationOutcomeState {
         let _guard = self.shared.wait.lock().unwrap();
@@ -135,7 +128,8 @@ impl Budget {
     pub fn abort(&self) -> MutationOutcomeState {
         let handler = {
             let mut abort = self.shared.abort.lock().unwrap();
-            std::mem::replace(&mut *abort, AbortState::Requested) };
+            std::mem::replace(&mut *abort, AbortState::Requested)
+        };
         let outcome = self.cancel();
         if let AbortState::Armed(handler) = handler {
             handler();
@@ -161,22 +155,14 @@ impl Budget {
     pub fn mutation_outcome(&self) -> MutationOutcomeState {
         match self.shared.mutation.load(Ordering::SeqCst) {
             state if state == MutationOutcomeState::Clean as u8 => MutationOutcomeState::Clean,
-            state if state == MutationOutcomeState::Committing as u8 => {
-                MutationOutcomeState::Committing
-            }
-            state if state == MutationOutcomeState::Committed as u8 => {
-                MutationOutcomeState::Committed
-            }
+            state if state == MutationOutcomeState::Committing as u8 => MutationOutcomeState::Committing,
+            state if state == MutationOutcomeState::Committed as u8 => MutationOutcomeState::Committed,
             _ => MutationOutcomeState::Uncertain,
         }
     }
     pub fn failure_code(&self) -> Option<&'static str> {
         self.check().err().map(|error| {
-            if self.mutation_outcome().may_have_committed() {
-                "mutation_outcome_unknown"
-            } else {
-                error.code()
-            }
+            if self.mutation_outcome().may_have_committed() { "mutation_outcome_unknown" } else { error.code() }
         })
     }
     pub fn wait_retry(&self) -> Result<(), BudgetError> {
@@ -185,10 +171,7 @@ impl Budget {
         let _guard = self.shared.wake.wait_timeout(guard, wait).unwrap();
         self.check()
     }
-    pub fn commit<T, E: From<BudgetError>>(
-        &self,
-        commit: impl FnOnce() -> Result<T, E>,
-    ) -> Result<T, E> {
+    pub fn commit<T, E: From<BudgetError>>(&self, commit: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
         self.transition_mutation(MutationOutcomeState::Clean, MutationOutcomeState::Committing);
         self.check()?;
         let value = commit()?;
@@ -270,7 +253,9 @@ mod tests {
         let budget = Budget::new(Duration::from_secs(1));
         let registration = AbortRegistration::new(&budget, || panic!("invocation already ended"));
         let previous = std::mem::replace(&mut *budget.shared.abort.lock().unwrap(), AbortState::Requested);
-        let AbortState::Armed(handler) = previous else { panic!("expected an armed abort"); };
+        let AbortState::Armed(handler) = previous else {
+            panic!("expected an armed abort");
+        };
         drop(registration);
         handler();
         assert!(matches!(*budget.shared.abort.lock().unwrap(), AbortState::Requested));

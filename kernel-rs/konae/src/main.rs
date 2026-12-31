@@ -1,4 +1,3 @@
-
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -19,10 +18,10 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-pub use kernel::*;
 use kernel::auth::{AuthError, AuthService};
 #[cfg(test)]
 use kernel::limits::Guards;
+pub use kernel::*;
 
 mod builds;
 mod conversations;
@@ -51,15 +50,34 @@ async fn main() -> Result<()> {
     }
     let _offline = if command.as_deref().is_some_and(|name| name.starts_with("owner-")) {
         let root = PathBuf::from(std::env::var("KONAE_DATA_DIR").unwrap_or_else(|_| "/data".into()));
-        Some(kernel::installation::database::offline(&root).await?) } else { None };
-    if owners::clerk::operator_command()? { return Ok(()); }
+        Some(kernel::installation::database::offline(&root).await?)
+    } else {
+        None
+    };
+    if owners::clerk::operator_command()? {
+        return Ok(());
+    }
     let installation = mcp::installation();
-    if kernel::inventory::command("konae", &installation)? { return Ok(()); }
-    if kernel::operator_command(&installation).await? { return Ok(()); }
-    if matches!(std::env::args().nth(1).as_deref(), Some("queues" | "rebuild")) && kernel::operator::command(&installation).await? { return Ok(()); }
-    if owners::passkeys::operator_command()? { return Ok(()); }
-    if owners::operator_command()? { return Ok(()); }
-    if owners::admission::operator_command()? { return Ok(()); }
+    if kernel::inventory::command("konae", &installation)? {
+        return Ok(());
+    }
+    if kernel::operator_command(&installation).await? {
+        return Ok(());
+    }
+    if matches!(std::env::args().nth(1).as_deref(), Some("queues" | "rebuild"))
+        && kernel::operator::command(&installation).await?
+    {
+        return Ok(());
+    }
+    if owners::passkeys::operator_command()? {
+        return Ok(());
+    }
+    if owners::operator_command()? {
+        return Ok(());
+    }
+    if owners::admission::operator_command()? {
+        return Ok(());
+    }
     kernel::operator::refuse_unknown_command("konae", command.as_deref())?;
     refuse_old_setup_key(
         std::env::var("KONAE_ADMIN_KEY").ok().as_deref(),
@@ -77,11 +95,14 @@ async fn main() -> Result<()> {
     let editor = editor::Editor::from_env(
         &startup.hosts.public_origin,
         security::uses_https(&startup.hosts.public_origin, mcp_origin.as_deref()),
-    )?.map(Arc::new);
+    )?
+    .map(Arc::new);
     let lock = kernel::file_store::hold_kernel_lock(&startup.data_root)?;
 
     let audit = mcp::runtime_audit(startup.data_root.clone());
-    let mut running = kernel::start_locked(&startup, lock, installation, &setup_key, mcp_origin.into_iter().collect(), Some(audit)).await?;
+    let mut running =
+        kernel::start_locked(&startup, lock, installation, &setup_key, mcp_origin.into_iter().collect(), Some(audit))
+            .await?;
     let reviews = projects::build_review::Reviews::configure(&mut running.state).await;
     let konae = Konae {
         kernel: running.state.clone(),
@@ -103,8 +124,12 @@ async fn main() -> Result<()> {
     let service = with_editor(kernel::stack(running.state.clone(), owner_routes(konae.clone())), editor);
     let service = projects::build_review::route(konae, service);
     let (listener, stop) = kernel::draining_listener(listener);
-    axum::serve(listener, axum::ServiceExt::<Request>::into_make_service_with_connect_info::<std::net::SocketAddr>(service))
-        .with_graceful_shutdown(stop).await?;
+    axum::serve(
+        listener,
+        axum::ServiceExt::<Request>::into_make_service_with_connect_info::<std::net::SocketAddr>(service),
+    )
+    .with_graceful_shutdown(stop)
+    .await?;
     if !tokio::task::spawn_blocking(kernel::usage::drain).await.unwrap_or(false) {
         eprintln!("Konae stopped before draining Usage.");
     }
@@ -161,7 +186,9 @@ fn renamed_command(name: Option<&str>) -> Option<String> {
 fn refuse_old_setup_key(old: Option<&str>, new: Option<&str>) -> Result<()> {
     let set = |value: Option<&str>| value.is_some_and(|value| !value.is_empty());
     if set(old) && !set(new) {
-        anyhow::bail!("KONAE_ADMIN_KEY is now KONAE_SETUP_KEY. Set KONAE_SETUP_KEY to the same value and remove KONAE_ADMIN_KEY.");
+        anyhow::bail!(
+            "KONAE_ADMIN_KEY is now KONAE_SETUP_KEY. Set KONAE_SETUP_KEY to the same value and remove KONAE_ADMIN_KEY."
+        );
     }
     Ok(())
 }
@@ -218,7 +245,13 @@ mod startup_tests {
     async fn konae_names_a_taken_port_in_its_bind_error() {
         let held = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = held.local_addr().unwrap().port();
-        let startup = kernel::Startup { port, bind: "127.0.0.1".into(), hosts: kernel::hosts::resolve(|_| None).unwrap(), data_root: std::path::PathBuf::new(), execution_mode: kernel::execution::ExecutionMode::Live };
+        let startup = kernel::Startup {
+            port,
+            bind: "127.0.0.1".into(),
+            hosts: kernel::hosts::resolve(|_| None).unwrap(),
+            data_root: std::path::PathBuf::new(),
+            execution_mode: kernel::execution::ExecutionMode::Live,
+        };
         let message = kernel::bind(&startup).await.unwrap_err().to_string();
         assert!(message.contains(&format!("Port {port} on 127.0.0.1 is already in use")), "{message}");
         assert!(message.contains("KONAE_KERNEL_PORT"), "{message}");
@@ -227,11 +260,27 @@ mod startup_tests {
     #[test]
     fn the_mcp_origin_follows_the_domain_and_its_own_variable() {
         assert_eq!(origin_of(&[]).unwrap(), None);
-        assert_eq!(origin_of(&[("KONAE_MCP_ORIGIN", "https://control.example.com")]).unwrap().as_deref(), Some("https://control.example.com"));
-        assert_eq!(origin_of(&[("KONAE_DOMAIN", "localhost"), ("KONAE_PUBLIC_PORT", "8080")]).unwrap().as_deref(), Some("http://app.localhost:8080"));
+        assert_eq!(
+            origin_of(&[("KONAE_MCP_ORIGIN", "https://control.example.com")]).unwrap().as_deref(),
+            Some("https://control.example.com")
+        );
+        assert_eq!(
+            origin_of(&[("KONAE_DOMAIN", "localhost"), ("KONAE_PUBLIC_PORT", "8080")]).unwrap().as_deref(),
+            Some("http://app.localhost:8080")
+        );
         assert_eq!(origin_of(&[("KONAE_DOMAIN", "konae.es")]).unwrap().as_deref(), Some("https://app.konae.es"));
-        assert_eq!(origin_of(&[("KONAE_DOMAIN", "konae.es"), ("KONAE_MCP_ORIGIN", "https://mcp.example.org")]).unwrap().as_deref(), Some("https://mcp.example.org"));
-        assert_eq!(origin_of(&[("KONAE_DOMAIN", "konae.es"), ("KONAE_PUBLIC_ORIGIN", "https://home.example.org")]).unwrap().as_deref(), Some("https://home.example.org"));
+        assert_eq!(
+            origin_of(&[("KONAE_DOMAIN", "konae.es"), ("KONAE_MCP_ORIGIN", "https://mcp.example.org")])
+                .unwrap()
+                .as_deref(),
+            Some("https://mcp.example.org")
+        );
+        assert_eq!(
+            origin_of(&[("KONAE_DOMAIN", "konae.es"), ("KONAE_PUBLIC_ORIGIN", "https://home.example.org")])
+                .unwrap()
+                .as_deref(),
+            Some("https://home.example.org")
+        );
         assert!(origin_of(&[("KONAE_DOMAIN", "konae.es"), ("KONAE_MCP_ORIGIN", "https://konae.es")]).is_err());
     }
 
@@ -266,7 +315,10 @@ mod startup_tests {
 
     #[test]
     fn a_renamed_command_names_its_new_name() {
-        assert_eq!(renamed_command(Some("creator-code-create")).as_deref(), Some("creator-code-create is now owner-code-create."));
+        assert_eq!(
+            renamed_command(Some("creator-code-create")).as_deref(),
+            Some("creator-code-create is now owner-code-create.")
+        );
         for (old, new) in RENAMED_COMMANDS {
             assert_eq!(renamed_command(Some(old)), Some(format!("{old} is now {new}.")));
         }
@@ -277,7 +329,10 @@ mod startup_tests {
     #[test]
     fn the_old_setup_key_name_refuses_to_start_unless_the_new_one_is_set() {
         let message = refuse_old_setup_key(Some("s3cret"), None).unwrap_err().to_string();
-        assert_eq!(message, "KONAE_ADMIN_KEY is now KONAE_SETUP_KEY. Set KONAE_SETUP_KEY to the same value and remove KONAE_ADMIN_KEY.");
+        assert_eq!(
+            message,
+            "KONAE_ADMIN_KEY is now KONAE_SETUP_KEY. Set KONAE_SETUP_KEY to the same value and remove KONAE_ADMIN_KEY."
+        );
         assert!(refuse_old_setup_key(Some("s3cret"), Some("")).is_err());
         assert!(refuse_old_setup_key(Some("s3cret"), Some("s3cret")).is_ok());
         assert!(refuse_old_setup_key(Some(""), None).is_ok());

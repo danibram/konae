@@ -74,11 +74,9 @@ impl Default for Dispatcher {
     fn default() -> Self {
         let queues = crate::modules::work_resources()
             .map(|(resource, limits)| {
-                (resource, Arc::new(WorkQueue {
-                    limits,
-                    ready: Mutex::default(),
-                    changed: tokio::sync::Notify::new(),
-                })) }).collect();
+                (resource, Arc::new(WorkQueue { limits, ready: Mutex::default(), changed: tokio::sync::Notify::new() }))
+            })
+            .collect();
         Self { queues }
     }
 }
@@ -105,9 +103,12 @@ impl Dispatcher {
                 let mut queue = work.ready.lock().unwrap_or_else(|error| error.into_inner());
                 let eligible = (queue.active_total < limits.total.get())
                     .then(|| {
-                        queue.apps.iter().position(|app| {
-                            queue.active.get(app).copied().unwrap_or_default() < limits.per_app.get()
-                        }) }).flatten();
+                        queue
+                            .apps
+                            .iter()
+                            .position(|app| queue.active.get(app).copied().unwrap_or_default() < limits.per_app.get())
+                    })
+                    .flatten();
                 if let Some(app) = eligible.and_then(|index| queue.apps.remove(index)) {
                     queue.queued.remove(&app);
                     *queue.active.entry(app.clone()).or_default() += 1;
@@ -367,25 +368,15 @@ impl Context {
         actor: Actor,
         operations: impl IntoIterator<Item = String>,
     ) -> Self {
-        Self {
-            app: app.into(),
-            release: release.into(),
-            actor,
-            operations: operations.into_iter().collect(),
-        }
+        Self { app: app.into(), release: release.into(), actor, operations: operations.into_iter().collect() }
     }
 
     pub(crate) fn operation(&self, name: &str) -> Option<PermittedOperation<'_>> {
-        Some(PermittedOperation {
-            name: self.operations.get(name)?,
-            actor: &self.actor,
-        })
+        Some(PermittedOperation { name: self.operations.get(name)?, actor: &self.actor })
     }
 
     pub fn authorize_action(&self, name: &str, access: &str) -> Result<AuthorizedAction<'_>, AuthorizationError> {
-        self.operation(name)
-            .ok_or(AuthorizationError::OperationNotAllowed)?
-            .authorize_action(access)
+        self.operation(name).ok_or(AuthorizationError::OperationNotAllowed)?.authorize_action(access)
     }
 }
 
@@ -399,20 +390,18 @@ impl<'a> PermittedOperation<'a> {
         match (actor, access) {
             (_, "anonymous") => Ok(()),
             (Actor::Job { .. }, "scheduled") => Ok(()),
-            (
-                Actor::Job {
-                    authority: JobAuthority::ScheduledAction,
-                    ..
-                },
-                "authenticated",
-            ) => Ok(()),
+            (Actor::Job { authority: JobAuthority::ScheduledAction, .. }, "authenticated") => Ok(()),
             (Actor::Human(_), "authenticated") => Ok(()),
             (Actor::Anonymous, "authenticated") | (Actor::Anonymous, "scheduled") => {
                 Err(AuthorizationError::AuthenticationRequired)
             }
-            (Actor::Human(_), "scheduled") | (Actor::Job { .. }, "authenticated")
+            (Actor::Human(_), "scheduled")
+            | (Actor::Job { .. }, "authenticated")
             | (Actor::ApiKey(_) | Actor::SignedRequest, "authenticated" | "scheduled") => {
-                Err(AuthorizationError::ActorNotAllowed) } _ => Err(AuthorizationError::InvalidAccess), }?;
+                Err(AuthorizationError::ActorNotAllowed)
+            }
+            _ => Err(AuthorizationError::InvalidAccess),
+        }?;
         Ok(AuthorizedAction { actor })
     }
 }
@@ -438,7 +427,8 @@ impl ExecutionMode {
         };
         if mode.is_test() && !super::is_local_host(bind) {
             anyhow::bail!(
-                "KONAE_EXECUTION_MODE=test requires a loopback KONAE_BIND. Set KONAE_BIND to 127.0.0.1 or ::1.");
+                "KONAE_EXECUTION_MODE=test requires a loopback KONAE_BIND. Set KONAE_BIND to 127.0.0.1 or ::1."
+            );
         }
         Ok(mode)
     }
@@ -459,8 +449,14 @@ mod context_tests {
         assert_eq!(human.app, "app-a");
         assert_eq!(human.release, "release-7");
         assert!(human.authorize_action("orders.read", "authenticated").is_ok());
-        assert_eq!(human.authorize_action("orders.write", "authenticated"), Err(AuthorizationError::OperationNotAllowed));
-        assert_eq!(Context::new("app-b", "release-7", Actor::Human("user-1".into()), ["orders.read".into()]).app, "app-b");
+        assert_eq!(
+            human.authorize_action("orders.write", "authenticated"),
+            Err(AuthorizationError::OperationNotAllowed)
+        );
+        assert_eq!(
+            Context::new("app-b", "release-7", Actor::Human("user-1".into()), ["orders.read".into()]).app,
+            "app-b"
+        );
         assert_eq!(human.authorize_action("orders.read", "scheduled"), Err(AuthorizationError::ActorNotAllowed));
     }
 
@@ -468,11 +464,14 @@ mod context_tests {
     fn anonymous_and_job_authority_remain_distinct() {
         let anonymous = Context::new("app", "r1", Actor::Anonymous, ["public.read".into()]);
         assert!(anonymous.authorize_action("public.read", "anonymous").is_ok());
-        assert_eq!(anonymous.authorize_action("public.read", "authenticated"), Err(AuthorizationError::AuthenticationRequired));
+        assert_eq!(
+            anonymous.authorize_action("public.read", "authenticated"),
+            Err(AuthorizationError::AuthenticationRequired)
+        );
         let job = Context::new(
             "app",
             "r1",
-            Actor::Job { id: "cron:daily".into(), authority: JobAuthority::ScheduledFunction, },
+            Actor::Job { id: "cron:daily".into(), authority: JobAuthority::ScheduledFunction },
             ["daily.run".into()],
         );
         assert!(job.authorize_action("daily.run", "scheduled").is_ok());
@@ -480,14 +479,17 @@ mod context_tests {
         let forged_name = Context::new(
             "app",
             "r1",
-            Actor::Job { id: "schedule:daily.run".into(), authority: JobAuthority::CallContinuation, },
+            Actor::Job { id: "schedule:daily.run".into(), authority: JobAuthority::CallContinuation },
             ["daily.run".into()],
         );
-        assert_eq!(forged_name.authorize_action("daily.run", "authenticated"), Err(AuthorizationError::ActorNotAllowed));
+        assert_eq!(
+            forged_name.authorize_action("daily.run", "authenticated"),
+            Err(AuthorizationError::ActorNotAllowed)
+        );
         let scheduled_action = Context::new(
             "app",
             "r1",
-            Actor::Job { id: "daily.run".into(), authority: JobAuthority::ScheduledAction, },
+            Actor::Job { id: "daily.run".into(), authority: JobAuthority::ScheduledAction },
             ["daily.run".into()],
         );
         assert!(scheduled_action.authorize_action("daily.run", "authenticated").is_ok());
@@ -496,10 +498,8 @@ mod context_tests {
     #[test]
     fn http_proofs_do_not_supply_an_authenticated_account() {
         let operation = "route.receive";
-        for (actor, expected_binding) in [
-            (Actor::ApiKey("key-1".into()), Some("key-1")),
-            (Actor::SignedRequest, None),
-        ] {
+        for (actor, expected_binding) in [(Actor::ApiKey("key-1".into()), Some("key-1")), (Actor::SignedRequest, None)]
+        {
             let context = Context::new("app", "r1", actor, [operation.into()]);
             let action = context.authorize_action(operation, "anonymous").unwrap();
             assert_eq!(action.binding_id(), expected_binding);
@@ -555,7 +555,12 @@ mod tests {
         }
         let scan = || -> Vec<String> {
             db.prepare("SELECT app FROM work WHERE pending=1 ORDER BY app")
-.unwrap().query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap() };
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
         for app in scan() {
             dispatcher.wake(WorkResource::Calls, app);
         }
@@ -634,11 +639,7 @@ mod tests {
                     }
                 }
                 let deadline = black_box(black_box(&timers).next_deadline());
-                let ready = if deadline.is_some_and(|at| at <= cutoff) {
-                    timers.take_due(cutoff)
-                } else {
-                    Vec::new()
-                };
+                let ready = if deadline.is_some_and(|at| at <= cutoff) { timers.take_due(cutoff) } else { Vec::new() };
                 let elapsed = start.elapsed().as_nanos();
                 assert_eq!(ready, apps[..due]);
                 assert_eq!(deadline, Some(if due == 0 { now + Duration::from_secs(1) } else { now }));
@@ -685,10 +686,10 @@ mod tests {
         let now = Instant::now();
         timers.schedule("app-a".into(), now);
         timers.schedule("app-a".into(), now + std::time::Duration::from_secs(30));
-        let retry = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            dispatcher.next_due_turn(resource, &mut timers),
-        ).await.unwrap();
+        let retry =
+            tokio::time::timeout(std::time::Duration::from_secs(2), dispatcher.next_due_turn(resource, &mut timers))
+                .await
+                .unwrap();
         assert_eq!(retry.app(), "app-a");
         assert_eq!(timers.next_deadline(), None);
         drop(retry);

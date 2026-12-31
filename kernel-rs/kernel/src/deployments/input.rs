@@ -32,7 +32,6 @@ pub struct DeployInput {
     #[serde(default)]
     pub contact_email: Option<String>,
 
-
     #[serde(default)]
     pub schema_confirmation: Option<String>,
 }
@@ -43,8 +42,6 @@ pub struct ProjectInput {
     pub id: String,
     pub name: String,
     pub slug: String,
-
-
 
     #[serde(default)]
     pub files: HashMap<String, String>,

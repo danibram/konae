@@ -26,12 +26,20 @@ pub(crate) fn spawn_worker(state: AppState) {
         let migrated_index = app_wakes::migrated(&state, resource).await.unwrap_or(false);
         if migrated_index {
             match app_wakes::deadlines(&state, resource).await {
-                Ok(entries) => for (id, at) in entries { timers.schedule(id, app_wakes::instant(at)); },
+                Ok(entries) => {
+                    for (id, at) in entries {
+                        timers.schedule(id, app_wakes::instant(at));
+                    }
+                }
                 Err(error) => eprintln!("Could not read File intake deadlines: {error:#}"),
             }
         } else {
             match app_wakes::deadlines(&state, resource).await {
-                Ok(entries) => for (id, at) in entries { timers.schedule(id, app_wakes::instant(at)); },
+                Ok(entries) => {
+                    for (id, at) in entries {
+                        timers.schedule(id, app_wakes::instant(at));
+                    }
+                }
                 Err(error) => eprintln!("Could not restore pending File intake timers: {error:#}"),
             }
             if let Err(error) = recover_legacy_wakes(&state, &mut timers).await {
@@ -68,7 +76,11 @@ pub(crate) fn spawn_worker(state: AppState) {
                     if let Err(error) = defer_retry(state, app).await {
                         eprintln!("Could not schedule the next File intake attempt for {app}: {error:#}");
                     }
-                    NextTurn::RetryAt(std::time::Instant::now() + std::time::Duration::from_secs(5)) } } }).await;
+                    NextTurn::RetryAt(std::time::Instant::now() + std::time::Duration::from_secs(5))
+                }
+            }
+        })
+        .await;
     });
 }
 
@@ -107,7 +119,9 @@ async fn reset_expired_action_leases(state: &AppState, app: &str) -> Result<()> 
         }
         let action_jobs: bool = reader.query_row(
             "SELECT EXISTS(SELECT 1 FROM __konae_intake_jobs
-             WHERE action<>'' AND state IN ('leased','pending'))", [], |row| row.get(0),
+             WHERE action<>'' AND state IN ('leased','pending'))",
+            [],
+            |row| row.get(0),
         )?;
         reader.verify_read()?;
         drop(reader);
@@ -120,7 +134,8 @@ async fn reset_expired_action_leases(state: &AppState, app: &str) -> Result<()> 
             )?;
         }
         Ok(())
-    }).await??;
+    })
+    .await??;
     Ok(())
 }
 
@@ -137,11 +152,14 @@ async fn intake_deadline_held(state: &AppState, app: &str) -> Result<Option<i64>
                 "SELECT MIN(CASE WHEN action='' AND state='leased' THEN 0
                     ELSE MAX(next_attempt_at,COALESCE(leased_until+1,0)) END)
                  FROM __konae_intake_jobs WHERE state IN ('pending','leased')",
-                [], |row| row.get(0),
+                [],
+                |row| row.get(0),
             )?;
             db.verified_read(due)
-        }).await?
-    }).await
+        })
+        .await?
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -189,7 +207,9 @@ pub(super) async fn claim_function(state: &AppState, app: &str) -> Result<Option
             "SELECT EXISTS(SELECT 1 FROM __konae_intake_jobs WHERE action='' AND state IN ('pending','leased'))",
             [],
             |row| row.get(0),
-)?) }).await??;
+        )?)
+    })
+    .await??;
     if !needs_work {
         return Ok(None);
     }
@@ -239,10 +259,8 @@ fn claim_in_transaction(transaction: &rusqlite::Transaction<'_>) -> Result<Optio
         }),
     ).optional()?;
     if let Some(job) = &job {
-        transaction.execute(
-            "UPDATE __konae_intake_jobs SET state='leased',attempts=attempts+1 WHERE id=?1",
-            [&job.job_id],
-        )?;
+        transaction
+            .execute("UPDATE __konae_intake_jobs SET state='leased',attempts=attempts+1 WHERE id=?1", [&job.job_id])?;
         transaction.execute(
             "UPDATE __konae_intake_function_jobs SET started_at=?1 WHERE job_id=?2",
             params![now, job.job_id],
@@ -252,10 +270,14 @@ fn claim_in_transaction(transaction: &rusqlite::Transaction<'_>) -> Result<Optio
 }
 
 fn requeue_unstarted(transaction: &rusqlite::Transaction<'_>, job: &str, reason: &str) -> Result<bool> {
-    let attempts: i64 = transaction.query_row(
-        "SELECT attempts FROM __konae_intake_jobs WHERE id=?1 AND action='' AND state='leased'",
-        [job], |row| row.get(0),
-    ).optional()?.context("The file intake Function attempt is no longer active.")?;
+    let attempts: i64 = transaction
+        .query_row(
+            "SELECT attempts FROM __konae_intake_jobs WHERE id=?1 AND action='' AND state='leased'",
+            [job],
+            |row| row.get(0),
+        )
+        .optional()?
+        .context("The file intake Function attempt is no longer active.")?;
     if attempts >= MAX_UNSTARTED_ATTEMPTS {
         return Ok(false);
     }
@@ -270,12 +292,7 @@ fn requeue_unstarted(transaction: &rusqlite::Transaction<'_>, job: &str, reason:
     Ok(true)
 }
 
-async fn finish_function(
-    state: &AppState,
-    app: &str,
-    job: String,
-    result: IntakeResult,
-) -> Result<()> {
+async fn finish_function(state: &AppState, app: &str, job: String, result: IntakeResult) -> Result<()> {
     let _write = crate::database_lock(state, app).await;
     write_intake(state, app, (), move |transaction| {
         let (job_state, outcome, status, reason) = match result {
@@ -296,7 +313,8 @@ async fn finish_function(
             params![outcome, status, reason, crate::now_ms() as i64, job],
         )?;
         Ok(())
-    }).await
+    })
+    .await
 }
 
 pub(super) async fn write_intake<T: Send + 'static>(
@@ -305,7 +323,9 @@ pub(super) async fn write_intake<T: Send + 'static>(
     local_guards: impl Send + 'static,
     write: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    if let Some(database) = state.app_recovery.database(app) { return database.write(write).await; }
+    if let Some(database) = state.app_recovery.database(app) {
+        return database.write(write).await;
+    }
     let path = crate::layout::database(&state.data_root, app);
     tokio::task::spawn_blocking(move || {
         let _guards = local_guards;
@@ -330,34 +350,36 @@ fn run_one_blocking(state: &AppState, app: &str) -> Result<bool> {
     let connection = crate::app_db::open(&path)?;
     let internal = connection.kernel_effect_token();
     let transaction = connection.unchecked_transaction()?;
-    crate::app_data::with_kernel_effect_access(&internal, || {
-        super::accept::ensure_schema(&transaction) })?;
+    crate::app_data::with_kernel_effect_access(&internal, || super::accept::ensure_schema(&transaction))?;
     let now = crate::now_ms() as i64;
-    let job: Option<(String, String, String, String, String, String)> =
-        crate::app_data::with_kernel_effect_access(
-            &internal,
-            || -> rusqlite::Result<Option<(String, String, String, String, String, String)>> {
-                transaction.query_row(
+    let job: Option<(String, String, String, String, String, String)> = crate::app_data::with_kernel_effect_access(
+        &internal,
+        || -> rusqlite::Result<Option<(String, String, String, String, String, String)>> {
+            transaction.query_row(
             "SELECT j.id,j.version_id,j.consumer_id,j.action,j.input,j.action_json FROM __konae_intake_jobs j WHERE j.action<>'' AND j.state IN ('pending','leased') AND j.next_attempt_at<=?1 AND (j.leased_until IS NULL OR j.leased_until<?1) ORDER BY j.next_attempt_at,j.created_at,j.id LIMIT 1",
             [now], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?)),
-).optional() })?;
-    let Some((job_id, version_id, consumer_id, action_name, saved_input, saved_action)) = job
-    else {
+).optional()
+        },
+    )?;
+    let Some((job_id, version_id, consumer_id, action_name, saved_input, saved_action)) = job else {
         return Ok(false);
     };
     crate::app_data::with_kernel_effect_access(&internal, || {
-        transaction.execute("UPDATE __konae_intake_jobs SET state='leased',leased_until=?1,attempts=attempts+1 WHERE id=?2", params![now + LEASE_MS,job_id])
+        transaction.execute(
+            "UPDATE __konae_intake_jobs SET state='leased',leased_until=?1,attempts=attempts+1 WHERE id=?2",
+            params![now + LEASE_MS, job_id],
+        )
     })?;
     transaction.commit()?;
 
     let transaction = connection.unchecked_transaction()?;
-    let details: (String, String, i64, String) =
-        crate::app_data::with_kernel_effect_access(&internal, || {
-            transaction.query_row(
-                "SELECT path,sha256,size,source_id FROM __konae_intake_versions WHERE id=?1",
-                [&version_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-) })?;
+    let details: (String, String, i64, String) = crate::app_data::with_kernel_effect_access(&internal, || {
+        transaction.query_row(
+            "SELECT path,sha256,size,source_id FROM __konae_intake_versions WHERE id=?1",
+            [&version_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+    })?;
     let mut input: Value = serde_json::from_str(&saved_input)?;
     let object = input.as_object_mut().context("File intake consumer input must be an object.")?;
     object.insert("versionId".into(), json!(version_id));
@@ -365,8 +387,8 @@ fn run_one_blocking(state: &AppState, app: &str) -> Result<bool> {
     object.insert("path".into(), json!(details.0));
     object.insert("sha256".into(), json!(details.1));
     object.insert("size".into(), json!(details.2));
-    let action: crate::actions::ActionDefinition = serde_json::from_str(&saved_action)
-        .context("The accepted file intake action cannot be read.")?;
+    let action: crate::actions::ActionDefinition =
+        serde_json::from_str(&saved_action).context("The accepted file intake action cannot be read.")?;
     super::accept::validate_consumer_action(&consumer_id, &action_name, &action)?;
     let accepted = action.input_keys().collect::<std::collections::HashSet<_>>();
     input.as_object_mut().expect("validated object").retain(|key, _| accepted.contains(key.as_str()));
@@ -377,11 +399,9 @@ fn run_one_blocking(state: &AppState, app: &str) -> Result<bool> {
             "INSERT INTO __konae_intake_effects(version_id,consumer_id,job_id,committed_at) VALUES(?1,?2,?3,?4) ON CONFLICT(version_id,consumer_id) DO NOTHING",
             params![version_id,consumer_id,job_id,now],
         )?;
-        transaction.execute(
-            "UPDATE __konae_intake_jobs SET state='done',leased_until=NULL WHERE id=?1",
-            [&job_id],
-        )?;
-        Ok(()) })?;
+        transaction.execute("UPDATE __konae_intake_jobs SET state='done',leased_until=NULL WHERE id=?1", [&job_id])?;
+        Ok(())
+    })?;
     transaction.commit()?;
     Ok(true)
 }
@@ -390,9 +410,12 @@ pub(super) async fn defer_retry(state: &AppState, app: &str) -> Result<()> {
     let _operation = state.copies.operations.read().await;
     let _write = crate::database_lock(state, app).await;
     write_intake(state, app, (), |transaction| {
-        let leased = crate::query_rows(transaction,
-            "SELECT id,attempts FROM __konae_intake_jobs WHERE action<>'' AND state='leased'", [],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?;
+        let leased = crate::query_rows(
+            transaction,
+            "SELECT id,attempts FROM __konae_intake_jobs WHERE action<>'' AND state='leased'",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )?;
         for (job, attempts) in leased {
             transaction.execute(
                 "UPDATE __konae_intake_jobs SET state='pending',leased_until=NULL,next_attempt_at=?1 WHERE id=?2",
@@ -400,7 +423,8 @@ pub(super) async fn defer_retry(state: &AppState, app: &str) -> Result<()> {
             )?;
         }
         Ok(())
-    }).await
+    })
+    .await
 }
 
 pub(crate) fn check_pending(connection: &Connection) -> Result<()> {
@@ -408,14 +432,16 @@ pub(crate) fn check_pending(connection: &Connection) -> Result<()> {
     if !exists {
         return Ok(());
     }
-    let mut statement = connection.prepare("SELECT consumer_id,action_json FROM __konae_intake_jobs WHERE action<>'' AND state IN ('pending','leased')")?;
-    let jobs = statement.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)) })?;
+    let mut statement = connection.prepare(
+        "SELECT consumer_id,action_json FROM __konae_intake_jobs WHERE action<>'' AND state IN ('pending','leased')",
+    )?;
+    let jobs = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
     for job in jobs {
         let (consumer, raw) = job?;
         let action: crate::actions::ActionDefinition = serde_json::from_str(&raw)?;
         connection.prepare(&action.statement).with_context(|| {
-            format!("Pending file intake consumer {consumer} no longer prepares against schema.sql.") })?;
+            format!("Pending file intake consumer {consumer} no longer prepares against schema.sql.")
+        })?;
     }
     Ok(())
 }
@@ -428,10 +454,12 @@ pub(crate) fn prepare_transfer(state: &AppState, app: &str) -> Result<()> {
     let connection = crate::app_recovery::open_read_write(&path)?;
     let exists: bool = crate::exact_table_exists(&connection, "__konae_intake_jobs")?;
     if exists {
-        let active: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM __konae_intake_jobs WHERE state='leased' AND (action='' OR leased_until>?1))", [crate::now_ms() as i64], |row| row.get(0))?;
-        anyhow::ensure!(
-            !active,
-            "File intake has an active consumer lease; try the transfer again after it finishes.");
+        let active: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM __konae_intake_jobs WHERE state='leased' AND (action='' OR leased_until>?1))",
+            [crate::now_ms() as i64],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(!active, "File intake has an active consumer lease; try the transfer again after it finishes.");
     }
     Ok(())
 }

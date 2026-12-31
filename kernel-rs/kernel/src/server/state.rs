@@ -7,8 +7,8 @@ use aws_sdk_s3::Client as S3Client;
 use tokio::sync::RwLock;
 
 use crate::{
-    deployments::LiveDeployments, accounts, app_data::LockMap, copies, execution, file_store,
-    functions, installation, limits::Guards, runtime,
+    accounts, app_data::LockMap, copies, deployments::LiveDeployments, execution, file_store, functions, installation,
+    limits::Guards, runtime,
 };
 
 #[derive(Clone)]
@@ -58,15 +58,17 @@ impl AppState {
         if let Err(error) = self.pending_views.checkpoint(self).await {
             eprintln!("Could not checkpoint deferred page views: {error:#}");
         }
-        use futures_util::{stream, StreamExt};
-        let mut closing = stream::iter(self.app_recovery.resident_apps()).map(|app| async move {
-            let closed = if self.app_recovery.ensure_available(&app).is_ok() {
-                self.release_resident_app(&app, false).await
-            } else {
-                self.app_recovery.uninstall_app(&app).await
-            };
-            (app, closed)
-        }).buffer_unordered(4);
+        use futures_util::{StreamExt, stream};
+        let mut closing = stream::iter(self.app_recovery.resident_apps())
+            .map(|app| async move {
+                let closed = if self.app_recovery.ensure_available(&app).is_ok() {
+                    self.release_resident_app(&app, false).await
+                } else {
+                    self.app_recovery.uninstall_app(&app).await
+                };
+                (app, closed)
+            })
+            .buffer_unordered(4);
         while let Some((app, closed)) = closing.next().await {
             if let Err(error) = closed {
                 drained = false;
@@ -76,15 +78,16 @@ impl AppState {
         if drained && let Err(error) = self.app_recovery.close_installation().await {
             eprintln!("Could not cache the installation at shutdown: {error:#}");
         }
-        if let Some(exporter) = &self.otlp { exporter.shutdown().await; }
+        if let Some(exporter) = &self.otlp {
+            exporter.shutdown().await;
+        }
     }
 
     pub async fn open_app(&self, app: &str) -> anyhow::Result<Option<crate::app_lifecycle::AppHandle>> {
         if !self.app_recovery.protects(app) {
             return Ok(None);
         }
-        anyhow::ensure!(crate::app_recovery::storage::valid_app_identity(app),
-            "The requested store is not an app.");
+        anyhow::ensure!(crate::app_recovery::storage::valid_app_identity(app), "The requested store is not an app.");
         if !crate::installation::app_catalog::enabled(self) {
             self.app_recovery.ensure_available(app)?;
             return Ok(None);
@@ -92,18 +95,26 @@ impl AppState {
         let lifecycle = self.app_lifecycle.clone();
         let state = self.clone();
         let id = app.to_owned();
-        let handle = lifecycle.acquire(app, || async {
-            crate::installation::app_catalog::is_deleted(self, app).await
-        }, || async move {
-            let ordinary = state.app_recovery.ordinary_reopen(&id);
-            if let Err(failure) = Box::pin(crate::server::startup::open_storage_app(&state, &id, ordinary)).await {
-                if let Err(cleanup) = state.app_recovery.abort_open(&id, ordinary).await {
-                    return Err(failure.context(format!("Failed to close app {id} after opening failed: {cleanup:#}")));
-                }
-                return Err(failure);
-            }
-            Ok(())
-        }).await?;
+        let handle = lifecycle
+            .acquire(
+                app,
+                || async { crate::installation::app_catalog::is_deleted(self, app).await },
+                || async move {
+                    let ordinary = state.app_recovery.ordinary_reopen(&id);
+                    if let Err(failure) =
+                        Box::pin(crate::server::startup::open_storage_app(&state, &id, ordinary)).await
+                    {
+                        if let Err(cleanup) = state.app_recovery.abort_open(&id, ordinary).await {
+                            return Err(
+                                failure.context(format!("Failed to close app {id} after opening failed: {cleanup:#}"))
+                            );
+                        }
+                        return Err(failure);
+                    }
+                    Ok(())
+                },
+            )
+            .await?;
         Ok(Some(handle))
     }
 
@@ -133,13 +144,17 @@ impl AppState {
         crate::app_data::connection::close_idle(&crate::layout::apps(&self.data_root), idle);
         self.functions.close_idle_resources(idle).await;
         // The legacy single-app DURABILITY writer has a different lease policy.
-        if !crate::installation::app_catalog::enabled(self) { return; }
+        if !crate::installation::app_catalog::enabled(self) {
+            return;
+        }
         self.close_idle_writers(idle).await;
     }
 
     /// The next request reopens each app from its confirmed S3 history.
     async fn close_failed_apps(&self) {
-        if !crate::installation::app_catalog::enabled(self) { return; }
+        if !crate::installation::app_catalog::enabled(self) {
+            return;
+        }
         let failed = self.app_recovery.failed_apps().await;
         self.close_writers(failed, std::time::Duration::ZERO, true).await;
     }
@@ -150,29 +165,41 @@ impl AppState {
 
     async fn close_writers(&self, apps: Vec<String>, idle: std::time::Duration, failed: bool) {
         use futures_util::{FutureExt, StreamExt, stream};
-        stream::iter(apps).for_each_concurrent(4, |app| async move {
-            let result = self.app_lifecycle.close_if_idle(&app, idle, || {
-                let state = self.clone();
-                let id = app.clone();
-                async move {
-                    // A first publication can still be finishing after enrollment.
-                    let Some(_publication) = crate::AppLock::Publication.acquire(&state, &id, true).now_or_never()
-                        else { return Ok(false) };
-                    let Some(_serving) = crate::AppLock::Serving.acquire(&state, &id, true).now_or_never()
-                        else { return Ok(false) };
-                    if let Err(error) = drain_usage().await {
-                        eprintln!("Deferring idle close of app {id}: {error:#}");
-                        return Ok(false);
-                    }
-                    state.release_resident_app(&id, failed).await?;
-                    if failed { eprintln!("Closed app {id} to reopen it from its confirmed S3 history."); }
-                    Ok(true)
+        stream::iter(apps)
+            .for_each_concurrent(4, |app| async move {
+                let result = self
+                    .app_lifecycle
+                    .close_if_idle(&app, idle, || {
+                        let state = self.clone();
+                        let id = app.clone();
+                        async move {
+                            // A first publication can still be finishing after enrollment.
+                            let Some(_publication) =
+                                crate::AppLock::Publication.acquire(&state, &id, true).now_or_never()
+                            else {
+                                return Ok(false);
+                            };
+                            let Some(_serving) = crate::AppLock::Serving.acquire(&state, &id, true).now_or_never()
+                            else {
+                                return Ok(false);
+                            };
+                            if let Err(error) = drain_usage().await {
+                                eprintln!("Deferring idle close of app {id}: {error:#}");
+                                return Ok(false);
+                            }
+                            state.release_resident_app(&id, failed).await?;
+                            if failed {
+                                eprintln!("Closed app {id} to reopen it from its confirmed S3 history.");
+                            }
+                            Ok(true)
+                        }
+                    })
+                    .await;
+                if let Err(error) = result {
+                    eprintln!("Could not close app {app}: {error:#}");
                 }
-            }).await;
-            if let Err(error) = result {
-                eprintln!("Could not close app {app}: {error:#}");
-            }
-        }).await;
+            })
+            .await;
     }
 
     async fn release_resident_app(&self, app: &str, failed: bool) -> anyhow::Result<()> {
@@ -193,46 +220,54 @@ impl AppState {
 
     /// Explicit close for operators. Idle closing skips busy apps instead of waiting.
     pub async fn evict_app(&self, app: &str) -> anyhow::Result<()> {
-        if !self.app_recovery.protects(app) { return Ok(()); }
-        anyhow::ensure!(crate::app_recovery::storage::valid_app_identity(app),
-            "The requested store is not an app.");
+        if !self.app_recovery.protects(app) {
+            return Ok(());
+        }
+        anyhow::ensure!(crate::app_recovery::storage::valid_app_identity(app), "The requested store is not an app.");
         let state = self.clone();
         let id = app.to_owned();
-        self.app_lifecycle.evict(app, || async move {
-            drain_usage().await?;
-            state.release_resident_app(&id, false).await
-        }).await
+        self.app_lifecycle
+            .evict(app, || async move {
+                drain_usage().await?;
+                state.release_resident_app(&id, false).await
+            })
+            .await
     }
 
     pub async fn mark_app_deleted(&self, app: &str) -> anyhow::Result<()> {
         if !self.app_recovery.protects(app) {
             return Ok(());
         }
-        anyhow::ensure!(crate::app_recovery::storage::valid_app_identity(app),
-            "The requested store is not an app.");
+        anyhow::ensure!(crate::app_recovery::storage::valid_app_identity(app), "The requested store is not an app.");
         let lifecycle = self.app_lifecycle.clone();
         let state = self.clone();
         let id = app.to_owned();
-        lifecycle.mark_deleted(app, || async move {
-            crate::installation::app_catalog::tombstone(&state, &id).await
-        }).await
+        lifecycle
+            .mark_deleted(app, || async move { crate::installation::app_catalog::tombstone(&state, &id).await })
+            .await
     }
 
     /// Call after releasing project and publication locks. An admitted worker
     /// can require either lock to finish before its handle drops.
     pub async fn drain_deleted_app(&self, app: &str) -> anyhow::Result<()> {
-        if !self.app_recovery.protects(app) { return Ok(()); }
-        anyhow::ensure!(crate::installation::app_catalog::is_deleted(self, app).await?,
-            "App {app} has no confirmed deletion tombstone.");
+        if !self.app_recovery.protects(app) {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            crate::installation::app_catalog::is_deleted(self, app).await?,
+            "App {app} has no confirmed deletion tombstone."
+        );
         let state = self.clone();
         let id = app.to_owned();
-        self.app_lifecycle.drain(app, || async move {
-            drain_usage().await?;
-            crate::app_data::forget(&crate::layout::database(&state.data_root, &id));
-            crate::app_data::forget(&crate::layout::identity(&state.data_root, &id));
-            state.functions.release_app(&id).await;
-            state.app_recovery.uninstall_app(&id).await
-        }).await
+        self.app_lifecycle
+            .drain(app, || async move {
+                drain_usage().await?;
+                crate::app_data::forget(&crate::layout::database(&state.data_root, &id));
+                crate::app_data::forget(&crate::layout::identity(&state.data_root, &id));
+                state.functions.release_app(&id).await;
+                state.app_recovery.uninstall_app(&id).await
+            })
+            .await
     }
 }
 
@@ -285,15 +320,14 @@ impl AppState {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     #[tokio::test]
     async fn installation_and_auxiliary_stores_cannot_be_opened_as_apps() {
         let state = super::AppState::for_test(std::path::Path::new("."));
-        let auxiliary = crate::app_recovery::auxiliary::identity(
-            "example", crate::app_recovery::auxiliary::Kind::Identity,
-        ).unwrap();
+        let auxiliary =
+            crate::app_recovery::auxiliary::identity("example", crate::app_recovery::auxiliary::Kind::Identity)
+                .unwrap();
         for id in [crate::app_recovery::storage::INSTALLATION_ID, &auxiliary] {
             state.app_recovery.mark_dormant(id);
             assert!(state.open_app(id).await.unwrap_err().to_string().contains("not an app"));

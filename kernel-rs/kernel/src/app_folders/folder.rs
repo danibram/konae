@@ -1,21 +1,23 @@
-
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{
-    find_project_deployment, initialize_database, layout, now_ms, open_auth, persist_release, runtime,
-    schema_change, AppState, BuildArtifact, DeployInput, Deployment, Installed, ProjectInput, Settings,
+    AppState, BuildArtifact, DeployInput, Deployment, Installed, ProjectInput, Settings, find_project_deployment,
+    initialize_database, layout, now_ms, open_auth, persist_release, runtime, schema_change,
 };
 
 pub const CONFIRM_SCHEMA: &str = "KONAE_CONFIRM_SCHEMA";
 
 #[derive(Clone, Copy)]
-pub enum ModuleSource { Installed, Folder }
+pub enum ModuleSource {
+    Installed,
+    Folder,
+}
 
 pub async fn open_all(state: &AppState, confirmation: Option<&str>) -> Result<Vec<(String, Result<Deployment>)>> {
     if state.app_recovery.protects("installation") {
@@ -46,51 +48,82 @@ pub async fn open_all(state: &AppState, confirmation: Option<&str>) -> Result<Ve
 pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Result<Deployment> {
     if state.app_recovery.protects("installation") {
         state.app_recovery.verify_available(id).await?;
-        return crate::deployment_by_id(state, id).await
+        return crate::deployment_by_id(state, id)
+            .await
             .context("This app has no confirmed, rebuilt publication. Publish or rebuild it before serving.");
     }
     let _release_guard = crate::AppLock::Publication.acquire(state, id, true).await;
     let root = &state.data_root;
-    ensure!(runtime::valid_app_id(id), "apps/{id} is not named after an app ID. An app ID uses lowercase letters, digits, \"_\" and \"-\".");
-    let mut settings = Settings::read(root, id).with_context(|| format!("apps/{id}/konae.json is missing or not readable"))?;
-    ensure!(settings.id == id, "apps/{id}/konae.json names the app {}. Name the folder after the app's ID.", settings.id);
+    ensure!(
+        runtime::valid_app_id(id),
+        "apps/{id} is not named after an app ID. An app ID uses lowercase letters, digits, \"_\" and \"-\"."
+    );
+    let mut settings =
+        Settings::read(root, id).with_context(|| format!("apps/{id}/konae.json is missing or not readable"))?;
+    ensure!(
+        settings.id == id,
+        "apps/{id}/konae.json names the app {}. Name the folder after the app's ID.",
+        settings.id
+    );
     decide_app_modules(root, id, ModuleSource::Folder).await?;
     settings = Settings::read(root, id)?;
     let sources = layout::sources(root, id);
     let stored = crate::optional_file(tokio::fs::read(layout::record(root, id)).await)?
-        .map(|bytes| serde_json::from_slice::<Installed>(&bytes)
-.with_context(|| format!("apps/{id}/.konae/deployment.json is malformed"))).transpose()?;
+        .map(|bytes| {
+            serde_json::from_slice::<Installed>(&bytes)
+                .with_context(|| format!("apps/{id}/.konae/deployment.json is malformed"))
+        })
+        .transpose()?;
     let released = if let Some(record) = stored.as_ref() {
         let recovered = crate::sources::capture_released_state(root, id, &settings, record)?;
         settings.released = Some(recovered.clone());
-        Some(recovered) } else { settings.released.clone() };
+        Some(recovered)
+    } else {
+        settings.released.clone()
+    };
     let dist = read_dist(&layout::dist(root, id))
         .with_context(|| format!("apps/{id}/dist/ is missing or not readable. Build it with npm run build"))?;
-    super::assets::validate_references(dist.iter().map(|(key, bytes)| (key.as_str(), bytes.as_slice())), &layout::assets(root, id), None)?;
+    super::assets::validate_references(
+        dist.iter().map(|(key, bytes)| (key.as_str(), bytes.as_slice())),
+        &layout::assets(root, id),
+        None,
+    )?;
     let dist_digest = version_of(&dist);
     let server_artifact = crate::functions::read_artifact(&layout::server(root, id))?;
-    let server = crate::functions::validate_artifact(server_artifact.as_ref().map(|a| &a.manifest), server_artifact.as_ref())?;
+    let server =
+        crate::functions::validate_artifact(server_artifact.as_ref().map(|a| &a.manifest), server_artifact.as_ref())?;
     crate::functions::enable_cron_modules(&mut settings.modules, server.as_ref().map(|server| &server.manifest));
-    let prepared = crate::functions::prepare_artifact(state, server_artifact.as_ref()).await
+    let prepared = crate::functions::prepare_artifact(state, server_artifact.as_ref())
+        .await
         .with_context(|| format!("Could not prepare published functions for app {id}"))?;
     if server.as_ref().is_some_and(|published| !published.manifest.functions.is_empty())
         && !state.functions.has_runner()
     {
-        eprintln!("konae: app {id} publishes server functions, but KONAE_FUNCTIONS_RUNNER is unset. Set it to the functions runner executable to serve function requests.");
+        eprintln!(
+            "konae: app {id} publishes server functions, but KONAE_FUNCTIONS_RUNNER is unset. Set it to the functions runner executable to serve function requests."
+        );
     }
     let server_changed = released.as_ref().is_some_and(|r| r.server != server);
-    let rebuilt = server_changed || released.as_ref().and_then(|snapshot| snapshot.artifact_digest.as_deref()).is_some_and(|digest| digest != dist_digest);
+    let rebuilt = server_changed
+        || released
+            .as_ref()
+            .and_then(|snapshot| snapshot.artifact_digest.as_deref())
+            .is_some_and(|digest| digest != dist_digest);
     let use_candidate_settings = state.execution_mode.is_test() || rebuilt;
     let published_settings = released.as_ref().filter(|_| !use_candidate_settings);
     let read_candidate_sources = use_candidate_settings || (released.is_none() && stored.is_none());
     let actions_enabled = crate::modules::is_on(&settings.modules, "actions");
     let auth_enabled = crate::modules::is_on(&settings.modules, "auth");
-    let published_actions = if read_candidate_sources { None } else {
+    let published_actions = if read_candidate_sources {
+        None
+    } else {
         released.as_ref().map(|snapshot| &snapshot.actions).or_else(|| stored.as_ref().map(|record| &record.actions))
     };
     let actions = match published_actions {
         Some(actions) => actions.clone(),
-        None => optional_text(&sources.join("actions.json")).await?.unwrap_or_else(|| r#"{"version":1,"actions":{}}"#.to_owned()),
+        None => optional_text(&sources.join("actions.json"))
+            .await?
+            .unwrap_or_else(|| r#"{"version":1,"actions":{}}"#.to_owned()),
     };
     let program = crate::action_shape::read(&actions)?;
     crate::artifact::check_page_files(&program, &dist).map_err(|refusal| anyhow::Error::msg(refusal.message))?;
@@ -99,11 +132,15 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
     } else if read_candidate_sources {
         optional_text(&sources.join("schema.sql")).await?.unwrap_or_default()
     } else if let Some(snapshot) = released.as_ref() {
-        snapshot.schema_sql.clone() } else { crate::sources::database_schema(root, id)? };
+        snapshot.schema_sql.clone()
+    } else {
+        crate::sources::database_schema(root, id)?
+    };
     let schema_transforms = if read_candidate_sources {
         optional_text(&sources.join("schema-transforms.json")).await?
     } else {
-        released.as_ref().and_then(|snapshot| snapshot.schema_transforms.clone()) };
+        released.as_ref().and_then(|snapshot| snapshot.schema_transforms.clone())
+    };
     let mut manifest = crate::sources::manifest_without_runtime(
         published_settings.map_or(&settings.manifest, |snapshot| &snapshot.manifest),
     );
@@ -113,7 +150,9 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         for (path, pin) in [SEARCH, FILE_INTAKE, FTPS_DESTINATIONS] {
             let source = optional_text(&sources.join(path)).await?;
             pin(&mut manifest, source.as_deref())?;
-            if path != SEARCH.0 && let Some(source) = source {
+            if path != SEARCH.0
+                && let Some(source) = source
+            {
                 declared_files.insert(path.to_owned(), source);
             }
         }
@@ -123,7 +162,9 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
             crate::files::require_destination_modules(&settings.modules)?;
         }
         crate::files::pin_destinations(&mut manifest, source.as_deref(), &program)?;
-        if let Some(source) = source { declared_files.insert(path.to_owned(), source); }
+        if let Some(source) = source {
+            declared_files.insert(path.to_owned(), source);
+        }
     }
     let visibility = published_settings.map_or(&settings.visibility, |snapshot| &snapshot.visibility);
     if let Some(object) = manifest.as_object_mut() {
@@ -138,18 +179,30 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
                 let mut files = declared_files;
                 files.insert("actions.json".to_owned(), actions.clone());
                 files.insert("schema.sql".to_owned(), schema.clone());
-                if let Some(document) = &schema_transforms { files.insert("schema-transforms.json".to_owned(), document.clone()); }
-                if let Some(search) = manifest.get(crate::app_data::search::MANIFEST) { files.insert(crate::app_data::search::FILE.into(), search.to_string()); }
+                if let Some(document) = &schema_transforms {
+                    files.insert("schema-transforms.json".to_owned(), document.clone());
+                }
+                if let Some(search) = manifest.get(crate::app_data::search::MANIFEST) {
+                    files.insert(crate::app_data::search::FILE.into(), search.to_string());
+                }
                 if read_candidate_sources {
                     let function_source = optional_text(&sources.join("functions.json")).await?;
                     let cron_source = optional_text(&sources.join("crons.json")).await?;
-                    if let Some(declared) = crate::functions::read_sources(function_source.as_deref(), cron_source.as_deref())? {
+                    if let Some(declared) =
+                        crate::functions::read_sources(function_source.as_deref(), cron_source.as_deref())?
+                    {
                         for function in declared.functions.values() {
-                            if let Ok(text) = tokio::fs::read_to_string(sources.join(&function.entry)).await { files.insert(function.entry.clone(), text); }
+                            if let Ok(text) = tokio::fs::read_to_string(sources.join(&function.entry)).await {
+                                files.insert(function.entry.clone(), text);
+                            }
                         }
                     }
-                    if let Some(source) = function_source { files.insert("functions.json".into(), source); }
-                    if let Some(source) = cron_source { files.insert("crons.json".into(), source); }
+                    if let Some(source) = function_source {
+                        files.insert("functions.json".into(), source);
+                    }
+                    if let Some(source) = cron_source {
+                        files.insert("crons.json".into(), source);
+                    }
                 } else if let Some(server) = &server {
                     files.extend(server.manifest.source_files()?);
                 }
@@ -168,7 +221,10 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         initial_modules: Some(settings.modules.clone()),
         initial_package: None,
         assets: None,
-        contact_email: settings.contact_email.clone().or_else(|| released.as_ref().and_then(|snapshot| snapshot.contact_email.clone())),
+        contact_email: settings
+            .contact_email
+            .clone()
+            .or_else(|| released.as_ref().and_then(|snapshot| snapshot.contact_email.clone())),
         schema_confirmation: None,
     };
     let database = layout::database(root, id);
@@ -178,7 +234,10 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
     } else {
         crate::deployments::lock_and_validate_published_folder(state, &input).await?
     };
-    let search = crate::app_data::search::Search::from_manifest(&input.project.manifest, crate::modules::is_on(&settings.modules, "search"))?;
+    let search = crate::app_data::search::Search::from_manifest(
+        &input.project.manifest,
+        crate::modules::is_on(&settings.modules, "search"),
+    )?;
     let target_schema = || schema_change::TargetSchema {
         definition: &schema,
         actions: &program,
@@ -200,48 +259,114 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         if confirmation != Some(expected.as_str()) {
             let mut effects = plan.losses.iter().map(|loss| loss.sentence.clone()).collect::<Vec<_>>();
             if let Some(transformations) = &plan.transformations {
-                effects.extend(transformations.iter().map(|item| format!("Transition {} changed {} existing row(s) in the dry run.", item.id, item.affected_rows)));
+                effects.extend(transformations.iter().map(|item| {
+                    format!("Transition {} changed {} existing row(s) in the dry run.", item.id, item.affected_rows)
+                }));
             }
             if plan.transformations.as_ref().is_some_and(|items| !items.is_empty()) {
-                bail!("app/schema-transforms.json asks to change existing data. {} To apply these changes, start the Kernel with {CONFIRM_SCHEMA}={expected}.", effects.join(" "));
+                bail!(
+                    "app/schema-transforms.json asks to change existing data. {} To apply these changes, start the Kernel with {CONFIRM_SCHEMA}={expected}.",
+                    effects.join(" ")
+                );
             }
-            bail!("app/schema.sql asks for a change that loses data. {} To apply it, start the Kernel with {CONFIRM_SCHEMA}={expected}.", effects.join(" "));
+            bail!(
+                "app/schema.sql asks for a change that loses data. {} To apply it, start the Kernel with {CONFIRM_SCHEMA}={expected}.",
+                effects.join(" ")
+            );
         }
     }
     let existing = find_project_deployment(&*state.deployments.read().await, id);
     let (hostname, created_at, _taking) = match existing.as_ref() {
         Some(deployment) => (deployment.hostname.clone(), deployment.created_at, None),
-        None if stored.is_some() => (stored.as_ref().unwrap().hostname.clone(), stored.as_ref().unwrap().created_at, None),
+        None if stored.is_some() => {
+            (stored.as_ref().unwrap().hostname.clone(), stored.as_ref().unwrap().created_at, None)
+        }
         None => {
             let (hostname, taking) = free_hostname(state, input.project.slug.as_str(), id).await;
-            (hostname, now_ms(), Some(taking)) } };
+            (hostname, now_ms(), Some(taking))
+        }
+    };
     let unchanged = !use_candidate_settings;
-    let released_at = if unchanged { released.as_ref().and_then(|snapshot| snapshot.released_at).or_else(|| stored.as_ref().and_then(|record| record.released_at)).or_else(|| existing.as_ref().map(|current| current.released_at)).unwrap_or_else(now_ms) } else { now_ms() };
-    let source_digest = if read_candidate_sources { Some(crate::sources::digest_folder(&sources).await?) } else { released.as_ref().and_then(|snapshot| snapshot.source_digest.clone()).or_else(|| stored.as_ref().and_then(|record| record.source_digest.clone())).or_else(|| existing.as_ref().and_then(|current| current.source_digest.clone())) };
+    let released_at = if unchanged {
+        released
+            .as_ref()
+            .and_then(|snapshot| snapshot.released_at)
+            .or_else(|| stored.as_ref().and_then(|record| record.released_at))
+            .or_else(|| existing.as_ref().map(|current| current.released_at))
+            .unwrap_or_else(now_ms)
+    } else {
+        now_ms()
+    };
+    let source_digest = if read_candidate_sources {
+        Some(crate::sources::digest_folder(&sources).await?)
+    } else {
+        released
+            .as_ref()
+            .and_then(|snapshot| snapshot.source_digest.clone())
+            .or_else(|| stored.as_ref().and_then(|record| record.source_digest.clone()))
+            .or_else(|| existing.as_ref().and_then(|current| current.source_digest.clone()))
+    };
     let revision_digest = crate::functions::revision_digest(&dist_digest, server.as_ref());
-    let artifact_version = if unchanged { stored.as_ref().map(|record| record.artifact_version.clone()).or_else(|| existing.as_ref().map(|current| current.artifact_version.clone())).unwrap_or_else(|| format!("v{}", &revision_digest[..32])) } else { format!("v{}", &revision_digest[..32]) };
+    let artifact_version = if unchanged {
+        stored
+            .as_ref()
+            .map(|record| record.artifact_version.clone())
+            .or_else(|| existing.as_ref().map(|current| current.artifact_version.clone()))
+            .unwrap_or_else(|| format!("v{}", &revision_digest[..32]))
+    } else {
+        format!("v{}", &revision_digest[..32])
+    };
     let policy = settings.signup_policy.clone();
     let sign_in_methods = settings.sign_in_methods.clone();
     let deployment = Deployment {
-        id: id.to_owned(), project_id: id.to_owned(), project_name: input.project.name.clone(), slug: input.project.slug.clone(),
-        url: crate::deployment_url(&state.public_origin, &hostname), created_at, released_at, source_digest,
-        manifest: input.project.manifest.clone(), hostname, actions, artifact_version, signup_policy: policy,
-        sign_in_methods, contact_email: input.contact_email.clone(), modules: settings.modules.clone(), released_schema: schema.clone(), server,
+        id: id.to_owned(),
+        project_id: id.to_owned(),
+        project_name: input.project.name.clone(),
+        slug: input.project.slug.clone(),
+        url: crate::deployment_url(&state.public_origin, &hostname),
+        created_at,
+        released_at,
+        source_digest,
+        manifest: input.project.manifest.clone(),
+        hostname,
+        actions,
+        artifact_version,
+        signup_policy: policy,
+        sign_in_methods,
+        contact_email: input.contact_email.clone(),
+        modules: settings.modules.clone(),
+        released_schema: schema.clone(),
+        server,
     };
     crate::app_accounts::policy::validate_app(&deployment)?;
     if auth_enabled {
         open_auth(state, &deployment)?;
-        crate::passkeys::validate_store(
-            &layout::identity(root, id),
-            &deployment.sign_in_methods,
-        )?;
+        crate::passkeys::validate_store(&layout::identity(root, id), &deployment.sign_in_methods)?;
     }
     if actions_enabled {
-        schema_change::apply_target(&database, target_schema(), schema_change::Mode::Apply(plan.confirmation().as_deref()))?;
+        schema_change::apply_target(
+            &database,
+            target_schema(),
+            schema_change::Mode::Apply(plan.confirmation().as_deref()),
+        )?;
     }
-    if rebuilt { persist_release(state, &deployment, &dist_digest, &settings.directories, &settings.source_encodings, schema_transforms.as_deref(), None).await?; }
-    else if read_candidate_sources { crate::persist_folder_snapshot_with_transforms(state, &deployment, &dist_digest, schema_transforms.as_deref()).await?; }
-    else { crate::persist_folder_snapshot(state, &deployment, &dist_digest).await?; }
+    if rebuilt {
+        persist_release(
+            state,
+            &deployment,
+            &dist_digest,
+            &settings.directories,
+            &settings.source_encodings,
+            schema_transforms.as_deref(),
+            None,
+        )
+        .await?;
+    } else if read_candidate_sources {
+        crate::persist_folder_snapshot_with_transforms(state, &deployment, &dist_digest, schema_transforms.as_deref())
+            .await?;
+    } else {
+        crate::persist_folder_snapshot(state, &deployment, &dist_digest).await?;
+    }
     let mut deployments = state.deployments.write().await;
     deployments.retain(|_, served| served.id != id);
     deployments.insert(deployment.hostname.clone(), deployment.clone());
@@ -253,10 +378,24 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
     Ok(deployment)
 }
 
-pub async fn decide_app_modules(root: &Path, id: &str, source: ModuleSource) -> Result<Option<std::collections::BTreeMap<String, Value>>> {
-    ensure!(runtime::valid_app_id(id), "apps/{id} is not named after an app ID. An app ID uses lowercase letters, digits, \"_\" and \"-\".");
-    let raw_settings: Value = serde_json::from_slice(&std::fs::read(layout::settings(root, id)).with_context(|| format!("apps/{id}/konae.json is missing or not readable"))?)?;
-    ensure!(raw_settings["id"].as_str() == Some(id), "apps/{id}/konae.json names the app {}. Name the folder after the app's ID.", raw_settings["id"].as_str().unwrap_or(""));
+pub async fn decide_app_modules(
+    root: &Path,
+    id: &str,
+    source: ModuleSource,
+) -> Result<Option<std::collections::BTreeMap<String, Value>>> {
+    ensure!(
+        runtime::valid_app_id(id),
+        "apps/{id} is not named after an app ID. An app ID uses lowercase letters, digits, \"_\" and \"-\"."
+    );
+    let raw_settings: Value = serde_json::from_slice(
+        &std::fs::read(layout::settings(root, id))
+            .with_context(|| format!("apps/{id}/konae.json is missing or not readable"))?,
+    )?;
+    ensure!(
+        raw_settings["id"].as_str() == Some(id),
+        "apps/{id}/konae.json names the app {}. Name the folder after the app's ID.",
+        raw_settings["id"].as_str().unwrap_or("")
+    );
     let mut settings = Settings::read(root, id)?;
     let mut changed = false;
     for module in crate::modules::defaults().keys() {
@@ -269,7 +408,9 @@ pub async fn decide_app_modules(root: &Path, id: &str, source: ModuleSource) -> 
                 {
                     let files = settings.modules.get_mut("files").expect("files is switchable");
                     files["on"] = json!(used || legacy_file_access == Some("app-users"));
-                    if legacy_file_access == Some("app-users") { files["fileAccess"] = json!("app-users"); }
+                    if legacy_file_access == Some("app-users") {
+                        files["fileAccess"] = json!("app-users");
+                    }
                     changed = true;
                 }
             }
@@ -291,7 +432,9 @@ pub async fn decide_app_modules(root: &Path, id: &str, source: ModuleSource) -> 
             _ => {}
         }
     }
-    if !changed { return Ok(None); }
+    if !changed {
+        return Ok(None);
+    }
     settings.write(root).await?;
     eprintln!("konae: decided legacy module state for {id}");
     Ok(Some(settings.modules))
@@ -320,14 +463,23 @@ pub async fn free_hostname(state: &AppState, slug: &str, id: &str) -> (String, c
 
 pub(crate) fn read_dist(dist: &Path) -> Result<HashMap<String, Vec<u8>>> {
     let mut files = HashMap::new();
-    super::tree::visit_entries(dist, |_| true, |entry, kind| {
-        if kind.is_file() {
-            let path = entry.path();
-            let relative = path.strip_prefix(dist)?.components()
-                .map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
-            files.insert(relative, std::fs::read(path)?);
-        }
-        Ok(()) })?;
+    super::tree::visit_entries(
+        dist,
+        |_| true,
+        |entry, kind| {
+            if kind.is_file() {
+                let path = entry.path();
+                let relative = path
+                    .strip_prefix(dist)?
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                files.insert(relative, std::fs::read(path)?);
+            }
+            Ok(())
+        },
+    )?;
     Ok(files)
 }
 
@@ -346,7 +498,9 @@ pub(crate) fn version_of_digests(files: &std::collections::BTreeMap<String, Stri
 }
 
 pub fn follow_settings(state: AppState) {
-    if state.app_recovery.protects("installation") { return; }
+    if state.app_recovery.protects("installation") {
+        return;
+    }
     tokio::spawn(async move {
         let mut seen: HashMap<String, SystemTime> = HashMap::new();
         loop {
@@ -389,10 +543,20 @@ async fn reload(state: &AppState, id: &str) {
     updated.contact_email = settings.contact_email;
     updated.modules = settings.modules;
     if crate::app_accounts::policy::validate_app(&updated).is_err()
-        || crate::modules::check_method_change(&state.data_root, &updated.id, &current.sign_in_methods, &updated.sign_in_methods).is_err()
-        || (crate::app_accounts::policy::passkeys(&updated) && crate::path::read_record(state, &updated.id).is_some_and(|p| p.enabled))
+        || crate::modules::check_method_change(
+            &state.data_root,
+            &updated.id,
+            &current.sign_in_methods,
+            &updated.sign_in_methods,
+        )
+        .is_err()
+        || (crate::app_accounts::policy::passkeys(&updated)
+            && crate::path::read_record(state, &updated.id).is_some_and(|p| p.enabled))
     {
-        eprintln!("Kept the sign-in settings of {}. Check the app address, signup policy and existing accounts.", updated.id);
+        eprintln!(
+            "Kept the sign-in settings of {}. Check the app address, signup policy and existing accounts.",
+            updated.id
+        );
         return;
     }
     deployments.insert(updated.hostname.clone(), updated);
@@ -452,7 +616,8 @@ mod tests {
             settings.modules.remove("http");
             settings.write(&root).await.unwrap();
             std::fs::create_dir_all(layout::private(&root, id)).unwrap();
-            std::fs::write(layout::record(&root, id), serde_json::to_vec(&json!({"actions":actions})).unwrap()).unwrap();
+            std::fs::write(layout::record(&root, id), serde_json::to_vec(&json!({"actions":actions})).unwrap())
+                .unwrap();
             decide_app_modules(&root, id, ModuleSource::Installed).await.unwrap();
             let saved: Value = serde_json::from_slice(&std::fs::read(layout::settings(&root, id)).unwrap()).unwrap();
             assert_eq!(saved["modules"]["http"]["on"], expected_http, "{id}");
@@ -465,9 +630,21 @@ mod tests {
     async fn folder_open_decides_legacy_actions_http_and_calls_from_the_folder_sources() {
         let root = scratch();
         for (id, actions, module) in [
-            ("legacy_action_source", r#"{"version":1,"actions":{"notes.list":{"kind":"query","access":"anonymous","statement":"SELECT 1 AS n LIMIT 1","bindings":[]}}}"#, "actions"),
-            ("legacy_http_source", r#"{"version":1,"actions":{"hooks.receive":{"kind":"query","access":"anonymous","statement":"SELECT 1 AS n LIMIT 1","bindings":[],"http":{"method":"GET","path":"/hooks"}}}}"#, "http"),
-            ("legacy_call_source", r#"{"version":1,"actions":{"notify.send":{"kind":"call","access":"anonymous","method":"POST","url":"https://example.test/hook","bindings":[]}}}"#, "calls"),
+            (
+                "legacy_action_source",
+                r#"{"version":1,"actions":{"notes.list":{"kind":"query","access":"anonymous","statement":"SELECT 1 AS n LIMIT 1","bindings":[]}}}"#,
+                "actions",
+            ),
+            (
+                "legacy_http_source",
+                r#"{"version":1,"actions":{"hooks.receive":{"kind":"query","access":"anonymous","statement":"SELECT 1 AS n LIMIT 1","bindings":[],"http":{"method":"GET","path":"/hooks"}}}}"#,
+                "http",
+            ),
+            (
+                "legacy_call_source",
+                r#"{"version":1,"actions":{"notify.send":{"kind":"call","access":"anonymous","method":"POST","url":"https://example.test/hook","bindings":[]}}}"#,
+                "calls",
+            ),
         ] {
             let folder = layout::folder(&root, id);
             std::fs::create_dir_all(folder.join("app")).unwrap();
@@ -476,25 +653,50 @@ mod tests {
             std::fs::write(folder.join("app/schema.sql"), "").unwrap();
             std::fs::write(folder.join("dist/index.html"), "<!doctype html><title>Legacy</title>").unwrap();
             let mut settings = Settings::new(id, "Legacy", id, &json!({"visibility":"public"}));
-            if module != "actions" { settings.modules.insert("actions".into(), crate::modules::defaults()["actions"].clone()); settings.modules.get_mut("actions").unwrap()["on"] = json!(true); }
+            if module != "actions" {
+                settings.modules.insert("actions".into(), crate::modules::defaults()["actions"].clone());
+                settings.modules.get_mut("actions").unwrap()["on"] = json!(true);
+            }
             settings.modules.remove("http");
             settings.modules.remove("calls");
-            if module == "actions" { settings.modules.remove("actions"); }
+            if module == "actions" {
+                settings.modules.remove("actions");
+            }
             let released = crate::ReleasedSettings {
-                name: "Legacy".into(), slug: id.into(), visibility: "public".into(), signup_policy: crate::SignupPolicy::default(),
-                sign_in_methods: crate::default_sign_in_methods(), contact_email: None, manifest: json!({"visibility":"public"}),
-                actions: r#"{"version":1,"actions":{}}"#.into(), schema_sql: String::new(), schema_transforms: None, server: None, source_digest: None,
-                artifact_digest: Some("v0.9.0-artifact".into()), released_at: Some(2),
+                name: "Legacy".into(),
+                slug: id.into(),
+                visibility: "public".into(),
+                signup_policy: crate::SignupPolicy::default(),
+                sign_in_methods: crate::default_sign_in_methods(),
+                contact_email: None,
+                manifest: json!({"visibility":"public"}),
+                actions: r#"{"version":1,"actions":{}}"#.into(),
+                schema_sql: String::new(),
+                schema_transforms: None,
+                server: None,
+                source_digest: None,
+                artifact_digest: Some("v0.9.0-artifact".into()),
+                released_at: Some(2),
             };
             settings.released = Some(released.clone());
             settings.write(&root).await.unwrap();
             std::fs::create_dir_all(layout::private(&root, id)).unwrap();
-            let installed = Installed { hostname: format!("{id}.localhost"), created_at: 1, released_at: Some(2), source_digest: None, actions: released.actions.clone(), artifact_version: "v0.9.0".into(), released: Some(released) };
+            let installed = Installed {
+                hostname: format!("{id}.localhost"),
+                created_at: 1,
+                released_at: Some(2),
+                source_digest: None,
+                actions: released.actions.clone(),
+                artifact_version: "v0.9.0".into(),
+                released: Some(released),
+            };
             std::fs::write(layout::record(&root, id), serde_json::to_vec(&installed).unwrap()).unwrap();
         }
         let mut state = AppState::for_test(&root);
         state.execution_mode = crate::execution::ExecutionMode::Live;
-        for (id, module) in [("legacy_action_source", "actions"), ("legacy_http_source", "http"), ("legacy_call_source", "calls")] {
+        for (id, module) in
+            [("legacy_action_source", "actions"), ("legacy_http_source", "http"), ("legacy_call_source", "calls")]
+        {
             let deployment = open(&state, id, None).await.unwrap();
             assert!(crate::modules::is_on(&deployment.modules, module), "{id} {module}");
         }
@@ -506,15 +708,24 @@ mod tests {
         use axum::http::StatusCode;
 
         let root = scratch();
-        let route_fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-fixtures/module-http-route-0.9.0");
-        let calls_fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-fixtures/module-calls-call-0.9.0");
-        let actions_fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-fixtures/module-actions-only-0.9.0");
-        for (id, fixture) in [("legacy_http", route_fixture), ("legacy_calls", calls_fixture), ("legacy_actions_only", actions_fixture)] {
+        let route_fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-fixtures/module-http-route-0.9.0");
+        let calls_fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-fixtures/module-calls-call-0.9.0");
+        let actions_fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-fixtures/module-actions-only-0.9.0");
+        for (id, fixture) in
+            [("legacy_http", route_fixture), ("legacy_calls", calls_fixture), ("legacy_actions_only", actions_fixture)]
+        {
             let source = layout::sources(&root, id);
             std::fs::create_dir_all(&source).unwrap();
             let dist = layout::dist(&root, id);
             std::fs::create_dir_all(&dist).unwrap();
-            std::fs::write(dist.join("index.html"), "<!doctype html><title>Legacy app</title><main>Still serving</main>").unwrap();
+            std::fs::write(
+                dist.join("index.html"),
+                "<!doctype html><title>Legacy app</title><main>Still serving</main>",
+            )
+            .unwrap();
             let actions = std::fs::read_to_string(fixture.join("app/actions.json")).unwrap();
             std::fs::copy(fixture.join("app/actions.json"), source.join("actions.json")).unwrap();
             let schema = std::fs::read_to_string(fixture.join("app/schema.sql")).unwrap();
@@ -527,16 +738,33 @@ mod tests {
                 std::fs::create_dir_all(layout::data(&root, id)).unwrap();
                 initialize_database(&layout::database(&root, id)).unwrap();
                 Connection::open(layout::database(&root, id)).unwrap().execute_batch(&schema).unwrap();
-                crate::http::secrets_call(&crate::http::secrets_store(&root, id).unwrap(), id, None, "secret_set", &json!({"name":"legacy_hook","value":"legacy-route-secret-1234"})).unwrap();
+                crate::http::secrets_call(
+                    &crate::http::secrets_store(&root, id).unwrap(),
+                    id,
+                    None,
+                    "secret_set",
+                    &json!({"name":"legacy_hook","value":"legacy-route-secret-1234"}),
+                )
+                .unwrap();
             }
             std::fs::create_dir_all(layout::private(&root, id)).unwrap();
-            let installed = Installed { hostname: format!("{id}.localhost"), created_at: 1, released_at: Some(2), source_digest: None, actions, artifact_version: "v0.9.0".into(), released: None };
+            let installed = Installed {
+                hostname: format!("{id}.localhost"),
+                created_at: 1,
+                released_at: Some(2),
+                source_digest: None,
+                actions,
+                artifact_version: "v0.9.0".into(),
+                released: None,
+            };
             std::fs::write(layout::record(&root, id), serde_json::to_vec(&installed).unwrap()).unwrap();
         }
 
         let mut state = AppState::for_test(&root);
         state.execution_mode = crate::execution::ExecutionMode::Test;
-        state.deployments = std::sync::Arc::new(tokio::sync::RwLock::new(crate::load_deployments(&root, "http://localhost").await.unwrap()));
+        state.deployments = std::sync::Arc::new(tokio::sync::RwLock::new(
+            crate::load_deployments(&root, "http://localhost").await.unwrap(),
+        ));
         let loaded = state.deployments.read().await;
         let modules = |id: &str| loaded.values().find(|deployment| deployment.id == id).unwrap().modules.clone();
         assert!(modules("legacy_http")["http"]["on"] == true);
@@ -553,23 +781,38 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(crate::serve(listener, state.clone(), axum::Router::new()));
-        let static_page = reqwest::Client::new().get(format!("http://{address}/index.html"))
-            .header("host", "legacy_actions_only.localhost").send().await.unwrap();
+        let static_page = reqwest::Client::new()
+            .get(format!("http://{address}/index.html"))
+            .header("host", "legacy_actions_only.localhost")
+            .send()
+            .await
+            .unwrap();
         assert_eq!(static_page.status(), StatusCode::OK);
         assert!(static_page.text().await.unwrap().contains("Still serving"));
-        let response = reqwest::Client::new().post(format!("http://{address}/hooks/events"))
+        let response = reqwest::Client::new()
+            .post(format!("http://{address}/hooks/events"))
             .header("host", "legacy_http.localhost")
-.header("content-type", "application/json").header("X-Konae-Signature", signature).body(body.to_vec()).send().await.unwrap();
+            .header("content-type", "application/json")
+            .header("X-Konae-Signature", signature)
+            .body(body.to_vec())
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         server.abort();
-        let stored: String = Connection::open(layout::database(&root, "legacy_http")).unwrap().query_row("SELECT name FROM events", [], |row| row.get(0)).unwrap();
+        let stored: String = Connection::open(layout::database(&root, "legacy_http"))
+            .unwrap()
+            .query_row("SELECT name FROM events", [], |row| row.get(0))
+            .unwrap();
         assert_eq!(stored, "delivered");
 
-        let caller = state.deployments.read().await.values().find(|deployment| deployment.id == "legacy_calls").unwrap().clone();
+        let caller =
+            state.deployments.read().await.values().find(|deployment| deployment.id == "legacy_calls").unwrap().clone();
         assert_eq!(crate::calls::enqueue(&state, &caller, "notice.send", &json!({})).await.status(), StatusCode::OK);
         assert_eq!(crate::calls::run_once(&state).await.unwrap(), 1);
         assert_eq!(crate::calls::list_captured_requests_for_app(&state, "legacy_calls").await.unwrap().len(), 1);
-        let saved: Value = serde_json::from_slice(&std::fs::read(layout::settings(&root, "legacy_http")).unwrap()).unwrap();
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(layout::settings(&root, "legacy_http")).unwrap()).unwrap();
         assert_eq!(saved["modules"]["http"]["on"], true);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -596,7 +839,7 @@ mod tests {
         let path = layout::database(&root, id);
         Connection::open(&path)?.execute_batch(
             "ALTER TABLE notes ADD COLUMN extra TEXT;
-             INSERT INTO notes(body, extra) VALUES('kept', 'needs confirmation');"
+             INSERT INTO notes(body, extra) VALUES('kept', 'needs confirmation');",
         )?;
         let plans = FOLDER_PLANS.get();
         let error = refused(open(&state, id, None).await);
@@ -639,7 +882,9 @@ mod tests {
             for i in 0..8 {
                 let start = std::time::Instant::now();
                 let reopened = open(&state, id, None).await?;
-                if i > 0 { times.push(start.elapsed().as_micros()); }
+                if i > 0 {
+                    times.push(start.elapsed().as_micros());
+                }
                 assert_eq!(first.artifact_version, reopened.artifact_version);
                 let actual: i64 = Connection::open(&path)?.query_row("SELECT count(*) FROM notes", [], |r| r.get(0))?;
                 assert_eq!(actual, rows);
@@ -655,14 +900,27 @@ mod tests {
     async fn an_exported_folder_is_served_and_keeps_its_address_and_rows() {
         let root = scratch();
         let state = AppState::for_test(&root);
-        write_folder(&root, "notes_app", "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);");
+        write_folder(
+            &root,
+            "notes_app",
+            "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);",
+        );
         let first = open(&state, "notes_app", None).await.unwrap();
         assert_eq!(first.hostname, "notes.localhost");
         assert!(layout::record(&root, "notes_app").exists());
-        Connection::open(layout::database(&root, "notes_app")).unwrap().execute("INSERT INTO notes(body) VALUES('kept')", []).unwrap();
+        Connection::open(layout::database(&root, "notes_app"))
+            .unwrap()
+            .execute("INSERT INTO notes(body) VALUES('kept')", [])
+            .unwrap();
         let again = open(&state, "notes_app", None).await.unwrap();
-        assert_eq!((again.hostname.as_str(), again.artifact_version.as_str()), (first.hostname.as_str(), first.artifact_version.as_str()));
-        let kept: String = Connection::open(layout::database(&root, "notes_app")).unwrap().query_row("SELECT body FROM notes", [], |row| row.get(0)).unwrap();
+        assert_eq!(
+            (again.hostname.as_str(), again.artifact_version.as_str()),
+            (first.hostname.as_str(), first.artifact_version.as_str())
+        );
+        let kept: String = Connection::open(layout::database(&root, "notes_app"))
+            .unwrap()
+            .query_row("SELECT body FROM notes", [], |row| row.get(0))
+            .unwrap();
         assert_eq!(kept, "kept");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -673,8 +931,10 @@ mod tests {
         let id = "function_only";
         let state = AppState::for_test(&root);
         let input: DeployInput = serde_json::from_value(crate::functions::tests::release(
-            id, "export function handle() { return new Response('ok'); }",
-        )).unwrap();
+            id,
+            "export function handle() { return new Response('ok'); }",
+        ))
+        .unwrap();
         let sources = layout::sources(&root, id);
         std::fs::create_dir_all(sources.join("functions")).unwrap();
         for (name, source) in input.project.files {
@@ -717,22 +977,31 @@ mod tests {
 
     #[tokio::test]
     async fn a_static_folder_without_actions_or_schema_creates_no_databases_or_sdk() {
-        use axum::{extract::{Path as AxumPath, State}, http::{HeaderMap, HeaderValue, StatusCode, header}, Json};
+        use axum::{
+            Json,
+            extract::{Path as AxumPath, State},
+            http::{HeaderMap, HeaderValue, StatusCode, header},
+        };
         let root = scratch();
         let state = AppState::for_test(&root);
         write_folder(&root, "static_app", "");
         let sources = layout::sources(&root, "static_app");
         std::fs::remove_file(sources.join("actions.json")).unwrap();
         std::fs::remove_file(sources.join("schema.sql")).unwrap();
-        std::fs::write(layout::dist(&root, "static_app").join("index.html"), "<!doctype html><title>Static</title>").unwrap();
+        std::fs::write(layout::dist(&root, "static_app").join("index.html"), "<!doctype html><title>Static</title>")
+            .unwrap();
 
         let deployment = open(&state, "static_app", None).await.unwrap();
         assert!(!crate::layout::database(&root, "static_app").exists());
-        assert_eq!(crate::http::api_keys_call(&state, &deployment, "api_keys_list", &json!({})).await.unwrap()["keys"], json!([]));
+        assert_eq!(
+            crate::http::api_keys_call(&state, &deployment, "api_keys_list", &json!({})).await.unwrap()["keys"],
+            json!([])
+        );
         assert!(!crate::layout::identity(&root, "static_app").exists());
         assert!(!crate::google::client_set(&state, &deployment).unwrap().id);
         let secrets = crate::http::read_secrets(&root, "static_app").unwrap();
-        let list = crate::http::secrets_call(&secrets, "static_app", Some(&deployment), "secrets_list", &json!({})).unwrap();
+        let list =
+            crate::http::secrets_call(&secrets, "static_app", Some(&deployment), "secrets_list", &json!({})).unwrap();
         assert_eq!(list["secrets"], json!([]));
         assert!(!crate::layout::secrets(&root, "static_app").exists());
         assert_eq!(crate::calls::admin_call(&state, &deployment, &json!({})).await.unwrap()["calls"], json!([]));
@@ -743,16 +1012,24 @@ mod tests {
 
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_static("notes.localhost"));
-        let response = crate::invoke_action(State(state), AxumPath("missing.action".into()), headers, Json(json!({}))).await;
+        let response =
+            crate::invoke_action(State(state), AxumPath("missing.action".into()), headers, Json(json!({}))).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
-        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["error"], "Module actions is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run.");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap()["error"],
+            "Module actions is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run."
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
     async fn load_deployments_migrates_an_old_action_folder_and_http_returns_its_rows() {
-        use axum::{http::{HeaderValue, Request, StatusCode, header}, routing::post, Router};
+        use axum::{
+            Router,
+            http::{HeaderValue, Request, StatusCode, header},
+            routing::post,
+        };
         use tower::ServiceExt;
         let root = scratch();
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-fixtures/module-actions-0.9.0");
@@ -761,15 +1038,28 @@ mod tests {
             std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
             std::fs::copy(fixture.join(relative), destination).unwrap();
         }
-        let mut settings: Value = serde_json::from_slice(&std::fs::read(layout::settings(&root, "legacy_actions")).unwrap()).unwrap();
+        let mut settings: Value =
+            serde_json::from_slice(&std::fs::read(layout::settings(&root, "legacy_actions")).unwrap()).unwrap();
         settings["id"] = json!("legacy_actions");
         settings["slug"] = json!("legacy-actions");
         std::fs::write(layout::settings(&root, "legacy_actions"), serde_json::to_vec(&settings).unwrap()).unwrap();
         std::fs::create_dir_all(layout::dist(&root, "legacy_actions")).unwrap();
-        std::fs::write(layout::dist(&root, "legacy_actions").join("index.html"), "<!doctype html><title>Legacy actions</title>").unwrap();
+        std::fs::write(
+            layout::dist(&root, "legacy_actions").join("index.html"),
+            "<!doctype html><title>Legacy actions</title>",
+        )
+        .unwrap();
         std::fs::create_dir_all(layout::private(&root, "legacy_actions")).unwrap();
         let actions = std::fs::read_to_string(layout::sources(&root, "legacy_actions").join("actions.json")).unwrap();
-        let installed = crate::Installed { hostname: "legacy-actions.localhost".into(), created_at: 1, released_at: Some(2), source_digest: None, actions, artifact_version: "v1".into(), released: None };
+        let installed = crate::Installed {
+            hostname: "legacy-actions.localhost".into(),
+            created_at: 1,
+            released_at: Some(2),
+            source_digest: None,
+            actions,
+            artifact_version: "v1".into(),
+            released: None,
+        };
         std::fs::write(layout::record(&root, "legacy_actions"), serde_json::to_vec(&installed).unwrap()).unwrap();
         let database = layout::database(&root, "legacy_actions");
         std::fs::create_dir_all(database.parent().unwrap()).unwrap();
@@ -777,14 +1067,28 @@ mod tests {
         Connection::open(&database).unwrap().execute_batch("CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL); INSERT INTO notes(body) VALUES('kept row');").unwrap();
 
         let mut state = AppState::for_test(&root);
-        state.deployments = std::sync::Arc::new(tokio::sync::RwLock::new(crate::load_deployments(&root, "http://localhost").await.unwrap()));
+        state.deployments = std::sync::Arc::new(tokio::sync::RwLock::new(
+            crate::load_deployments(&root, "http://localhost").await.unwrap(),
+        ));
         let deployment = state.deployments.read().await["legacy-actions.localhost"].clone();
         assert!(deployment.modules["actions"]["on"] == true);
         assert!(deployment.actions.contains("notes.route") && deployment.actions.contains("notes.tick"));
         let app = Router::new().route("/_konae/actions/{name}", post(crate::invoke_action)).with_state(state);
-        let response = app.oneshot(Request::builder().method("POST").uri("/_konae/actions/notes.list").header(header::HOST, HeaderValue::from_static("legacy-actions.localhost")).header(header::CONTENT_TYPE, "application/json").body(axum::body::Body::from("{}")).unwrap()).await.unwrap();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/_konae/actions/notes.list")
+                    .header(header::HOST, HeaderValue::from_static("legacy-actions.localhost"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let body: Value = serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 16_384).await.unwrap()).unwrap();
+        let body: Value =
+            serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 16_384).await.unwrap()).unwrap();
         assert_eq!(body["result"][0]["body"], "kept row");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -792,7 +1096,8 @@ mod tests {
     #[tokio::test]
     async fn load_deployments_keeps_a_legacy_database_and_turns_actions_on_when_its_schema_is_unknown() {
         let root = scratch();
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-fixtures/module-actions-empty-0.9.0");
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-fixtures/module-actions-empty-0.9.0");
         for relative in ["konae.json", "app/actions.json", "app/schema.sql"] {
             let destination = layout::folder(&root, "legacy_empty_actions").join(relative);
             std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
@@ -804,23 +1109,46 @@ mod tests {
         settings["slug"] = json!("legacy-empty-actions");
         std::fs::write(&settings_path, serde_json::to_vec(&settings).unwrap()).unwrap();
         std::fs::create_dir_all(layout::dist(&root, "legacy_empty_actions")).unwrap();
-        std::fs::write(layout::dist(&root, "legacy_empty_actions").join("index.html"), "<!doctype html><title>Legacy static</title><main>Still here</main>").unwrap();
-        let actions = std::fs::read_to_string(layout::sources(&root, "legacy_empty_actions").join("actions.json")).unwrap();
-        let installed = crate::Installed { hostname: "legacy-empty-actions.localhost".into(), created_at: 1, released_at: Some(2), source_digest: None, actions, artifact_version: "v1".into(), released: None };
+        std::fs::write(
+            layout::dist(&root, "legacy_empty_actions").join("index.html"),
+            "<!doctype html><title>Legacy static</title><main>Still here</main>",
+        )
+        .unwrap();
+        let actions =
+            std::fs::read_to_string(layout::sources(&root, "legacy_empty_actions").join("actions.json")).unwrap();
+        let installed = crate::Installed {
+            hostname: "legacy-empty-actions.localhost".into(),
+            created_at: 1,
+            released_at: Some(2),
+            source_digest: None,
+            actions,
+            artifact_version: "v1".into(),
+            released: None,
+        };
         std::fs::create_dir_all(layout::private(&root, "legacy_empty_actions")).unwrap();
         std::fs::write(layout::record(&root, "legacy_empty_actions"), serde_json::to_vec(&installed).unwrap()).unwrap();
         let database = layout::database(&root, "legacy_empty_actions");
         std::fs::create_dir_all(database.parent().unwrap()).unwrap();
-        Connection::open(&database).unwrap().execute_batch("CREATE TABLE old_rows(value TEXT NOT NULL); INSERT INTO old_rows VALUES('keep');").unwrap();
+        Connection::open(&database)
+            .unwrap()
+            .execute_batch("CREATE TABLE old_rows(value TEXT NOT NULL); INSERT INTO old_rows VALUES('keep');")
+            .unwrap();
 
         let mut state = AppState::for_test(&root);
-        state.deployments = std::sync::Arc::new(tokio::sync::RwLock::new(crate::load_deployments(&root, "http://localhost").await.unwrap()));
-        assert!(state.deployments.read().await["legacy-empty-actions.localhost"].modules["actions"]["on"].as_bool().unwrap());
+        state.deployments = std::sync::Arc::new(tokio::sync::RwLock::new(
+            crate::load_deployments(&root, "http://localhost").await.unwrap(),
+        ));
+        assert!(
+            state.deployments.read().await["legacy-empty-actions.localhost"].modules["actions"]["on"]
+                .as_bool()
+                .unwrap()
+        );
         let deployment = open(&state, "legacy_empty_actions", None).await.unwrap();
         assert!(crate::modules::is_on(&deployment.modules, "actions"));
         let page = crate::read_artifact(&state, &deployment, "index.html").await.unwrap();
         assert!(String::from_utf8(page).unwrap().contains("Still here"));
-        let kept: String = Connection::open(&database).unwrap().query_row("SELECT value FROM old_rows", [], |row| row.get(0)).unwrap();
+        let kept: String =
+            Connection::open(&database).unwrap().query_row("SELECT value FROM old_rows", [], |row| row.get(0)).unwrap();
         assert_eq!(kept, "keep");
         assert!(database.is_file());
         let _ = std::fs::remove_dir_all(root);
@@ -850,16 +1178,40 @@ mod tests {
         }
         let dist = layout::dist(&root, "app_legacy_modules");
         std::fs::create_dir_all(&dist).unwrap();
-        std::fs::write(dist.join("index.html"), "<!doctype html><title>Legacy app</title><main>Legacy app</main>").unwrap();
+        std::fs::write(dist.join("index.html"), "<!doctype html><title>Legacy app</title><main>Legacy app</main>")
+            .unwrap();
         let state = AppState::for_test(&root);
         let deployment = open(&state, "app_legacy_modules", None).await.unwrap();
         let served = crate::read_artifact(&state, &deployment, "index.html").await.unwrap();
         assert!(String::from_utf8(served).unwrap().contains("Legacy app"));
         let listed = crate::modules::read(&state, &deployment);
         assert_eq!(listed["modules"]["actions"]["state"]["on"], false);
-        let rewritten: serde_json::Value = serde_json::from_slice(&std::fs::read(layout::settings(&root, "app_legacy_modules")).unwrap()).unwrap();
+        let rewritten: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(layout::settings(&root, "app_legacy_modules")).unwrap()).unwrap();
         assert_eq!(rewritten["modules"]["files"]["on"], false);
-        assert_eq!(rewritten["modules"].as_object().unwrap().keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(), ["actions", "auth", "calls", "documents", "file-intake", "files", "functions", "http", "mcp", "ocr", "search", "seo"].into());
+        assert_eq!(
+            rewritten["modules"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<std::collections::BTreeSet<_>>(),
+            [
+                "actions",
+                "auth",
+                "calls",
+                "documents",
+                "file-intake",
+                "files",
+                "functions",
+                "http",
+                "mcp",
+                "ocr",
+                "search",
+                "seo"
+            ]
+            .into()
+        );
         assert!(!layout::database(&root, "app_legacy_modules").exists());
         assert_eq!(rewritten["modules"]["seo"]["on"], false);
         assert_eq!(rewritten["modules"]["ocr"]["on"], false);
@@ -868,19 +1220,32 @@ mod tests {
 
     #[tokio::test]
     async fn a_0_9_0_folder_with_uploads_keeps_files_served_after_migration() {
-        use axum::{extract::{Path as AxumPath, State}, http::{HeaderMap, HeaderValue, StatusCode, header}};
+        use axum::{
+            extract::{Path as AxumPath, State},
+            http::{HeaderMap, HeaderValue, StatusCode, header},
+        };
         let root = scratch();
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-fixtures/module-files-0.9.0");
         for relative in ["konae.json", "app/actions.json", "app/schema.sql"] {
             let destination = layout::folder(&root, "legacy_uploads").join(relative);
             std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
-            let source = if relative == "konae.json" { fixture.join(relative) } else { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-fixtures/module-mechanism-0.9.0").join(relative) };
+            let source = if relative == "konae.json" {
+                fixture.join(relative)
+            } else {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../test-fixtures/module-mechanism-0.9.0")
+                    .join(relative)
+            };
             std::fs::copy(source, destination).unwrap();
         }
         let index = layout::files(&root, "legacy_uploads");
         std::fs::create_dir_all(&index).unwrap();
         std::fs::copy(fixture.join("files-index.json"), index.join("index.json")).unwrap();
-        std::fs::copy(fixture.join("files-018f2b2c-4a10-7a01-8000-000000000001.blob"), index.join("018f2b2c-4a10-7a01-8000-000000000001.blob")).unwrap();
+        std::fs::copy(
+            fixture.join("files-018f2b2c-4a10-7a01-8000-000000000001.blob"),
+            index.join("018f2b2c-4a10-7a01-8000-000000000001.blob"),
+        )
+        .unwrap();
         let dist = layout::dist(&root, "legacy_uploads");
         std::fs::create_dir_all(&dist).unwrap();
         std::fs::write(dist.join("index.html"), "<!doctype html><title>Legacy uploads</title>").unwrap();
@@ -888,11 +1253,14 @@ mod tests {
         let deployment = open(&state, "legacy_uploads", None).await.unwrap();
         assert_eq!(deployment.modules["files"]["on"], true);
         assert_eq!(deployment.modules["auth"]["on"], true);
-        let rewritten: Value = serde_json::from_slice(&std::fs::read(layout::settings(&root, "legacy_uploads")).unwrap()).unwrap();
+        let rewritten: Value =
+            serde_json::from_slice(&std::fs::read(layout::settings(&root, "legacy_uploads")).unwrap()).unwrap();
         assert_eq!(rewritten["modules"]["files"]["on"], true);
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_static("legacy-uploads.localhost"));
-        let response = crate::files::serve_file(State(state), AxumPath("018f2b2c-4a10-7a01-8000-000000000001".into()), headers).await;
+        let response =
+            crate::files::serve_file(State(state), AxumPath("018f2b2c-4a10-7a01-8000-000000000001".into()), headers)
+                .await;
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
         assert_eq!(bytes.as_ref(), b"legacy file\n");
@@ -901,7 +1269,10 @@ mod tests {
 
     #[tokio::test]
     async fn konae_deployment_loading_migrates_legacy_files_before_serving_and_keeps_unused_files_off() {
-        use axum::{http::{HeaderMap, HeaderValue, Request, StatusCode, header}, Router};
+        use axum::{
+            Router,
+            http::{HeaderMap, HeaderValue, Request, StatusCode, header},
+        };
         use tower::ServiceExt;
         let root = scratch();
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-fixtures");
@@ -909,7 +1280,8 @@ mod tests {
             let source = fixtures.join(fixture);
             let folder = layout::folder(&root, id);
             std::fs::create_dir_all(folder.join("app")).unwrap();
-            let mut settings: Value = serde_json::from_slice(&std::fs::read(source.join("konae.json")).unwrap()).unwrap();
+            let mut settings: Value =
+                serde_json::from_slice(&std::fs::read(source.join("konae.json")).unwrap()).unwrap();
             settings["id"] = json!(id);
             std::fs::write(layout::settings(&root, id), serde_json::to_vec(&settings).unwrap()).unwrap();
             let actions = fixtures.join("module-mechanism-0.9.0/app/actions.json");
@@ -923,10 +1295,22 @@ mod tests {
                 let data = layout::files(&root, id);
                 std::fs::create_dir_all(&data).unwrap();
                 std::fs::copy(source.join("files-index.json"), data.join("index.json")).unwrap();
-                std::fs::copy(source.join("files-018f2b2c-4a10-7a01-8000-000000000001.blob"), data.join("018f2b2c-4a10-7a01-8000-000000000001.blob")).unwrap();
+                std::fs::copy(
+                    source.join("files-018f2b2c-4a10-7a01-8000-000000000001.blob"),
+                    data.join("018f2b2c-4a10-7a01-8000-000000000001.blob"),
+                )
+                .unwrap();
             }
             std::fs::create_dir_all(layout::private(&root, id)).unwrap();
-            let installed = crate::Installed { hostname: format!("{id}.localhost"), created_at:1, released_at:Some(2), source_digest:None, actions:include_str!("../../../test-fixtures/module-mechanism-0.9.0/app/actions.json").into(), artifact_version:"v1".into(), released:None };
+            let installed = crate::Installed {
+                hostname: format!("{id}.localhost"),
+                created_at: 1,
+                released_at: Some(2),
+                source_digest: None,
+                actions: include_str!("../../../test-fixtures/module-mechanism-0.9.0/app/actions.json").into(),
+                artifact_version: "v1".into(),
+                released: None,
+            };
             std::fs::write(layout::record(&root, id), serde_json::to_vec(&installed).unwrap()).unwrap();
         };
         install_fixture("legacy_uploads", "module-files-0.9.0", true);
@@ -949,13 +1333,17 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_static("legacy_uploads.localhost"));
         headers.insert(header::COOKIE, format!("konae_app_session={}", session.token).parse().unwrap());
-        let request = Request::builder().uri("/_konae/files/018f2b2c-4a10-7a01-8000-000000000001").body(axum::body::Body::empty()).unwrap();
+        let request = Request::builder()
+            .uri("/_konae/files/018f2b2c-4a10-7a01-8000-000000000001")
+            .body(axum::body::Body::empty())
+            .unwrap();
         let mut request = request;
         *request.headers_mut() = headers;
         let response = crate::stack(state.clone(), Router::new()).oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(axum::body::to_bytes(response.into_body(), 1024).await.unwrap().as_ref(), b"legacy file\n");
-        let persisted: Value = serde_json::from_slice(&std::fs::read(layout::settings(&root, "legacy_uploads")).unwrap()).unwrap();
+        let persisted: Value =
+            serde_json::from_slice(&std::fs::read(layout::settings(&root, "legacy_uploads")).unwrap()).unwrap();
         assert_eq!(persisted["modules"]["files"]["on"], true);
         let _ = tokio::fs::remove_dir_all(root).await;
     }
@@ -1037,10 +1425,18 @@ mod tests {
                     let settings = Settings::new(&id, "Notes", &id, &json!({"version":1,"visibility":"public"}));
                     std::fs::create_dir_all(layout::folder(&root, &id))?;
                     std::fs::write(layout::settings(&root, &id), serde_json::to_vec(&settings)?)?;
-                    let app = settings.deployment(Installed {
-                        hostname: format!("{id}.localhost"), created_at: 1, released_at: Some(2),
-                        source_digest: None, actions: actions.clone(), artifact_version: "v1".into(), released: None,
-                    }, &state.public_origin);
+                    let app = settings.deployment(
+                        Installed {
+                            hostname: format!("{id}.localhost"),
+                            created_at: 1,
+                            released_at: Some(2),
+                            source_digest: None,
+                            actions: actions.clone(),
+                            artifact_version: "v1".into(),
+                            released: None,
+                        },
+                        &state.public_origin,
+                    );
                     live.insert(app.hostname.clone(), app);
                 }
             }
@@ -1058,8 +1454,12 @@ mod tests {
                     }
                     let elapsed = start.elapsed().as_nanos();
                     assert_eq!(len, count);
-                    if phase == "poll" { assert_eq!(seen.len(), count); }
-                    if run >= 5 { samples.push(elapsed); }
+                    if phase == "poll" {
+                        assert_eq!(seen.len(), count);
+                    }
+                    if run >= 5 {
+                        samples.push(elapsed);
+                    }
                 }
                 samples.sort_unstable();
                 eprintln!("settings case={phase}_{count} n=31 p50={} p95={} ns", samples[15], samples[29]);
@@ -1072,7 +1472,11 @@ mod tests {
     async fn follow_settings_reapplies_a_hand_edited_module_state() {
         let root = scratch();
         let state = AppState::for_test(&root);
-        write_folder(&root, "notes_app", "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);");
+        write_folder(
+            &root,
+            "notes_app",
+            "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);",
+        );
         open(&state, "notes_app", None).await.unwrap();
         follow_settings(state.clone());
         tokio::time::sleep(Duration::from_millis(600)).await;
@@ -1082,10 +1486,14 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 let current = state.deployments.read().await.values().next().unwrap().clone();
-                if current.modules["seo"]["on"] == true { break current; }
+                if current.modules["seo"]["on"] == true {
+                    break current;
+                }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         let current = state.deployments.read().await.values().next().unwrap().clone();
         assert_eq!(current.modules["seo"]["on"], true);
         std::fs::remove_dir_all(root).unwrap();
@@ -1095,15 +1503,23 @@ mod tests {
     async fn restarting_a_source_ahead_folder_keeps_the_applied_access_actions_and_rows() {
         let root = scratch();
         let first_state = AppState::for_test(&root);
-        write_folder(&root, "notes_app", "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);");
+        write_folder(
+            &root,
+            "notes_app",
+            "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);",
+        );
         let first = open(&first_state, "notes_app", None).await.unwrap();
-        Connection::open(layout::database(&root, "notes_app")).unwrap()
-            .execute("INSERT INTO notes(body) VALUES('applied row')", []).unwrap();
+        Connection::open(layout::database(&root, "notes_app"))
+            .unwrap()
+            .execute("INSERT INTO notes(body) VALUES('applied row')", [])
+            .unwrap();
 
         let mut draft = crate::sources::read(&root, "notes_app").await.unwrap().unwrap();
         draft["name"] = serde_json::json!("Draft name");
         draft["slug"] = serde_json::json!("draft-name");
-        draft["files"]["actions.json"] = serde_json::json!(r#"{"version":1,"actions":{"draft.only":{"kind":"query","access":"anonymous","statement":"SELECT body FROM notes ORDER BY id LIMIT 50","bindings":[]}}}"#);
+        draft["files"]["actions.json"] = serde_json::json!(
+            r#"{"version":1,"actions":{"draft.only":{"kind":"query","access":"anonymous","statement":"SELECT body FROM notes ORDER BY id LIMIT 50","bindings":[]}}}"#
+        );
         draft["files"]["schema.sql"] = serde_json::json!("CREATE TABLE draft_only(id INTEGER PRIMARY KEY);");
         draft["manifest"]["visibility"] = serde_json::json!("private");
         draft["manifest"]["fileAccess"] = serde_json::json!("app-users");
@@ -1117,8 +1533,10 @@ mod tests {
         assert!(running.manifest.get("fileAccess").is_none());
         assert_eq!(running.actions, ACTIONS);
         assert!(running.released_schema.contains("CREATE TABLE IF NOT EXISTS notes"));
-        let row: String = Connection::open(layout::database(&root, "notes_app")).unwrap()
-            .query_row("SELECT body FROM notes", [], |row| row.get(0)).unwrap();
+        let row: String = Connection::open(layout::database(&root, "notes_app"))
+            .unwrap()
+            .query_row("SELECT body FROM notes", [], |row| row.get(0))
+            .unwrap();
         assert_eq!(row, "applied row");
         assert_eq!(running.artifact_version, first.artifact_version);
         std::fs::remove_dir_all(root).unwrap();
@@ -1129,21 +1547,38 @@ mod tests {
         let root = scratch();
         let mut state = AppState::for_test(&root);
         state.execution_mode = crate::execution::ExecutionMode::Test;
-        write_folder(&root, "notes_app", "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);");
+        write_folder(
+            &root,
+            "notes_app",
+            "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);",
+        );
         let first = open(&state, "notes_app", None).await.unwrap();
         let database = layout::database(&root, "notes_app");
         Connection::open(&database).unwrap().execute("INSERT INTO notes(body) VALUES('kept')", []).unwrap();
         let original_artifact = first.artifact_version.clone();
-        std::fs::write(layout::sources(&root, "notes_app").join("schema.sql"), "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL, extra TEXT);").unwrap();
+        std::fs::write(
+            layout::sources(&root, "notes_app").join("schema.sql"),
+            "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL, extra TEXT);",
+        )
+        .unwrap();
 
         let restarted = open(&state, "notes_app", None).await.unwrap();
 
         assert_eq!(restarted.artifact_version, original_artifact);
         assert!(restarted.released_schema.contains("extra TEXT"));
-        assert!(crate::table_columns(&Connection::open(&database).unwrap(), "notes").unwrap().iter().any(|column| column["name"] == "extra"));
-        let kept: String = Connection::open(&database).unwrap().query_row("SELECT body FROM notes", [], |row| row.get(0)).unwrap();
+        assert!(
+            crate::table_columns(&Connection::open(&database).unwrap(), "notes")
+                .unwrap()
+                .iter()
+                .any(|column| column["name"] == "extra")
+        );
+        let kept: String =
+            Connection::open(&database).unwrap().query_row("SELECT body FROM notes", [], |row| row.get(0)).unwrap();
         assert_eq!(kept, "kept");
-        assert_eq!(restarted.source_digest.as_deref(), Some(crate::sources::digest_folder(&layout::sources(&root, "notes_app")).await.unwrap().as_str()));
+        assert_eq!(
+            restarted.source_digest.as_deref(),
+            Some(crate::sources::digest_folder(&layout::sources(&root, "notes_app")).await.unwrap().as_str())
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1152,7 +1587,11 @@ mod tests {
         let root = scratch();
         let mut state = AppState::for_test(&root);
         state.execution_mode = crate::execution::ExecutionMode::Test;
-        write_folder(&root, "notes_app", "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);");
+        write_folder(
+            &root,
+            "notes_app",
+            "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);",
+        );
         open(&state, "notes_app", None).await.unwrap();
         let database = layout::database(&root, "notes_app");
         let before = crate::schema_transform::fingerprint(&Connection::open(&database).unwrap()).unwrap();
@@ -1165,16 +1604,25 @@ mod tests {
                 "before": before,
                 "after": crate::schema_transform::fingerprint_schema(schema).unwrap(),
                 "maxRows": 10,
-                "statements": ["ALTER TABLE notes ADD COLUMN extra TEXT"] }] }).to_string();
+                "statements": ["ALTER TABLE notes ADD COLUMN extra TEXT"] }] })
+        .to_string();
         std::fs::write(layout::sources(&root, "notes_app").join("schema.sql"), schema).unwrap();
         std::fs::write(layout::sources(&root, "notes_app").join("schema-transforms.json"), &document).unwrap();
 
         let running = open(&state, "notes_app", None).await.unwrap();
 
-        assert!(crate::table_columns(&Connection::open(&database).unwrap(), "notes").unwrap().iter().any(|column| column["name"] == "extra"));
+        assert!(
+            crate::table_columns(&Connection::open(&database).unwrap(), "notes")
+                .unwrap()
+                .iter()
+                .any(|column| column["name"] == "extra")
+        );
         let settings = Settings::read(&root, "notes_app").unwrap();
         assert_eq!(settings.released.unwrap().schema_transforms.as_deref(), Some(document.as_str()));
-        assert_eq!(running.artifact_version, format!("v{}", &version_of(&read_dist(&layout::dist(&root, "notes_app")).unwrap())[..32]));
+        assert_eq!(
+            running.artifact_version,
+            format!("v{}", &version_of(&read_dist(&layout::dist(&root, "notes_app")).unwrap())[..32])
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1182,13 +1630,18 @@ mod tests {
     async fn a_start_keeps_the_release_time_until_the_files_change() {
         let root = scratch();
         let state = AppState::for_test(&root);
-        write_folder(&root, "notes_app", "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);");
+        write_folder(
+            &root,
+            "notes_app",
+            "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);",
+        );
         let first = open(&state, "notes_app", None).await.unwrap();
         assert!(first.released_at >= first.created_at);
         tokio::time::sleep(Duration::from_millis(5)).await;
         let same = open(&state, "notes_app", None).await.unwrap();
         assert_eq!(same.released_at, first.released_at, "the same dist/ is the same release");
-        std::fs::write(layout::dist(&root, "notes_app").join("index.html"), "<!doctype html><main>Notes 2</main>").unwrap();
+        std::fs::write(layout::dist(&root, "notes_app").join("index.html"), "<!doctype html><main>Notes 2</main>")
+            .unwrap();
         let changed = open(&state, "notes_app", None).await.unwrap();
         assert!(changed.released_at > first.released_at, "new files are a new release");
         assert_eq!(changed.created_at, first.created_at);
@@ -1199,14 +1652,19 @@ mod tests {
     async fn a_start_names_the_sources_its_release_was_built_from() {
         let root = scratch();
         let state = AppState::for_test(&root);
-        write_folder(&root, "notes_app", "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);");
+        write_folder(
+            &root,
+            "notes_app",
+            "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);",
+        );
         let app = layout::sources(&root, "notes_app");
         let first = open(&state, "notes_app", None).await.unwrap();
         assert_eq!(first.source_digest.as_deref(), Some(crate::sources::digest_folder(&app).await.unwrap().as_str()));
         std::fs::write(app.join("index.html"), "<main>edited</main>").unwrap();
         let same = open(&state, "notes_app", None).await.unwrap();
         assert_eq!(same.source_digest, first.source_digest);
-        std::fs::write(layout::dist(&root, "notes_app").join("index.html"), "<!doctype html><main>edited</main>").unwrap();
+        std::fs::write(layout::dist(&root, "notes_app").join("index.html"), "<!doctype html><main>edited</main>")
+            .unwrap();
         let rebuilt = open(&state, "notes_app", None).await.unwrap();
         assert_eq!(rebuilt.source_digest.as_deref(), Some(crate::sources::digest_folder(&app).await.unwrap().as_str()));
         assert_ne!(rebuilt.source_digest, first.source_digest);
@@ -1217,10 +1675,18 @@ mod tests {
     async fn a_taken_slug_hostname_gets_a_code_suffix() {
         let root = scratch();
         let state = AppState::for_test(&root);
-        write_folder(&root, "notes_app", "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);");
+        write_folder(
+            &root,
+            "notes_app",
+            "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);",
+        );
         let first = open(&state, "notes_app", None).await.unwrap();
         assert_eq!(first.hostname, "notes.localhost");
-        write_folder(&root, "notes_other", "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);");
+        write_folder(
+            &root,
+            "notes_other",
+            "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);",
+        );
         let path = layout::settings(&root, "notes_other");
         let mut settings: Settings = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         settings.slug = "notes".into();
@@ -1236,7 +1702,11 @@ mod tests {
     async fn folder_migrates_the_legacy_file_access_option() {
         let root = scratch();
         let state = AppState::for_test(&root);
-        write_folder(&root, "notes_app", "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);");
+        write_folder(
+            &root,
+            "notes_app",
+            "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);",
+        );
         open(&state, "notes_app", None).await.unwrap();
         let path = layout::settings(&root, "notes_app");
         let mut settings: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -1257,7 +1727,11 @@ mod tests {
     async fn the_settings_watcher_applies_operator_policy_without_applying_source_drafts() {
         let root = scratch();
         let state = AppState::for_test(&root);
-        write_folder(&root, "notes_app", "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);");
+        write_folder(
+            &root,
+            "notes_app",
+            "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);",
+        );
         let deployment = open(&state, "notes_app", None).await.unwrap();
         let mut source = crate::sources::read(&root, "notes_app").await.unwrap().unwrap();
         source["manifest"]["visibility"] = serde_json::json!("private");
@@ -1270,7 +1744,10 @@ mod tests {
         settings.signup_policy = crate::SignupPolicy::from_input(crate::SignupMode::Invitation, &[]).unwrap();
         settings.write(&root).await.unwrap();
         for _ in 0..20 {
-            if state.deployments.read().await[&deployment.hostname].signup_policy.mode == crate::SignupMode::Invitation { break; }
+            if state.deployments.read().await[&deployment.hostname].signup_policy.mode == crate::SignupMode::Invitation
+            {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let running = state.deployments.read().await[&deployment.hostname].clone();
@@ -1284,11 +1761,20 @@ mod tests {
     async fn a_change_that_loses_data_waits_for_its_confirmation() {
         let root = scratch();
         let state = AppState::for_test(&root);
-        write_folder(&root, "notes_app", "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL, extra TEXT);");
+        write_folder(
+            &root,
+            "notes_app",
+            "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL, extra TEXT);",
+        );
         open(&state, "notes_app", None).await.unwrap();
-        std::fs::write(layout::sources(&root, "notes_app").join("schema.sql"), "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);").unwrap();
+        std::fs::write(
+            layout::sources(&root, "notes_app").join("schema.sql"),
+            "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);",
+        )
+        .unwrap();
         open(&state, "notes_app", None).await.unwrap();
-        std::fs::write(layout::dist(&root, "notes_app").join("index.html"), "<!doctype html><main>rebuilt</main>").unwrap();
+        std::fs::write(layout::dist(&root, "notes_app").join("index.html"), "<!doctype html><main>rebuilt</main>")
+            .unwrap();
         let refused = refused(open(&state, "notes_app", None).await);
         assert!(refused.contains("loses data") && refused.contains(CONFIRM_SCHEMA), "{refused}");
         let confirmation = refused.rsplit('=').next().unwrap().trim_end_matches('.').to_owned();
@@ -1300,8 +1786,13 @@ mod tests {
     async fn a_folder_that_breaks_a_release_check_is_refused() {
         let root = scratch();
         let state = AppState::for_test(&root);
-        write_folder(&root, "notes_app", "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);");
-        std::fs::write(layout::sources(&root, "notes_app").join("actions.json"), ACTIONS.replace(" LIMIT 50", "")).unwrap();
+        write_folder(
+            &root,
+            "notes_app",
+            "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);",
+        );
+        std::fs::write(layout::sources(&root, "notes_app").join("actions.json"), ACTIONS.replace(" LIMIT 50", ""))
+            .unwrap();
         let refused = refused(open(&state, "notes_app", None).await);
         assert!(refused.contains("LIMIT"), "{refused}");
         assert!(!layout::record(&root, "notes_app").exists());

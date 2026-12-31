@@ -2,7 +2,10 @@ use super::*;
 use rusqlite::Connection;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{ thread, time::{Duration, Instant}, };
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
 
 struct Fixture {
     root: PathBuf,
@@ -39,16 +42,12 @@ impl Fixture {
             operations: vec![],
             client: None,
         };
-        Self {
-            root,
-            path,
-            program: Arc::new(program),
-            function,
-        }
+        Self { root, path, program: Arc::new(program), function }
     }
     fn config(&self, method: &str, key: &str) -> InvocationConfig {
         let body = br#"{"quantity":7}"#;
-        let headers = vec![ ("content-type".into(), "application/json".into()), ("accept".into(), "application/json".into()), ];
+        let headers =
+            vec![("content-type".into(), "application/json".into()), ("accept".into(), "application/json".into())];
         InvocationConfig {
             app_id: "test-app".into(),
             release_id: "test-release".into(),
@@ -78,24 +77,15 @@ impl Fixture {
     fn state(&self) -> (i64, i64, i64) {
         let db = Connection::open(&self.path).unwrap();
         (
-            db.query_row("SELECT quantity FROM orders WHERE id=1 LIMIT 1", [], |r| {
-                r.get(0)
-            })
-            .unwrap(),
-            db.query_row("SELECT count(*) FROM audit LIMIT 1", [], |r| r.get(0))
-                .unwrap(),
-            db.query_row("SELECT count(*) FROM leaked LIMIT 1", [], |r| r.get(0))
-                .unwrap(),
+            db.query_row("SELECT quantity FROM orders WHERE id=1 LIMIT 1", [], |r| r.get(0)).unwrap(),
+            db.query_row("SELECT count(*) FROM audit LIMIT 1", [], |r| r.get(0)).unwrap(),
+            db.query_row("SELECT count(*) FROM leaked LIMIT 1", [], |r| r.get(0)).unwrap(),
         )
     }
     fn receipts(&self) -> i64 {
         Connection::open(&self.path)
             .unwrap()
-            .query_row(
-                "SELECT count(*) FROM __konae_function_receipts LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("SELECT count(*) FROM __konae_function_receipts LIMIT 1", [], |r| r.get(0))
             .unwrap_or(0)
     }
 }
@@ -109,7 +99,9 @@ fn budget() -> Budget {
     Budget::new(Duration::from_secs(5))
 }
 fn output(status: u16) -> Output {
-    Output { status, headers: vec![ ("content-type".into(), "application/json".into()), ("x-app-test".into(), "seen=1".into()), ],
+    Output {
+        status,
+        headers: vec![("content-type".into(), "application/json".into()), ("x-app-test".into(), "seen=1".into())],
         body: if status == 204 { String::new() } else { "{\"ok\":true}".into() },
     }
 }
@@ -134,7 +126,9 @@ fn commits_all_named_actions_and_receipt_marker_together() {
     assert_eq!(fixture.state(), (7, 1, 0));
     assert_eq!(fixture.receipts(), 1);
     let stored: String = Connection::open(&fixture.path)
-.unwrap().query_row("SELECT response_json FROM __konae_function_receipts LIMIT 1", [], |row| row.get(0)).unwrap();
+        .unwrap()
+        .query_row("SELECT response_json FROM __konae_function_receipts LIMIT 1", [], |row| row.get(0))
+        .unwrap();
     assert_eq!(stored, RECEIPT_RESPONSE_MARKER);
     match admit(fixture.config("POST", "commit"), budget()).unwrap() {
         Admission::Replay(error) => {
@@ -155,7 +149,11 @@ fn legacy_response_receipt_is_read_without_migration_or_response_replay() {
     legacy.headers.push(("set-cookie".into(), "seen=1; Path=/; HttpOnly".into()));
     let legacy_response = serde_json::to_string(&legacy).unwrap();
     let db = Connection::open(&fixture.path).unwrap();
-    db.execute("UPDATE __konae_function_receipts SET response_json=?1 WHERE idempotency_key='legacy'", [&legacy_response]).unwrap();
+    db.execute(
+        "UPDATE __konae_function_receipts SET response_json=?1 WHERE idempotency_key='legacy'",
+        [&legacy_response],
+    )
+    .unwrap();
     drop(db);
 
     let fingerprint = lookup_receipt(&fixture.path, Some("alice"), "orders", "legacy", &budget()).unwrap().unwrap();
@@ -164,7 +162,9 @@ fn legacy_response_receipt_is_read_without_migration_or_response_replay() {
         admit(fixture.config("POST", "legacy"), budget()).unwrap(),
         Admission::Replay(error) if error.code == IDEMPOTENCY_REPLAY_CODE));
     let preserved: String = Connection::open(&fixture.path)
-.unwrap().query_row("SELECT response_json FROM __konae_function_receipts LIMIT 1", [], |row| row.get(0)).unwrap();
+        .unwrap()
+        .query_row("SELECT response_json FROM __konae_function_receipts LIMIT 1", [], |row| row.get(0))
+        .unwrap();
     assert_eq!(preserved, legacy_response);
     assert_eq!(fixture.state(), (7, 1, 0));
 }
@@ -178,7 +178,9 @@ fn transaction_recheck_refuses_a_receipt_after_row_access_changes() {
     Connection::open(&fixture.path).unwrap().execute("UPDATE orders SET owner_id='bob' WHERE id=1", []).unwrap();
 
     let replay = admit(fixture.config("POST", "revoked-row"), budget()).unwrap();
-    let Admission::Replay(error) = replay else { panic!("expected a replay refusal"); };
+    let Admission::Replay(error) = replay else {
+        panic!("expected a replay refusal");
+    };
     assert_eq!(error.code, IDEMPOTENCY_REPLAY_CODE);
     assert_eq!(error.status, 409);
     assert!(error.message.contains("authorized read"));
@@ -198,7 +200,10 @@ fn abort_or_drop_after_update_reverts_every_action() {
     let mut invocation = fixture.run("aborted");
     change(&mut invocation);
     invocation.abort().unwrap();
-    assert_eq!(invocation.action("orders.update", &json!({"id":1,"quantity":8})).unwrap_err().code, "function.invocation-closed");
+    assert_eq!(
+        invocation.action("orders.update", &json!({"id":1,"quantity":8})).unwrap_err().code,
+        "function.invocation-closed"
+    );
     assert_eq!(invocation.finish(output(200)).unwrap_err().code, "function.invocation-closed");
     assert_eq!(fixture.state(), (2, 0, 0));
     assert_eq!(fixture.receipts(), 0);
@@ -255,10 +260,16 @@ fn get_rejects_mutation_and_uses_read_only_connection() {
     let fixture = Fixture::new();
     let mut config = fixture.config("GET", "");
     config.idempotency_key = None;
-    let mut invocation = match admit(config, budget()).unwrap() { Admission::Run(i) => i, _ => panic!(), };
+    let mut invocation = match admit(config, budget()).unwrap() {
+        Admission::Run(i) => i,
+        _ => panic!(),
+    };
     invocation.action("orders.read", &json!({})).unwrap();
     assert!(invocation.connection.as_ref().unwrap().db().is_readonly("main").unwrap());
-    assert_eq!(invocation.action("orders.update", &json!({"id":1,"quantity":7})).unwrap_err().code, "function.get-mutation");
+    assert_eq!(
+        invocation.action("orders.update", &json!({"id":1,"quantity":7})).unwrap_err().code,
+        "function.get-mutation"
+    );
     assert_eq!(fixture.state(), (2, 0, 0));
     assert_eq!(fixture.receipts(), 0);
 }
@@ -271,7 +282,10 @@ fn no_actions_never_opens_database_even_for_post() {
     config.function.actions.clear();
     config.database = Some(absent.clone());
     config.idempotency_key = None;
-    let invocation = match admit(config, budget()).unwrap() { Admission::Run(i) => i, _ => panic!(), };
+    let invocation = match admit(config, budget()).unwrap() {
+        Admission::Run(i) => i,
+        _ => panic!(),
+    };
     assert!(invocation.connection.is_none());
     invocation.finish(output(200)).unwrap();
     assert!(!absent.exists());
@@ -323,8 +337,10 @@ fn deadline_before_commit_rolls_back_and_after_commit_is_unknown() {
         _ => panic!(),
     };
     change(&mut invocation);
-    invocation.connection.as_ref().unwrap().db().wal_hook(Some(|_, _| { thread::sleep(Duration::from_millis(80));
-            Ok(()) }));
+    invocation.connection.as_ref().unwrap().db().wal_hook(Some(|_, _| {
+        thread::sleep(Duration::from_millis(80));
+        Ok(())
+    }));
     assert_eq!(invocation.finish(output(200)).unwrap_err().code, "mutation_outcome_unknown");
     assert!(request.mutation_outcome().may_have_committed());
     assert_eq!(fixture.state(), (7, 1, 0));
@@ -349,7 +365,10 @@ fn expired_budget_refuses_receipt_and_write_lock_wait_is_bounded() {
     let mut invocation = fixture.run("existing");
     change(&mut invocation);
     invocation.finish(output(200)).unwrap();
-    assert_eq!(admit(fixture.config("POST", "existing"), Budget::until(Instant::now())).err().unwrap().code, "deadline_exceeded");
+    assert_eq!(
+        admit(fixture.config("POST", "existing"), Budget::until(Instant::now())).err().unwrap().code,
+        "deadline_exceeded"
+    );
     let locked = Connection::open(&fixture.path).unwrap();
     locked.execute_batch("BEGIN IMMEDIATE").unwrap();
     let start = Instant::now();
@@ -365,23 +384,13 @@ fn expired_budget_refuses_receipt_and_write_lock_wait_is_bounded() {
 fn invalid_output_does_not_commit() {
     let fixture = Fixture::new();
     for (key, bad) in [
-        (
-            "status",
-            Output { status: 101,..output(200) },
-        ),
-        (
-            "header",
-            Output { headers: vec![("x-test".into(), "ok\r\ninjected: true".into())],..output(200) },
-        ),
-        (
-            "length",
-            Output { headers: vec![("content-length".into(), "999".into())],..output(200) },
-        ),
-        (
-            "reserved-header",
-            Output { headers: vec![("set-cookie".into(), "test".into())],..output(200) },
-        ),
-        ("size", Output { body: "x".repeat(MAX_RESPONSE_BYTES),..output(200) }), ] { let mut invocation = fixture.run(key);
+        ("status", Output { status: 101, ..output(200) }),
+        ("header", Output { headers: vec![("x-test".into(), "ok\r\ninjected: true".into())], ..output(200) }),
+        ("length", Output { headers: vec![("content-length".into(), "999".into())], ..output(200) }),
+        ("reserved-header", Output { headers: vec![("set-cookie".into(), "test".into())], ..output(200) }),
+        ("size", Output { body: "x".repeat(MAX_RESPONSE_BYTES), ..output(200) }),
+    ] {
+        let mut invocation = fixture.run(key);
         change(&mut invocation);
         assert!(invocation.finish(bad).is_err());
         assert_eq!(fixture.state(), (2, 0, 0));
@@ -398,7 +407,8 @@ fn platform_response_headers_are_refused() {
         "Set-Cookie",
         "service-worker-allowed",
         "Clear-Site-Data",
-    ] { let response = Output { headers: vec![(name.into(), "test".into())],..output(200) };
+    ] {
+        let response = Output { headers: vec![(name.into(), "test".into())], ..output(200) };
         let error = validate_output(&response).unwrap_err();
         assert_eq!(error.code, "function.output-invalid", "{name}");
     }
@@ -410,14 +420,18 @@ fn forged_receipt_schema_and_attached_trigger_are_rejected() {
     let db = Connection::open(&fixture.path).unwrap();
     db.execute_batch("CREATE TABLE __konae_function_receipts(secret TEXT)").unwrap();
     assert_eq!(
-        lookup_receipt(&fixture.path, Some("alice"), "orders", "forged", &budget()).unwrap_err().code, "function.receipts-invalid");
+        lookup_receipt(&fixture.path, Some("alice"), "orders", "forged", &budget()).unwrap_err().code,
+        "function.receipts-invalid"
+    );
     assert_eq!(admit(fixture.config("POST", "forged"), budget()).err().unwrap().code, "function.receipts-invalid");
     db.execute_batch("DROP TABLE __konae_function_receipts").unwrap();
     let invocation = fixture.run("schema");
     invocation.finish(output(200)).unwrap();
     db.execute_batch("CREATE TRIGGER leak_receipt AFTER INSERT ON __konae_function_receipts BEGIN INSERT INTO leaked(secret) SELECT response_json FROM __konae_function_receipts; END").unwrap();
     assert_eq!(
-        lookup_receipt(&fixture.path, Some("alice"), "orders", "schema", &budget()).unwrap_err().code, "function.receipts-invalid");
+        lookup_receipt(&fixture.path, Some("alice"), "orders", "schema", &budget()).unwrap_err().code,
+        "function.receipts-invalid"
+    );
     assert_eq!(admit(fixture.config("POST", "trigger"), budget()).err().unwrap().code, "function.receipts-invalid");
     assert_eq!(fixture.state(), (2, 0, 0));
     assert_eq!(fixture.receipts(), 1);
@@ -433,14 +447,21 @@ fn trusted_receipt_flag_does_not_authorize_trigger_or_view_access() {
         CREATE TRIGGER receipt_trigger AFTER INSERT ON __konae_function_receipts BEGIN INSERT INTO leaked(secret) SELECT response_json FROM __konae_function_receipts; END;").unwrap();
     let conn = RequestConnection::open(&fixture.path, false, false, false, &budget()).unwrap();
     let view: Result<String> = conn.internal(|| {
-        conn.sql(|| { conn.db().query_row("SELECT response_json FROM receipt_view LIMIT 1", [], |r| { r.get(0) }) }) });
+        conn.sql(|| conn.db().query_row("SELECT response_json FROM receipt_view LIMIT 1", [], |r| r.get(0)))
+    });
     assert!(view.is_err());
     let insertion = conn.internal(|| {
-        conn.sql(|| { conn.db().execute("INSERT INTO __konae_function_receipts VALUES('null','fn','injected','f','{}')", []) }) });
+        conn.sql(|| {
+            conn.db().execute("INSERT INTO __konae_function_receipts VALUES('null','fn','injected','f','{}')", [])
+        })
+    });
     assert!(insertion.is_err());
     raw.execute_batch("DROP TRIGGER receipt_trigger; CREATE TRIGGER receipt_trigger AFTER INSERT ON __konae_function_receipts BEGIN INSERT INTO leaked(secret) VALUES(NEW.response_json); END;").unwrap();
     let direct = conn.internal(|| {
-        conn.sql(|| { conn.db().execute("INSERT INTO __konae_function_receipts VALUES('null','fn','new-row','f','{}')", []) }) });
+        conn.sql(|| {
+            conn.db().execute("INSERT INTO __konae_function_receipts VALUES('null','fn','new-row','f','{}')", [])
+        })
+    });
     assert!(direct.is_err());
     assert!(!conn.internal.load(Ordering::SeqCst));
     assert_eq!(fixture.state(), (2, 0, 0));
@@ -458,11 +479,14 @@ fn reserved_receipts_survive_schema_change_and_never_enter_editable_ddl() {
     let schema = crate::sources::database_schema(&fixture.root, "app").unwrap();
     assert!(!schema.contains(RECEIPTS));
     let schema = "CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 10)); CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(id), actor_id TEXT NOT NULL, quantity INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS leaked(secret TEXT); CREATE TABLE IF NOT EXISTS added(id INTEGER PRIMARY KEY);";
-    crate::schema_change::apply(&fixture.path, schema, &fixture.program, crate::schema_change::Mode::Apply(None)).unwrap();
+    crate::schema_change::apply(&fixture.path, schema, &fixture.program, crate::schema_change::Mode::Apply(None))
+        .unwrap();
     assert_eq!(fixture.state(), (7, 1, 0));
     assert_eq!(fixture.receipts(), 1);
     assert!(matches!(admit(fixture.config("POST", "portable"), budget()).unwrap(), Admission::Replay(_)));
-    assert!(crate::run_admin_sql(&fixture.path, "SELECT response_json FROM __konae_function_receipts LIMIT 1").is_err());
+    assert!(
+        crate::run_admin_sql(&fixture.path, "SELECT response_json FROM __konae_function_receipts LIMIT 1").is_err()
+    );
 }
 
 #[test]
@@ -474,12 +498,16 @@ fn row_budget_and_statement_validation_use_kernel_helpers() {
     let mut config = fixture.config("GET", "");
     config.function.actions = vec!["test.huge".into()];
     config.program = Arc::new(program);
-    let mut invocation = match admit(config, budget()).unwrap() { Admission::Run(i) => i, _ => panic!(), };
+    let mut invocation = match admit(config, budget()).unwrap() {
+        Admission::Run(i) => i,
+        _ => panic!(),
+    };
     let error = invocation.action("test.huge", &json!({})).unwrap_err();
     assert!(error.message.contains("Query result exceeds 2 MiB or 1000 rows."));
-    program=serde_json::from_value(json!({"version":1,"actions":{
+    program = serde_json::from_value(json!({"version":1,"actions":{
         "test.unbounded":{"kind":"query","access":"anonymous","statement":"SELECT id FROM orders","bindings":[]}
-    }})).unwrap();
+    }}))
+    .unwrap();
     let expected = crate::validate_action("test.unbounded", &program.actions["test.unbounded"]).unwrap_err();
     let mut config = fixture.config("GET", "");
     config.function.actions = vec!["test.unbounded".into()];
@@ -570,7 +598,8 @@ fn pooled_function_connections_preserve_zero_sqlite_counters_across_posts() {
                 "kind": "query",
                 "access": "authenticated",
                 "statement": "SELECT changes() AS changes, total_changes() AS total LIMIT 1",
-                "bindings": [] } } })).unwrap();
+                "bindings": [] } } }))
+    .unwrap();
     config.program = Arc::new(program);
     config.function.actions = vec!["orders.counters".into()];
 

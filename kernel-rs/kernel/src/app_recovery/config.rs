@@ -1,9 +1,4 @@
-use std::{
-    fs,
-    io::Write,
-    path::Path,
-    sync::Arc,
-};
+use std::{fs, io::Write, path::Path, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 use konae_backup::CopyKey;
@@ -40,7 +35,9 @@ impl Config {
 
         let required = |name: &str| {
             get(name)
-.filter(|value| !value.trim().is_empty()).with_context(|| format!("{name} is required for app durability.")) };
+                .filter(|value| !value.trim().is_empty())
+                .with_context(|| format!("{name} is required for app durability."))
+        };
         let app_id = required(APP_ID)?;
         ensure!(crate::runtime::valid_app_id(&app_id), "{APP_ID} is not a valid app ID.");
         let secret = required(SECRET)?;
@@ -113,9 +110,19 @@ mod tests {
 
     #[test]
     fn bootstrapping_requires_an_explicit_flag() -> Result<()> {
-        let enabled = |name: &str| { if name == BOOTSTRAP { return Some("1".into()); } settings(name) };
+        let enabled = |name: &str| {
+            if name == BOOTSTRAP {
+                return Some("1".into());
+            }
+            settings(name)
+        };
         assert!(Config::parse(&enabled)?.unwrap().bootstrap);
-        let invalid = |name: &str| { if name == BOOTSTRAP { return Some("skip".into()); } settings(name) };
+        let invalid = |name: &str| {
+            if name == BOOTSTRAP {
+                return Some("skip".into());
+            }
+            settings(name)
+        };
         assert!(Config::parse(&invalid).is_err());
         Ok(())
     }
@@ -132,7 +139,8 @@ mod tests {
             assert!(enroll(&root, "app_other").is_err());
             fs::write(root.join(ENROLLMENT), "")?;
             assert!(enrolled_app(&root).is_err());
-            Ok(()) })();
+            Ok(())
+        })();
         fs::remove_dir_all(root)?;
         result
     }

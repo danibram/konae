@@ -20,9 +20,7 @@ pub fn resolve_bindings(
             "actor" if binding.field.as_deref() == Some("id") => actor_id
                 .map(|id| SqlValue::Text(id.to_owned()))
                 .ok_or_else(|| "This action requires an authenticated actor.".to_string()),
-            "kernel" if binding.field.as_deref() == Some("now") => {
-                Ok(SqlValue::Integer(now_ms() as i64))
-            }
+            "kernel" if binding.field.as_deref() == Some("now") => Ok(SqlValue::Integer(now_ms() as i64)),
             "literal" => json_sql(binding.value.as_ref().unwrap_or(&Value::Null)),
             "input" => {
                 let key = binding.key.as_ref().ok_or_else(|| "Input binding has no key.".to_string())?;
@@ -32,7 +30,9 @@ pub fn resolve_bindings(
                 let value = object.get(key).ok_or_else(|| format!("Missing action input: {key}"))?;
                 if binding.value_type.as_deref() == Some("string") {
                     let text = value
-.as_str().filter(|value| !value.trim().is_empty()).ok_or_else(|| format!("{key} must be a non-empty string."))?;
+                        .as_str()
+                        .filter(|value| !value.trim().is_empty())
+                        .ok_or_else(|| format!("{key} must be a non-empty string."))?;
 
                     let limit = binding.max_length.unwrap_or(10_000);
                     // UTF-8 needs one to three bytes per UTF-16 unit, including surrogate pairs.
@@ -43,7 +43,6 @@ pub fn resolve_bindings(
                     }
                     Ok(SqlValue::Text(text.to_owned()))
                 } else if binding.value_type.as_deref() == Some("number") {
-
                     value
                         .as_i64()
                         .map(SqlValue::Integer)
@@ -86,7 +85,8 @@ mod string_limits {
         serde_json::from_value(json!({
             "kind": "query", "access": "anonymous", "statement": "SELECT ?1 LIMIT 1",
             "bindings": [{"source":"input", "key":"q", "type":"string", "maxLength":limit}]
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     #[test]

@@ -16,16 +16,12 @@ struct Publication {
     routes: BTreeMap<(String, String), bool>,
 }
 
-fn read_record<T: serde::de::DeserializeOwned>(
-    root: &Path,
-    app: &str,
-    file: &str,
-) -> Result<Option<T>> {
+fn read_record<T: serde::de::DeserializeOwned>(root: &Path, app: &str, file: &str) -> Result<Option<T>> {
     let path = layout::private(root, app).join(file);
     match std::fs::read(&path) {
-        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes).with_context(|| {
-            format!("Invalid address record for {app}: {file}.")
-        })?)),
+        Ok(bytes) => Ok(Some(
+            serde_json::from_slice(&bytes).with_context(|| format!("Invalid address record for {app}: {file}."))?,
+        )),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
@@ -33,40 +29,23 @@ fn read_record<T: serde::de::DeserializeOwned>(
 
 impl Publication {
     fn read(root: &Path, app: &str) -> Result<Self> {
-        let installed: Installed =
-            serde_json::from_slice(&std::fs::read(layout::record(root, app))?)?;
+        let installed: Installed = serde_json::from_slice(&std::fs::read(layout::record(root, app))?)?;
         let mut routes = BTreeMap::new();
         let mut route = |kind: &str, address: String, serves: bool| {
-            routes.insert(
-                (
-                    kind.to_owned(),
-                    address.trim_end_matches('.').to_ascii_lowercase(),
-                ),
-                serves,
-            );
+            routes.insert((kind.to_owned(), address.trim_end_matches('.').to_ascii_lowercase()), serves);
         };
         route("host", installed.hostname.clone(), true);
-        if let Some(record) =
-            read_record::<crate::hostname::Record>(root, app, crate::hostname::RECORD_FILE)?
-        {
+        if let Some(record) = read_record::<crate::hostname::Record>(root, app, crate::hostname::RECORD_FILE)? {
             for host in record.previous {
                 // A retired hostname still belongs to the app for redirects.
-                routes
-                    .entry((
-                        "host".into(),
-                        host.trim_end_matches('.').to_ascii_lowercase(),
-                    ))
-                    .or_insert(false);
+                routes.entry(("host".into(), host.trim_end_matches('.').to_ascii_lowercase())).or_insert(false);
             }
         }
-        if let Some(record) =
-            read_record::<crate::domain::Record>(root, app, crate::domain::RECORD_FILE)?
-        {
+        if let Some(record) = read_record::<crate::domain::Record>(root, app, crate::domain::RECORD_FILE)? {
             route_domain(&mut routes, record);
         }
         if let Some(record) =
-            read_record::<crate::path::Record>(root, app, crate::path::RECORD_FILE)?
-                .filter(|record| record.enabled)
+            read_record::<crate::path::Record>(root, app, crate::path::RECORD_FILE)?.filter(|record| record.enabled)
         {
             routes.insert(("path".into(), app.to_owned()), true);
             if let Some(name) = record.name {
@@ -93,10 +72,7 @@ impl Publication {
 
 fn route_domain(routes: &mut BTreeMap<(String, String), bool>, record: crate::domain::Record) {
     let host = record.hostname.trim_end_matches('.').to_ascii_lowercase();
-    routes
-        .entry(("host".into(), host))
-        .and_modify(|serves| *serves |= record.verified)
-        .or_insert(record.verified);
+    routes.entry(("host".into(), host)).and_modify(|serves| *serves |= record.verified).or_insert(record.verified);
 }
 
 fn install(db: &Connection) -> Result<()> {
@@ -130,12 +106,7 @@ fn install(db: &Connection) -> Result<()> {
     crate::ensure_table_columns(
         db,
         "installation_app_catalog",
-        &[
-            ("build_cut", "TEXT"),
-            ("build_reference", "TEXT"),
-            ("pending_build", "TEXT"),
-            ("deleted_at_ms", "INTEGER"),
-        ],
+        &[("build_cut", "TEXT"), ("build_reference", "TEXT"), ("pending_build", "TEXT"), ("deleted_at_ms", "INTEGER")],
     )?;
     Ok(())
 }
@@ -151,16 +122,8 @@ fn check_reservation(query: &mut rusqlite::Statement<'_>, kind: &str, address: &
     Ok(())
 }
 
-fn write_routes(
-    db: &Connection,
-    app: &str,
-    publication: &Publication,
-    pending: bool,
-) -> Result<()> {
-    db.execute(
-        "DELETE FROM installation_app_routes WHERE app_id=?1 AND pending=?2",
-        params![app, pending],
-    )?;
+fn write_routes(db: &Connection, app: &str, publication: &Publication, pending: bool) -> Result<()> {
+    db.execute("DELETE FROM installation_app_routes WHERE app_id=?1 AND pending=?2", params![app, pending])?;
     if publication.routes.is_empty() {
         return Ok(());
     }
@@ -187,15 +150,11 @@ pub(crate) async fn prepare(state: &AppState, app: &str, cut: &PreparedAppCut) -
     database::transaction(state, move |tx| {
         stage(tx, &app, &publication, &digest)?;
         stage_build(tx, &app, &digest, build)
-    }).await
+    })
+    .await
 }
 
-pub(crate) fn stage_import(
-    tx: &Connection,
-    root: &Path,
-    app: &str,
-    cut: &PreparedAppCut,
-) -> Result<()> {
+pub(crate) fn stage_import(tx: &Connection, root: &Path, app: &str, cut: &PreparedAppCut) -> Result<()> {
     stage(tx, app, &Publication::read(root, app)?, cut.sha256())?;
     stage_build(tx, app, cut.sha256(), build_reference(cut)?)
 }
@@ -210,33 +169,46 @@ pub(crate) fn published_build_in(metadata: &serde_json::Value) -> Result<Option<
 }
 
 fn stage_build(db: &Connection, app: &str, digest: &str, build: Option<String>) -> Result<()> {
-    ensure!(db.execute("UPDATE installation_app_catalog SET pending_build=?3
-                        WHERE app_id=?1 AND pending_cut=?2", params![app, digest, build])? == 1,
-            "The build must belong to the staged cut.");
+    ensure!(
+        db.execute(
+            "UPDATE installation_app_catalog SET pending_build=?3
+                        WHERE app_id=?1 AND pending_cut=?2",
+            params![app, digest, build]
+        )? == 1,
+        "The build must belong to the staged cut."
+    );
     Ok(())
 }
 
 pub(crate) fn confirmed_build(db: &Connection, app: &str, hostname: Option<&str>) -> Result<Option<String>> {
-    Ok(db.query_row(
-        "SELECT build_reference FROM installation_app_catalog c
+    Ok(db
+        .query_row(
+            "SELECT build_reference FROM installation_app_catalog c
          WHERE app_id=?1 AND deleted_at_ms IS NULL AND pending_cut IS NULL
            AND build_reference IS NOT NULL AND build_cut=json_extract(publication_cut, '$.sha256')
            AND (?2 IS NULL OR (hostname=?2 AND EXISTS(
              SELECT 1 FROM installation_app_routes r WHERE r.app_id=c.app_id AND r.pending=0
                AND r.serves=1 AND r.kind='host' AND r.address=?2)))",
-        params![app, hostname], |row| row.get(0)).optional()?)
+            params![app, hostname],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 pub(crate) fn recoverable_builds(db: &Connection) -> Result<std::collections::HashSet<String>> {
     if !crate::table_exists(db, "installation_app_catalog")?
-        || !crate::table_has_column(db, "installation_app_catalog", "build_cut")? {
+        || !crate::table_has_column(db, "installation_app_catalog", "build_cut")?
+    {
         return Ok(Default::default());
     }
-    let ids = crate::query_rows(db,
+    let ids = crate::query_rows(
+        db,
         "SELECT app_id FROM installation_app_catalog
          WHERE deleted_at_ms IS NULL AND pending_cut IS NULL AND build_reference IS NOT NULL
            AND build_cut=json_extract(publication_cut, '$.sha256')",
-        [], |row| row.get::<_, String>(0))?;
+        [],
+        |row| row.get::<_, String>(0),
+    )?;
     Ok(ids.into_iter().collect())
 }
 
@@ -255,11 +227,9 @@ pub(crate) fn check_import(tx: &Connection, root: &Path, app: &str) -> Result<()
     let publication = Publication::read(root, app)?;
     ensure!(!is_deleted_on(tx, app)?, "App {app} has a deletion tombstone and cannot be restored.");
     let pending: Option<String> = tx
-        .query_row(
-            "SELECT app_id FROM installation_app_catalog WHERE pending_cut IS NOT NULL LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
+        .query_row("SELECT app_id FROM installation_app_catalog WHERE pending_cut IS NOT NULL LIMIT 1", [], |row| {
+            row.get(0)
+        })
         .optional()?;
     ensure!(
         pending.is_none(),
@@ -302,10 +272,7 @@ fn reconcile(tx: &Connection, app: &str, publication: &Publication, cut: &AppCut
         params![app, cut.sha256],
     )?;
     write_routes(tx, app, publication, false)?;
-    tx.execute(
-        "DELETE FROM installation_app_routes WHERE app_id=?1 AND pending=1",
-        [app],
-    )?;
+    tx.execute("DELETE FROM installation_app_routes WHERE app_id=?1 AND pending=1", [app])?;
     tx.execute(
         "INSERT INTO installation_app_catalog(app_id,publication_revision,publication_cut,schedules,hostname,next_schedule_ms,next_cron_ms)
          VALUES(?1,?2,?3,?4,?5,?6,?7)
@@ -322,15 +289,9 @@ pub(crate) async fn confirm(state: &AppState, app: &str, cut: AppCutRef) -> Resu
     let app = app.to_owned();
     let publication = Publication::read(&state.data_root, &app)?;
     database::transaction(state, move |tx| {
-        let pending: String = tx.query_row(
-            "SELECT pending_cut FROM installation_app_catalog WHERE app_id=?1",
-            [&app],
-            |row| row.get(0),
-        )?;
-        ensure!(
-            pending == cut.sha256,
-            "App {app} confirmed a different catalog change."
-        );
+        let pending: String =
+            tx.query_row("SELECT pending_cut FROM installation_app_catalog WHERE app_id=?1", [&app], |row| row.get(0))?;
+        ensure!(pending == cut.sha256, "App {app} confirmed a different catalog change.");
         reconcile(tx, &app, &publication, &cut)
     })
     .await
@@ -341,29 +302,36 @@ pub(crate) async fn confirm(state: &AppState, app: &str, cut: AppCutRef) -> Resu
 pub(crate) async fn recover(state: &AppState, apps: &[String]) -> Result<()> {
     let mut publications = Vec::with_capacity(apps.len());
     for app in apps {
-        if is_deleted(state, app).await? { continue; }
+        if is_deleted(state, app).await? {
+            continue;
+        }
         let Some(db) = state.app_recovery.database(app) else {
             continue;
         };
-        let cut = db
-            .app_cut_ref()
-            .await?
-            .context("Recovered app has no confirmed cut.")?;
+        let cut = db.app_cut_ref().await?.context("Recovered app has no confirmed cut.")?;
         let id = app.clone();
         let digest = cut.sha256.clone();
         let expected = serde_json::to_string(&cut)?;
-        let current = database::read(state, move |db| Ok(db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM installation_app_catalog
+        let current = database::read(state, move |db| {
+            Ok(db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM installation_app_catalog
              WHERE app_id=?1 AND deleted_at_ms IS NULL AND pending_cut IS NULL
              AND publication_cut=?2 AND (build_reference IS NULL OR build_cut=?3))",
-            params![id, expected, digest], |row| row.get::<_, bool>(0),
-        )?)).await?;
-        if current { continue; }
+                params![id, expected, digest],
+                |row| row.get::<_, bool>(0),
+            )?)
+        })
+        .await?;
+        if current {
+            continue;
+        }
         let publication = Publication::read(&state.data_root, app)?;
         let build = state.app_recovery.recovered_build(app, &cut).await?;
         publications.push((app.clone(), publication, cut, build));
     }
-    if publications.is_empty() { return Ok(()); }
+    if publications.is_empty() {
+        return Ok(());
+    }
     database::transaction(state, move |tx| {
         install(tx)?;
         // Clear the routes of all changed projections before installing any
@@ -376,7 +344,8 @@ pub(crate) async fn recover(state: &AppState, apps: &[String]) -> Result<()> {
             set_build(tx, &app, &cut, build)?;
         }
         Ok(())
-    }).await
+    })
+    .await
 }
 
 fn set_build(tx: &Connection, app: &str, cut: &AppCutRef, build: Option<String>) -> Result<()> {
@@ -390,7 +359,11 @@ fn set_build(tx: &Connection, app: &str, cut: &AppCutRef, build: Option<String>)
 /// Records the publication that an import or a restore confirmed. A volume without
 /// the build serves the app only when the catalog says where the bucket keeps it.
 pub(crate) fn confirm_import(
-    tx: &Connection, root: &Path, app: &str, cut: &AppCutRef, build: Option<String>,
+    tx: &Connection,
+    root: &Path,
+    app: &str,
+    cut: &AppCutRef,
+    build: Option<String>,
 ) -> Result<()> {
     install(tx)?;
     let publication = Publication::read(root, app)?;
@@ -402,10 +375,7 @@ pub(crate) async fn clear_unconfirmed(state: &AppState, app: &str) -> Result<()>
     let app = app.to_owned();
     database::transaction(state, move |tx| {
         if crate::exact_table_exists(tx, "installation_app_catalog")? {
-            tx.execute(
-                "DELETE FROM installation_app_routes WHERE app_id=?1 AND pending=1",
-                [&app],
-            )?;
+            tx.execute("DELETE FROM installation_app_routes WHERE app_id=?1 AND pending=1", [&app])?;
             tx.execute(
                 "UPDATE installation_app_catalog SET pending_cut=NULL,pending_build=NULL WHERE app_id=?1",
                 [&app],
@@ -417,9 +387,7 @@ pub(crate) async fn clear_unconfirmed(state: &AppState, app: &str) -> Result<()>
 }
 
 pub(crate) fn enabled(state: &AppState) -> bool {
-    state
-        .app_recovery
-        .protects(crate::app_recovery::storage::INSTALLATION_ID)
+    state.app_recovery.protects(crate::app_recovery::storage::INSTALLATION_ID)
 }
 
 pub(crate) async fn initialize(state: &AppState) -> Result<()> {
@@ -433,7 +401,8 @@ pub(crate) async fn initialize(state: &AppState) -> Result<()> {
             install(&tx)?;
             tx.commit()?;
             db.verify_read()
-        }).await??;
+        })
+        .await??;
     }
     Ok(())
 }
@@ -445,13 +414,17 @@ pub(crate) async fn backfill_legacy(state: &AppState, apps: &[String]) -> Result
         if !crate::exact_table_exists(db, "installation_app_catalog")? {
             return Ok(std::collections::HashSet::new());
         }
-        let projected = crate::query_rows(db,
+        let projected = crate::query_rows(
+            db,
             "SELECT app_id FROM installation_app_catalog
              WHERE publication_cut IS NOT NULL OR pending_cut IS NOT NULL
                  OR deleted_at_ms IS NOT NULL OR hostname IS NOT NULL",
-            [], |row| row.get::<_, String>(0))?;
+            [],
+            |row| row.get::<_, String>(0),
+        )?;
         Ok(projected.into_iter().collect::<std::collections::HashSet<_>>())
-    }).await?;
+    })
+    .await?;
     for app in apps {
         if !existing.insert(app.clone()) || !layout::record(&state.data_root, app).is_file() {
             continue;
@@ -466,11 +439,16 @@ pub(crate) async fn backfill_legacy(state: &AppState, apps: &[String]) -> Result
         };
         database::transaction(state, move |tx| {
             install(tx)?;
-            if is_deleted_on(tx, &app_id)? { return Ok(()); }
-            let existing: Option<(Option<String>, Option<String>)> = tx.query_row(
-                "SELECT publication_cut,pending_cut FROM installation_app_catalog WHERE app_id=?1",
-                [&app_id], |row| Ok((row.get(0)?, row.get(1)?)),
-            ).optional()?;
+            if is_deleted_on(tx, &app_id)? {
+                return Ok(());
+            }
+            let existing: Option<(Option<String>, Option<String>)> = tx
+                .query_row(
+                    "SELECT publication_cut,pending_cut FROM installation_app_catalog WHERE app_id=?1",
+                    [&app_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
             if existing.as_ref().is_some_and(|(cut, pending)| cut.is_some() || pending.is_some()) {
                 return Ok(());
             }
@@ -482,20 +460,22 @@ pub(crate) async fn backfill_legacy(state: &AppState, apps: &[String]) -> Result
                  ON CONFLICT(app_id) DO UPDATE SET schedules=excluded.schedules,hostname=excluded.hostname,
                  next_schedule_ms=COALESCE(installation_app_catalog.next_schedule_ms,excluded.next_schedule_ms),
                  next_cron_ms=COALESCE(installation_app_catalog.next_cron_ms,excluded.next_cron_ms)",
-                params![app_id, publication.schedules, publication.hostname,
-                    publication.has_sql_schedule.then_some(0i64), publication.has_cron.then_some(0i64)],
+                params![
+                    app_id,
+                    publication.schedules,
+                    publication.hostname,
+                    publication.has_sql_schedule.then_some(0i64),
+                    publication.has_cron.then_some(0i64)
+                ],
             )?;
             Ok(())
-        }).await?;
+        })
+        .await?;
     }
     Ok(())
 }
 
-pub(crate) async fn route(
-    state: &AppState,
-    kind: &'static str,
-    address: &str,
-) -> Result<Option<String>> {
+pub(crate) async fn route(state: &AppState, kind: &'static str, address: &str) -> Result<Option<String>> {
     let address = address.trim_end_matches('.').to_ascii_lowercase();
     database::read(state, move |db| {
         Ok(db
@@ -545,9 +525,14 @@ pub(crate) async fn timed_apps(state: &AppState, now: u64) -> Result<Vec<TimedAp
              FROM installation_app_catalog WHERE deleted_at_ms IS NULL
                AND (next_schedule_ms<=?1 OR next_cron_ms<=?1)",
             [now],
-            |row| Ok(TimedApp {
-                hostname: row.get(0)?, cut: row.get(1)?, schedule_due: row.get(2)?, cron_due: row.get(3)?,
-            }),
+            |row| {
+                Ok(TimedApp {
+                    hostname: row.get(0)?,
+                    cut: row.get(1)?,
+                    schedule_due: row.get(2)?,
+                    cron_due: row.get(3)?,
+                })
+            },
         )?)
     })
     .await
@@ -555,13 +540,16 @@ pub(crate) async fn timed_apps(state: &AppState, now: u64) -> Result<Vec<TimedAp
 
 fn is_deleted_on(db: &Connection, app: &str) -> Result<bool> {
     if !crate::exact_table_exists(db, "installation_app_catalog")?
-        || !crate::table_has_column(db, "installation_app_catalog", "deleted_at_ms")? {
+        || !crate::table_has_column(db, "installation_app_catalog", "deleted_at_ms")?
+    {
         return Ok(false);
     }
-    Ok(db.query_row(
-        "SELECT deleted_at_ms IS NOT NULL FROM installation_app_catalog WHERE app_id=?1",
-        [app], |row| row.get(0),
-    ).optional()?.unwrap_or(false))
+    Ok(db
+        .query_row("SELECT deleted_at_ms IS NOT NULL FROM installation_app_catalog WHERE app_id=?1", [app], |row| {
+            row.get(0)
+        })
+        .optional()?
+        .unwrap_or(false))
 }
 
 pub(crate) async fn is_deleted(state: &AppState, app: &str) -> Result<bool> {
@@ -575,12 +563,18 @@ pub(crate) async fn deleted_apps(state: &AppState) -> Result<std::collections::H
 
 pub(crate) fn deleted_on(db: &Connection) -> Result<std::collections::HashSet<String>> {
     if !crate::exact_table_exists(db, "installation_app_catalog")?
-        || !crate::table_has_column(db, "installation_app_catalog", "deleted_at_ms")? {
+        || !crate::table_has_column(db, "installation_app_catalog", "deleted_at_ms")?
+    {
         return Ok(std::collections::HashSet::new());
     }
-    Ok(crate::query_rows(db,
+    Ok(crate::query_rows(
+        db,
         "SELECT app_id FROM installation_app_catalog WHERE deleted_at_ms IS NOT NULL",
-        [], |row| row.get(0))?.into_iter().collect())
+        [],
+        |row| row.get(0),
+    )?
+    .into_iter()
+    .collect())
 }
 
 pub(crate) async fn tombstone(state: &AppState, app: &str) -> Result<()> {
@@ -595,24 +589,24 @@ pub(crate) async fn tombstone(state: &AppState, app: &str) -> Result<()> {
         )?;
         tx.execute("DELETE FROM installation_app_routes WHERE app_id=?1", [&app_id])?;
         Ok(())
-    }).await?;
+    })
+    .await?;
     ensure!(is_deleted(state, app).await?, "App {app} deletion tombstone did not persist.");
     Ok(())
 }
 
-pub(crate) async fn set_schedule_deadline(
-    state: &AppState,
-    app: String,
-    cut: Option<String>,
-    at: u64,
-) -> Result<()> {
+pub(crate) async fn set_schedule_deadline(state: &AppState, app: String, cut: Option<String>, at: u64) -> Result<()> {
     database::transaction(state, move |tx| {
         let cut = match cut {
             Some(cut) => Some(cut),
-            None => tx.query_row(
-                "SELECT publication_cut FROM installation_app_catalog WHERE app_id=?1 AND pending_cut IS NULL",
-                [&app], |row| row.get::<_, Option<String>>(0),
-            ).optional()?.flatten(),
+            None => tx
+                .query_row(
+                    "SELECT publication_cut FROM installation_app_catalog WHERE app_id=?1 AND pending_cut IS NULL",
+                    [&app],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten(),
         };
         tx.execute(
             "UPDATE installation_app_catalog SET next_schedule_ms=?3
@@ -624,20 +618,19 @@ pub(crate) async fn set_schedule_deadline(
     .await
 }
 
-pub(crate) async fn set_cron_deadline(
-    state: &AppState,
-    app: &str,
-    cut: Option<&str>,
-    at: Option<u64>,
-) -> Result<()> {
+pub(crate) async fn set_cron_deadline(state: &AppState, app: &str, cut: Option<&str>, at: Option<u64>) -> Result<()> {
     let (app, cut) = (app.to_owned(), cut.map(str::to_owned));
     database::transaction(state, move |tx| {
         let cut = match cut {
             Some(cut) => Some(cut),
-            None => tx.query_row(
-                "SELECT publication_cut FROM installation_app_catalog WHERE app_id=?1 AND pending_cut IS NULL",
-                [&app], |row| row.get::<_, Option<String>>(0),
-            ).optional()?.flatten(),
+            None => tx
+                .query_row(
+                    "SELECT publication_cut FROM installation_app_catalog WHERE app_id=?1 AND pending_cut IS NULL",
+                    [&app],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten(),
         };
         tx.execute(
             "UPDATE installation_app_catalog SET next_cron_ms=?3
@@ -651,9 +644,7 @@ pub(crate) async fn set_cron_deadline(
 
 pub(super) fn reset(tx: &Connection) -> Result<()> {
     if crate::exact_table_exists(tx, "installation_app_catalog")? {
-        tx.execute_batch(
-            "DELETE FROM installation_app_routes; DELETE FROM installation_app_catalog;",
-        )?;
+        tx.execute_batch("DELETE FROM installation_app_routes; DELETE FROM installation_app_catalog;")?;
     }
     Ok(())
 }
@@ -710,7 +701,8 @@ mod tests {
         let saved: String = db.query_row(
             "SELECT build_reference FROM installation_app_catalog
              WHERE app_id='a' AND build_cut IS NULL AND pending_build IS NULL",
-            [], |row| row.get(0),
+            [],
+            |row| row.get(0),
         )?;
         assert_eq!(saved, "saved");
         assert!(is_deleted_on(&db, "a")?);
@@ -741,7 +733,8 @@ mod tests {
                 if case == "stage" {
                     let pending: String = tx.query_row(
                         "SELECT pending_cut FROM installation_app_catalog WHERE app_id='app'",
-                        [], |row| row.get(0),
+                        [],
+                        |row| row.get(0),
                     )?;
                     assert_eq!(pending, "next");
                 }
@@ -799,10 +792,13 @@ mod tests {
         write_routes(&db, "menu", &publication, true)?;
         publication.routes.clear();
         write_routes(&db, "menu", &publication, true)?;
-        let rows = crate::query_rows(&db,
+        let rows = crate::query_rows(
+            &db,
             "SELECT address, serves FROM installation_app_routes
              WHERE app_id='menu' AND pending=0 ORDER BY address",
-            [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)))?;
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+        )?;
         assert_eq!(rows, [("menu".to_owned(), true), ("old.localhost".to_owned(), false)]);
         let count: usize = db.query_row("SELECT count(*) FROM installation_app_routes", [], |row| row.get(0))?;
         assert_eq!(count, 2);
@@ -839,7 +835,8 @@ mod tests {
                 let elapsed = start.elapsed().as_nanos();
                 let count: usize = tx.query_row(
                     "SELECT count(*) FROM installation_app_routes WHERE app_id='menu' AND pending=0",
-                    [], |row| row.get(0),
+                    [],
+                    |row| row.get(0),
                 )?;
                 assert_eq!(count, publication.routes.len());
                 tx.rollback()?;
@@ -897,14 +894,13 @@ mod tests {
         assert_eq!(current_route(&db)?, "new-menu");
         let (revision, pending): (u64, Option<String>) = db.query_row(
             "SELECT publication_revision,pending_cut FROM installation_app_catalog WHERE app_id='menu'",
-            [], |row| Ok((row.get(0)?, row.get(1)?)),
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         assert_eq!((revision, pending), (2, None));
         delete_app(&db, "menu")?;
         assert_eq!(
-            db.query_row("SELECT count(*) FROM installation_app_routes", [], |row| {
-                row.get::<_, u64>(0)
-            })?,
+            db.query_row("SELECT count(*) FROM installation_app_routes", [], |row| { row.get::<_, u64>(0) })?,
             0
         );
         Ok(())
@@ -920,7 +916,8 @@ mod tests {
         database::transaction(&state, move |tx| {
             install(tx)?;
             reconcile(tx, "durable-app", &published, &cut)
-        }).await?;
+        })
+        .await?;
         assert_eq!(route(&state, "path", "durable-path").await?, Some("durable-app".into()));
 
         tombstone(&state, "durable-app").await?;
@@ -930,8 +927,9 @@ mod tests {
         let reopened = crate::AppState::for_test(&root);
         assert!(is_deleted(&reopened, "durable-app").await?);
         let publication = projection("durable-path");
-        assert!(database::transaction(&reopened, move |tx| stage(tx, "durable-app", &publication, "again"))
-            .await.is_err());
+        assert!(
+            database::transaction(&reopened, move |tx| stage(tx, "durable-app", &publication, "again")).await.is_err()
+        );
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
@@ -946,22 +944,40 @@ mod tests {
                 "kind": "mutation", "access": "authenticated", "schedule": {"every":"15m"},
                 "statement":"UPDATE holds SET released_at=?1", "bindings":[{"source":"kernel","field":"now"}]
             }
-        }}).to_string();
+        }})
+        .to_string();
         let deployment = crate::Deployment {
-            id: app.into(), project_id: app.into(), project_name: "Upgrade fixture".into(), slug: "upgrade".into(),
-            url: "http://upgrade.localhost".into(), created_at: crate::now_ms(), released_at: 0,
-            source_digest: None, manifest: serde_json::json!({"visibility":"public"}), hostname: "upgrade.localhost".into(),
-            actions: actions.clone(), artifact_version: "v1".into(), signup_policy: crate::SignupPolicy::default(),
-            sign_in_methods: crate::default_sign_in_methods(), modules: crate::modules::defaults(),
-            contact_email: None, released_schema: String::new(), server: None,
+            id: app.into(),
+            project_id: app.into(),
+            project_name: "Upgrade fixture".into(),
+            slug: "upgrade".into(),
+            url: "http://upgrade.localhost".into(),
+            created_at: crate::now_ms(),
+            released_at: 0,
+            source_digest: None,
+            manifest: serde_json::json!({"visibility":"public"}),
+            hostname: "upgrade.localhost".into(),
+            actions: actions.clone(),
+            artifact_version: "v1".into(),
+            signup_policy: crate::SignupPolicy::default(),
+            sign_in_methods: crate::default_sign_in_methods(),
+            modules: crate::modules::defaults(),
+            contact_email: None,
+            released_schema: String::new(),
+            server: None,
         };
         std::fs::create_dir_all(crate::layout::folder(&root, app))?;
         std::fs::create_dir_all(crate::layout::private(&root, app))?;
         let settings = crate::Settings::of(&deployment);
         settings.write(&root).await?;
         let installed = crate::Installed {
-            hostname: deployment.hostname.clone(), created_at: deployment.created_at, released_at: Some(0),
-            source_digest: None, actions, artifact_version: "v1".into(), released: settings.released.clone(),
+            hostname: deployment.hostname.clone(),
+            created_at: deployment.created_at,
+            released_at: Some(0),
+            source_digest: None,
+            actions,
+            artifact_version: "v1".into(),
+            released: settings.released.clone(),
         };
         std::fs::write(crate::layout::record(&root, app), serde_json::to_vec(&installed)?)?;
 

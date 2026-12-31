@@ -20,8 +20,16 @@ pub(crate) fn database_unavailable(error: &anyhow::Error) -> bool {
     use rusqlite::ErrorCode;
 
     error.downcast_ref::<rusqlite::Error>().and_then(rusqlite::Error::sqlite_error_code).is_some_and(|code| {
-        matches!(code, ErrorCode::DiskFull | ErrorCode::SystemIoFailure | ErrorCode::DatabaseCorrupt
-            | ErrorCode::NotADatabase | ErrorCode::CannotOpen | ErrorCode::OutOfMemory | ErrorCode::DatabaseBusy)
+        matches!(
+            code,
+            ErrorCode::DiskFull
+                | ErrorCode::SystemIoFailure
+                | ErrorCode::DatabaseCorrupt
+                | ErrorCode::NotADatabase
+                | ErrorCode::CannotOpen
+                | ErrorCode::OutOfMemory
+                | ErrorCode::DatabaseBusy
+        )
     })
 }
 
@@ -44,9 +52,7 @@ impl ActionFailure {
             | Self::Unavailable(message)
             | Self::Internal(message) => anyhow::Error::msg(message),
             Self::Refused(refused) => refused.into(),
-            Self::Busy(wait) => {
-                crate::limits::Busy(Duration::from_secs(wait.as_secs().max(1))).into()
-            }
+            Self::Busy(wait) => crate::limits::Busy(Duration::from_secs(wait.as_secs().max(1))).into(),
             Self::CallQueueFull(_) => crate::limits::Busy(Duration::from_secs(1)).into(),
         }
     }

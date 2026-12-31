@@ -17,8 +17,12 @@ async fn read_pilot_cut() -> Result<()> {
     let from = std::env::var("PILOT_SOURCE")?;
     if from.starts_with("s3://") {
         let endpoint = url::Url::parse(&std::env::var("KONAE_S3_ENDPOINT")?)?;
-        ensure!(endpoint.scheme() == "http" && endpoint.host_str() == Some("127.0.0.1")
-            && from.starts_with("s3://konae-test/"), "Use the loopback pilot bucket.");
+        ensure!(
+            endpoint.scheme() == "http"
+                && endpoint.host_str() == Some("127.0.0.1")
+                && from.starts_with("s3://konae-test/"),
+            "Use the loopback pilot bucket."
+        );
     }
     let source = source_for(&from).await?;
     let id = std::env::var("PILOT_COPY")?;

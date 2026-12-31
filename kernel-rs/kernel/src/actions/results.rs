@@ -32,9 +32,12 @@ impl ResultBudget {
     }
 
     pub(crate) fn spend_column(&mut self, name: &str, value: rusqlite::types::ValueRef<'_>, first: bool) -> bool {
-        self.bytes = self.bytes
+        self.bytes = self
+            .bytes
             .saturating_add(usize::from(!first))
-.saturating_add(json_string_cost(name.as_bytes())).saturating_add(1).saturating_add(sql_json_cost(value));
+            .saturating_add(json_string_cost(name.as_bytes()))
+            .saturating_add(1)
+            .saturating_add(sql_json_cost(value));
         self.within_limit()
     }
 
@@ -59,8 +62,7 @@ pub(crate) fn json_string_cost(bytes: &[u8]) -> usize {
     };
     let cost = 2usize.saturating_add(escaped_len(valid));
     rest.utf8_chunks().fold(cost, |cost, part| {
-        cost.saturating_add(escaped_len(part.valid().as_bytes()))
-            .saturating_add(part.invalid().len().saturating_mul(3))
+        cost.saturating_add(escaped_len(part.valid().as_bytes())).saturating_add(part.invalid().len().saturating_mul(3))
     })
 }
 
@@ -88,9 +90,9 @@ fn sql_json_cost(value: rusqlite::types::ValueRef<'_>) -> usize {
     match value {
         ValueRef::Null => 4,
         ValueRef::Integer(value) => value.to_string().len(),
-        ValueRef::Real(value) => serde_json::Number::from_f64(value)
-            .map(|number| number.to_string().len())
-            .unwrap_or(4),
+        ValueRef::Real(value) => {
+            serde_json::Number::from_f64(value).map(|number| number.to_string().len()).unwrap_or(4)
+        }
         ValueRef::Text(text) => json_string_cost(text),
         ValueRef::Blob(blob) => blob.len().saturating_mul(2).saturating_add(2),
     }
@@ -105,7 +107,11 @@ pub(crate) fn browse_column_json_cost(column: &Value) -> usize {
         .saturating_add(69)
 }
 
-pub fn bounded_row(row: &rusqlite::Row<'_>, names: &[String], budget: &mut ResultBudget) -> rusqlite::Result<Option<Value>> {
+pub fn bounded_row(
+    row: &rusqlite::Row<'_>,
+    names: &[String],
+    budget: &mut ResultBudget,
+) -> rusqlite::Result<Option<Value>> {
     Ok(bounded_object(row, names, budget)?.map(Value::Object))
 }
 
@@ -158,9 +164,7 @@ pub fn sql_json(value: rusqlite::types::ValueRef<'_>) -> Value {
         rusqlite::types::ValueRef::Null => Value::Null,
         rusqlite::types::ValueRef::Integer(value) => json!(value),
         rusqlite::types::ValueRef::Real(value) => json!(value),
-        rusqlite::types::ValueRef::Text(value) => {
-            Value::String(String::from_utf8_lossy(value).into_owned())
-        }
+        rusqlite::types::ValueRef::Text(value) => Value::String(String::from_utf8_lossy(value).into_owned()),
         rusqlite::types::ValueRef::Blob(value) => Value::String(hex::encode(value)),
     }
 }
@@ -205,10 +209,12 @@ mod string_budget {
             ("unicode", "東京🚀".repeat(100)),
             ("escaped", "a\n\t\0".repeat(256)),
         ] {
-            let mut statement = db.prepare(
-                "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<100)
-                 SELECT ?1 AS body FROM seq"
-            ).unwrap();
+            let mut statement = db
+                .prepare(
+                    "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<100)
+                 SELECT ?1 AS body FROM seq",
+                )
+                .unwrap();
             let names = ["body".to_owned()];
             let mut samples = Vec::new();
             for run in 0..36 {

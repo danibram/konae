@@ -3,8 +3,8 @@ mod email;
 mod worker;
 
 pub use accept::DECLARATION_FILE;
-pub(crate) use accept::accept_legacy_ftps_staged_held;
 pub(crate) use accept::accept_declared_staged;
+pub(crate) use accept::accept_legacy_ftps_staged_held;
 pub use accept::{
     AcceptOutcome, accept_ftps_staged, accept_staged, validate_consumers, validate_declaration,
     validate_function_consumers,
@@ -25,12 +25,15 @@ pub(crate) fn blob_references_from_view(connection: &rusqlite::Connection) -> an
     if !exists {
         return Ok(Vec::new());
     }
-    Ok(crate::query_rows(connection, "SELECT id,size FROM __konae_intake_versions ORDER BY id",
-        [], |row| Ok((row.get(0)?, row.get(1)?)))?)
+    Ok(crate::query_rows(connection, "SELECT id,size FROM __konae_intake_versions ORDER BY id", [], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?)
 }
 
+pub(crate) use email::{
+    EmailIndex, SmtpRuntime, Webhooks as EmailWebhooks, routes as email_routes, start as start_email,
+};
 pub(crate) use worker::spawn_worker;
-pub(crate) use email::{EmailIndex, SmtpRuntime, Webhooks as EmailWebhooks, routes as email_routes, start as start_email};
 pub(crate) use worker::{check_pending, pause_export, prepare_transfer, resume_import};
 
 #[cfg(test)]

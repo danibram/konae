@@ -5,11 +5,7 @@ use wirm::{
 };
 
 fn offset(segment: &DataSegment) -> Option<usize> {
-    let DataSegmentKind::Active {
-        memory_index: 0,
-        offset_expr,
-    } = &segment.kind
-    else {
+    let DataSegmentKind::Active { memory_index: 0, offset_expr } = &segment.kind else {
         return None;
     };
     match offset_expr.exprs.as_slice() {
@@ -35,11 +31,7 @@ pub fn compact(module: &mut Module<'_>) {
         }
         end = start + segment.data.len();
     }
-    for function in module
-        .functions
-        .iter()
-        .filter_map(|f| f.unwrap_local().ok())
-    {
+    for function in module.functions.iter().filter_map(|f| f.unwrap_local().ok()) {
         if function.body.instructions.get_ops().iter().any(|op| {
             matches!(
                 op,

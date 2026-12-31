@@ -1,24 +1,24 @@
-use super::*;
 use super::download::VerifiedReader;
+use super::*;
 use crate::file_store::{Blob, UntilOpened};
 use std::{io::Cursor, ops::Range};
 use tokio::io::AsyncReadExt;
 
 const RESPONSE_CHUNK: usize = 64 * 1024;
 
-pub async fn serve_file(
-    State(state): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
-) -> Response {
+pub async fn serve_file(State(state): State<AppState>, AxumPath(id): AxumPath<String>, headers: HeaderMap) -> Response {
     let Some(deployment) = deployment_for(&state, &headers).await else {
         return error(StatusCode::NOT_FOUND, "Deployment not found.");
     };
-    let files = match FileReads::open(&state, &deployment) { Ok(v) => v, Err(refused) => return refusal_error(&refused) };
-    let actor = match authenticate_deployment(&state, &deployment, &headers).await { Ok(v) => v, Err(response) => return response };
-    files
-        .serve(FileReader::session(actor.as_ref()), &id, &headers)
-        .await
+    let files = match FileReads::open(&state, &deployment) {
+        Ok(v) => v,
+        Err(refused) => return refusal_error(&refused),
+    };
+    let actor = match authenticate_deployment(&state, &deployment, &headers).await {
+        Ok(v) => v,
+        Err(response) => return response,
+    };
+    files.serve(FileReader::session(actor.as_ref()), &id, &headers).await
 }
 
 pub(crate) struct FileReads<'a> {
@@ -27,20 +27,12 @@ pub(crate) struct FileReads<'a> {
 }
 
 impl<'a> FileReads<'a> {
-    pub(crate) fn open(
-        state: &'a AppState,
-        deployment: &'a Deployment,
-    ) -> Result<Self, crate::refusal::Refusal> {
+    pub(crate) fn open(state: &'a AppState, deployment: &'a Deployment) -> Result<Self, crate::refusal::Refusal> {
         modules::require_on(&deployment.modules, "files")?;
         Ok(Self { state, deployment })
     }
 
-    pub(crate) async fn serve(
-        &self,
-        reader: FileReader<'_>,
-        id: &str,
-        headers: &HeaderMap,
-    ) -> Response {
+    pub(crate) async fn serve(&self, reader: FileReader<'_>, id: &str, headers: &HeaderMap) -> Response {
         match self.resolve(reader, id).await {
             Ok(Some(file)) => file_response(file, headers).await,
             Ok(None) => file_not_found(),
@@ -54,10 +46,12 @@ impl<'a> FileReads<'a> {
         id: &str,
         maximum: u64,
     ) -> Result<Option<OpenFile>, FileReadError> {
-        let Some(file) = self.resolve(FileReader::from_actor_id(actor_id), id).await? else { return Ok(None);
+        let Some(file) = self.resolve(FileReader::from_actor_id(actor_id), id).await? else {
+            return Ok(None);
         };
-        let size = file.metadata["size"].as_u64().ok_or_else(|| {
-            FileReadError::Unavailable("File size is missing from its published index.".into()) })?;
+        let size = file.metadata["size"]
+            .as_u64()
+            .ok_or_else(|| FileReadError::Unavailable("File size is missing from its published index.".into()))?;
         if size > maximum {
             return Err(FileReadError::Limit);
         }
@@ -71,11 +65,7 @@ impl<'a> FileReads<'a> {
         Ok(Some(OpenFile::from_blob(id.to_owned(), name, content_type, folder, blob)))
     }
 
-    async fn resolve(
-        &self,
-        reader: FileReader<'_>,
-        id: &str,
-    ) -> Result<Option<AuthorizedFile<'_>>, FileReadError> {
+    async fn resolve(&self, reader: FileReader<'_>, id: &str) -> Result<Option<AuthorizedFile<'_>>, FileReadError> {
         match reader.admit(self.deployment) {
             Ok(()) => {}
             Err(super::policy::ReadAccess::AuthenticationRequired) => {
@@ -87,11 +77,12 @@ impl<'a> FileReads<'a> {
             return Ok(None);
         }
         let index = published_index(self.state, &self.deployment.id).await?;
-        let Some(metadata) = find_file_metadata(self.state, &self.deployment.id, id)
-            .await
-            .map_err(|failure| {
-                eprintln!("konae: could not read the file index for {}: {failure:#}", self.deployment.id);
-                FileReadError::Index })? else { return Ok(None);
+        let Some(metadata) = find_file_metadata(self.state, &self.deployment.id, id).await.map_err(|failure| {
+            eprintln!("konae: could not read the file index for {}: {failure:#}", self.deployment.id);
+            FileReadError::Index
+        })?
+        else {
+            return Ok(None);
         };
         let readable = reader.readable(self.state, self.deployment, &metadata).await.map_err(|failure| {
             eprintln!("konae: could not read the file permissions for {}: {failure:#}", self.deployment.id);
@@ -122,15 +113,12 @@ pub(crate) enum FileReadError {
 impl FileReadError {
     fn into_response(self) -> Response {
         match self {
-            Self::AuthenticationRequired => {
-                super::policy::ReadAccess::AuthenticationRequired.into_response()
-            }
-            Self::Limit => error(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "File exceeds the read limit.",
-            ),
+            Self::AuthenticationRequired => super::policy::ReadAccess::AuthenticationRequired.into_response(),
+            Self::Limit => error(StatusCode::PAYLOAD_TOO_LARGE, "File exceeds the read limit."),
             Self::BlobMissing => file_not_found(),
-            Self::Index | Self::Store => error(StatusCode::SERVICE_UNAVAILABLE, "The file could not be read. Try again."),
+            Self::Index | Self::Store => {
+                error(StatusCode::SERVICE_UNAVAILABLE, "The file could not be read. Try again.")
+            }
             Self::Unavailable(message) => error(StatusCode::SERVICE_UNAVAILABLE, &message),
         }
     }
@@ -155,15 +143,7 @@ impl OpenFile {
         blob: Blob,
     ) -> Self {
         let size = blob.length;
-        Self {
-            id,
-            name,
-            content_type,
-            folder,
-            size,
-            blob,
-            remaining: size,
-        }
+        Self { id, name, content_type, folder, size, blob, remaining: size }
     }
 
     pub(crate) async fn read_chunk(&mut self, maximum: usize) -> std::io::Result<(Vec<u8>, bool)> {
@@ -188,9 +168,7 @@ struct AuthorizedFile<'a> {
 
 impl<'a> AuthorizedFile<'a> {
     fn id(&self) -> &str {
-        self.metadata["id"]
-            .as_str()
-            .expect("The Files index matched this ID")
+        self.metadata["id"].as_str().expect("The Files index matched this ID")
     }
 
     fn size(&self) -> u64 {
@@ -198,9 +176,7 @@ impl<'a> AuthorizedFile<'a> {
     }
 
     fn content_type(&self) -> &str {
-        self.metadata["type"]
-            .as_str()
-            .unwrap_or("application/octet-stream")
+        self.metadata["type"].as_str().unwrap_or("application/octet-stream")
     }
 
     fn verifies_while_sending(&self, range: Option<&Range<u64>>) -> bool {
@@ -214,9 +190,10 @@ impl<'a> AuthorizedFile<'a> {
         }
         let mut blob = self.open_verified().await?;
         let mut bytes = Vec::with_capacity(blob.length as usize);
-        blob.reader.read_to_end(&mut bytes).await.map_err(|failure| {
-            FileReadError::Unavailable(format!("Protected file could not be read: {failure}"))
-        })?;
+        blob.reader
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|failure| FileReadError::Unavailable(format!("Protected file could not be read: {failure}")))?;
         verify_recovery(state, deployment).await?;
         let mut bytes = axum::body::Bytes::from(bytes);
         if let Some(range) = range {
@@ -229,15 +206,17 @@ impl<'a> AuthorizedFile<'a> {
             }
             bytes = bytes.slice(start..end);
         }
-        Ok(Blob {
-            length: bytes.len() as u64,
-            reader: Box::pin(Cursor::new(bytes)),
-        })
+        Ok(Blob { length: bytes.len() as u64, reader: Box::pin(Cursor::new(bytes)) })
     }
 
     async fn stored_blob(&self, range: Option<Range<u64>>) -> Result<Blob, FileReadError> {
         let id = self.id();
-        let blob = self.state.files.store.get(self.deployment, id, range).await
+        let blob = self
+            .state
+            .files
+            .store
+            .get(self.deployment, id, range)
+            .await
             .map_err(|failure| {
                 eprintln!("konae: could not read file {id}: {failure:#}");
                 FileReadError::Store
@@ -253,23 +232,27 @@ impl<'a> AuthorizedFile<'a> {
     }
 
     async fn is_still_published(&self) -> Result<bool, FileReadError> {
-        let published = find_file_metadata(self.state, self.deployment, self.id()).await.map_err(|_| FileReadError::Index)?;
-        Ok(published.is_some_and(|now| ["size", "sha256", "createdAt"].iter().all(|field| now[field] == self.metadata[field])))
+        let published =
+            find_file_metadata(self.state, self.deployment, self.id()).await.map_err(|_| FileReadError::Index)?;
+        Ok(published
+            .is_some_and(|now| ["size", "sha256", "createdAt"].iter().all(|field| now[field] == self.metadata[field])))
     }
 
     async fn open_verified(self) -> Result<Blob, FileReadError> {
         verify_recovery(self.state, self.deployment).await?;
         let expected = match self.metadata["sha256"].as_str() {
             Some(sha256) => Some(sha256.to_owned()),
-            None => self.state.app_recovery.confirmed_blob_digest(self.deployment, self.id(), self.size()).await
+            None => self
+                .state
+                .app_recovery
+                .confirmed_blob_digest(self.deployment, self.id(), self.size())
+                .await
                 .map_err(|failure| FileReadError::Unavailable(failure.to_string()))?,
         };
         let blob = self.stored_blob(None).await?;
         let size = self.size();
         if size > self.state.files.limits.max_file_bytes || blob.length != size {
-            return Err(FileReadError::Unavailable(
-                "Protected file size differs from its published index.".into(),
-            ));
+            return Err(FileReadError::Unavailable("Protected file size differs from its published index.".into()));
         }
         Ok(Blob {
             length: size,
@@ -279,12 +262,16 @@ impl<'a> AuthorizedFile<'a> {
 }
 
 async fn published_index(state: &AppState, deployment: &str) -> Result<Option<NamedLockGuard>, FileReadError> {
-    super::index::lock_published_index(state, deployment).await
+    super::index::lock_published_index(state, deployment)
+        .await
         .map_err(|failure| FileReadError::Unavailable(failure.to_string()))
 }
 
 async fn verify_recovery(state: &AppState, deployment: &str) -> Result<(), FileReadError> {
-    state.app_recovery.verify_available(deployment).await
+    state
+        .app_recovery
+        .verify_available(deployment)
+        .await
         .map_err(|failure| FileReadError::Unavailable(failure.to_string()))
 }
 
@@ -329,7 +316,8 @@ pub fn requested_range(headers: &HeaderMap, size: u64) -> Result<Option<std::ops
     if size == 0 {
         return Ok(None);
     }
-    let Some(value) = crate::server::header_text(headers, header::RANGE) else { return Ok(None);
+    let Some(value) = crate::server::header_text(headers, header::RANGE) else {
+        return Ok(None);
     };
     let Some(spec) = value.trim().strip_prefix("bytes=") else {
         return Ok(None);
@@ -378,19 +366,16 @@ async fn file_response(file: AuthorizedFile<'_>, headers: &HeaderMap) -> Respons
         }
     };
     let content_type = file.content_type().to_owned();
-    let inline = [
-        "image/png",
-        "image/jpeg",
-        "image/gif",
-        "image/webp",
-        "image/avif",
-    ].contains(&content_type.as_str());
+    let inline = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"].contains(&content_type.as_str());
     let opened = if file.verifies_while_sending(range.as_ref()) {
         file.open_verified().await
     } else {
         file.open(range.clone()).await
     };
-    let blob = match opened { Ok(v) => v, Err(failure) => return failure.into_response() };
+    let blob = match opened {
+        Ok(v) => v,
+        Err(failure) => return failure.into_response(),
+    };
     let length = blob.length;
     let mut response = Response::new(download_body(blob));
     let headers = response.headers_mut();
@@ -398,10 +383,10 @@ async fn file_response(file: AuthorizedFile<'_>, headers: &HeaderMap) -> Respons
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     if let Some(range) = range {
         *response.status_mut() = StatusCode::PARTIAL_CONTENT;
-        if let Ok(value) = HeaderValue::from_str(&format!(
-            "bytes {}-{}/{size}",
-            range.start,
-            range.end.saturating_sub(1))) { response.headers_mut().insert(header::CONTENT_RANGE, value);
+        if let Ok(value) =
+            HeaderValue::from_str(&format!("bytes {}-{}/{size}", range.start, range.end.saturating_sub(1)))
+        {
+            response.headers_mut().insert(header::CONTENT_RANGE, value);
         }
     }
     let headers = response.headers_mut();
@@ -410,10 +395,7 @@ async fn file_response(file: AuthorizedFile<'_>, headers: &HeaderMap) -> Respons
         HeaderValue::from_str(files::served_type(&content_type))
             .unwrap_or(HeaderValue::from_static("application/octet-stream")),
     );
-    headers.insert(
-        header::CONTENT_DISPOSITION,
-        HeaderValue::from_static(if inline { "inline" } else { "attachment" }),
-    );
+    headers.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static(if inline { "inline" } else { "attachment" }));
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; sandbox"));
     headers.insert(header::ETAG, validator.header().clone());
@@ -424,34 +406,22 @@ async fn file_response(file: AuthorizedFile<'_>, headers: &HeaderMap) -> Respons
 pub const FILE_CACHE_CONTROL: &str = "private, no-cache";
 
 fn if_none_match(headers: &HeaderMap, etag: &HeaderValue) -> bool {
-    let Some(value) = crate::server::header_text(headers, header::IF_NONE_MATCH) else { return false;
+    let Some(value) = crate::server::header_text(headers, header::IF_NONE_MATCH) else {
+        return false;
     };
     let Ok(etag) = etag.to_str() else {
         return false;
     };
     let etag = etag.trim_start_matches("W/");
-    value
-        .split(',')
-        .map(str::trim)
-        .any(|tag| tag == "*" || tag.trim_start_matches("W/") == etag)
+    value.split(',').map(str::trim).any(|tag| tag == "*" || tag.trim_start_matches("W/") == etag)
 }
 
 pub fn served_type(stored: &str) -> &str {
     let essence = stored.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    let scriptable = [
-        "javascript",
-        "ecmascript",
-        "jscript",
-        "livescript",
-        "html",
-        "xml",
-        "svg",
-    ].iter().any(|word| essence.contains(word));
-    if scriptable || essence.is_empty() {
-        "application/octet-stream"
-    } else {
-        stored
-    }
+    let scriptable = ["javascript", "ecmascript", "jscript", "livescript", "html", "xml", "svg"]
+        .iter()
+        .any(|word| essence.contains(word));
+    if scriptable || essence.is_empty() { "application/octet-stream" } else { stored }
 }
 #[cfg(test)]
 mod tests {
@@ -469,11 +439,10 @@ mod tests {
     async fn a_download_reads_the_store_only_when_the_client_asks_for_more() {
         let (asked, mut store) = oneshot::channel();
         let first = Bytes::from_static(&[7; RESPONSE_CHUNK]);
-        let chunks = futures_util::stream::iter([Ok(first.clone())])
-            .chain(futures_util::stream::once(async move {
-                asked.send(()).unwrap();
-                Ok(Bytes::from_static(b"end"))
-            }));
+        let chunks = futures_util::stream::iter([Ok(first.clone())]).chain(futures_util::stream::once(async move {
+            asked.send(()).unwrap();
+            Ok(Bytes::from_static(b"end"))
+        }));
         let mut body = download_body(stored(RESPONSE_CHUNK as u64 + 3, chunks)).into_data_stream();
         assert_eq!(body.next().await.unwrap().unwrap(), first);
         tokio::task::yield_now().await;
@@ -486,11 +455,12 @@ mod tests {
     #[tokio::test]
     async fn a_client_that_leaves_releases_a_store_that_stopped_answering() {
         let (held, released) = oneshot::channel::<()>();
-        let stalled = futures_util::stream::iter([Ok(Bytes::from_static(b"start"))])
-            .chain(futures_util::stream::once(async move {
+        let stalled = futures_util::stream::iter([Ok(Bytes::from_static(b"start"))]).chain(futures_util::stream::once(
+            async move {
                 let _held = held;
                 std::future::pending().await
-            }));
+            },
+        ));
         let mut body = download_body(stored(8, stalled)).into_data_stream();
         assert_eq!(body.next().await.unwrap().unwrap(), "start");
         assert!(body.next().now_or_never().is_none());
@@ -501,10 +471,13 @@ mod tests {
     #[tokio::test]
     async fn a_body_that_nobody_reads_never_asks_the_store_for_bytes() {
         let (asked, mut store) = oneshot::channel();
-        let body = download_body(stored(5, futures_util::stream::once(async move {
-            asked.send(()).unwrap();
-            Ok(Bytes::from_static(b"photo"))
-        })));
+        let body = download_body(stored(
+            5,
+            futures_util::stream::once(async move {
+                asked.send(()).unwrap();
+                Ok(Bytes::from_static(b"photo"))
+            }),
+        ));
         tokio::task::yield_now().await;
         assert_eq!(store.try_recv(), Err(oneshot::error::TryRecvError::Empty));
         drop(body);
@@ -526,7 +499,7 @@ mod tests {
             content_type: "text/plain".into(),
             folder: None,
             size,
-            blob: Blob { length: size, reader: Box::pin(Cursor::new(bytes)), },
+            blob: Blob { length: size, reader: Box::pin(Cursor::new(bytes)) },
             remaining: size,
         }
     }

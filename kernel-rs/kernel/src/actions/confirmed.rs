@@ -31,10 +31,7 @@ pub(super) struct Published<'a> {
 impl Readers {
     fn get(&self, app: &str, revision: &str, private: bool) -> Option<Arc<Snapshot>> {
         let readers = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        readers
-            .get(app)
-            .filter(|snapshot| snapshot.revision == revision && snapshot.private == private)
-            .cloned()
+        readers.get(app).filter(|snapshot| snapshot.revision == revision && snapshot.private == private).cloned()
     }
 
     pub(super) fn publish<'a>(
@@ -58,19 +55,10 @@ impl Readers {
 
 impl Drop for Published<'_> {
     fn drop(&mut self) {
-        let snapshot = self
-            .readers
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(self.app);
+        let snapshot = self.readers.0.lock().unwrap_or_else(|e| e.into_inner()).remove(self.app);
         if let Some(snapshot) = snapshot {
             snapshot.retired.cancel();
-            snapshot
-                .reader
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take();
+            snapshot.reader.lock().unwrap_or_else(|e| e.into_inner()).take();
         }
     }
 }
@@ -78,21 +66,13 @@ impl Drop for Published<'_> {
 pub(super) fn pin(path: &Path) -> Result<PinnedReader> {
     let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     crate::app_data::database::begin_snapshot(&reader)?;
-    reader.query_row(
-        "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema)",
-        [],
-        |_| Ok(()),
-    )?;
+    reader.query_row("SELECT EXISTS(SELECT 1 FROM main.sqlite_schema)", [], |_| Ok(()))?;
     ensure!(reader.transaction_state(Some("main"))? == TransactionState::Read);
     Ok(PinnedReader(reader))
 }
 
 impl Snapshot {
-    fn read<T>(
-        &self,
-        fresh: impl FnOnce() -> bool,
-        query: impl FnOnce(&Connection) -> Result<T>,
-    ) -> Option<Result<T>> {
+    fn read<T>(&self, fresh: impl FnOnce() -> bool, query: impl FnOnce(&Connection) -> Result<T>) -> Option<Result<T>> {
         let slot = self.reader.lock().ok()?;
         let reader = slot.as_ref()?;
         if self.retired.is_cancelled()
@@ -102,14 +82,11 @@ impl Snapshot {
             return None;
         }
         let retired = self.retired.clone();
-        crate::app_data::database::arm_cancellable_deadline(reader, move || retired.is_cancelled())
-            .ok()?;
+        crate::app_data::database::arm_cancellable_deadline(reader, move || retired.is_cancelled()).ok()?;
         let result = query(reader);
         if let Err(error) = &result {
             use rusqlite::ErrorCode::{AuthorizationForStatementDenied, OperationInterrupted};
-            let code = error
-                .downcast_ref::<rusqlite::Error>()
-                .and_then(rusqlite::Error::sqlite_error_code);
+            let code = error.downcast_ref::<rusqlite::Error>().and_then(rusqlite::Error::sqlite_error_code);
             match code {
                 Some(AuthorizationForStatementDenied) => return None,
                 Some(OperationInterrupted) if self.retired.is_cancelled() => return None,
@@ -140,26 +117,16 @@ pub(super) async fn try_query(
     {
         return Ok(None);
     }
-    let Some(snapshot) = commits.readers.get(
-        &deployment.id,
-        &deployment.artifact_version,
-        crate::is_private(deployment),
-    ) else {
+    let Some(snapshot) =
+        commits.readers.get(&deployment.id, &deployment.artifact_version, crate::is_private(deployment))
+    else {
         return Ok(None);
     };
-    let permit = state
-        .guards
-        .statement_permit(&deployment.id)
-        .await
-        .map_err(ActionFailure::Busy)?;
+    let permit = state.guards.statement_permit(&deployment.id).await.map_err(ActionFailure::Busy)?;
     let Some(database) = state.app_recovery.database(&deployment.id) else {
         return Ok(None);
     };
-    if state
-        .app_recovery
-        .ensure_data_and_identity(&deployment.id)
-        .is_err()
-    {
+    if state.app_recovery.ensure_data_and_identity(&deployment.id).is_err() {
         return Ok(None);
     }
     let action = action.clone();
@@ -195,25 +162,16 @@ mod tests {
         let handle = readers.get("app", "v1", true).unwrap();
         assert!(readers.get("app", "v2", true).is_none());
         assert!(readers.get("app", "v1", false).is_none());
-        let count = |db: &Connection| -> Result<i64> {
-            Ok(db.query_row("SELECT count(*) FROM items", [], |row| row.get(0))?)
-        };
+        let count =
+            |db: &Connection| -> Result<i64> { Ok(db.query_row("SELECT count(*) FROM items", [], |row| row.get(0))?) };
         assert_eq!(handle.read(|| true, count).unwrap()?, 1);
         assert!(handle.read(|| false, count).is_none());
         let temp = |db: &Connection| -> Result<i64> {
-            Ok(
-                db.query_row("SELECT count(*) FROM temp.sqlite_schema", [], |row| {
-                    row.get(0)
-                })?,
-            )
+            Ok(db.query_row("SELECT count(*) FROM temp.sqlite_schema", [], |row| row.get(0))?)
         };
         assert_eq!(temp(&writer)?, 0);
         assert!(handle.read(|| true, temp).is_none());
-        let checkpoint = || {
-            writer.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
-                row.get::<_, i64>(0)
-            })
-        };
+        let checkpoint = || writer.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get::<_, i64>(0));
         assert_eq!(checkpoint()?, 1);
         drop(publication);
         assert_eq!(checkpoint()?, 0);
@@ -233,16 +191,23 @@ mod tests {
         let handle = readers.get("app", "v1", true).unwrap();
         let (entered, started) = tokio::sync::oneshot::channel();
         let task = tokio::task::spawn_blocking(move || {
-            handle.read(|| true, |reader| {
-                entered.send(()).unwrap();
-                tokio::runtime::Handle::current().block_on(handle.retired.cancelled());
-                let error = reader.query_row(
-                    "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<100000)
-                     SELECT sum(n) FROM seq", [], |row| row.get::<_, i64>(0)
-                ).unwrap_err();
-                assert_eq!(error.sqlite_error_code(), Some(rusqlite::ErrorCode::OperationInterrupted));
-                Err::<(),_>(error.into())
-            })
+            handle.read(
+                || true,
+                |reader| {
+                    entered.send(()).unwrap();
+                    tokio::runtime::Handle::current().block_on(handle.retired.cancelled());
+                    let error = reader
+                        .query_row(
+                            "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<100000)
+                     SELECT sum(n) FROM seq",
+                            [],
+                            |row| row.get::<_, i64>(0),
+                        )
+                        .unwrap_err();
+                    assert_eq!(error.sqlite_error_code(), Some(rusqlite::ErrorCode::OperationInterrupted));
+                    Err::<(), _>(error.into())
+                },
+            )
         });
         started.await?;
         drop(publication);
@@ -257,11 +222,8 @@ mod tests {
         crate::initialize_database(&path)?;
         Connection::open(&path)?.execute_batch("CREATE TABLE entries (id INT)")?;
         let PinnedReader(reader) = pin(&path)?;
-        let column: String = reader.query_row(
-            "SELECT name FROM pragma_table_info('entries') LIMIT 1",
-            [],
-            |row| row.get(0),
-        )?;
+        let column: String =
+            reader.query_row("SELECT name FROM pragma_table_info('entries') LIMIT 1", [], |row| row.get(0))?;
         assert_eq!(column, "id");
         for sql in [
             "COMMIT",
@@ -285,14 +247,8 @@ mod tests {
         )
         .err()
         .unwrap();
-        assert_eq!(
-            error.to_string(),
-            super::super::results::QUERY_RESULT_TOO_LARGE
-        );
-        assert_eq!(
-            query("SELECT 1 AS x LIMIT 1")?.answer,
-            serde_json::json!([{"x":1}])
-        );
+        assert_eq!(error.to_string(), super::super::results::QUERY_RESULT_TOO_LARGE);
+        assert_eq!(query("SELECT 1 AS x LIMIT 1")?.answer, serde_json::json!([{"x":1}]));
         Ok(())
     }
 }

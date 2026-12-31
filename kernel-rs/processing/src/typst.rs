@@ -72,11 +72,7 @@ impl LocalTypst {
         let scratch = Scratch::create(&self.root).await?;
         let path = scratch.path().join("result.pdf");
         let length = render(input, &path, scratch.path()).await?;
-        Ok(RenderedPdf {
-            path,
-            length,
-            scratch,
-        })
+        Ok(RenderedPdf { path, length, scratch })
     }
 }
 
@@ -85,11 +81,7 @@ impl Adapter<Render> for LocalTypst {
         Box::pin(async { require_renderer().await.map_err(RenderError::Failed) })
     }
 
-    fn execute(
-        &self,
-        input: RenderInput,
-        deadline: Instant,
-    ) -> ProcessingFuture<'_, RenderedPdf, RenderError> {
+    fn execute(&self, input: RenderInput, deadline: Instant) -> ProcessingFuture<'_, RenderedPdf, RenderError> {
         Box::pin(async move {
             timeout_at(deadline, self.render(input))
                 .await
@@ -116,10 +108,7 @@ impl RenderedPdf {
 
     pub async fn into_reader(self) -> io::Result<Pin<Box<dyn AsyncRead + Send>>> {
         let file = File::open(self.path).await?;
-        Ok(Box::pin(PdfReader {
-            file,
-            _scratch: self.scratch,
-        }))
+        Ok(Box::pin(PdfReader { file, _scratch: self.scratch }))
     }
 }
 
@@ -129,11 +118,7 @@ struct PdfReader {
 }
 
 impl AsyncRead for PdfReader {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut TaskContext<'_>,
-        buffer: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut TaskContext<'_>, buffer: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.get_mut().file).poll_read(cx, buffer)
     }
 }
@@ -144,25 +129,31 @@ async fn render(input: RenderInput, output: &Path, scratch: &Path) -> Result<u64
     ensure!(
         input.typst_version == DEFAULT_TYPST_VERSION,
         "This Kernel supports Typst {} for Documents.",
-        DEFAULT_TYPST_VERSION);
+        DEFAULT_TYPST_VERSION
+    );
     let source_root = scratch.join("input");
     tokio::fs::create_dir(&source_root).await?;
     let source = source_root.join("document.typ");
     let wrapped = format!(
         "#let issue = json.decode({})\n{}",
         typst_string(&serde_json::to_string(&input.snapshot)?),
-        input.template);
+        input.template
+    );
     tokio::fs::write(&source, wrapped).await?;
     for (name, text) in &input.resources {
         let relative = Path::new(name);
         ensure!(
-            !relative.is_absolute()
-                && relative
-.components().all(|c| matches!(c, std::path::Component::Normal(_))), "Document resource path is invalid.");
+            !relative.is_absolute() && relative.components().all(|c| matches!(c, std::path::Component::Normal(_))),
+            "Document resource path is invalid."
+        );
         let bytes = if let Some(encoded) = text.strip_prefix("base64:") {
             use base64::Engine;
             base64::engine::general_purpose::STANDARD
-.decode(encoded).context("Document resource has invalid base64.")? } else { text.as_bytes().to_vec() };
+                .decode(encoded)
+                .context("Document resource has invalid base64.")?
+        } else {
+            text.as_bytes().to_vec()
+        };
         ensure!(bytes.len() <= 256 * 1024, "Document resource exceeds 256 KiB.");
         let path = source_root.join(relative);
         if let Some(parent) = path.parent() {
@@ -182,7 +173,9 @@ async fn render(input: RenderInput, output: &Path, scratch: &Path) -> Result<u64
         .arg(&source)
         .arg(output)
         .env_clear()
-.env("PATH", std::env::var_os("PATH").unwrap_or_default()).stdout(std::process::Stdio::null()).stderr(log);
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .stdout(std::process::Stdio::null())
+        .stderr(log);
     #[cfg(unix)]
     unsafe {
         use std::os::unix::process::CommandExt;
@@ -190,27 +183,28 @@ async fn render(input: RenderInput, output: &Path, scratch: &Path) -> Result<u64
             #[cfg(not(target_os = "macos"))]
             if libc::setrlimit(
                 libc::RLIMIT_AS,
-                &libc::rlimit {
-                    rlim_cur: 1024 * 1024 * 1024,
-                    rlim_max: 1024 * 1024 * 1024,
-                },
-) != 0 { return Err(std::io::Error::last_os_error());
+                &libc::rlimit { rlim_cur: 1024 * 1024 * 1024, rlim_max: 1024 * 1024 * 1024 },
+            ) != 0
+            {
+                return Err(std::io::Error::last_os_error());
             }
-            let cpu = libc::setrlimit(libc::RLIMIT_CPU, &libc::rlimit { rlim_cur: 30, rlim_max: 31, });
+            let cpu = libc::setrlimit(libc::RLIMIT_CPU, &libc::rlimit { rlim_cur: 30, rlim_max: 31 });
             if cpu != 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            Ok(()) });
+            Ok(())
+        });
     }
     let mut child = Child::spawn(&mut command).context("Could not start the local Typst renderer.")?;
     let deadline = tokio::time::Instant::now() + RENDER_TIMEOUT;
     let status = loop {
-        if tokio::fs::metadata(output)
-            .await
-            .map(|meta| meta.len() > MAX_PDF_BYTES)
-            .unwrap_or(false)
+        if tokio::fs::metadata(output).await.map(|meta| meta.len() > MAX_PDF_BYTES).unwrap_or(false)
             || tokio::fs::metadata(&log_path)
-.await.map(|meta| meta.len() > MAX_RENDER_LOG_BYTES as u64).unwrap_or(false) { let _ = child.kill().await;
+                .await
+                .map(|meta| meta.len() > MAX_RENDER_LOG_BYTES as u64)
+                .unwrap_or(false)
+        {
+            let _ = child.kill().await;
             bail!("Typst exceeded the 10 MiB PDF or 64 KiB log limit.");
         }
         #[cfg(target_os = "macos")]
@@ -263,10 +257,9 @@ async fn require_renderer() -> Result<()> {
     .context("Documents is enabled, but Typst is unavailable. Install Typst 0.14.2 or set KONAE_DOCUMENTS_TYPST_BIN to its executable path.")?;
     let version = String::from_utf8_lossy(&stdout);
     ensure!(
-        status.success()
-            && version.split_whitespace().take(2).collect::<Vec<_>>()
-                == ["typst", DEFAULT_TYPST_VERSION],
+        status.success() && version.split_whitespace().take(2).collect::<Vec<_>>() == ["typst", DEFAULT_TYPST_VERSION],
         "Documents needs Typst {}. Set KONAE_DOCUMENTS_TYPST_BIN to its executable path.",
-        DEFAULT_TYPST_VERSION);
+        DEFAULT_TYPST_VERSION
+    );
     Ok(())
 }

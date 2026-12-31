@@ -1,4 +1,3 @@
-
 use std::path::Path;
 
 #[derive(Clone, Debug)]
@@ -22,15 +21,9 @@ pub struct RevocationStore {
 }
 
 impl RevocationStore {
-    pub const PASSWORD: Self = Self {
-        applied: crate::auth::is_suspended,
-        apply: crate::auth::restore_suspension,
-    };
+    pub const PASSWORD: Self = Self { applied: crate::auth::is_suspended, apply: crate::auth::restore_suspension };
 
-    pub(super) const API_KEY: Self = Self {
-        applied: crate::http::is_revoked,
-        apply: crate::http::restore_revocation,
-    };
+    pub(super) const API_KEY: Self = Self { applied: crate::http::is_revoked, apply: crate::http::restore_revocation };
 }
 
 #[derive(Clone, Debug)]
@@ -39,7 +32,12 @@ pub struct Installation {
     pub accounts: Vec<AccountDatabase>,
     pub check_catalog: fn(&Path) -> anyhow::Result<()>,
     pub check_cut: fn(&Path) -> anyhow::Result<()>,
-    pub confirm_release: fn(&rusqlite::Transaction<'_>, &str, &crate::deployments::ProjectRelease, &serde_json::Value) -> anyhow::Result<()>,
+    pub confirm_release: fn(
+        &rusqlite::Transaction<'_>,
+        &str,
+        &crate::deployments::ProjectRelease,
+        &serde_json::Value,
+    ) -> anyhow::Result<()>,
     pub confirm_import: fn(&rusqlite::Transaction<'_>, &str, &str, u64, &serde_json::Value) -> anyhow::Result<()>,
     pub retire_work: fn(&rusqlite::Transaction<'_>) -> anyhow::Result<()>,
     pub mail_group: fn(&Path, &str) -> Option<String>,
@@ -49,7 +47,10 @@ impl Installation {
     pub fn kernel() -> Self {
         Self {
             databases: vec![
-                RootDatabase { file: super::database::FILE, sign_out: &["transfers", "app_oauth_codes", "app_oauth_tokens"] },
+                RootDatabase {
+                    file: super::database::FILE,
+                    sign_out: &["transfers", "app_oauth_codes", "app_oauth_tokens"],
+                },
                 RootDatabase { file: crate::calls::CALLS_DATABASE, sign_out: &[] },
             ],
             accounts: Vec::new(),
@@ -65,9 +66,13 @@ impl Installation {
     #[cfg(any(test, feature = "testing"))]
     pub fn for_test() -> Self {
         let mut installation = Self::kernel();
-        installation.databases.push(RootDatabase { file: "accounts.sqlite", sign_out: &["app_sessions", "account_challenges"] });
+        installation
+            .databases
+            .push(RootDatabase { file: "accounts.sqlite", sign_out: &["app_sessions", "account_challenges"] });
         installation.accounts.push(AccountDatabase {
-            scope: "installation", kind: "installation-account", file: "accounts.sqlite",
+            scope: "installation",
+            kind: "installation-account",
+            file: "accounts.sqlite",
             revocation: RevocationStore::PASSWORD,
         });
         installation.mail_group = |_, _| Some("group-1".into());

@@ -24,7 +24,9 @@ fn independent_hkdf_hmac_and_aes_gcm_vectors() {
         "eaa4cb4f0b9aac073c9dc0bf7c06f35f9520e69de304109be25aa95ace93bf1",
         "d25ae92b9116844fedc17f8eb128d67be34fc0ccb8955c1fef816d11e215a0f",
         "aa1b8190ddd91d3dfc21ab958401324d011fff766622422f2ba86fac9f70a1c",
-        "13073f2c7801b1b3a0aa2e7a578ed")).unwrap();
+        "13073f2c7801b1b3a0aa2e7a578ed"
+    ))
+    .unwrap();
     let source = Source::Directory("unused".into());
     let repo = Repository::new(&source, REPO, &key).unwrap();
     let id = copy_id(0);
@@ -81,12 +83,9 @@ async fn signed_geometry_order_length_and_independent_points() -> Result<()> {
         let sealed = repo.keys.seal_point(id, serde_json::to_vec(&bad)?)?;
         assert!(repo.decode(id, &sealed, &Sqlite).is_err(), "{name}");
     }
-    for (field, bad) in [
-        ("version", json!(4)),
-        ("repository", json!(OTHER)),
-        ("createdAt", json!(1)),
-        ("pagesPerObject", json!(65)),
-    ] {
+    for (field, bad) in
+        [("version", json!(4)), ("repository", json!(OTHER)), ("createdAt", json!(1)), ("pagesPerObject", json!(65))]
+    {
         let mut altered = value.clone();
         altered[field] = bad;
         assert!(repo.decode(id, &repo.keys.seal_point(id, serde_json::to_vec(&altered)?)?, &Sqlite).is_err());
@@ -94,7 +93,8 @@ async fn signed_geometry_order_length_and_independent_points() -> Result<()> {
     let mut swapped = value.clone();
     swapped["files"][0]["objects"].as_array_mut().unwrap().swap(1, 2);
     let checked = repo.decode(id, &repo.keys.seal_point(id, serde_json::to_vec(&swapped)?)?, &Sqlite)?;
-    let swapped = VerifiedPoint { source: &source, reservation: Reservation::acquire(&source, Access::Read).await?, checked, };
+    let swapped =
+        VerifiedPoint { source: &source, reservation: Reservation::acquire(&source, Access::Read).await?, checked };
     let restored = scratch.join("restore");
     assert!(repo.restore(&swapped, &restored).await.is_err());
     assert!(!restored.exists());

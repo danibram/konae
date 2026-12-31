@@ -18,19 +18,13 @@ pub(crate) fn load(
     Ok(Arc::new(tls_config(&certificate, &private_key, service)?))
 }
 
-fn tls_config(
-    certificate: &Path,
-    private_key: &Path,
-    service: &str,
-) -> Result<rustls::ServerConfig> {
+fn tls_config(certificate: &Path, private_key: &Path, service: &str) -> Result<rustls::ServerConfig> {
     let certificates = CertificateDer::pem_file_iter(certificate)
-        .with_context(|| {
-            format!(
-                "Could not read {service} certificate {}",
-                certificate.display()) })?.collect::<std::result::Result<Vec<_>, _>>()?;
+        .with_context(|| format!("Could not read {service} certificate {}", certificate.display()))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     ensure!(!certificates.is_empty(), "{service} certificate {} contains no certificates.", certificate.display());
-    let key = PrivateKeyDer::from_pem_file(private_key).with_context(|| {
-        format!("Could not read {service} private key {}", private_key.display()) })?;
+    let key = PrivateKeyDer::from_pem_file(private_key)
+        .with_context(|| format!("Could not read {service} private key {}", private_key.display()))?;
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
@@ -53,17 +47,19 @@ fn installation_path(root: &Path, value: &Path, service: &str) -> Result<PathBuf
     let canonical_path = std::fs::canonicalize(path)?;
     ensure!(
         canonical_path.starts_with(&canonical_root),
-        "{service} TLS files must stay inside the installation data directory.");
+        "{service} TLS files must stay inside the installation data directory."
+    );
     ensure!(
         !canonical_path.starts_with(canonical_root.join("apps")),
-        "{service} TLS files must stay outside app folders.");
+        "{service} TLS files must stay outside app folders."
+    );
     Ok(canonical_path)
 }
 
 fn ensure_private_key(path: &Path, service: &str) -> Result<()> {
-    require_private_file(path, || format!(
-        "{service} private key {} must be readable only by its owner.", path.display(),
-    ))
+    require_private_file(path, || {
+        format!("{service} private key {} must be readable only by its owner.", path.display(),)
+    })
 }
 
 pub(crate) fn require_private_file(path: &Path, message: impl FnOnce() -> String) -> anyhow::Result<()> {

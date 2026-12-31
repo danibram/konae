@@ -36,10 +36,7 @@ impl HttpConnector for Objects {
                         (412, String::new(), vec![])
                     } else {
                         let tag = format!("\"{}\"", Uuid::new_v4());
-                        store.insert(
-                            path,
-                            (tag.clone(), request.body().bytes().unwrap().to_vec()),
-                        );
+                        store.insert(path, (tag.clone(), request.body().bytes().unwrap().to_vec()));
                         (200, tag, vec![])
                     }
                 }
@@ -67,8 +64,7 @@ impl Intercept for HistoryReads {
         _: &mut ConfigBag,
     ) -> std::result::Result<(), BoxError> {
         let request = context.request();
-        if request.method() == "GET" && !request.uri().split('?').next().unwrap().ends_with("/head")
-        {
+        if request.method() == "GET" && !request.uri().split('?').next().unwrap().ends_with("/head") {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
         Ok(())
@@ -80,9 +76,7 @@ fn offline_config(transport: impl HttpConnector + Clone + 'static) -> aws_sdk_s3
         .behavior_version(BehaviorVersion::latest())
         .region(Region::new("us-east-1"))
         .credentials_provider(Credentials::new("test", "test", None, None, "test"))
-        .http_client(http_client_fn(move |_, _| {
-            SharedHttpConnector::new(transport.clone())
-        }))
+        .http_client(http_client_fn(move |_, _| SharedHttpConnector::new(transport.clone())))
 }
 
 #[tokio::test]
@@ -149,9 +143,7 @@ async fn verified_cache_offline() -> Result<()> {
     let cut = root.0.join("cut");
     fs::create_dir(&cut)?;
     fs::write(cut.join("rule"), b"verified")?;
-    let prepared = repo
-        .prepare_operation_payload(&cut, "test", Default::default())
-        .await?;
+    let prepared = repo.prepare_operation_payload(&cut, "test", Default::default()).await?;
     let db = Database::create_with_app_cut(repo.clone(), original, path.clone(), prepared).await?;
     let cached = root.0.join("cache");
     fs::create_dir(&cached)?;
@@ -160,9 +152,8 @@ async fn verified_cache_offline() -> Result<()> {
     assert!(cold.reuse_app_cut(|_, _| false)?.is_none());
     assert!(cold.mark_app_cut_ready().await.is_err());
     let repaired = root.0.join("repaired");
-    cold.materialize_app_cut_using(&repaired, |_| {
-        konae_backup::database_log::AppCutSource::Candidate(b"modified")
-    }).await?;
+    cold.materialize_app_cut_using(&repaired, |_| konae_backup::database_log::AppCutSource::Candidate(b"modified"))
+        .await?;
     assert_eq!(fs::read(repaired.join("rule"))?, b"verified");
     cold.mark_app_cut_ready().await?;
     let mut recovery = repo.begin_cached_recovery(&path, &cached).await?;
@@ -176,12 +167,7 @@ async fn verified_cache_offline() -> Result<()> {
     assert!(package.is_some());
     recovery.mark_app_cut_ready().await?;
     fs::remove_file(cached.join("receipt"))?;
-    Database::open_recovered(recovery)
-        .await?
-        .close_for_cache()
-        .await?
-        .unwrap()
-        .stage(&cached)?;
+    Database::open_recovered(recovery).await?.close_for_cache().await?.unwrap().stage(&cached)?;
     objects.store.lock().unwrap().clear();
     assert!(repo.begin_cached_recovery(&path, &cached).await.is_err());
     assert!(!path.exists());
@@ -217,24 +203,15 @@ async fn exercise(config: aws_sdk_s3::config::Builder, bucket: String) -> Result
     .await?;
     let cached = root.0.join("cached");
     fs::create_dir(&cached)?;
-    db.close_for_cache()
-        .await?
-        .context("no writer receipt")?
-        .stage(&cached)?;
+    db.close_for_cache().await?.context("no writer receipt")?.stage(&cached)?;
     assert!(!path.exists());
     reads.0.store(0, Ordering::Relaxed);
     let recovery = repo.begin_cached_recovery(&path, &cached).await?;
     assert_eq!(reads.0.load(Ordering::Relaxed), 0);
     let reader = Database::open_recovered(recovery).await?;
     fs::remove_file(cached.join("receipt"))?;
-    reader
-        .close_for_cache()
-        .await?
-        .context("no reader receipt")?
-        .stage(&cached)?;
-    let writer = repo
-        .begin_recovery(&root.0.join("other.sqlite"), HeadClaim::ReadOnly)
-        .await?;
+    reader.close_for_cache().await?.context("no reader receipt")?.stage(&cached)?;
+    let writer = repo.begin_recovery(&root.0.join("other.sqlite"), HeadClaim::ReadOnly).await?;
     let writer = Database::open_recovered(writer).await?;
     writer
         .write(|tx| {
@@ -245,23 +222,13 @@ async fn exercise(config: aws_sdk_s3::config::Builder, bucket: String) -> Result
     writer.close().await?;
     reads.0.store(0, Ordering::Relaxed);
     let recovery = repo.begin_cached_recovery(&path, &cached).await?;
-    assert_eq!(
-        reads.0.load(Ordering::Relaxed),
-        1,
-        "only the new WAL segment"
-    );
+    assert_eq!(reads.0.load(Ordering::Relaxed), 1, "only the new WAL segment");
     let sum = || -> Result<i64> {
-        Ok(Connection::open(&path)?
-            .query_row("SELECT SUM(id) FROM writes", [], |row| row.get(0))?)
+        Ok(Connection::open(&path)?.query_row("SELECT SUM(id) FROM writes", [], |row| row.get(0))?)
     };
     assert_eq!(sum()?, 3);
     fs::remove_file(cached.join("receipt"))?;
-    Database::open_recovered(recovery)
-        .await?
-        .close_for_cache()
-        .await?
-        .unwrap()
-        .stage(&cached)?;
+    Database::open_recovered(recovery).await?.close_for_cache().await?.unwrap().stage(&cached)?;
     // A perfectly valid local SQLite edit must fail the authenticated hash.
     Connection::open(cached.join("image.sqlite"))?.execute("DELETE FROM writes", [])?;
     reads.0.store(0, Ordering::Relaxed);
@@ -270,15 +237,8 @@ async fn exercise(config: aws_sdk_s3::config::Builder, bucket: String) -> Result
     assert_eq!(sum()?, 3);
     fs::remove_dir_all(&cached)?;
     fs::create_dir(&cached)?;
-    Database::open_recovered(recovery)
-        .await?
-        .close_for_cache()
-        .await?
-        .unwrap()
-        .stage(&cached)?;
-    let writer = repo
-        .begin_recovery(&root.0.join("snapshot.sqlite"), HeadClaim::ReadOnly)
-        .await?;
+    Database::open_recovered(recovery).await?.close_for_cache().await?.unwrap().stage(&cached)?;
+    let writer = repo.begin_recovery(&root.0.join("snapshot.sqlite"), HeadClaim::ReadOnly).await?;
     let writer = Database::open_recovered(writer).await?;
     writer
         .write(|tx| {
@@ -290,10 +250,7 @@ async fn exercise(config: aws_sdk_s3::config::Builder, bucket: String) -> Result
     writer.close().await?;
     reads.0.store(0, Ordering::Relaxed);
     let recovery = repo.begin_cached_recovery(&path, &cached).await?;
-    assert!(
-        reads.0.load(Ordering::Relaxed) >= 2,
-        "a new snapshot requires full recovery"
-    );
+    assert!(reads.0.load(Ordering::Relaxed) >= 2, "a new snapshot requires full recovery");
     assert_eq!(sum()?, 6);
     Database::open_recovered(recovery).await?.close().await?;
     Ok(())
@@ -324,16 +281,15 @@ async fn exercise_inline_prefix(open: OpenRepository) -> Result<()> {
     seed(&original)?;
     let cut = root.0.join("cut");
     fs::create_dir(&cut)?;
-    let prepared = repo
-        .prepare_operation_payload(&cut, "test", Default::default())
-        .await?;
+    let prepared = repo.prepare_operation_payload(&cut, "test", Default::default()).await?;
     let path = root.0.join("live.sqlite");
     let writer = Database::create_with_app_cut(repo.clone(), original, path, prepared).await?;
-    writer.write(|tx| {
-        tx.execute("INSERT INTO writes VALUES(1)", [])?;
-        Ok(())
-    })
-    .await?;
+    writer
+        .write(|tx| {
+            tx.execute("INSERT INTO writes VALUES(1)", [])?;
+            Ok(())
+        })
+        .await?;
     assert!(!objects.store.lock().unwrap().keys().any(|key| key.contains("/segments/")));
     let cached = root.0.join("cached");
     fs::create_dir(&cached)?;
@@ -358,22 +314,17 @@ async fn exercise_inline_prefix(open: OpenRepository) -> Result<()> {
         assert_eq!(reads.0.load(Ordering::Relaxed), if id == 2 { 1 } else { 2 });
         assert!(recovery.reuse_app_cut(|_, _| true)?.is_some());
         recovery.mark_app_cut_ready().await?;
-        let rows: i64 =
-            Connection::open(&path)?
-                .query_row("SELECT COUNT(*) FROM writes", [], |row| row.get(0))?;
+        let rows: i64 = Connection::open(&path)?.query_row("SELECT COUNT(*) FROM writes", [], |row| row.get(0))?;
         assert_eq!(rows, id);
         fs::remove_file(cached.join("receipt"))?;
-        Database::open_recovered(recovery)
-            .await?
-            .close_for_cache()
-            .await?
-            .unwrap()
-            .stage(&cached)?;
+        Database::open_recovered(recovery).await?.close_for_cache().await?.unwrap().stage(&cached)?;
     }
-    writer.write(|tx| {
-        tx.execute("INSERT INTO writes VALUES(4)", [])?;
-        Ok(())
-    }).await?;
+    writer
+        .write(|tx| {
+            tx.execute("INSERT INTO writes VALUES(4)", [])?;
+            Ok(())
+        })
+        .await?;
     writer.close().await?;
     let closed = repo.capture_confirmed_head().await?;
     let head = &serde_json::to_value(&closed)?["head"];
@@ -382,8 +333,7 @@ async fn exercise_inline_prefix(open: OpenRepository) -> Result<()> {
     reads.0.store(0, Ordering::Relaxed);
     repo.begin_cached_recovery(&path, &cached).await?;
     assert_eq!(reads.0.load(Ordering::Relaxed), 1);
-    let count = Connection::open(&path)?
-        .query_row("SELECT COUNT(*) FROM writes", [], |row| row.get::<_, u64>(0))?;
+    let count = Connection::open(&path)?.query_row("SELECT COUNT(*) FROM writes", [], |row| row.get::<_, u64>(0))?;
     assert_eq!(count, 4);
     Ok(())
 }
@@ -404,16 +354,16 @@ async fn small_commits_roll_over_without_a_split_prefix() -> Result<()> {
     seed(&original)?;
     let cut = root.0.join("cut");
     fs::create_dir(&cut)?;
-    let prepared = repo
-        .prepare_operation_payload(&cut, "test", Default::default())
-        .await?;
+    let prepared = repo.prepare_operation_payload(&cut, "test", Default::default()).await?;
     let path = root.0.join("live.sqlite");
     let writer = Database::create_with_app_cut(repo.clone(), original, path, prepared).await?;
     for id in 1..=40 {
-        writer.write(move |tx| {
-            tx.execute("INSERT INTO writes VALUES(?)", [id])?;
-            Ok(())
-        }).await?;
+        writer
+            .write(move |tx| {
+                tx.execute("INSERT INTO writes VALUES(?)", [id])?;
+                Ok(())
+            })
+            .await?;
         let captured = serde_json::to_value(repo.capture_confirmed_head().await?)?;
         let tail = &captured["head"]["inline"];
         assert!(tail["suffix"].is_string());
@@ -423,8 +373,7 @@ async fn small_commits_roll_over_without_a_split_prefix() -> Result<()> {
     writer.close().await?;
     let cold = root.0.join("cold.sqlite");
     repo.begin_recovery(&cold, HeadClaim::ReadOnly).await?;
-    let count = Connection::open(&cold)?
-        .query_row("SELECT COUNT(*) FROM writes", [], |row| row.get::<_, u64>(0))?;
+    let count = Connection::open(&cold)?.query_row("SELECT COUNT(*) FROM writes", [], |row| row.get::<_, u64>(0))?;
     assert_eq!(count, 40);
     Ok(())
 }
@@ -478,11 +427,15 @@ async fn writer_after_split_commit(transport: &SlowSegments, root: &Scratch) -> 
     )?
     .for_app_volume(Some(Uuid::new_v4()), Duration::from_secs(5))?;
     let mut writer = super::inline::app_writer(&repo, root).await?;
-    writer.write(|tx| {
-        tx.execute_batch("INSERT INTO writes VALUES(1);
-            CREATE TABLE payload AS SELECT randomblob(262144) AS bytes;")?;
-        Ok(())
-    }).await?;
+    writer
+        .write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO writes VALUES(1);
+            CREATE TABLE payload AS SELECT randomblob(262144) AS bytes;",
+            )?;
+            Ok(())
+        })
+        .await?;
     let captured = serde_json::to_value(repo.capture_confirmed_head().await?)?;
     assert!(captured["head"]["inline"]["prefix"].is_object());
     transport.calls.lock().unwrap().clear();
@@ -497,10 +450,13 @@ async fn a_small_commit_after_a_split_one_keeps_its_lease_during_slow_transfers(
         let root = Scratch::new()?;
         let (repo, mut writer) = writer_after_split_commit(&transport, &root).await?;
         *transport.lose.lock().unwrap() = lost;
-        writer.write(|tx| {
-            tx.execute("INSERT INTO writes VALUES(2)", [])?;
-            Ok(())
-        }).await.with_context(|| format!("The small commit failed with lost reply {lost:?}."))?;
+        writer
+            .write(|tx| {
+                tx.execute("INSERT INTO writes VALUES(2)", [])?;
+                Ok(())
+            })
+            .await
+            .with_context(|| format!("The small commit failed with lost reply {lost:?}."))?;
         assert!(transport.lose.lock().unwrap().is_none(), "no reply was lost");
         let calls = std::mem::take(&mut *transport.calls.lock().unwrap());
         if lost.is_none() {
@@ -509,10 +465,12 @@ async fn a_small_commit_after_a_split_one_keeps_its_lease_during_slow_transfers(
             assert_eq!((count("GET head"), count("PUT head")), (0, 4), "{calls:?}");
         }
 
-        writer.write(|tx| {
-            tx.execute("INSERT INTO writes VALUES(3)", [])?;
-            Ok(())
-        }).await?;
+        writer
+            .write(|tx| {
+                tx.execute("INSERT INTO writes VALUES(3)", [])?;
+                Ok(())
+            })
+            .await?;
         assert_eq!(*transport.calls.lock().unwrap(), ["PUT head"]);
 
         transport.slow.store(false, Ordering::Relaxed);

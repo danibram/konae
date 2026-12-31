@@ -1,4 +1,3 @@
-
 use super::*;
 use rusqlite::{params, types::Value as SqlValue};
 use std::time::{Duration, Instant};
@@ -8,7 +7,10 @@ fn state(root: &Path) -> AppState {
 }
 
 fn action(kind: &str, statement: &str) -> Arc<ActionDefinition> {
-    Arc::new(serde_json::from_value(json!({"kind": kind, "access": "anonymous", "statement": statement, "bindings": []})).unwrap())
+    Arc::new(
+        serde_json::from_value(json!({"kind": kind, "access": "anonymous", "statement": statement, "bindings": []}))
+            .unwrap(),
+    )
 }
 
 const ID: &str = "bench";
@@ -31,7 +33,8 @@ fn report(label: &str, mut samples: Vec<Duration>) {
         "{label}: n={n} p50={:.3}ms p95={:.3}ms p99={:.3}ms",
         percentile(&mut samples, 0.5),
         percentile(&mut samples, 0.95),
-        percentile(&mut samples, 0.99));
+        percentile(&mut samples, 0.99)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -47,12 +50,17 @@ async fn sqlite_bench() {
         db.execute_batch("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT NOT NULL, owner TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE INDEX items_owner ON items(owner, created_at);").unwrap();
         let tx = db.transaction().unwrap();
         for i in 0..20_000 {
-            tx.execute("INSERT INTO items(name, owner, created_at) VALUES (?1, ?2, ?3)", params![format!("item {i}"), format!("user{}", i % 200), i]).unwrap();
+            tx.execute(
+                "INSERT INTO items(name, owner, created_at) VALUES (?1, ?2, ?3)",
+                params![format!("item {i}"), format!("user{}", i % 200), i],
+            )
+            .unwrap();
         }
         tx.commit().unwrap();
     }
     let by_id = action("query", "SELECT id, name FROM items WHERE id = ?1 LIMIT 1");
-    let list = action("query", "SELECT id, name, created_at FROM items WHERE owner = ?1 ORDER BY created_at DESC LIMIT 50");
+    let list =
+        action("query", "SELECT id, name, created_at FROM items WHERE owner = ?1 ORDER BY created_at DESC LIMIT 50");
     let insert = action("mutation", "INSERT INTO items(name, owner, created_at) VALUES ('new', ?1, 0)");
 
     let mut samples = Vec::new();
@@ -75,7 +83,8 @@ async fn sqlite_bench() {
             for i in 0..200 {
                 samples.push(run(&state, &list, vec![SqlValue::Text(format!("user{}", (reader * 7 + i) % 200))]).await);
             }
-            samples }));
+            samples
+        }));
     }
     let writer = {
         let (state, insert) = (state.clone(), insert.clone());
@@ -84,14 +93,22 @@ async fn sqlite_bench() {
             for i in 0..300 {
                 samples.push(run(&state, &insert, vec![SqlValue::Text(format!("user{}", i % 200))]).await);
             }
-            samples }) };
+            samples
+        })
+    };
     let mut reads = Vec::new();
     for reader in readers {
         reads.extend(reader.await.unwrap());
     }
     let writes = writer.await.unwrap();
     let wall = started.elapsed();
-    println!("concurrent: {} reads + {} writes in {:.0}ms = {:.0} actions/s", reads.len(), writes.len(), wall.as_secs_f64() * 1000.0, (reads.len() + writes.len()) as f64 / wall.as_secs_f64());
+    println!(
+        "concurrent: {} reads + {} writes in {:.0}ms = {:.0} actions/s",
+        reads.len(),
+        writes.len(),
+        wall.as_secs_f64() * 1000.0,
+        (reads.len() + writes.len()) as f64 / wall.as_secs_f64()
+    );
     report("concurrent list (32 readers)", reads);
     report("concurrent insert (1 writer)", writes);
     let _ = std::fs::remove_dir_all(root);

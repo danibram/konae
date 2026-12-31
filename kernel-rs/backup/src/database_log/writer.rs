@@ -1,6 +1,6 @@
-use crate::TemporaryFile;
 use super::{AppCutRef, HeadClaim, Lease, PreparedAppCut, Recovery, Repository, WalCursor};
 use crate::SqliteSnapshot;
+use crate::TemporaryFile;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, Transaction, TransactionBehavior, config::DbConfig};
 use std::{
@@ -42,11 +42,19 @@ thread_local! {
 
 #[derive(Clone, Copy, Default)]
 pub(super) enum Availability {
-    Ready { deadline: tokio::time::Instant },
-    Cached { verified_until: tokio::time::Instant, scheduled: bool },
+    Ready {
+        deadline: tokio::time::Instant,
+    },
+    Cached {
+        verified_until: tokio::time::Instant,
+        scheduled: bool,
+    },
     #[default]
     Suspended,
-    Recovering { retry_at: tokio::time::Instant, failures: u32 },
+    Recovering {
+        retry_at: tokio::time::Instant,
+        failures: u32,
+    },
     Stopped,
 }
 
@@ -76,10 +84,7 @@ pub(super) struct ExternalState {
 
 impl ExternalState {
     pub(super) fn availability(&self) -> Availability {
-        self.availability
-            .lock()
-            .map(|state| *state)
-            .unwrap_or(Availability::Stopped)
+        self.availability.lock().map(|state| *state).unwrap_or(Availability::Stopped)
     }
 
     fn set_availability(&self, next: Availability) {
@@ -129,9 +134,9 @@ impl ExternalState {
             return false;
         }
         match self.availability() {
-            Availability::Ready { deadline } => tokio::time::Instant::now()
-                .checked_add(margin)
-                .is_some_and(|limit| limit < deadline),
+            Availability::Ready { deadline } => {
+                tokio::time::Instant::now().checked_add(margin).is_some_and(|limit| limit < deadline)
+            }
             Availability::Cached { .. } => true,
             _ => false,
         }
@@ -139,8 +144,7 @@ impl ExternalState {
 
     pub(super) fn fresh(&self) -> bool {
         if let Availability::Cached { verified_until, .. } = self.availability() {
-            return !self.uncertain.load(Ordering::Acquire)
-                && tokio::time::Instant::now() < verified_until;
+            return !self.uncertain.load(Ordering::Acquire) && tokio::time::Instant::now() < verified_until;
         }
         self.ready_with_margin(self.read_margin())
     }
@@ -148,8 +152,11 @@ impl ExternalState {
     pub(super) fn schedule_refresh(&self, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
         let mut current = self.availability.lock().ok()?;
         let Availability::Cached { verified_until, scheduled } = &mut *current else { return None };
-        if *scheduled || now >= *verified_until || *verified_until - now > Duration::from_millis(350)
-            || self.uncertain.load(Ordering::Acquire) || self.active.load(Ordering::Acquire)
+        if *scheduled
+            || now >= *verified_until
+            || *verified_until - now > Duration::from_millis(350)
+            || self.uncertain.load(Ordering::Acquire)
+            || self.active.load(Ordering::Acquire)
         {
             return None;
         }
@@ -229,18 +236,8 @@ impl Writer {
         Self::open(repository, lease, destination, external).await
     }
 
-    pub async fn recover(
-        repository: Repository,
-        destination: &Path,
-        claim: HeadClaim,
-    ) -> Result<Self> {
-        Self::recover_with_state(
-            repository,
-            destination,
-            Arc::new(ExternalState::default()),
-            claim,
-        )
-        .await
+    pub async fn recover(repository: Repository, destination: &Path, claim: HeadClaim) -> Result<Self> {
+        Self::recover_with_state(repository, destination, Arc::new(ExternalState::default()), claim).await
     }
 
     pub(super) async fn recover_with_state(
@@ -253,20 +250,12 @@ impl Writer {
         Self::open_recovered(recovery, external).await
     }
 
-    async fn open(
-        repository: Repository,
-        mut lease: Lease,
-        path: &Path,
-        external: Arc<ExternalState>,
-    ) -> Result<Self> {
+    async fn open(repository: Repository, mut lease: Lease, path: &Path, external: Arc<ExternalState>) -> Result<Self> {
         repository.recover(&mut lease, path).await?;
         Self::from_recovered(repository, lease, path, external).await
     }
 
-    pub(super) async fn open_recovered(
-        recovery: Recovery,
-        external: Arc<ExternalState>,
-    ) -> Result<Self> {
+    pub(super) async fn open_recovered(recovery: Recovery, external: Arc<ExternalState>) -> Result<Self> {
         let (repository, lease, path) = recovery.into_parts()?;
         Self::from_recovered(repository, lease, &path, external).await
     }
@@ -290,20 +279,8 @@ impl Writer {
             let deadline = lease.deadline().context("Recovered lease has no deadline.")?;
             external.set_ready(deadline);
         }
-        let connection = if lease.is_read_only() {
-            None
-        } else {
-            Some(open_writer_connection(path)?)
-        };
-        Ok(Self {
-            repository,
-            lease,
-            connection,
-            path: path.to_owned(),
-            wal: None,
-            usable: true,
-            external,
-        })
+        let connection = if lease.is_read_only() { None } else { Some(open_writer_connection(path)?) };
+        Ok(Self { repository, lease, connection, path: path.to_owned(), wal: None, usable: true, external })
     }
 
     pub fn sequence(&self) -> u64 {
@@ -339,15 +316,16 @@ impl Writer {
             return Ok(None);
         }
         ensure!(
-            !self.external.active.load(Ordering::Acquire)
-                && !self.external.uncertain.load(Ordering::Acquire),
+            !self.external.active.load(Ordering::Acquire) && !self.external.uncertain.load(Ordering::Acquire),
             "Cannot release the durable database lease with an unresolved external commit."
         );
         // The last SQLite connection checkpoints only after every commit
         // has been acknowledged. A remaining WAL disqualifies this image.
         let mut candidate = cache.then(|| self.repository.closed_image(&self.lease, &self.path)).flatten();
         if let Some(connection) = self.connection.take() {
-            if candidate.is_some() && connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false).is_err() {
+            if candidate.is_some()
+                && connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false).is_err()
+            {
                 candidate = None;
             }
             connection.close().map_err(|(_, failure)| failure)?;
@@ -392,9 +370,7 @@ impl Writer {
     pub(super) async fn step_maintenance(&mut self, failures: u32, interval: Duration) -> MaintenanceStep {
         let retry_delay = (interval / 4).clamp(Duration::from_millis(100), Duration::from_secs(1));
         let reclaim_base = (interval / 2).clamp(Duration::from_millis(200), Duration::from_secs(1));
-        let reclaim_delay = reclaim_base
-            .saturating_mul(1u32 << failures.min(3))
-            .min(Duration::from_secs(5));
+        let reclaim_delay = reclaim_base.saturating_mul(1u32 << failures.min(3)).min(Duration::from_secs(5));
 
         if !self.lease.is_live() {
             if !self.can_reclaim() {
@@ -407,14 +383,9 @@ impl Writer {
             return match self.repository.reclaim_if_unchanged(&mut self.lease).await {
                 Ok(epoch) => {
                     self.sync_deadline();
-                    MaintenanceStep::Healthy {
-                        recovered_epoch: Some(epoch),
-                    }
+                    MaintenanceStep::Healthy { recovered_epoch: Some(epoch) }
                 }
-                Err(failure) if self.can_reclaim() => MaintenanceStep::Reclaim {
-                    after: reclaim_delay,
-                    failure,
-                },
+                Err(failure) if self.can_reclaim() => MaintenanceStep::Reclaim { after: reclaim_delay, failure },
                 Err(failure) => {
                     self.stop();
                     MaintenanceStep::Stop { failure }
@@ -423,24 +394,15 @@ impl Writer {
         }
 
         match self.maintain().await {
-            Ok(()) => MaintenanceStep::Healthy {
-                recovered_epoch: None,
-            },
+            Ok(()) => MaintenanceStep::Healthy { recovered_epoch: None },
             Err(failure) if self.usable && self.lease.is_live() && !self.external.uncertain.load(Ordering::Acquire) => {
                 let remaining = self.lease.remaining();
                 let after = retry_delay.min(remaining).max(Duration::from_millis(50));
-                MaintenanceStep::Retry {
-                    after,
-                    remaining,
-                    failure,
-                }
+                MaintenanceStep::Retry { after, remaining, failure }
             }
             Err(failure) if self.can_reclaim() => {
                 self.suspend();
-                MaintenanceStep::Reclaim {
-                    after: reclaim_delay,
-                    failure,
-                }
+                MaintenanceStep::Reclaim { after: reclaim_delay, failure }
             }
             Err(failure) => {
                 self.stop();
@@ -464,9 +426,7 @@ impl Writer {
         permissions_sha256: &str,
     ) -> Result<PreparedAppCut> {
         self.require_ready()?;
-        self.repository
-            .prepare_app_cut(staging, metadata, published_revision, permissions_sha256)
-            .await
+        self.repository.prepare_app_cut(staging, metadata, published_revision, permissions_sha256).await
     }
 
     pub async fn publish_app_cut(&mut self, cut: PreparedAppCut) -> Result<AppCutRef> {
@@ -484,16 +444,14 @@ impl Writer {
     fn read_local<T>(&self, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         ensure!(
             !self.external.active.load(Ordering::Acquire),
-            "Cannot read while an external SQLite transaction is guarded.");
+            "Cannot read while an external SQLite transaction is guarded."
+        );
         let read = Connection::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         read.execute_batch("PRAGMA query_only=ON;")?;
         work(&read)
     }
 
-    pub async fn read_confirmed<T>(
-        &mut self,
-        work: impl FnOnce(&Connection) -> Result<T>,
-    ) -> Result<T> {
+    pub async fn read_confirmed<T>(&mut self, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         self.verify_read_head().await?;
         let value = self.read_local(work)?;
         self.verify_read_head().await?;
@@ -511,7 +469,8 @@ impl Writer {
 
     pub(super) async fn refresh_cached_head(&mut self, deadline: tokio::time::Instant) {
         if matches!(self.external.availability(), Availability::Cached { verified_until, .. } if verified_until == deadline)
-            && !self.external.active.load(Ordering::Acquire) && self.require_ready().is_ok()
+            && !self.external.active.load(Ordering::Acquire)
+            && self.require_ready().is_ok()
         {
             // A transient failure leaves the old deadline intact. A different
             // confirmed image fences this writer through after_lease_check.
@@ -523,7 +482,8 @@ impl Writer {
 
     pub(super) async fn check_head_early(&mut self) {
         if matches!(self.external.availability(), Availability::Cached { .. })
-            && !self.external.fresh() && self.require_ready().is_ok()
+            && !self.external.fresh()
+            && self.require_ready().is_ok()
         {
             let _ = tokio::time::timeout(self.repository.head_call_timeout() / 4, self.check_remote_head()).await;
         }
@@ -550,10 +510,7 @@ impl Writer {
 
     fn begin_unusable(&mut self) -> LeaseGuard {
         self.usable = false;
-        LeaseGuard {
-            external: Arc::clone(&self.external),
-            armed: true,
-        }
+        LeaseGuard { external: Arc::clone(&self.external), armed: true }
     }
 
     fn after_lease<T>(&mut self, result: Result<T>) -> Result<T> {
@@ -578,10 +535,7 @@ impl Writer {
         Ok(value)
     }
 
-    pub async fn write<T>(
-        &mut self,
-        work: impl FnOnce(&Transaction<'_>) -> Result<T>,
-    ) -> Result<T> {
+    pub async fn write<T>(&mut self, work: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
         self.write_with_app_cut(None, work).await
     }
 
@@ -610,7 +564,8 @@ impl Writer {
         let transaction = self
             .connection
             .as_mut()
-.context("Durable SQLite connection is closed.")?.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            .context("Durable SQLite connection is closed.")?
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let value = match work(&transaction) {
             Ok(value) => value,
             Err(failure) => {
@@ -629,11 +584,7 @@ impl Writer {
         Ok(value)
     }
 
-    pub async fn confirm_external_commit(
-        &mut self,
-        frames: u32,
-        app_cut: Option<PreparedAppCut>,
-    ) -> Result<u64> {
+    pub async fn confirm_external_commit(&mut self, frames: u32, app_cut: Option<PreparedAppCut>) -> Result<u64> {
         let ordinary = app_cut.is_none();
         let guard = self.guard_committed(ordinary).await?;
         let result = self.capture_and_publish(frames, app_cut).await;
@@ -737,9 +688,7 @@ impl Writer {
 
     async fn require_external_commit(&mut self, ordinary: bool) -> Result<()> {
         self.require_ready()?;
-        ensure!(
-            self.external.active.load(Ordering::Acquire),
-            "External SQLite commit has no active database guard.");
+        ensure!(self.external.active.load(Ordering::Acquire), "External SQLite commit has no active database guard.");
         if ordinary && self.repository.commit_can_claim(&self.lease) {
             return Ok(());
         }
@@ -781,16 +730,15 @@ impl Writer {
         Ok((input, cursor))
     }
 
-    async fn capture_and_publish(
-        &mut self,
-        frames: u32,
-        app_cut: Option<PreparedAppCut>,
-    ) -> Result<u64> {
+    async fn capture_and_publish(&mut self, frames: u32, app_cut: Option<PreparedAppCut>) -> Result<u64> {
         let segment = if frames == 0 {
-            None } else { let (mut input, mut cursor) = self.open_wal()?;
+            None
+        } else {
+            let (mut input, mut cursor) = self.open_wal()?;
             let segment = cursor.capture(&mut input, frames)?;
             self.wal = Some(cursor);
-            segment };
+            segment
+        };
         let sequence = match (segment, app_cut) {
             (Some(segment), Some(cut)) => self.repository.append_with_app_cut(&mut self.lease, &segment, cut).await?,
             (Some(segment), None) => self.repository.append(&mut self.lease, &segment).await?,
@@ -806,7 +754,8 @@ impl Writer {
     }
 
     pub(super) async fn rotate_if_due(&mut self) -> Result<()> {
-        if self.usable && self.snapshot_due()
+        if self.usable
+            && self.snapshot_due()
             && let Ok(_access) = self.external.access.clone().try_write_owned()
         {
             self.snapshot_locked(None).await?;
@@ -843,16 +792,11 @@ impl Writer {
     }
 
     async fn prepare_publication(&mut self) -> Result<()> {
-        if self.keeps_lease_warm() {
-            self.require_ready()
-        } else {
-            self.maintain_lease().await
-        }
+        if self.keeps_lease_warm() { self.require_ready() } else { self.maintain_lease().await }
     }
 
     fn snapshot_due(&self) -> bool {
-        self.lease.bytes_since_snapshot() >= SNAPSHOT_BYTES
-            || self.lease.segments_since_snapshot() >= SNAPSHOT_SEGMENTS
+        self.lease.bytes_since_snapshot() >= SNAPSHOT_BYTES || self.lease.segments_since_snapshot() >= SNAPSHOT_SEGMENTS
     }
 
     pub async fn snapshot(&mut self) -> Result<()> {
@@ -868,7 +812,8 @@ impl Writer {
         self.prepare_publication().await?;
         ensure!(
             !self.external.active.load(Ordering::Acquire),
-            "Cannot snapshot during an external SQLite transaction.");
+            "Cannot snapshot during an external SQLite transaction."
+        );
         let path = self.path.with_extension(format!("snapshot-{}", uuid::Uuid::new_v4()));
         let image = TemporaryFile(path);
         SqliteSnapshot::pin(&self.path)?.materialize(&image.0, || Ok(()))?;
@@ -884,11 +829,11 @@ impl Writer {
         }
 
         let guard = self.begin_unusable();
-        let busy: u32 = self
-            .connection
-            .as_ref()
-            .context("Durable SQLite connection is closed.")?
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+        let busy: u32 = self.connection.as_ref().context("Durable SQLite connection is closed.")?.query_row(
+            "PRAGMA wal_checkpoint(TRUNCATE)",
+            [],
+            |row| row.get(0),
+        )?;
         ensure!(busy == 0, "SQLite refused to reset the published WAL.");
         self.wal = None;
         self.usable = true;
@@ -896,11 +841,7 @@ impl Writer {
         Ok(())
     }
 
-    pub async fn replace_with_app_cut(
-        &mut self,
-        image: &Path,
-        app_cut: PreparedAppCut,
-    ) -> Result<()> {
+    pub async fn replace_with_app_cut(&mut self, image: &Path, app_cut: PreparedAppCut) -> Result<()> {
         self.replace_image_inner(image, Some(app_cut)).await
     }
 
@@ -909,16 +850,10 @@ impl Writer {
         self.replace_image_inner(image, None).await
     }
 
-    async fn replace_image_inner(
-        &mut self,
-        image: &Path,
-        app_cut: Option<PreparedAppCut>,
-    ) -> Result<()> {
+    async fn replace_image_inner(&mut self, image: &Path, app_cut: Option<PreparedAppCut>) -> Result<()> {
         self.require_ready()?;
         let _access = self.external.access.clone().try_write_owned()?;
-        ensure!(
-            !self.external.active.load(Ordering::Acquire),
-            "Cannot replace SQLite during an external transaction.");
+        ensure!(!self.external.active.load(Ordering::Acquire), "Cannot replace SQLite during an external transaction.");
         let replacement = self.path.with_extension(format!("replace-{}", uuid::Uuid::new_v4()));
         let staged = TemporaryFile(replacement);
         std::fs::copy(image, &staged.0)?;
@@ -957,7 +892,8 @@ impl Writer {
         }
         ensure!(
             !self.external.active.swap(true, Ordering::AcqRel),
-            "An external SQLite transaction is already guarded.");
+            "An external SQLite transaction is already guarded."
+        );
         Ok(())
     }
 
@@ -965,7 +901,8 @@ impl Writer {
         self.require_ready()?;
         ensure!(
             self.external.active.swap(false, Ordering::AcqRel),
-            "External SQLite commit has no active database guard.");
+            "External SQLite commit has no active database guard."
+        );
         Ok(())
     }
 
@@ -979,7 +916,8 @@ impl Writer {
         }
         ensure!(
             !self.external.uncertain.load(Ordering::Acquire),
-            "An external SQLite transaction ended without a confirmed outcome.");
+            "An external SQLite transaction ended without a confirmed outcome."
+        );
         if self.keeps_lease_warm() {
             self.repository.require_writer(&self.lease)?;
         }
@@ -1000,7 +938,8 @@ fn open_writer_connection(path: &Path) -> Result<Connection> {
     connection.query_row("PRAGMA schema_version", [], |_| Ok(()))?;
     connection.wal_hook(Some(|_, frames| {
         COMMITTED_FRAMES.set(frames as u32);
-        Ok(()) }));
+        Ok(())
+    }));
     Ok(connection)
 }
 
@@ -1011,7 +950,6 @@ fn validate_closed_image(path: &Path) -> Result<()> {
     ensure!(crate::sqlite_files::check_image(path)?, "Replacement SQLite image failed its integrity check.");
     Ok(())
 }
-
 
 #[cfg(test)]
 mod refresh_tests {
@@ -1048,7 +986,9 @@ mod refresh_tests {
         state.uncertain.store(false, Ordering::Release);
         assert_eq!(state.schedule_refresh(near), Some(deadline));
         assert_eq!(state.schedule_refresh(near), None);
-        assert!(matches!(state.availability(), Availability::Cached { verified_until, .. } if verified_until == deadline));
+        assert!(
+            matches!(state.availability(), Availability::Cached { verified_until, .. } if verified_until == deadline)
+        );
         state.set_cached(deadline);
         assert_eq!(state.schedule_refresh(deadline), None);
     }

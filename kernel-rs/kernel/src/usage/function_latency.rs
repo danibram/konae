@@ -52,24 +52,12 @@ impl FunctionTiming {
             && self.name.len() <= 64
             && !self.version.is_empty()
             && self.version.len() <= 128
-            && self
-                .error_code
-                .as_ref()
-                .is_none_or(|value| !value.is_empty() && value.len() <= 64)
-            && self
-                .error_detail
-                .as_ref()
-                .is_none_or(|value| value.len() <= 4096)
+            && self.error_code.as_ref().is_none_or(|value| !value.is_empty() && value.len() <= 64)
+            && self.error_detail.as_ref().is_none_or(|value| value.len() <= 4096)
             && self.budget >= Duration::from_millis(1)
-            && [
-                self.budget,
-                self.total,
-                self.queue,
-                self.initialization,
-                self.execution,
-            ]
-            .iter()
-            .all(|duration| *duration <= Duration::from_secs(86_400))
+            && [self.budget, self.total, self.queue, self.initialization, self.execution]
+                .iter()
+                .all(|duration| *duration <= Duration::from_secs(86_400))
     }
 }
 
@@ -95,10 +83,7 @@ pub(super) fn clear_legacy_details(db: &Connection) -> Result<usize> {
     if !crate::table_has_column(db, "function_latency", "error_detail")? {
         return Ok(0);
     }
-    Ok(db.execute(
-        "UPDATE function_latency SET error_detail=NULL WHERE error_detail IS NOT NULL",
-        [],
-    )?)
+    Ok(db.execute("UPDATE function_latency SET error_detail=NULL WHERE error_detail IS NOT NULL", [])?)
 }
 
 pub(super) fn initialize_actions(db: &Connection) -> Result<()> {
@@ -153,15 +138,7 @@ pub(super) fn read_actions(snapshot: Option<&Connection>, from: i64, to: i64) ->
     let mut rows = query.query(params![from, to, MAX_SAMPLES])?;
     let mut groups: BTreeMap<
         (String, String, String),
-        (
-            Vec<i64>,
-            Vec<i64>,
-            u64,
-            u64,
-            u64,
-            BTreeMap<String, u64>,
-            i64,
-        ),
+        (Vec<i64>, Vec<i64>, u64, u64, u64, BTreeMap<String, u64>, i64),
     > = BTreeMap::new();
     let mut sample_count = 0u64;
     while let Some(row) = rows.next()? {
@@ -223,11 +200,11 @@ enum Samples {
 impl Samples {
     fn retention_bounds(self, db: &Connection) -> Result<(Option<i64>, Option<i64>)> {
         let table = self.table();
-        let pruned = db.query_row(
-            "SELECT value FROM metric_meta WHERE key=?1",
-            [format!("{table}_pruned_through")],
-            |row| row.get(0),
-        ).ok();
+        let pruned = db
+            .query_row("SELECT value FROM metric_meta WHERE key=?1", [format!("{table}_pruned_through")], |row| {
+                row.get(0)
+            })
+            .ok();
         let retained_from = db.query_row(&format!("SELECT MIN(at) FROM {table}"), [], |row| row.get(0))?;
         Ok((pruned, retained_from))
     }
@@ -240,11 +217,7 @@ impl Samples {
     }
 
     fn exists(self, db: &Connection) -> Result<bool> {
-        Ok(db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name=?1)",
-            [self.table()],
-            |row| row.get(0),
-        )?)
+        Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name=?1)", [self.table()], |row| row.get(0))?)
     }
 }
 
@@ -260,25 +233,17 @@ fn prune_samples(db: &Connection, now: u64, samples: Samples) -> Result<()> {
     let cutoff = now.saturating_sub(super::USAGE_DAYS as u64 * 86_400_000) as i64;
     // Apply the count limit to the original rows, even when newer IDs have expired.
     let overflow: Option<i64> = db
-        .query_row(
-            &format!("SELECT id FROM {table} ORDER BY id DESC LIMIT 1 OFFSET ?1"),
-            [MAX_SAMPLES],
-            |row| row.get(0),
-        )
+        .query_row(&format!("SELECT id FROM {table} ORDER BY id DESC LIMIT 1 OFFSET ?1"), [MAX_SAMPLES], |row| {
+            row.get(0)
+        })
         .optional()?;
-    let expired: Option<i64> = db.query_row(
-        &format!("SELECT MAX(at) FROM {table} WHERE at < ?1"),
-        [cutoff],
-        |row| row.get(0),
-    )?;
+    let expired: Option<i64> =
+        db.query_row(&format!("SELECT MAX(at) FROM {table} WHERE at < ?1"), [cutoff], |row| row.get(0))?;
     let mut removed = expired;
     if let Some(id) = overflow {
         // Scan only the excess rows instead of searching the time index for an older ID.
-        let latest: i64 = db.query_row(
-            &format!("SELECT MAX(at) FROM {table} NOT INDEXED WHERE id <= ?1"),
-            [id],
-            |row| row.get(0),
-        )?;
+        let latest: i64 =
+            db.query_row(&format!("SELECT MAX(at) FROM {table} NOT INDEXED WHERE id <= ?1"), [id], |row| row.get(0))?;
         removed = removed.max(Some(latest));
         db.execute(&format!("DELETE FROM {table} WHERE id <= ?1"), [id])?;
     }
@@ -360,7 +325,8 @@ pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<
     recent.sort_by_key(|(_, group)| std::cmp::Reverse(group.last_at));
     let truncated = recent.len() > MAX_SERIES;
     recent.truncate(MAX_SERIES);
-    let series: Vec<Value> = recent.into_iter()
+    let series: Vec<Value> = recent
+        .into_iter()
         .map(|((name, version, budget), group)| {
             let total = percentiles(&mut group.total);
             json!({"name": name, "version": version, "limitMs": *budget as f64 / 1000.0,
@@ -371,7 +337,8 @@ pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<
             "initialization": percentiles(&mut group.initialization),
             "execution": percentiles(&mut group.execution), "lastAt": group.last_at,
             "errorCounts": group.errors})
-        }).collect();
+        })
+        .collect();
     report["series"] = Value::Array(series);
     report["seriesTruncated"] = truncated.into();
     report["prunedThrough"] = pruned.into();
@@ -459,18 +426,18 @@ mod tests {
     #[test]
     #[ignore]
     fn bench_round7_latencyseries() -> Result<()> {
-        for (case, groups) in [
-            ("single", 1), ("limit", MAX_SERIES), ("over", MAX_SERIES + 1), ("many", 1000),
-        ] {
+        for (case, groups) in [("single", 1), ("limit", MAX_SERIES), ("over", MAX_SERIES + 1), ("many", 1000)] {
             let db = Connection::open_in_memory()?;
             initialize(&db)?;
-            let timings = (0..groups * 10).map(|i| {
-                let key = i % groups;
-                let mut sample = timing(5 + (i / groups) as u64);
-                sample.name = format!("orders{:02}", key % 20);
-                sample.version = format!("v{:02}", key / 20);
-                (i as u64 + 1, sample)
-            }).collect::<Vec<_>>();
+            let timings = (0..groups * 10)
+                .map(|i| {
+                    let key = i % groups;
+                    let mut sample = timing(5 + (i / groups) as u64);
+                    sample.name = format!("orders{:02}", key % 20);
+                    sample.version = format!("v{:02}", key / 20);
+                    (i as u64 + 1, sample)
+                })
+                .collect::<Vec<_>>();
             write_timings(&db, &timings)?;
             let mut samples = Vec::with_capacity(31);
             for run in 0..36 {
@@ -533,11 +500,10 @@ mod tests {
         write_actions(&tx, &[(2, action)])?;
         tx.commit()?;
         for table in ["function_latency", "function_action_latency"] {
-            let counts: (i64, i64, i64) = db.query_row(
-                &format!("SELECT COUNT(*), MIN(at), COUNT(error_code) FROM {table}"),
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )?;
+            let counts: (i64, i64, i64) =
+                db.query_row(&format!("SELECT COUNT(*), MIN(at), COUNT(error_code) FROM {table}"), [], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?;
             assert_eq!(counts, (1, 2, 0));
         }
         let empty: bool = db.query_row(
@@ -573,11 +539,10 @@ mod tests {
             db.execute(&format!("INSERT INTO {table} VALUES(-8, 99), (-1, 200)"), [])?;
             db.execute(&format!("UPDATE {table} SET at=98 WHERE id=6"), [])?;
             prune_samples(&db, now, samples)?;
-            let retained: (i64, i64, i64) = db.query_row(
-                &format!("SELECT COUNT(*), MIN(id), MAX(id) FROM {table}"),
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )?;
+            let retained: (i64, i64, i64) =
+                db.query_row(&format!("SELECT COUNT(*), MIN(id), MAX(id) FROM {table}"), [], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?;
             assert_eq!(retained, (MAX_SAMPLES - 1, 3, MAX_SAMPLES * 3));
             assert_eq!(samples.retention_bounds(&db)?, (Some(200), Some(100)));
 
@@ -591,7 +556,7 @@ mod tests {
     fn exact_percentiles_and_budget_ratio_come_from_retained_samples() {
         let fixture = Fixture::new();
         let now = 1_800_000_000_000;
-        let batch = Batch { function_timings: (1..=100).map(|n| (now + n, timing(n))).collect(),..Batch::default() };
+        let batch = Batch { function_timings: (1..=100).map(|n| (now + n, timing(n))).collect(), ..Batch::default() };
         crate::usage::write(&fixture.0, &batch, now + 100).unwrap();
         let summary = read(Some(&fixture.database()), now as i64, now as i64 + 101).unwrap();
         let group = &summary["series"][0];
@@ -618,7 +583,8 @@ mod tests {
         let mut new_limit = timing(30);
         new_limit.budget = Duration::from_millis(50);
         new_limit.outcome = FunctionOutcome::MutationOutcomeUnknown;
-        let batch = Batch { function_timings: vec![(now, cold), (now + 1, next), (now + 2, new_limit)],..Batch::default() };
+        let batch =
+            Batch { function_timings: vec![(now, cold), (now + 1, next), (now + 2, new_limit)], ..Batch::default() };
         crate::usage::write(&fixture.0, &batch, now + 2).unwrap();
         let summary = read(Some(&fixture.database()), now as i64, now as i64 + 3).unwrap();
         let groups = summary["series"].as_array().unwrap();
@@ -633,8 +599,7 @@ mod tests {
         assert!(groups[2].get("errors").is_none());
         let db = fixture.database();
         let details = || {
-            db.query_row("SELECT COUNT(error_detail) FROM function_latency", [], |row| row.get::<_, i64>(0))
-                .unwrap()
+            db.query_row("SELECT COUNT(error_detail) FROM function_latency", [], |row| row.get::<_, i64>(0)).unwrap()
         };
         assert_eq!(details(), 0);
         for next in [batch, Batch::default()] {
@@ -716,7 +681,8 @@ mod tests {
                 generation: None,
                 at: now + n as u64,
                 event: Event::FunctionLatency(timing(10)),
-            }).unwrap();
+            })
+            .unwrap();
         }
         drop(send);
         writer(receive);
@@ -733,10 +699,14 @@ mod tests {
             json!([
                 {"day": yesterday, "kind": "function", "name": "orders", "count": 5},
                 {"day": today, "kind": "function", "name": "orders", "count": MAX_SAMPLES},
-            ]));
+            ])
+        );
         assert_eq!(usage["totals"], json!([ {"kind": "function", "name": "orders", "count": MAX_SAMPLES + 5}, ]));
         let db = Connection::open(fixture.path()).unwrap();
-        assert_eq!(db.query_row("SELECT COUNT(*) FROM function_latency", [], |r| r.get::<_, i64>(0)).unwrap(), MAX_SAMPLES);
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM function_latency", [], |r| r.get::<_, i64>(0)).unwrap(),
+            MAX_SAMPLES
+        );
     }
 
     #[test]

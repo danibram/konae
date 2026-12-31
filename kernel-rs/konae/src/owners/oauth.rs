@@ -1,5 +1,5 @@
-use super::*;
 use super::runtime::origin;
+use super::*;
 use anyhow::Context;
 use axum::Extension;
 use axum::extract::{ConnectInfo, Form, Query};
@@ -14,14 +14,8 @@ use sha2::{Digest, Sha256};
 
 pub fn routes() -> Router<Konae> {
     Router::new()
-        .route(
-            "/.well-known/oauth-protected-resource",
-            get(resource_metadata),
-        )
-        .route(
-            "/.well-known/oauth-authorization-server",
-            get(server_metadata),
-        )
+        .route("/.well-known/oauth-protected-resource", get(resource_metadata))
+        .route("/.well-known/oauth-authorization-server", get(server_metadata))
         .route("/oauth/register", post(register))
         .route("/oauth/authorize", get(authorize_page).post(authorize))
         .route("/oauth/token", post(token))
@@ -40,13 +34,15 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
             "ALTER TABLE oauth_clients ADD COLUMN created INTEGER NOT NULL DEFAULT 0;
              ALTER TABLE oauth_clients ADD COLUMN used INTEGER NOT NULL DEFAULT 0;
              UPDATE oauth_clients SET created={};",
-            now_ms()))?;
+            now_ms()
+        ))?;
     }
     if !columns.contains("last_used") {
         db.execute_batch(&format!(
             "ALTER TABLE oauth_clients ADD COLUMN last_used INTEGER NOT NULL DEFAULT 0;
              UPDATE oauth_clients SET last_used={} WHERE used=1;",
-            now_ms()))?;
+            now_ms()
+        ))?;
     }
     kernel::ensure_table_columns(db, "credentials", &[("client", "TEXT")])?;
     Ok(())
@@ -66,10 +62,17 @@ pub(crate) async fn on_owner_host(state: &Konae, headers: &HeaderMap) -> bool {
     let Ok(requested) = url::Url::parse(&format!("http://{authority}")) else {
         return false;
     };
-    if !requested.username().is_empty() || requested.password().is_some()
-        || requested.path() != "/" || requested.query().is_some() || requested.fragment().is_some() { return false;
+    if !requested.username().is_empty()
+        || requested.password().is_some()
+        || requested.path() != "/"
+        || requested.query().is_some()
+        || requested.fragment().is_some()
+    {
+        return false;
     }
-    let Some(host) = requested.host_str() else { return false; };
+    let Some(host) = requested.host_str() else {
+        return false;
+    };
     let public = url::Url::parse(&state.public_origin).ok();
     let configured = kernel::runtime::configured_request_origin(state).and_then(|value| url::Url::parse(value).ok());
     let exact = public.as_ref().is_some_and(|origin| origin.host_str() == Some(host))
@@ -156,10 +159,7 @@ fn make_room_for_client(db: &Connection, cap: u64) -> Result<()> {
 
 fn expire_clients(db: &Connection) -> Result<()> {
     let now = now_ms();
-    db.execute(
-        "DELETE FROM oauth_clients WHERE used=0 AND created<=?1",
-        [now.saturating_sub(UNUSED_CLIENT_TTL_MS)],
-    )?;
+    db.execute("DELETE FROM oauth_clients WHERE used=0 AND created<=?1", [now.saturating_sub(UNUSED_CLIENT_TTL_MS)])?;
     db.execute(
         "DELETE FROM oauth_clients WHERE used=1 AND max(created,last_used)<=?1
          AND NOT EXISTS (SELECT 1 FROM credentials WHERE credentials.client=oauth_clients.id AND credentials.expires>?2)",
@@ -181,25 +181,28 @@ async fn authorization(
     let get = |key: &str| a.get(key).map(String::as_str).unwrap_or("");
     anyhow::ensure!(
         get("response_type") == "code" && get("code_challenge_method") == "S256",
-        "Authorization requires code flow and S256 PKCE.");
+        "Authorization requires code flow and S256 PKCE."
+    );
     anyhow::ensure!(oauth_protocol::valid_challenge(get("code_challenge")), "Invalid PKCE challenge.");
     let client_id = get("client_id").to_owned();
     let body: String = database::read(state, move |connection| {
-        connection.query_row(
-            "SELECT body FROM oauth_clients WHERE id=?1",
-            [client_id],
-            |r| r.get(0),
-        ).optional()?.context("Unknown client. Its registration expired or never existed; the client must register again.")
-    }).await?;
+        connection
+            .query_row("SELECT body FROM oauth_clients WHERE id=?1", [client_id], |r| r.get(0))
+            .optional()?
+            .context("Unknown client. Its registration expired or never existed; the client must register again.")
+    })
+    .await?;
     let client: Value = serde_json::from_str(&body)?;
     anyhow::ensure!(
         client["redirect_uris"]
             .as_array()
             .is_some_and(|uris| uris.iter().any(|v| v.as_str() == Some(get("redirect_uri")))),
-        "Redirect URI does not match client registration.");
+        "Redirect URI does not match client registration."
+    );
     anyhow::ensure!(
         get("resource") == format!("{}/mcp", origin(state, headers)),
-        "Resource must match this MCP endpoint.");
+        "Resource must match this MCP endpoint."
+    );
     let scopes = get("scope").split_whitespace().collect::<Vec<_>>();
     let loopback = is_loopback(get("redirect_uri"));
     anyhow::ensure!(
@@ -214,7 +217,11 @@ async fn authorization(
 }
 
 pub(crate) fn owner_login_path() -> &'static str {
-    if super::clerk::ClerkConfig::from_env().ok().flatten().is_some() { "/platform-access" } else { "/_konae/owner/login" }
+    if super::clerk::ClerkConfig::from_env().ok().flatten().is_some() {
+        "/platform-access"
+    } else {
+        "/_konae/owner/login"
+    }
 }
 
 async fn authorize_page(
@@ -235,15 +242,17 @@ async fn authorize_page(
         _ => {
             let query = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(&a).finish();
             let target = format!("/oauth/authorize?{query}");
-            let query = url::form_urlencoded::Serializer::new(String::new())
-.append_pair("returnTo", &target).finish();
+            let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("returnTo", &target).finish();
             let login = owner_login_path();
             return (StatusCode::SEE_OTHER, [(header::LOCATION, format!("{login}?{query}"))]).into_response();
         }
     };
     let csrf = consent_token(&state.setup_key, &owner.id);
     let pub_origin = origin(&state, &headers);
-    let ttl_ms = match token_lifetime_ms(authorization.redirect.as_str()) { Ok(v) => v, Err(e) => return oauth_error("server_error", &e.to_string()) };
+    let ttl_ms = match token_lifetime_ms(authorization.redirect.as_str()) {
+        Ok(v) => v,
+        Err(e) => return oauth_error("server_error", &e.to_string()),
+    };
     let body = consent_page(&Consent {
         client: &authorization.client_name,
         destination: &host_port(&authorization.redirect),
@@ -268,17 +277,11 @@ async fn authorize_page(
 }
 
 fn wants_html(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::ACCEPT)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|accept| accept.contains("text/html"))
+    headers.get(header::ACCEPT).and_then(|value| value.to_str().ok()).is_some_and(|accept| accept.contains("text/html"))
 }
 
 fn host_of(origin: &str) -> String {
-    url::Url::parse(origin)
-        .ok()
-        .map(|url| host_port(&url))
-        .unwrap_or_default()
+    url::Url::parse(origin).ok().map(|url| host_port(&url)).unwrap_or_default()
 }
 
 fn host_port(url: &url::Url) -> String {
@@ -341,16 +344,25 @@ fn scope_meaning(scope: &str) -> (&'static str, &'static str) {
 }
 
 fn consent_page(c: &Consent) -> String {
-    let fields = c.parameters.iter().map(|(name, value)| {
-        format!("<input type=hidden name=\"{}\" value=\"{}\">", escape(name), escape(value))
-    }).collect::<String>();
+    let fields = c
+        .parameters
+        .iter()
+        .map(|(name, value)| format!("<input type=hidden name=\"{}\" value=\"{}\">", escape(name), escape(value)))
+        .collect::<String>();
     let lifetime = if c.ttl_ms == 86_400_000 { "24 hours" } else { "One hour" };
-    let scopes = c.scopes.split_whitespace().map(|scope| { let (word, meaning) = scope_meaning(scope);
+    let scopes = c
+        .scopes
+        .split_whitespace()
+        .map(|scope| {
+            let (word, meaning) = scope_meaning(scope);
             format!(
                 "<li><code{}>{}</code><span>{}</span></li>",
                 if matches!(scope, "publish" | "manage_users" | "export_data") { " class=risk" } else { "" },
                 word,
-                meaning) }).collect::<String>();
+                meaning
+            )
+        })
+        .collect::<String>();
     let account = c
         .owner
         .map(|owner| format!("<span class=signed-as>Signed in as <strong>{}</strong></span>", escape(owner)))
@@ -360,7 +372,8 @@ fn consent_page(c: &Consent) -> String {
     let (gloss, where_note) = if local {
         ("an agent on this computer", "<small>Usually an agent in your terminal or your code editor.</small>")
     } else {
-        ("a server on the internet", "<small>Allow only if you recognise this address.</small>") };
+        ("a server on the internet", "<small>Allow only if you recognise this address.</small>")
+    };
     format!(
         "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><meta name=referrer content=same-origin><title>Allow {destination}, {gloss}, to use your Konae projects?</title>{icon}<style>{css}</style><body>{header}<main class=main><div class=\"card card-wide\"><p class=kicker>Connect an agent · {installation}</p><h1>Allow {destination}, {gloss}, to use your Konae projects?</h1><p class=lead>Allowing sends it an access token. Only continue if you started this sign-in from an agent you trust.</p><dl class=consent><div><dt>Client</dt><dd><strong>{client}</strong> <span class=\"badge badge-warning\">Name not verified</span><small>Clients name themselves when they register, so Konae cannot confirm this one.</small></dd></div><div><dt>Token goes to</dt><dd><code>{destination}</code>{where_note}</dd></div><div><dt>It may</dt><dd><ul class=scopes>{scopes}</ul></dd></div><div><dt>For</dt><dd><span>{lifetime}. After that it must ask again. You can revoke it sooner on <a href=/_konae/owner/login target=_blank rel=noopener>your owner page</a>.</span></dd></div><div><dt>On</dt><dd><span><strong>All of your projects</strong> on {installation}</span></dd></div><div><dt>It cannot</dt><dd><span>See your password or create more tokens</span></dd></div></dl><form class=\"actions decide\" method=post action=\"{authorize}\">{fields}<input type=hidden name=csrf value=\"{csrf}\"><button class=\"button button-primary\">Allow access</button><a class=button href=/_konae/owner/login>Cancel</a>{account}</form></div></main></body></html>",
         css = super::owner_page::CSS,
@@ -378,30 +391,30 @@ fn consent_token(setup_key: &str, owner: &str) -> String {
     crate::digest(format!("{setup_key}:{owner}").as_bytes())
 }
 
-async fn authorize(
-    State(state): State<Konae>,
-    headers: HeaderMap,
-    Form(a): Form<HashMap<String, String>>,
-) -> Response {
+async fn authorize(State(state): State<Konae>, headers: HeaderMap, Form(a): Form<HashMap<String, String>>) -> Response {
     if !same_origin(&headers)
         || !valid_owner_host(&state, &headers).await
-        || headers.get(header::AUTHORIZATION).is_some() { return StatusCode::FORBIDDEN.into_response();
+        || headers.get(header::AUTHORIZATION).is_some()
+    {
+        return StatusCode::FORBIDDEN.into_response();
     }
     let result: Result<String> = async {
         let RegisteredAuthorization { redirect, .. } = authorization(&state, &headers, &a).await?;
         let owner = mcp::authenticate_owner(&state, &headers)?.ok_or_else(|| anyhow::anyhow!("Sign in first."))?;
-        anyhow::ensure!(
-            a.get("csrf") == Some(&consent_token(&state.setup_key, &owner.id)),
-            "Invalid consent token.");
+        anyhow::ensure!(a.get("csrf") == Some(&consent_token(&state.setup_key, &owner.id)), "Invalid consent token.");
         let code = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let mut body = serde_json::to_value(&a)?;
         body["owner"] = json!(owner.id);
         let client_id = a.get("client_id").cloned().unwrap_or_default();
         let code = database::transaction(&state, move |transaction| {
             issue_code(transaction, &client_id, &code, &body)?;
-            Ok(code) }).await?;
+            Ok(code)
+        })
+        .await?;
         let client_state = a.get("state").map(String::as_str).unwrap_or("");
-        Ok(oauth_protocol::code_location(redirect, &code, client_state, &origin(&state, &headers))) }.await;
+        Ok(oauth_protocol::code_location(redirect, &code, client_state, &origin(&state, &headers)))
+    }
+    .await;
     match result {
         Ok(uri) => (StatusCode::SEE_OTHER, [(header::LOCATION, uri)]).into_response(),
         Err(e) => oauth_error("invalid_request", &e.to_string()),
@@ -410,13 +423,12 @@ async fn authorize(
 
 fn issue_code(tx: &rusqlite::Transaction<'_>, client_id: &str, code: &str, body: &Value) -> Result<()> {
     tx.execute("DELETE FROM oauth_codes WHERE expires<=?1", [now_ms()])?;
-    let updated = tx.execute(
-        "UPDATE oauth_clients SET used=1,last_used=?2 WHERE id=?1",
-        params![client_id, now_ms()],
-    )?;
+    let updated =
+        tx.execute("UPDATE oauth_clients SET used=1,last_used=?2 WHERE id=?1", params![client_id, now_ms()])?;
     anyhow::ensure!(
         updated == 1,
-        "This client is no longer registered. Start the connection again from your MCP client.");
+        "This client is no longer registered. Start the connection again from your MCP client."
+    );
     tx.execute(
         "INSERT INTO oauth_codes(hash,body,expires) VALUES(?1,?2,?3)",
         params![crate::digest(code.as_bytes()), body.to_string(), now_ms() + 120_000],
@@ -424,11 +436,7 @@ fn issue_code(tx: &rusqlite::Transaction<'_>, client_id: &str, code: &str, body:
     Ok(())
 }
 
-async fn token(
-    State(state): State<Konae>,
-    headers: HeaderMap,
-    Form(a): Form<HashMap<String, String>>,
-) -> Response {
+async fn token(State(state): State<Konae>, headers: HeaderMap, Form(a): Form<HashMap<String, String>>) -> Response {
     if !valid_owner_host(&state, &headers).await || !same_origin(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -493,11 +501,7 @@ impl std::fmt::Display for InvalidGrant {
 impl std::error::Error for InvalidGrant {}
 
 fn oauth_error(kind: &str, description: &str) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(json!({"error":kind,"error_description":description})),
-    )
-        .into_response()
+    (StatusCode::BAD_REQUEST, Json(json!({"error":kind,"error_description":description}))).into_response()
 }
 #[cfg(test)]
 mod tests {
@@ -510,51 +514,73 @@ mod tests {
 
         let fixture = fixture(auth::Verification::Local, false);
         let router = routes().with_state(Konae::for_test(fixture.state.clone()));
-        let get = |accept: &str| {
-            Request::builder()
+        let get =
+            |accept: &str| {
+                Request::builder()
                 .uri("/oauth/authorize?client_id=gone&redirect_uri=http%3A%2F%2F127.0.0.1%3A9%2Fcb&response_type=code")
-.header(header::HOST, "localhost").header(header::ACCEPT, accept).body(Body::empty()).unwrap() };
+.header(header::HOST, "localhost").header(header::ACCEPT, accept).body(Body::empty()).unwrap()
+            };
         let page = router.clone().oneshot(get("text/html,application/xhtml+xml")).await.unwrap();
         assert_eq!(page.status(), StatusCode::BAD_REQUEST);
         assert!(page.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
-        let html = String::from_utf8(axum::body::to_bytes(page.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+        let html =
+            String::from_utf8(axum::body::to_bytes(page.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
         assert!(html.contains("This request cannot continue") && html.contains("href=/_konae/owner/login"));
         let json = router.oneshot(get("*/*")).await.unwrap();
         assert_eq!(json.status(), StatusCode::BAD_REQUEST);
-        let body: Value = serde_json::from_slice(&axum::body::to_bytes(json.into_body(), usize::MAX).await.unwrap()).unwrap();
+        let body: Value =
+            serde_json::from_slice(&axum::body::to_bytes(json.into_body(), usize::MAX).await.unwrap()).unwrap();
         assert_eq!(body["error"], "invalid_request");
         assert!(html.contains(&escape(body["error_description"].as_str().unwrap())));
     }
 
     #[tokio::test]
     async fn consent_allows_cursor_redirect_without_form_action() {
-        use super::super::accounts::tests::{cookie_of, fixture, request, PASSWORD};
+        use super::super::accounts::tests::{PASSWORD, cookie_of, fixture, request};
         use tower::ServiceExt;
 
         let fixture = fixture(auth::Verification::Local, false);
         let state = Konae::for_test(fixture.state.clone());
         let signup = mcp::owner_signup(
             State(state.clone()),
-            request("POST", "localhost", "/_konae/owner/signup", json!({
-                "email": "owner@example.test", "password": PASSWORD, "setupKey": "test-admin" }))).await;
+            request(
+                "POST",
+                "localhost",
+                "/_konae/owner/signup",
+                json!({
+                "email": "owner@example.test", "password": PASSWORD, "setupKey": "test-admin" }),
+            ),
+        )
+        .await;
         assert_eq!(signup.status(), StatusCode::OK);
         let cookie = cookie_of(&signup).unwrap();
         let callback = "https://www.cursor.com/agents/mcp/oauth/callback";
         let client = json!({"client_name":"Cursor", "redirect_uris":[callback]});
-        crate::database::store(&state).unwrap().execute(
-            "INSERT INTO oauth_clients(id,body,created) VALUES (?1,?2,?3)",
-            params!["cursor", client.to_string(), now_ms()],
-        ).unwrap();
+        crate::database::store(&state)
+            .unwrap()
+            .execute(
+                "INSERT INTO oauth_clients(id,body,created) VALUES (?1,?2,?3)",
+                params!["cursor", client.to_string(), now_ms()],
+            )
+            .unwrap();
         let args = [
-            ("client_id", "cursor"), ("redirect_uri", callback), ("response_type", "code"),
+            ("client_id", "cursor"),
+            ("redirect_uri", callback),
+            ("response_type", "code"),
             ("code_challenge_method", "S256"),
             ("code_challenge", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
-            ("scope", "read"), ("resource", "http://localhost/mcp"), ("state", "cursor-state"),
+            ("scope", "read"),
+            ("resource", "http://localhost/mcp"),
+            ("state", "cursor-state"),
         ];
         let query = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(args).finish();
         let router = routes().with_state(state);
-        let get = Request::builder().uri(format!("/oauth/authorize?{query}"))
-.header(header::HOST, "localhost").header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+        let get = Request::builder()
+            .uri(format!("/oauth/authorize?{query}"))
+            .header(header::HOST, "localhost")
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())
+            .unwrap();
         let consent = router.clone().oneshot(get).await.unwrap();
         assert_eq!(consent.status(), StatusCode::OK);
         let csp = consent.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
@@ -564,16 +590,24 @@ mod tests {
         }
         assert!(!csp.contains("script-src"));
         assert!(csp.contains(&format!("style-src {}", *crate::owners::owner_page::STYLE_HASH)));
-        let html = String::from_utf8(axum::body::to_bytes(consent.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+        let html =
+            String::from_utf8(axum::body::to_bytes(consent.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
         assert!(html.contains(&format!("<style>{}</style>", crate::owners::owner_page::CSS)));
         assert!(html.contains("<code>www.cursor.com</code>"));
         assert!(html.contains("<meta name=referrer content=same-origin>") && !html.contains("no-referrer"));
         let csrf = html.split("name=csrf value=\"").nth(1).unwrap().split('"').next().unwrap();
         let form = format!("{query}&csrf={csrf}");
         let changed_form = form.replace("www.cursor.com%2Fagents", "cursor.com%2Fagents");
-        let post = |body: String| Request::builder().method("POST").uri("/oauth/authorize")
-            .header(header::HOST, "localhost").header(header::COOKIE, &cookie)
-.header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").body(Body::from(body)).unwrap();
+        let post = |body: String| {
+            Request::builder()
+                .method("POST")
+                .uri("/oauth/authorize")
+                .header(header::HOST, "localhost")
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(body))
+                .unwrap()
+        };
         assert_eq!(router.clone().oneshot(post(changed_form)).await.unwrap().status(), StatusCode::BAD_REQUEST);
         let response = router.oneshot(post(form)).await.unwrap();
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
@@ -585,70 +619,133 @@ mod tests {
 
     #[tokio::test]
     async fn a_loopback_client_gets_a_day_long_token_and_may_ask_for_export_data() {
-        use super::super::accounts::tests::{cookie_of, fixture, request, PASSWORD};
+        use super::super::accounts::tests::{PASSWORD, cookie_of, fixture, request};
         use tower::ServiceExt;
 
         let fixture = fixture(auth::Verification::Local, false);
         let state = Konae::for_test(fixture.state.clone());
         let signup = mcp::owner_signup(
             State(state.clone()),
-            request("POST", "localhost", "/_konae/owner/signup", json!({
-                "email": "owner@example.test", "password": PASSWORD, "setupKey": "test-admin" }))).await;
+            request(
+                "POST",
+                "localhost",
+                "/_konae/owner/signup",
+                json!({
+                "email": "owner@example.test", "password": PASSWORD, "setupKey": "test-admin" }),
+            ),
+        )
+        .await;
         let cookie = cookie_of(&signup).unwrap();
         let loopback = "http://127.0.0.1:49152/callback";
         let remote = "https://client.example/callback";
         for (id, redirect) in [("cli", loopback), ("remote", remote)] {
-            crate::database::store(&state).unwrap().execute(
-                "INSERT INTO oauth_clients(id,body,created) VALUES (?1,?2,?3)",
-                params![id, json!({"client_name":id, "redirect_uris":[redirect]}).to_string(), now_ms()],
-            ).unwrap();
+            crate::database::store(&state)
+                .unwrap()
+                .execute(
+                    "INSERT INTO oauth_clients(id,body,created) VALUES (?1,?2,?3)",
+                    params![id, json!({"client_name":id, "redirect_uris":[redirect]}).to_string(), now_ms()],
+                )
+                .unwrap();
         }
         let verifier = "v".repeat(43);
-        let challenge = encode_base64(&Sha256::digest(verifier.as_bytes())).trim_end_matches('=').replace('+', "-").replace('/', "_");
-        let query = |client: &str, redirect: &str| url::form_urlencoded::Serializer::new(String::new())
-            .extend_pairs([
-                ("client_id", client), ("redirect_uri", redirect), ("response_type", "code"),
-                ("code_challenge_method", "S256"), ("code_challenge", &challenge),
-                ("scope", "read publish export_data"), ("resource", "http://localhost/mcp"), ("state", "s"),
-            ]).finish();
+        let challenge = encode_base64(&Sha256::digest(verifier.as_bytes()))
+            .trim_end_matches('=')
+            .replace('+', "-")
+            .replace('/', "_");
+        let query = |client: &str, redirect: &str| {
+            url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs([
+                    ("client_id", client),
+                    ("redirect_uri", redirect),
+                    ("response_type", "code"),
+                    ("code_challenge_method", "S256"),
+                    ("code_challenge", &challenge),
+                    ("scope", "read publish export_data"),
+                    ("resource", "http://localhost/mcp"),
+                    ("state", "s"),
+                ])
+                .finish()
+        };
         let router = routes().with_state(state.clone());
         for path in ["/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource"] {
-            let metadata = router.clone().oneshot(Request::builder().uri(path).header(header::HOST, "localhost").body(Body::empty()).unwrap()).await.unwrap();
-            let metadata: Value = serde_json::from_slice(&axum::body::to_bytes(metadata.into_body(), usize::MAX).await.unwrap()).unwrap();
-            assert_eq!(metadata["scopes_supported"], json!(["read", "write", "publish", "manage_users", "export_data"]));
+            let metadata = router
+                .clone()
+                .oneshot(Request::builder().uri(path).header(header::HOST, "localhost").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let metadata: Value =
+                serde_json::from_slice(&axum::body::to_bytes(metadata.into_body(), usize::MAX).await.unwrap()).unwrap();
+            assert_eq!(
+                metadata["scopes_supported"],
+                json!(["read", "write", "publish", "manage_users", "export_data"])
+            );
         }
-        let page = |query: String| Request::builder().uri(format!("/oauth/authorize?{query}"))
-.header(header::HOST, "localhost").header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+        let page = |query: String| {
+            Request::builder()
+                .uri(format!("/oauth/authorize?{query}"))
+                .header(header::HOST, "localhost")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap()
+        };
         let refused = router.clone().oneshot(page(query("remote", remote))).await.unwrap();
         assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "only a loopback client may ask for export_data");
 
         let consent = router.clone().oneshot(page(query("cli", loopback))).await.unwrap();
         assert_eq!(consent.status(), StatusCode::OK);
-        let html = String::from_utf8(axum::body::to_bytes(consent.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+        let html =
+            String::from_utf8(axum::body::to_bytes(consent.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
         assert!(html.contains("<span>24 hours. After that") && html.contains("Download each app's accounts"), "{html}");
         assert!(html.contains("Publish your apps") && !html.to_ascii_lowercase().contains("roll back"), "{html}");
         let csrf = html.split("name=csrf value=\"").nth(1).unwrap().split('"').next().unwrap();
-        let allowed = router.clone().oneshot(Request::builder().method("POST").uri("/oauth/authorize")
-            .header(header::HOST, "localhost").header(header::COOKIE, &cookie)
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(Body::from(format!("{}&csrf={csrf}", query("cli", loopback)))).unwrap()).await.unwrap();
+        let allowed = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/oauth/authorize")
+                    .header(header::HOST, "localhost")
+                    .header(header::COOKIE, &cookie)
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("{}&csrf={csrf}", query("cli", loopback))))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(allowed.status(), StatusCode::SEE_OTHER);
         let location = url::Url::parse(allowed.headers()[header::LOCATION].to_str().unwrap()).unwrap();
         let code = location.query_pairs().find(|(key, _)| key == "code").unwrap().1.into_owned();
         let exchange = url::form_urlencoded::Serializer::new(String::new())
             .extend_pairs([
-                ("grant_type", "authorization_code"), ("code", &code), ("client_id", "cli"),
-                ("redirect_uri", loopback), ("resource", "http://localhost/mcp"), ("code_verifier", &verifier),
-            ]).finish();
-        let token = router.oneshot(Request::builder().method("POST").uri("/oauth/token")
-            .header(header::HOST, "localhost")
-.header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").body(Body::from(exchange)).unwrap()).await.unwrap();
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("client_id", "cli"),
+                ("redirect_uri", loopback),
+                ("resource", "http://localhost/mcp"),
+                ("code_verifier", &verifier),
+            ])
+            .finish();
+        let token = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/oauth/token")
+                    .header(header::HOST, "localhost")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(exchange))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(token.status(), StatusCode::OK);
-        let token: Value = serde_json::from_slice(&axum::body::to_bytes(token.into_body(), usize::MAX).await.unwrap()).unwrap();
+        let token: Value =
+            serde_json::from_slice(&axum::body::to_bytes(token.into_body(), usize::MAX).await.unwrap()).unwrap();
         assert_eq!(token["expires_in"], 86_400);
         assert_eq!(token["scope"], "read publish export_data");
-        let expires: u64 = crate::database::store(&state).unwrap()
-            .query_row("SELECT expires FROM credentials WHERE client='cli'", [], |r| r.get(0)).unwrap();
+        let expires: u64 = crate::database::store(&state)
+            .unwrap()
+            .query_row("SELECT expires FROM credentials WHERE client='cli'", [], |r| r.get(0))
+            .unwrap();
         assert!(expires > now_ms() + 86_000_000);
     }
 
@@ -660,15 +757,24 @@ mod tests {
             CREATE TABLE oauth_clients(id TEXT PRIMARY KEY, body TEXT NOT NULL); INSERT INTO oauth_clients VALUES ('legacy','{}');").unwrap();
         install(&db).unwrap();
         install(&db).unwrap();
-        let created: u64 = db.query_row("SELECT created FROM oauth_clients WHERE id='legacy'", [], |r| r.get(0)).unwrap();
+        let created: u64 =
+            db.query_row("SELECT created FROM oauth_clients WHERE id='legacy'", [], |r| r.get(0)).unwrap();
         assert!(created > 0, "legacy clients get a fresh window instead of instant deletion");
 
         db.execute("INSERT INTO oauth_clients(id,body,created,used) VALUES('stale','{}',1,0)", []).unwrap();
-        db.execute("INSERT INTO oauth_clients(id,body,created,used,last_used) VALUES('trusted','{}',1,1,?1)", [now_ms()]).unwrap();
+        db.execute(
+            "INSERT INTO oauth_clients(id,body,created,used,last_used) VALUES('trusted','{}',1,1,?1)",
+            [now_ms()],
+        )
+        .unwrap();
         expire_clients(&db).unwrap();
         let mut ids = db
             .prepare("SELECT id FROM oauth_clients ORDER BY id")
-.unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
         ids.sort();
         assert_eq!(ids, vec!["legacy", "trusted"]);
         drop(db);
@@ -688,16 +794,22 @@ mod tests {
             db.execute(
                 "INSERT INTO oauth_clients(id,body,created,used,last_used) VALUES(?1,'{}',?2,1,?3)",
                 params![id, old, last_used],
-).unwrap();
+            )
+            .unwrap();
         }
         db.execute(
             "INSERT INTO credentials(hash,owner,scopes,projects,expires,client) VALUES('h','o','[]','[]',?1,'holding')",
             [now + 60_000],
-).unwrap();
+        )
+        .unwrap();
         expire_clients(&db).unwrap();
         let mut ids = db
             .prepare("SELECT id FROM oauth_clients")
-.unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
         ids.sort();
         assert_eq!(ids, vec!["active", "holding"]);
         drop(db);
@@ -711,24 +823,36 @@ mod tests {
         db.execute_batch("CREATE TABLE credentials(hash TEXT PRIMARY KEY, owner TEXT NOT NULL, scopes TEXT NOT NULL, projects TEXT NOT NULL, expires INTEGER NOT NULL, audience TEXT);").unwrap();
         install(&db).unwrap();
         let now = now_ms();
-        for (id, created, used) in [("consented", 1, 1), ("oldest", now - 3, 0), ("middle", now - 2, 0), ("newest", now - 1, 0)] {
+        for (id, created, used) in
+            [("consented", 1, 1), ("oldest", now - 3, 0), ("middle", now - 2, 0), ("newest", now - 1, 0)]
+        {
             db.execute(
                 "INSERT INTO oauth_clients(id,body,created,used,last_used) VALUES(?1,'{}',?2,?3,?4)",
                 params![id, created, used, now],
-).unwrap();
+            )
+            .unwrap();
         }
         make_room_for_client(&db, 3).unwrap();
         let ids = |db: &Connection| {
             let mut ids = db
                 .prepare("SELECT id FROM oauth_clients")
-.unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
             ids.sort();
-            ids };
+            ids
+        };
         assert_eq!(ids(&db), vec!["consented", "middle", "newest"], "room for one more at a cap of 3");
         make_room_for_client(&db, 10).unwrap();
         assert_eq!(ids(&db).len(), 3, "below the cap nothing is evicted");
 
-        db.execute("INSERT INTO oauth_clients(id,body,created,used) VALUES('hour-old','{}',?1,0)", [now - UNUSED_CLIENT_TTL_MS - 1]).unwrap();
+        db.execute(
+            "INSERT INTO oauth_clients(id,body,created,used) VALUES('hour-old','{}',?1,0)",
+            [now - UNUSED_CLIENT_TTL_MS - 1],
+        )
+        .unwrap();
         expire_clients(&db).unwrap();
         assert!(!ids(&db).contains(&"hour-old".to_owned()), "unconsented clients expire after an hour");
         drop(db);

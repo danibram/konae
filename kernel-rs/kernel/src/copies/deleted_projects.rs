@@ -51,8 +51,10 @@ pub(super) async fn materialize(config: &StorageConfig, stage: &Path) -> Result<
 /// their row and saved sources.
 pub(super) fn skipped(stage: &Path) -> Result<Vec<String>> {
     let volume = volume(stage);
-    Ok(list(&Connection::open(crate::installation::database::path(stage))?)?.into_iter()
-        .filter(|app| !layout::database(&volume, app).is_file()).collect())
+    Ok(list(&Connection::open(crate::installation::database::path(stage))?)?
+        .into_iter()
+        .filter(|app| !layout::database(&volume, app).is_file())
+        .collect())
 }
 
 /// Konae 0.31.0 sweeps deleted projects but cannot read a head that holds WAL pages.
@@ -76,13 +78,17 @@ pub(super) async fn store(config: &StorageConfig, root: &Path) -> Result<()> {
         let files = S3Store::open(config.s3.clone());
         for app in names(&layout::apps(&volume))? {
             // An app without databases in the bucket has only its owner backups here.
-            if !layout::database(&volume, &app).is_file() { continue; }
+            if !layout::database(&volume, &app).is_file() {
+                continue;
+            }
             let data = config.app_repository(root, Store::App(&app))?;
             let cut = repository::prepare(&data, &volume, &app, &files, None).await?;
             data.store(&layout::database(&volume, &app), Some(cut)).await?;
             for kind in auxiliary::KINDS {
-                config.app_repository(root, Store::Auxiliary(&app, kind))?
-                    .store(&auxiliary::path(&volume, &app, kind)?, None).await?;
+                config
+                    .app_repository(root, Store::Auxiliary(&app, kind))?
+                    .store(&auxiliary::path(&volume, &app, kind)?, None)
+                    .await?;
             }
         }
     }
@@ -91,6 +97,9 @@ pub(super) async fn store(config: &StorageConfig, root: &Path) -> Result<()> {
 
 pub(super) fn names(folder: &Path) -> Result<Vec<String>> {
     let Some(entries) = crate::optional_file(fs::read_dir(folder))? else { return Ok(Vec::new()) };
-    entries.map(|entry| entry?.file_name().into_string()
-        .map_err(|_| anyhow::anyhow!("Invalid name in {}.", folder.display()))).collect()
+    entries
+        .map(|entry| {
+            entry?.file_name().into_string().map_err(|_| anyhow::anyhow!("Invalid name in {}.", folder.display()))
+        })
+        .collect()
 }

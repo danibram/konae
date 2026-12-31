@@ -69,7 +69,8 @@ async fn resolve_with<I: IntoIterator<Item = SocketAddr>>(
     let addresses = timeout(Duration::from_secs(3), lookup)
         .await
         .context("DNS lookup timed out")
-.and_then(|result| result.context("DNS lookup failed")).map_err(LookupUnavailable)?;
+        .and_then(|result| result.context("DNS lookup failed"))
+        .map_err(LookupUnavailable)?;
     let mut address = None;
     for item in addresses {
         if let SocketAddr::V4(item) = item {
@@ -96,9 +97,8 @@ async fn transfer(
         if n == 0 {
             return destination.shutdown().await;
         }
-        if remaining
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-                left.checked_sub(n as u64) }).is_err() { over_limit.cancel();
+        if remaining.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(n as u64)).is_err() {
+            over_limit.cancel();
             return Ok(());
         }
         destination.write_all(&chunk[..n]).await?;
@@ -111,17 +111,14 @@ struct Budget {
     over_limit: tokio_util::sync::CancellationToken,
 }
 
-async fn connection(
-    mut guest: UnixStream,
-    address: SocketAddrV4,
-    budget: Arc<Budget>,
-) -> Result<()> {
+async fn connection(mut guest: UnixStream, address: SocketAddrV4, budget: Arc<Budget>) -> Result<()> {
     let mut upstream = timeout(Duration::from_secs(10), TcpStream::connect(address)).await??;
     let (guest_read, guest_write) = guest.split();
     let (remote_read, remote_write) = upstream.split();
     tokio::try_join!(
         transfer(guest_read, remote_write, &budget.upload, &budget.over_limit),
-        transfer(remote_read, guest_write, &budget.download, &budget.over_limit))?;
+        transfer(remote_read, guest_write, &budget.download, &budget.over_limit)
+    )?;
     Ok(())
 }
 
@@ -175,14 +172,11 @@ mod tests {
 
     #[tokio::test]
     async fn lookup_failure_is_distinct_from_an_unsafe_or_unusable_answer() {
-        let error = resolve_with(async {
-            Err::<[SocketAddr; 0], _>(std::io::Error::other("temporary DNS failure")) }).await.unwrap_err();
+        let error = resolve_with(async { Err::<[SocketAddr; 0], _>(std::io::Error::other("temporary DNS failure")) })
+            .await
+            .unwrap_err();
         assert!(error.is::<LookupUnavailable>());
-        for answer in [
-            vec!["104.16.0.30:443", "127.0.0.1:443"],
-            vec!["[2001:4860::1]:443"],
-            vec![],
-        ] {
+        for answer in [vec!["104.16.0.30:443", "127.0.0.1:443"], vec!["[2001:4860::1]:443"], vec![]] {
             let addresses: Vec<SocketAddr> = answer.iter().map(|addr| addr.parse().unwrap()).collect();
             let error = resolve_with(async { Ok(addresses) }).await.unwrap_err();
             assert!(!error.is::<LookupUnavailable>());

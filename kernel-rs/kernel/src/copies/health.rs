@@ -3,7 +3,11 @@ use crate::now_ms;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, Mutex}};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 
 const GRACE_SECONDS: u64 = 300;
 const FULL_CHECK_MS: u64 = 7 * 24 * 60 * 60 * 1000;
@@ -52,7 +56,9 @@ fn target_file(directory: &Path, target: &Target, endpoint: &str, bucket: &str) 
             let identity: PathBuf = absolute.components().collect();
             json!(["directory", identity])
         }
-        Target::S3 { prefix } | Target::BlocksS3 { prefix } => json!(["s3", endpoint.trim_end_matches('/'), bucket, normalize_prefix(prefix)]),
+        Target::S3 { prefix } | Target::BlocksS3 { prefix } => {
+            json!(["s3", endpoint.trim_end_matches('/'), bucket, normalize_prefix(prefix)])
+        }
         Target::Points => json!(["points", endpoint.trim_end_matches('/'), bucket]),
     };
     let hash = crate::digest(identity.to_string().as_bytes());
@@ -95,7 +101,10 @@ impl CopyStatus {
             let path = target_file(directory, target, endpoint, bucket);
             let mut report = match read_report::<TargetReport>(&path.with_extension("json")) {
                 Ok(report) => report.unwrap_or_default(),
-                Err(error) => TargetReport { last_error: Some(format!("Could not read the saved copy status ({error}).")), ..Default::default() },
+                Err(error) => TargetReport {
+                    last_error: Some(format!("Could not read the saved copy status ({error}).")),
+                    ..Default::default()
+                },
             };
             if report.running {
                 report.running = false;
@@ -130,13 +139,17 @@ impl CopyStatus {
     pub(super) async fn initialize_schedule(&self, targets: &[Target], schedule_started_at: u64) {
         for target in targets {
             let kind = target.kind();
-            let needs_baseline = self.reports.lock().unwrap_or_else(|err| err.into_inner())
-                .get(kind)
-                .is_none_or(|report| report.schedule_started_at.is_none() && report.last_attempt_at.is_none() && report.last_cut_at.is_none());
+            let needs_baseline =
+                self.reports.lock().unwrap_or_else(|err| err.into_inner()).get(kind).is_none_or(|report| {
+                    report.schedule_started_at.is_none()
+                        && report.last_attempt_at.is_none()
+                        && report.last_cut_at.is_none()
+                });
             if needs_baseline {
                 self.update(kind, |report| {
                     report.schedule_started_at.get_or_insert(schedule_started_at);
-                }).await;
+                })
+                .await;
             }
         }
     }
@@ -152,27 +165,37 @@ impl CopyStatus {
             return vec![now; targets.len()];
         }
         let reports = self.reports.lock().unwrap_or_else(|err| err.into_inner());
-        targets.iter().map(|target| {
-            if let Some(report) = reports.get(target.kind())
-                .filter(|r| r.last_error.is_some() && r.last_success_at.is_none_or(|at| Some(at) < r.last_attempt_at))
-            {
-                let delay = match report.failures {
-                    0 | 1 => 60_000,
-                    2 => 300_000,
-                    _ => 900_000,
-                };
-                if let Some(failed) = report.failed_at.or(report.last_attempt_at) {
-                    return failed.saturating_add(interval_ms.min(delay));
+        targets
+            .iter()
+            .map(|target| {
+                if let Some(report) = reports.get(target.kind()).filter(|r| {
+                    r.last_error.is_some() && r.last_success_at.is_none_or(|at| Some(at) < r.last_attempt_at)
+                }) {
+                    let delay = match report.failures {
+                        0 | 1 => 60_000,
+                        2 => 300_000,
+                        _ => 900_000,
+                    };
+                    if let Some(failed) = report.failed_at.or(report.last_attempt_at) {
+                        return failed.saturating_add(interval_ms.min(delay));
+                    }
                 }
-            }
-            let baseline = reports.get(target.kind()).and_then(|report| {
-                report.last_cut_at.max(report.last_attempt_at).max(report.schedule_started_at)
-            }).unwrap_or(now);
-            baseline.saturating_add(interval_ms)
-        }).collect()
+                let baseline = reports
+                    .get(target.kind())
+                    .and_then(|report| report.last_cut_at.max(report.last_attempt_at).max(report.schedule_started_at))
+                    .unwrap_or(now);
+                baseline.saturating_add(interval_ms)
+            })
+            .collect()
     }
 
-    pub(super) async fn finish_attempt(&self, kind: &'static str, error: Option<String>, at: u64, failed_apps: Option<Vec<String>>) {
+    pub(super) async fn finish_attempt(
+        &self,
+        kind: &'static str,
+        error: Option<String>,
+        at: u64,
+        failed_apps: Option<Vec<String>>,
+    ) {
         self.update(kind, |report| {
             report.running = false;
             report.failed_at = error.as_ref().map(|_| at);
@@ -181,13 +204,16 @@ impl CopyStatus {
             if let Some(failed_apps) = failed_apps {
                 report.failed_apps = failed_apps;
             }
-        }).await;
+        })
+        .await;
     }
 
     /// Whether the next copy must download the live history and every stored object again.
     pub(super) fn full_check_due(&self, kind: &str) -> bool {
         let reports = self.reports.lock().unwrap_or_else(|err| err.into_inner());
-        reports.get(kind).and_then(|report| report.last_full_check_at)
+        reports
+            .get(kind)
+            .and_then(|report| report.last_full_check_at)
             .is_none_or(|at| now_ms().saturating_sub(at) >= FULL_CHECK_MS)
     }
 
@@ -196,11 +222,18 @@ impl CopyStatus {
             let mut reports = self.reports.lock().unwrap_or_else(|err| err.into_inner());
             let report = reports.entry(kind).or_default();
             change(report);
-            report.clone() };
+            report.clone()
+        };
         if let Some(path) = self.paths.get(kind) {
-            let result = crate::write_atomic(&path.with_extension("json"), &serde_json::to_vec(&report).expect("serializable status")).await;
+            let result = crate::write_atomic(
+                &path.with_extension("json"),
+                &serde_json::to_vec(&report).expect("serializable status"),
+            )
+            .await;
             let error = result.err().map(|error| format!("Could not save the {kind} copy status ({error})."));
-            if let Some(error) = &error { eprintln!("{error}"); }
+            if let Some(error) = &error {
+                eprintln!("{error}");
+            }
             self.reports.lock().unwrap_or_else(|err| err.into_inner()).entry(kind).or_default().write_error = error;
         }
     }
@@ -267,27 +300,44 @@ pub(super) async fn record_restore(source: &Source, directory: &Path, copy_id: &
             let target = if super::blocks::source_identity(source).is_some() {
                 Target::BlocksDirectory(super::blocks::resolve_existing_ancestors(root)?)
             } else {
-                let root = if root.join(super::MANIFEST).is_file() { root.parent().unwrap_or(Path::new(".")) } else { root };
-                Target::Directory(root.to_owned()) };
+                let root =
+                    if root.join(super::MANIFEST).is_file() { root.parent().unwrap_or(Path::new(".")) } else { root };
+                Target::Directory(root.to_owned())
+            };
             target_file(directory, &target, "", "")
         }
         Source::S3 { bucket, prefix, .. } => {
-            let target = if super::blocks::source_identity(source).is_some() { Target::BlocksS3 { prefix: prefix.clone() } } else { Target::S3 { prefix: prefix.clone() } };
-            target_file(directory, &target, &crate::file_store::env_var("KONAE_S3_ENDPOINT").unwrap_or_default(), bucket)
+            let target = if super::blocks::source_identity(source).is_some() {
+                Target::BlocksS3 { prefix: prefix.clone() }
+            } else {
+                Target::S3 { prefix: prefix.clone() }
+            };
+            target_file(
+                directory,
+                &target,
+                &crate::file_store::env_var("KONAE_S3_ENDPOINT").unwrap_or_default(),
+                bucket,
+            )
         }
-    }.with_extension("restore.json");
+    }
+    .with_extension("restore.json");
     write_receipt(path, copy_id).await
 }
 
-pub(super) async fn record_point_restore(directory: &Path, storage: &crate::app_recovery::StorageConfig, name: &str) -> Result<()> {
+pub(super) async fn record_point_restore(
+    directory: &Path,
+    storage: &crate::app_recovery::StorageConfig,
+    name: &str,
+) -> Result<()> {
     let path = target_file(directory, &Target::Points, &storage.s3.endpoint, &storage.s3.bucket);
     write_receipt(path.with_extension("restore.json"), name).await
 }
 
 async fn write_receipt(path: PathBuf, copy_id: &str) -> Result<()> {
     let receipt = RestoreReceipt { copy_id: copy_id.to_owned(), verified_at: now_ms() };
-    crate::write_atomic(&path, &serde_json::to_vec(&receipt)?).await
-        .with_context(|| format!("Copy {copy_id} was restored. Could not save its verified restore receipt to {}", path.display()))
+    crate::write_atomic(&path, &serde_json::to_vec(&receipt)?).await.with_context(|| {
+        format!("Copy {copy_id} was restored. Could not save its verified restore receipt to {}", path.display())
+    })
 }
 #[cfg(test)]
 mod tests {
@@ -308,14 +358,18 @@ mod tests {
         let status = open();
         status.initialize_schedule(&config.targets, 150_000).await;
         assert_eq!(status.deadlines(&config.targets, 60_000, 150_000, false), [160_000, 160_000]);
-        status.update("directory", |report| {
-            report.last_cut_at = Some(161_000);
-            report.last_attempt_at = Some(160_000);
-        }).await;
-        status.update("s3", |report| {
-            report.last_attempt_at = Some(160_000);
-            report.running = true;
-        }).await;
+        status
+            .update("directory", |report| {
+                report.last_cut_at = Some(161_000);
+                report.last_attempt_at = Some(160_000);
+            })
+            .await;
+        status
+            .update("s3", |report| {
+                report.last_attempt_at = Some(160_000);
+                report.running = true;
+            })
+            .await;
 
         let status = open();
         status.initialize_schedule(&config.targets, 200_000).await;
@@ -343,11 +397,13 @@ mod tests {
         assert_eq!(open().deadlines(&config.targets, 3_600_000, 5_000_002, false)[1], 8_600_000);
         open().finish_attempt("s3", Some("timeout".into()), 9_000_000, None).await;
         assert_eq!(open().deadlines(&config.targets, 3_600_000, 9_000_000, false)[1], 9_060_000);
-        open().update("s3", |r| {
-            r.last_attempt_at = Some(9_100_000);
-            r.last_cut_at = Some(9_100_001);
-            r.last_success_at = Some(9_100_002);
-        }).await;
+        open()
+            .update("s3", |r| {
+                r.last_attempt_at = Some(9_100_000);
+                r.last_cut_at = Some(9_100_001);
+                r.last_success_at = Some(9_100_002);
+            })
+            .await;
         open().finish_attempt("s3", Some("could not prune".into()), 9_100_003, None).await;
         assert_eq!(open().deadlines(&config.targets, 3_600_000, 9_100_003, false)[1], 12_700_001);
         std::fs::remove_dir_all(root).unwrap();
@@ -359,9 +415,11 @@ mod tests {
         let targets = [Target::Directory("copies".into())];
         status.initialize_schedule(&targets, 100_000).await;
         assert_eq!(status.deadlines(&targets, 60_000, 100_000, true), [100_000]);
-        status.update("directory", |report| {
-            report.last_cut_at = Some(101_000);
-        }).await;
+        status
+            .update("directory", |report| {
+                report.last_cut_at = Some(101_000);
+            })
+            .await;
         assert_eq!(status.deadlines(&targets, 60_000, 110_000, true), [110_000]);
         assert_eq!(status.deadlines(&targets, 60_000, 110_000, false), [161_000]);
     }

@@ -33,7 +33,9 @@ impl Pending {
         };
         for entry in entries {
             let path = entry?.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("json") { continue; }
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
             let Some(bytes) = crate::optional_file(fs::read(&path))? else { continue };
             let record: Record = serde_json::from_slice(&bytes)?;
             if record.subject == subject && record.phase == phase {
@@ -48,7 +50,9 @@ impl Pending {
     }
 
     pub async fn through_catalogue<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
-        CATALOGUE_WRITES.scope(Default::default(), async { let result = work.await?;
+        CATALOGUE_WRITES
+            .scope(Default::default(), async {
+                let result = work.await?;
                 for record in CATALOGUE_WRITES.with(|records| records.take()) {
                     let path = record.path.clone();
                     if let Err(error) = record.remove() {
@@ -74,10 +78,7 @@ impl Pending {
             None => directory.join(format!("{id}.json")),
         };
         let temp = path.with_extension("tmp");
-        let record = Record {
-            subject: subject.into(),
-            phase: phase.into(),
-        };
+        let record = Record { subject: subject.into(), phase: phase.into() };
         let mut file = fs::File::create_new(&temp)?;
         file.write_all(&serde_json::to_vec(&record)?)?;
         crate::temporary::commit_synced_file(file, &temp, &path)?;
@@ -89,10 +90,10 @@ impl Pending {
             return Ok(());
         }
         if CATALOGUE_WRITES
-            .try_with(|records| records.borrow_mut().push(Pending {
-                path: self.path.clone(),
-                local_import: false,
-            })).is_ok() { return Ok(());
+            .try_with(|records| records.borrow_mut().push(Pending { path: self.path.clone(), local_import: false }))
+            .is_ok()
+        {
+            return Ok(());
         }
         self.remove()
     }
@@ -133,7 +134,9 @@ pub(crate) fn retire_schedule_run(root: &Path, app: &str, action: &str, slot: i6
         };
         let record: Record = serde_json::from_slice(&bytes)?;
         Ok(record.phase == SCHEDULE_RUN
-            && record.subject.strip_prefix(&prefix)
+            && record
+                .subject
+                .strip_prefix(&prefix)
                 .and_then(|number| number.parse::<i64>().ok())
                 .is_some_and(|pending| pending <= slot))
     })
@@ -141,7 +144,9 @@ pub(crate) fn retire_schedule_run(root: &Path, app: &str, action: &str, slot: i6
 
 fn retire_phase(root: &Path, phase: &str) -> Result<()> {
     retire_matching(root, |path| {
-        if path.extension().and_then(|ext| ext.to_str()) != Some("json") { return Ok(false); }
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            return Ok(false);
+        }
         let record: Record = serde_json::from_slice(&fs::read(path)?)?;
         Ok(record.phase == phase)
     })
@@ -177,8 +182,12 @@ pub(crate) fn check(root: &Path) -> Result<()> {
         }
         let record: Record = serde_json::from_slice(&fs::read(&path)?)
             .with_context(|| format!("Cannot verify operation record {}", path.display()))?;
-        anyhow::bail!("Unfinished operation for {} during {}. Inspect {}. Recover a complete installation point into an empty volume if the commits cannot be reconciled.",
-            record.subject, record.phase, path.display());
+        anyhow::bail!(
+            "Unfinished operation for {} during {}. Inspect {}. Recover a complete installation point into an empty volume if the commits cannot be reconciled.",
+            record.subject,
+            record.phase,
+            path.display()
+        );
     }
     Ok(())
 }
@@ -190,7 +199,8 @@ pub(crate) async fn action(
     action: &crate::ActionDefinition,
     work: impl Future<Output = axum::response::Response>,
 ) -> axum::response::Response {
-    confirm_action(state, app, name, action, work).await
+    confirm_action(state, app, name, action, work)
+        .await
         .unwrap_or_else(|err| crate::error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))
 }
 
@@ -207,11 +217,8 @@ pub(crate) async fn confirm_action<T>(
     if action.kind != "mutation" || (action.signal.is_none() && action.notify.is_none()) {
         return Ok(work.await);
     }
-    let pending = Pending::begin(
-        &state.data_root,
-        &format!("{app}/{name}"),
-        "writing the action row and its declared effects",
-    )?;
+    let pending =
+        Pending::begin(&state.data_root, &format!("{app}/{name}"), "writing the action row and its declared effects")?;
     let outcome = crate::usage::confirmed_signals(work).await?;
     pending.finish()?;
     Ok(outcome)
@@ -231,12 +238,18 @@ mod tests {
             let pending = Pending::begin(&root, "app", PUBLISHING_APP)?;
             pending.finish()?;
             assert!(check(&root).is_err());
-            Ok(()) }).await.unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
         check(&root).unwrap();
 
         let failed = Pending::through_catalogue::<()>(async {
             Pending::begin(&root, "app", PUBLISHING_APP)?.finish()?;
-            anyhow::bail!("Catalogue write failed.") }).await.unwrap_err();
+            anyhow::bail!("Catalogue write failed.")
+        })
+        .await
+        .unwrap_err();
         assert_eq!(failed.to_string(), "Catalogue write failed.");
         assert!(check(&root).unwrap_err().to_string().contains("Unfinished operation for app"));
         retire_recovered_publications(&root).unwrap();

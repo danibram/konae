@@ -1,5 +1,5 @@
-use crate::*;
 use crate::refusal::refuse;
+use crate::*;
 
 use super::{HttpBinding, binding};
 use crate::integrations::valid_secret_name;
@@ -14,7 +14,9 @@ fn ensure_secrets_schema(db: &Connection) -> rusqlite::Result<()> {
 
 pub fn read_secrets(root: &Path, project: &str) -> Result<crate::app_recovery::ProtectedConnection> {
     if let Some(db) = crate::app_db::read_optional(&crate::layout::secrets(root, project))? {
-        if crate::table_exists(&db, "secrets")? { return Ok(db); }
+        if crate::table_exists(&db, "secrets")? {
+            return Ok(db);
+        }
         drop(db);
         return secrets_store(root, project);
     }
@@ -40,11 +42,7 @@ pub fn project_secret(db: &Connection, name: &str) -> Result<Option<String>> {
 
 fn secret_for_calls_only(db: &Connection, name: &str) -> Result<bool> {
     Ok(db
-        .query_row(
-            "SELECT use = 'call' FROM secrets WHERE name=?1",
-            [name],
-            |row| row.get(0),
-        )
+        .query_row("SELECT use = 'call' FROM secrets WHERE name=?1", [name], |row| row.get(0))
         .optional()?
         .unwrap_or(false))
 }
@@ -64,11 +62,9 @@ fn stored_secret(db: &Connection, name: &str, google: bool) -> Result<Option<Str
 }
 
 pub fn holds_route_secret(db: &Connection, value: &str) -> Result<bool> {
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM secrets WHERE value = ?1 AND use = 'route')",
-        [value],
-        |row| row.get(0),
-    )?)
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM secrets WHERE value = ?1 AND use = 'route')", [value], |row| {
+        row.get(0)
+    })?)
 }
 
 pub fn sets_route_secret(a: &Value) -> bool {
@@ -89,9 +85,8 @@ pub fn require_secrets(db: &Connection, program: &ActionProgram) -> Result<()> {
     let mut actions = Vec::new();
     let mut secrets: Vec<String> = Vec::new();
     for name in names {
-        let Ok(Some(HttpBinding {
-            signature: Some(signature),
-.. })) = binding(name, &program.actions[name]) else { continue;
+        let Ok(Some(HttpBinding { signature: Some(signature), .. })) = binding(name, &program.actions[name]) else {
+            continue;
         };
         if secret_for_calls_only(db, &signature.secret)? {
             let secret = &signature.secret;
@@ -110,8 +105,9 @@ pub fn require_secrets(db: &Connection, program: &ActionProgram) -> Result<()> {
                 }
             }
             Some(value)
-                if signature.scheme == crate::provider::Scheme::Svix
-                    && crate::provider::svix_key(&value).is_none() => { let secret = &signature.secret;
+                if signature.scheme == crate::provider::Scheme::Svix && crate::provider::svix_key(&value).is_none() =>
+            {
+                let secret = &signature.secret;
                 anyhow::bail!(refuse(
                     "route.signature-svix-secret-invalid",
                     format!(
@@ -122,12 +118,8 @@ pub fn require_secrets(db: &Connection, program: &ActionProgram) -> Result<()> {
             Some(_) => {}
         }
     }
-    unset_secrets_message(&actions, &secrets).map_or(Ok(()), |message| {
-        Err(anyhow::anyhow!(refuse(
-            "route.signature-secret-unset",
-            message
-        )))
-    })
+    unset_secrets_message(&actions, &secrets)
+        .map_or(Ok(()), |message| Err(anyhow::anyhow!(refuse("route.signature-secret-unset", message))))
 }
 
 fn unset_secrets_message(actions: &[String], secrets: &[String]) -> Option<String> {
@@ -151,8 +143,7 @@ fn unset_secrets_message(actions: &[String], secrets: &[String]) -> Option<Strin
     }
 }
 
-pub const VALUE_INVALID: &str =
-    "A secret value is 16 to 512 printable ASCII characters without spaces.";
+pub const VALUE_INVALID: &str = "A secret value is 16 to 512 printable ASCII characters without spaces.";
 pub const SECRET_REUSED: &str = "Another of your projects already uses this secret value. A signature does not name the app, so a request signed for one would be accepted by the other. Set a different value.";
 
 pub fn secrets_call(
@@ -172,7 +163,9 @@ pub fn secrets_call(
                         "updatedAt": row.get::<_, i64>(1)?,
                         "use": row.get::<_, String>(2)?,
                         "svixKey": crate::provider::svix_key(&row.get::<_, String>(3)?).is_some(),
-                    })) })?.collect::<rusqlite::Result<Vec<_>>>()?;
+                    }))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(json!({"projectId": project, "secrets": secrets}))
         }
         "secret_set" => {
@@ -182,9 +175,7 @@ pub fn secrets_call(
                 "A secret name uses lowercase letters, digits and \"_\", starting with a letter, up to 64 characters."
             );
             let value = a["value"].as_str().unwrap_or("");
-            if !((16..=512).contains(&value.len())
-                && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte)))
-            {
+            if !((16..=512).contains(&value.len()) && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))) {
                 return Err(refuse("secret.value-invalid", VALUE_INVALID).into());
             }
             let google_name = crate::google::is_client_name(secret);
@@ -203,10 +194,7 @@ pub fn secrets_call(
                 }
             };
             if secret == crate::google::CLIENT_ID && value.starts_with("GOCSPX-") {
-                return Err(refuse(
-                    "secret.google-id-looks-like-secret",
-                    crate::google::ID_LOOKS_LIKE_SECRET,
-).into());
+                return Err(refuse("secret.google-id-looks-like-secret", crate::google::ID_LOOKS_LIKE_SECRET).into());
             }
             db.execute(
                 "INSERT INTO secrets(name, value, updated_at, use) VALUES(?1, ?2, ?3, ?4)
@@ -219,9 +207,7 @@ pub fn secrets_call(
             let secret = a["name"].as_str().unwrap_or("");
             if let Some(deployment) = deployment {
                 if crate::google::is_client_name(secret)
-                    && deployment
-                        .sign_in_methods
-                        .contains(&crate::SignInMethod::Google)
+                    && deployment.sign_in_methods.contains(&crate::SignInMethod::Google)
                 {
                     return Err(refuse("secret.google-still-on", crate::google::still_on(secret)).into());
                 }
@@ -236,13 +222,18 @@ pub fn secrets_call(
                 anyhow::ensure!(
                     users.is_empty(),
                     "The published action {} signs with {secret}. Publish without that signature before deleting the secret.",
-                    users.join(", "));
+                    users.join(", ")
+                );
                 let callers: Vec<String> = crate::calls::secrets(&program)
-.into_iter().filter(|(_, used)| used == secret).map(|(action, _)| action).collect();
+                    .into_iter()
+                    .filter(|(_, used)| used == secret)
+                    .map(|(action, _)| action)
+                    .collect();
                 anyhow::ensure!(
                     callers.is_empty(),
                     "The published call {} uses {secret}. Publish without that auth before deleting the secret.",
-                    callers.join(", "));
+                    callers.join(", ")
+                );
             }
             let removed = db.execute("DELETE FROM secrets WHERE name=?1", [secret])?;
             Ok(json!({"projectId": project, "name": secret, "deleted": removed > 0}))
@@ -260,16 +251,8 @@ pub struct ApiKey {
 
 pub const REVOKED_AT_IMPORT: &str = "import";
 
-pub(crate) const API_KEY_COLUMNS: [&str; 8] = [
-    "id",
-    "token_hash",
-    "name",
-    "actions",
-    "files",
-    "created_at",
-    "revoked_at",
-    "revoked_reason",
-];
+pub(crate) const API_KEY_COLUMNS: [&str; 8] =
+    ["id", "token_hash", "name", "actions", "files", "created_at", "revoked_at", "revoked_reason"];
 
 pub(crate) fn keys_table(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
@@ -293,7 +276,10 @@ pub fn add_revoked_reason(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-pub(super) fn identity_connection(state: &AppState, deployment: &Deployment) -> Result<crate::app_recovery::ProtectedConnection> {
+pub(super) fn identity_connection(
+    state: &AppState,
+    deployment: &Deployment,
+) -> Result<crate::app_recovery::ProtectedConnection> {
     open_auth(state, deployment).map_err(|error_value| anyhow::anyhow!(error_value.to_string()))?;
     let db = crate::app_recovery::open_read_write(&crate::layout::identity(&state.data_root, &deployment.id))?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -318,13 +304,12 @@ pub(super) fn find_key(path: &Path, token: &str) -> Result<Option<ApiKey>> {
             "SELECT id, actions, files FROM api_keys WHERE token_hash=?1 AND revoked_at IS NULL",
             [key_hash(token)],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-).optional()?;
+        )
+        .optional()?;
     Ok(match row {
-        Some((id, actions, files)) => Some(ApiKey {
-            id,
-            actions: serde_json::from_str(&actions)?,
-            files: serde_json::from_str(&files)?,
-        }),
+        Some((id, actions, files)) => {
+            Some(ApiKey { id, actions: serde_json::from_str(&actions)?, files: serde_json::from_str(&files)? })
+        }
         None => None,
     })
 }
@@ -348,8 +333,10 @@ pub(crate) fn restore_revocation(db: &Connection, key: &str) -> Result<usize> {
     if !table_exists(db, "api_keys")? {
         return Ok(0);
     }
-    Ok(db.execute("UPDATE api_keys SET revoked_at=?1 WHERE id=?2 AND revoked_at IS NULL",
-        rusqlite::params![crate::now_ms() as i64, key])?)
+    Ok(db.execute(
+        "UPDATE api_keys SET revoked_at=?1 WHERE id=?2 AND revoked_at IS NULL",
+        rusqlite::params![crate::now_ms() as i64, key],
+    )?)
 }
 
 fn key_view(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
@@ -365,24 +352,19 @@ fn key_view(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     }))
 }
 
-pub async fn api_keys_call(
-    state: &AppState,
-    deployment: &Deployment,
-    name: &str,
-    a: &Value,
-) -> Result<Value> {
+pub async fn api_keys_call(state: &AppState, deployment: &Deployment, name: &str, a: &Value) -> Result<Value> {
     let _identity_guard = database_lock(state, &format!("identity:{}", deployment.id)).await;
-    if name == "api_keys_list"
-        && !crate::layout::identity(&state.data_root, &deployment.id).try_exists()?
-    {
+    if name == "api_keys_list" && !crate::layout::identity(&state.data_root, &deployment.id).try_exists()? {
         return Ok(json!({"deploymentId": deployment.id, "keys": []}));
     }
     let db = identity_connection(state, deployment)?;
     match name {
         "api_keys_list" => {
-            let keys = crate::query_rows(&db,
+            let keys = crate::query_rows(
+                &db,
                 "SELECT id, name, actions, files, created_at, revoked_at, revoked_reason FROM api_keys ORDER BY created_at DESC, id",
-                [], key_view,
+                [],
+                key_view,
             )?;
             Ok(json!({"deploymentId": deployment.id, "keys": keys}))
         }
@@ -394,41 +376,52 @@ pub async fn api_keys_call(
             files.sort();
             files.dedup();
             anyhow::ensure!(
-                files
-                    .iter()
-                    .all(|visibility| visibility == "public" || visibility == "private"),
-                "A key's files are \"public\", \"private\" or both.");
+                files.iter().all(|visibility| visibility == "public" || visibility == "private"),
+                "A key's files are \"public\", \"private\" or both."
+            );
             anyhow::ensure!(
                 !actions.is_empty() || !files.is_empty(),
-                "Name at least one action or file visibility for the key.");
+                "Name at least one action or file visibility for the key."
+            );
             require_api_key_modules(&deployment.modules, &actions, &files)?;
             let program: ActionProgram = serde_json::from_str(&deployment.actions)?;
             for action in &actions {
-                let definition = program.actions.get(action).ok_or_else(|| {
-                    anyhow::anyhow!("Action {action} is not declared on this Deployment.") })?;
+                let definition = program
+                    .actions
+                    .get(action)
+                    .ok_or_else(|| anyhow::anyhow!("Action {action} is not declared on this Deployment."))?;
                 anyhow::ensure!(
                     matches!(binding(action, definition), Ok(Some(_))),
-                    "Action {action} has no HTTP route, so a key cannot call it.");
+                    "Action {action} has no HTTP route, so a key cannot call it."
+                );
             }
-            let live: i64 = db.query_row(
-                "SELECT COUNT(*) FROM api_keys WHERE revoked_at IS NULL",
-                [],
-                |row| row.get(0),
-            )?;
+            let live: i64 =
+                db.query_row("SELECT COUNT(*) FROM api_keys WHERE revoked_at IS NULL", [], |row| row.get(0))?;
             anyhow::ensure!(
                 live < MAX_LIVE_KEYS,
-                "This Deployment already has {MAX_LIVE_KEYS} live keys. Revoke one first.");
+                "This Deployment already has {MAX_LIVE_KEYS} live keys. Revoke one first."
+            );
             let id = format!("key_{}", &Uuid::new_v4().simple().to_string()[..16]);
             let token = format!("{KEY_PREFIX}{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
             let created = now_ms() as i64;
             db.execute(
                 "INSERT INTO api_keys(id, token_hash, name, actions, files, created_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-                rusqlite::params![id, key_hash(&token), label, serde_json::to_string(&actions)?, serde_json::to_string(&files)?, created],
+                rusqlite::params![
+                    id,
+                    key_hash(&token),
+                    label,
+                    serde_json::to_string(&actions)?,
+                    serde_json::to_string(&files)?,
+                    created
+                ],
             )?;
             Ok(
                 json!({"keyId": id, "key": token, "name": label, "actions": actions, "files": files, "createdAt": created,
                 "note": "The key appears only in this answer. Send it as Authorization: Bearer <key>."}),
-) } "api_keys_revoke" => { let id = a["keyId"].as_str().unwrap_or("");
+            )
+        }
+        "api_keys_revoke" => {
+            let id = a["keyId"].as_str().unwrap_or("");
             let pending = {
                 let tx = db.unchecked_transaction()?;
                 let changed = tx.execute(
@@ -437,23 +430,27 @@ pub async fn api_keys_call(
                 )?;
                 anyhow::ensure!(
                     changed == 1
-                        || tx.query_row(
-                            "SELECT EXISTS(SELECT 1 FROM api_keys WHERE id=?1)",
-                            [id],
-                            |row| row.get::<_, bool>(0))?, "Key not found.");
+                        || tx.query_row("SELECT EXISTS(SELECT 1 FROM api_keys WHERE id=?1)", [id], |row| row
+                            .get::<_, bool>(0))?,
+                    "Key not found."
+                );
                 let pending = crate::copies::Pending::begin(
                     &state.data_root,
                     &format!("{}/{id}", deployment.id),
                     "revoking the app key and recording its revocation",
                 )?;
-                crate::copies::disk::queue_revocation(&state.data_root,
-                    &crate::recovery::Entry::new("api-key", Some(&deployment.id), id, "revoked"))?;
+                crate::copies::disk::queue_revocation(
+                    &state.data_root,
+                    &crate::recovery::Entry::new("api-key", Some(&deployment.id), id, "revoked"),
+                )?;
                 tx.commit()?;
-                pending };
+                pending
+            };
             crate::recovery::record_targets(
                 state,
                 crate::recovery::Entry::new("api-key", Some(&deployment.id), id, "revoked"),
-).await?;
+            )
+            .await?;
             pending.finish()?;
             Ok(json!({"keyId": id, "revoked": true}))
         }

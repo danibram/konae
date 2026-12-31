@@ -1,10 +1,17 @@
-use crate::{DAY_MS, KEEP_DAILY_DAYS, KEEP_RECENT, MANIFEST, Manifest, ManifestFile, PathScope,
-    encode_manifest, parse_copy_id, reader::directory_file};
-use anyhow::{Context, Result};
+use crate::{
+    DAY_MS, KEEP_DAILY_DAYS, KEEP_RECENT, MANIFEST, Manifest, ManifestFile, PathScope, encode_manifest, parse_copy_id,
+    reader::directory_file,
+};
 use anyhow::ensure;
+use anyhow::{Context, Result};
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
-use std::{collections::{HashMap, HashSet}, io::{self, Read, Write}, path::Path, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    io::{self, Read, Write},
+    path::Path,
+    time::Duration,
+};
 
 pub fn vacuum_into(source: &Path, target: &Path) -> Result<()> {
     let connection = Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -44,7 +51,8 @@ pub fn list_files(root: &Path) -> Result<Vec<ManifestFile>> {
             let (size, sha256) = checksum_file(&path)?;
             files.push(ManifestFile { path: relative, size, sha256, home_copy: None });
         }
-        Ok(()) })?;
+        Ok(())
+    })?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
 }
@@ -80,16 +88,30 @@ pub fn checksum_copy(mut input: impl Read, mut output: impl Write) -> Result<(u6
 pub(crate) fn check_legacy_blobs(previous: &Manifest, legacy: &HashMap<String, String>) -> Result<()> {
     for file in &previous.files {
         if let Some(digest) = legacy.get(&file.path) {
-            ensure!(digest == &file.sha256, "Indexed file {} does not match the SHA-256 in copy {}.", file.path, previous.copy_id);
+            ensure!(
+                digest == &file.sha256,
+                "Indexed file {} does not match the SHA-256 in copy {}.",
+                file.path,
+                previous.copy_id
+            );
         }
     }
     Ok(())
 }
 
-pub fn send_to_directory(staging: &Path, directory: &Path, id: &str, manifest: &Manifest, legacy: &HashMap<String, String>, scope: &dyn PathScope) -> Result<()> {
+pub fn send_to_directory(
+    staging: &Path,
+    directory: &Path,
+    id: &str,
+    manifest: &Manifest,
+    legacy: &HashMap<String, String>,
+    scope: &dyn PathScope,
+) -> Result<()> {
     let manifest_bytes = encode_manifest(scope, id, manifest)?;
-    ensure!(manifest.files.iter().all(|file| file.home_copy.as_deref().is_none_or(|home| home == id)),
-        "A directory copy must contain each file under its own copy ID.");
+    ensure!(
+        manifest.files.iter().all(|file| file.home_copy.as_deref().is_none_or(|home| home == id)),
+        "A directory copy must contain each file under its own copy ID."
+    );
     std::fs::create_dir_all(directory).with_context(|| format!("Could not create {}", directory.display()))?;
     for entry in std::fs::read_dir(directory)? {
         let entry = entry?;
@@ -99,20 +121,38 @@ pub fn send_to_directory(staging: &Path, directory: &Path, id: &str, manifest: &
     }
     let partial_name = format!(".partial-{id}");
     let partial = directory.join(&partial_name);
-    let previous = std::fs::read_dir(directory)?.filter_map(|entry| entry.ok()).filter_map(|entry| {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        (parse_copy_id(&name).is_some() && entry.path().join(MANIFEST).is_file()).then_some(name) }).max();
-    let previous_manifest = previous.as_deref().map(|copy| -> Result<Manifest> {
-        Ok(serde_json::from_slice(&std::fs::read(directory_file(directory, copy, MANIFEST)?)?)?) }).transpose()?;
-    if let Some(previous) = &previous_manifest { check_legacy_blobs(previous, legacy)?; }
-    let previous_files = previous_manifest.into_iter().flat_map(|manifest| manifest.files)
-        .map(|file| (file.path.clone(), file)).collect();
+    let previous = std::fs::read_dir(directory)?
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            (parse_copy_id(&name).is_some() && entry.path().join(MANIFEST).is_file()).then_some(name)
+        })
+        .max();
+    let previous_manifest = previous
+        .as_deref()
+        .map(|copy| -> Result<Manifest> {
+            Ok(serde_json::from_slice(&std::fs::read(directory_file(directory, copy, MANIFEST)?)?)?)
+        })
+        .transpose()?;
+    if let Some(previous) = &previous_manifest {
+        check_legacy_blobs(previous, legacy)?;
+    }
+    let previous_files = previous_manifest
+        .into_iter()
+        .flat_map(|manifest| manifest.files)
+        .map(|file| (file.path.clone(), file))
+        .collect();
     let previous = previous.as_deref().map(|copy| (directory, copy));
     copy_tree_incremental(staging, staging, &partial, previous, &previous_files)?;
     for file in &manifest.files {
-        let (size, digest) = directory_file(directory, &partial_name, &file.path).and_then(|path| checksum_file(&path))
+        let (size, digest) = directory_file(directory, &partial_name, &file.path)
+            .and_then(|path| checksum_file(&path))
             .with_context(|| format!("Could not verify {} in directory copy {id}", file.path))?;
-        ensure!(size == file.size && digest == file.sha256, "File {} in directory copy {id} does not match its checksum.", file.path);
+        ensure!(
+            size == file.size && digest == file.sha256,
+            "File {} in directory copy {id} does not match its checksum.",
+            file.path
+        );
     }
     let mut stored_manifest = std::fs::File::create_new(partial.join(MANIFEST))?;
     stored_manifest.write_all(&manifest_bytes)?;
@@ -150,11 +190,21 @@ pub fn copy_tree_with(
     Ok(())
 }
 
-fn copy_tree_incremental(root: &Path, source: &Path, target: &Path, previous: Option<(&Path, &str)>, previous_files: &HashMap<String, ManifestFile>) -> Result<()> {
+fn copy_tree_incremental(
+    root: &Path,
+    source: &Path,
+    target: &Path,
+    previous: Option<(&Path, &str)>,
+    previous_files: &HashMap<String, ManifestFile>,
+) -> Result<()> {
     copy_tree_with(source, target, &mut |entry, to| {
-        if entry.file_type()?.is_dir() { return Ok(true); }
+        if entry.file_type()?.is_dir() {
+            return Ok(true);
+        }
         let from = entry.path();
-        if from.parent() == Some(root) && entry.file_name() == MANIFEST { return Ok(false); }
+        if from.parent() == Some(root) && entry.file_name() == MANIFEST {
+            return Ok(false);
+        }
         let rel = manifest_path(root, &from)?;
         let unchanged = match previous_files.get(&rel) {
             Some(expected) => checksum_file(&from)? == (expected.size, expected.sha256.clone()),

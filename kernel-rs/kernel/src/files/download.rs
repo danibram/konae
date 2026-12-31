@@ -1,5 +1,9 @@
 use sha2::Digest;
-use std::{io, pin::Pin, task::{Context, Poll, ready}};
+use std::{
+    io,
+    pin::Pin,
+    task::{Context, Poll, ready},
+};
 use tokio::io::{AsyncRead, ReadBuf};
 
 const SIZE_DIFFERS: &str = "The stored file size differs from its published index.";
@@ -52,7 +56,11 @@ impl VerifiedReader {
 }
 
 impl AsyncRead for VerifiedReader {
-    fn poll_read(mut self: Pin<&mut Self>, context: &mut Context<'_>, output: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        output: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
         let this = &mut *self;
         if output.remaining() == 0 {
             return Poll::Ready(Ok(()));
@@ -107,7 +115,11 @@ mod tests {
     }
 
     impl AsyncRead for PendingFirst {
-        fn poll_read(mut self: Pin<&mut Self>, context: &mut Context<'_>, output: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            context: &mut Context<'_>,
+            output: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
             self.ready = !self.ready;
             if self.ready {
                 context.waker().wake_by_ref();

@@ -46,13 +46,24 @@ impl ObjectRead {
 
     async fn resume(&mut self) -> Result<Bytes> {
         let etag = self.etag.as_deref().context("The object has no ETag to resume with")?;
-        let object = self.request.clone().range(http_range(&self.unread)).if_match(etag).send().boxed().await
+        let object = self
+            .request
+            .clone()
+            .range(http_range(&self.unread))
+            .if_match(etag)
+            .send()
+            .boxed()
+            .await
             .context("S3 did not resume the object")?;
         ensure!(object.e_tag() == Some(etag), "S3 resumed a different object");
         let length = object.content_length().and_then(|length| u64::try_from(length).ok());
         ensure!(length == Some(self.unread.end - self.unread.start), "S3 resumed the object at a different byte");
         self.body = object.body;
-        self.body.next().await.context("S3 resumed the object without bytes")?.context("S3 cut the resumed object before its first byte")
+        self.body
+            .next()
+            .await
+            .context("S3 resumed the object without bytes")?
+            .context("S3 cut the resumed object before its first byte")
     }
 
     fn advance(&mut self, bytes: Bytes) -> Bytes {

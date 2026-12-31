@@ -1,6 +1,6 @@
+use super::Source;
 #[cfg(feature = "s3")]
 use super::store;
-use super::Source;
 use anyhow::{Context, Result};
 use futures_util::FutureExt;
 use std::fs::File;
@@ -34,42 +34,34 @@ impl Reservation {
         match source {
             Source::Directory(root) => {
                 let file = File::open(root)?;
-                if exclusive {
-                    file.try_lock()
-                } else {
-                    file.try_lock_shared() }.context("The repository is busy or cannot lock its directory.")?;
+                if exclusive { file.try_lock() } else { file.try_lock_shared() }
+                    .context("The repository is busy or cannot lock its directory.")?;
                 Ok(Self::new(Lock::Directory(file), access))
             }
             #[cfg(feature = "s3")]
-            Source::S3 {
-                client,
-                bucket,
-                prefix,
-            } => {
+            Source::S3 { client, bucket, prefix } => {
                 let group = if exclusive { "collectors" } else { "users" };
                 let name = uuid::Uuid::new_v4().to_string();
-                anyhow::ensure!(
-                    store::put(source, group, &name, b"1").await?,
-                    "S3 reservation name already exists.");
+                anyhow::ensure!(store::put(source, group, &name, b"1").await?, "S3 reservation name already exists.");
                 let key = format!("{prefix}{group}/{name}");
-                let reservation = Self::new(Lock::Remote {
-                    client: client.clone(),
-                    bucket: bucket.clone(),
-                    key: key.clone(),
-                }, access);
+                let reservation = Self::new(
+                    Lock::Remote { client: client.clone(), bucket: bucket.clone(), key: key.clone() },
+                    access,
+                );
                 let check = async {
                     let collectors = crate::list_s3_keys(client, bucket, &format!("{prefix}collectors/")).await?;
                     anyhow::ensure!(
                         collectors.iter().all(|k| exclusive && k == &key),
-                        "The repository has a collector reservation.");
+                        "The repository has a collector reservation."
+                    );
                     if exclusive {
                         anyhow::ensure!(collectors.contains(&key), "S3 omitted the collector's reservation.");
                         let users = crate::list_s3_keys(client, bucket, &format!("{prefix}users/")).await?;
-                        anyhow::ensure!(
-                            users.is_empty(),
-                            "The repository has active reader or writer reservations.");
+                        anyhow::ensure!(users.is_empty(), "The repository has active reader or writer reservations.");
                     }
-                    Ok(()) }.await;
+                    Ok(())
+                }
+                .await;
                 if let Err(e) = check {
                     reservation.release().await?;
                     return Err(e);
@@ -80,7 +72,11 @@ impl Reservation {
     }
 
     fn new(lock: Lock, _access: Access) -> Self {
-        Self { lock: Some(lock), #[cfg(feature = "s3")] access: _access }
+        Self {
+            lock: Some(lock),
+            #[cfg(feature = "s3")]
+            access: _access,
+        }
     }
 
     pub(super) async fn release(mut self) -> Result<()> {
@@ -96,14 +92,15 @@ impl Lock {
         match self {
             Self::Directory(file) => drop(file),
             #[cfg(feature = "s3")]
-            Self::Remote {
-                client,
-                bucket,
-                key,
-            } => {
+            Self::Remote { client, bucket, key } => {
                 client
                     .delete_object()
-.bucket(bucket).key(&key).send().boxed().await.with_context(|| format!("Could not release reservation {key}"))?;
+                    .bucket(bucket)
+                    .key(&key)
+                    .send()
+                    .boxed()
+                    .await
+                    .with_context(|| format!("Could not release reservation {key}"))?;
             }
         }
         Ok(())

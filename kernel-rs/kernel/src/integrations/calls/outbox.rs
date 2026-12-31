@@ -13,16 +13,19 @@ pub(crate) fn prepare_transfer(state: &AppState, app: &str) -> Result<()> {
     if !crate::table_exists(&connection, "__konae_calls")? {
         return Ok(());
     }
-    let in_flight: Option<String> = connection.query_row(
-        "SELECT id FROM __konae_calls WHERE leased_until >= ?1
+    let in_flight: Option<String> = connection
+        .query_row(
+            "SELECT id FROM __konae_calls WHERE leased_until >= ?1
          AND (state = 'pending' OR then_state = 'processing') ORDER BY leased_until LIMIT 1",
-        [now()],
-        |row| row.get(0),
-    ).optional()?;
+            [now()],
+            |row| row.get(0),
+        )
+        .optional()?;
     anyhow::ensure!(
         in_flight.is_none(),
         "App transfer is blocked while Call {} has an in-flight attempt. Keep the app in maintenance and retry after the attempt finishes.",
-        in_flight.as_deref().unwrap_or_default());
+        in_flight.as_deref().unwrap_or_default()
+    );
     Ok(())
 }
 
@@ -36,7 +39,9 @@ pub(crate) fn install_outbox(db: &Connection) -> rusqlite::Result<()> {
 
 pub(super) fn app_connection(data_root: &Path, app_id: &str) -> Result<crate::app_recovery::ProtectedConnection> {
     let path = crate::layout::database(data_root, app_id);
-    if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let db = crate::app_recovery::open_read_write(&path)?;
     db.busy_timeout(Duration::from_secs(5))?;
     install_outbox(&db)?;
@@ -68,10 +73,13 @@ pub(crate) fn retire_recovered_outcomes(data_root: &Path, app_id: &str) -> Resul
         return Ok(());
     }
     let db = crate::app_recovery::open_read_write(&path)?;
-    db.execute("UPDATE __konae_calls SET state='failed', error='recovery-outcome-unknown', leased_until=NULL,
+    db.execute(
+        "UPDATE __konae_calls SET state='failed', error='recovery-outcome-unknown', leased_until=NULL,
         then_state=CASE WHEN then_action IS NULL THEN then_state ELSE 'interrupted' END,
         then_message='The process stopped before the external outcome was confirmed.', updated_at=?1
-        WHERE state='pending' AND leased_until IS NOT NULL AND execution_mode='live'", [now()])?;
+        WHERE state='pending' AND leased_until IS NOT NULL AND execution_mode='live'",
+        [now()],
+    )?;
     db.verify_read()
 }
 
@@ -103,16 +111,19 @@ fn claim_work(data_root: &Path, app_id: &str, continuation: Option<ExecutionMode
          RETURNING id, deployment, action, release, declaration, continuation, input, attempts, leased_until, traceparent"
     };
     let mode = continuation.unwrap_or(ExecutionMode::Live);
-    let claimed = tx.query_row(statement, rusqlite::params![at + LEASE_MS, at, app_id, mode_key(mode)], |row| {
-        let mut job = claimed_row(row)?;
-        if continuation.is_some() {
-            job.stored_response = Some(StoredResponse {
-                status: row.get::<_, Option<i64>>(10)?.and_then(|value| u16::try_from(value).ok()),
-                error: row.get::<_, Option<String>>(11)?.as_deref().and_then(stored_error),
-                answer: row.get::<_, Option<Vec<u8>>>(12)?.unwrap_or_default(),
-            });
-        }
-        Ok(job) }).optional()?;
+    let claimed = tx
+        .query_row(statement, rusqlite::params![at + LEASE_MS, at, app_id, mode_key(mode)], |row| {
+            let mut job = claimed_row(row)?;
+            if continuation.is_some() {
+                job.stored_response = Some(StoredResponse {
+                    status: row.get::<_, Option<i64>>(10)?.and_then(|value| u16::try_from(value).ok()),
+                    error: row.get::<_, Option<String>>(11)?.as_deref().and_then(stored_error),
+                    answer: row.get::<_, Option<Vec<u8>>>(12)?.unwrap_or_default(),
+                });
+            }
+            Ok(job)
+        })
+        .optional()?;
     tx.commit()?;
     Ok(claimed)
 }
@@ -157,11 +168,18 @@ pub(super) fn release(data_root: &Path, job: &Claimed, delay_ms: i64, counted: b
             attempt.excerpt(),
             job.id,
             job.attempts,
-            job.leased_until ])?;
+            job.leased_until
+        ],
+    )?;
     Ok(())
 }
 
-pub(super) fn finish(data_root: &Path, job: &Claimed, attempt: &Attempt, then: Option<(&str, &str, Option<&str>)>) -> Result<()> {
+pub(super) fn finish(
+    data_root: &Path,
+    job: &Claimed,
+    attempt: &Attempt,
+    then: Option<(&str, &str, Option<&str>)>,
+) -> Result<()> {
     let state = if attempt.ok() { "delivered" } else { "failed" };
     let (then_action, then_state, then_message) = match then {
         Some((action, state, message)) => (Some(action), Some(state), message),

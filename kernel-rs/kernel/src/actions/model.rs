@@ -44,10 +44,8 @@ pub struct ActionDefinition {
     #[serde(default)]
     pub subscribe: Option<Value>,
 
-
     #[serde(flatten)]
     pub call: calls::CallKeys,
-
 
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
@@ -63,11 +61,7 @@ impl ActionDefinition {
     }
 }
 
-pub(crate) fn mcp_query_description<'a>(
-    kind: &str,
-    access: &str,
-    mcp: &'a Value,
-) -> Option<&'a str> {
+pub(crate) fn mcp_query_description<'a>(kind: &str, access: &str, mcp: &'a Value) -> Option<&'a str> {
     if kind != "query" || access != "authenticated" {
         return None;
     }
@@ -88,8 +82,6 @@ pub struct ActionBinding {
     pub field: Option<String>,
     pub value: Option<Value>,
 }
-
-
 
 fn whole_number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<usize>, D::Error> {
     Option::<f64>::deserialize(deserializer)?

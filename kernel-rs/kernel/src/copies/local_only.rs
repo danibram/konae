@@ -28,8 +28,8 @@ fn folder(root: &Path) -> PathBuf {
 pub(super) fn carry(root: &Path, stage: &Path, stored: &BTreeSet<&str>) -> Result<LocalOnly> {
     let mut found = vec![root.join("email-intake.json"), root.join("certs")];
     found.extend(names(&root.join("deleted"))?.into_iter().map(|name| root.join("deleted").join(name)));
-    let catalogued: BTreeSet<_> = crate::import::backup_catalogue(stage)?.into_iter()
-        .map(|backup| (backup.app, backup.record.id)).collect();
+    let catalogued: BTreeSet<_> =
+        crate::import::backup_catalogue(stage)?.into_iter().map(|backup| (backup.app, backup.record.id)).collect();
     let mut result = LocalOnly::default();
     for app in names(&layout::apps(root))? {
         let mut of_app = Vec::new();

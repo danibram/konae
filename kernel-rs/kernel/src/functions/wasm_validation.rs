@@ -1,6 +1,4 @@
-use konae_functions_executor::protocol::{
-    ALLOWED_COMPONENT_IMPORTS, COMPONENT_CRYPTO_INTERFACE as CRYPTO_INTERFACE,
-};
+use konae_functions_executor::protocol::{ALLOWED_COMPONENT_IMPORTS, COMPONENT_CRYPTO_INTERFACE as CRYPTO_INTERFACE};
 use serde::Deserialize;
 use wasmparser::{
     Encoding, Parser, Payload, PrimitiveValType, Validator,
@@ -66,17 +64,10 @@ pub(crate) fn helper_refusal(status: PrepareStatus, function: &str) -> anyhow::E
     anyhow::Error::new(Refusal { code, message })
 }
 
-pub(crate) fn verify_component(
-    manifest: &WasmManifest,
-    input_sha256: &str,
-    component: &[u8],
-) -> anyhow::Result<()> {
+pub(crate) fn verify_component(manifest: &WasmManifest, input_sha256: &str, component: &[u8]) -> anyhow::Result<()> {
     let refuse_error = |code, message: &'static str| anyhow::Error::new(refuse(code, message));
     if manifest.abi != ABI {
-        return Err(refuse_error(
-            "function.wasm-abi",
-            "The function component requires ABI konae-functions-wasm/1.",
-        ));
+        return Err(refuse_error("function.wasm-abi", "The function component requires ABI konae-functions-wasm/1."));
     }
     if !crate::is_lower_sha256(input_sha256)
         || !crate::is_lower_sha256(&manifest.input_sha256)
@@ -99,42 +90,30 @@ pub(crate) fn verify_component(
     if Parser::new(0)
         .parse_all(component)
         .next()
-        .is_none_or(|payload| {
-            !matches!(
-                payload,
-                Ok(Payload::Version {
-                    encoding: Encoding::Component,
-                    ..
-                })
-) }) { return Err(refuse_error("function.wasm-invalid", "The function component is not valid WebAssembly."));
+        .is_none_or(|payload| !matches!(payload, Ok(Payload::Version { encoding: Encoding::Component, .. })))
+    {
+        return Err(refuse_error("function.wasm-invalid", "The function component is not valid WebAssembly."));
     }
 
     let mut imports = Vec::new();
     let mut exports = Vec::new();
     for payload in Parser::new(0).parse_all(component) {
-        match payload.map_err(|_| {
-            refuse_error(
-                "function.wasm-invalid",
-                "The function component is not valid WebAssembly.",
-            )
-        })? {
+        match payload
+            .map_err(|_| refuse_error("function.wasm-invalid", "The function component is not valid WebAssembly."))?
+        {
             Payload::ComponentImportSection(section) => {
                 for import in section {
                     let import = import.map_err(|_| {
-                        refuse_error(
-                            "function.wasm-invalid",
-                            "The function component is not valid WebAssembly.",
-) })?;
+                        refuse_error("function.wasm-invalid", "The function component is not valid WebAssembly.")
+                    })?;
                     imports.push((import.name.0.to_owned(), import.ty.kind()));
                 }
             }
             Payload::ComponentExportSection(section) => {
                 for export in section {
                     let export = export.map_err(|_| {
-                        refuse_error(
-                            "function.wasm-invalid",
-                            "The function component is not valid WebAssembly.",
-) })?;
+                        refuse_error("function.wasm-invalid", "The function component is not valid WebAssembly.")
+                    })?;
                     exports.push((export.name.0.to_owned(), export.kind));
                 }
             }
@@ -143,20 +122,18 @@ pub(crate) fn verify_component(
     }
     let types = types.as_ref();
     let supported_imports = imports.iter().all(|(name, kind)| {
-        ALLOWED_COMPONENT_IMPORTS.contains(&name.as_str())
-            && *kind == wasmparser::ComponentExternalKind::Instance });
+        ALLOWED_COMPONENT_IMPORTS.contains(&name.as_str()) && *kind == wasmparser::ComponentExternalKind::Instance
+    });
     let has_host = imports.iter().filter(|(name, _)| name == "konae:worker/host").count() == 1;
-    let has_request_web_imports = [
-        "wasi:clocks/monotonic-clock@0.2.10",
-        "wasi:clocks/monotonic-clock@0.2.12",
-    ]
-    .iter()
-    .any(|name| imports.iter().any(|(actual, _)| actual == name))
+    let has_request_web_imports = ["wasi:clocks/monotonic-clock@0.2.10", "wasi:clocks/monotonic-clock@0.2.12"]
+        .iter()
+        .any(|name| imports.iter().any(|(actual, _)| actual == name))
         && ["wasi:io/poll@0.2.10", "wasi:io/poll@0.2.12"]
             .iter()
             .any(|name| imports.iter().any(|(actual, _)| actual == name))
         && ["wasi:random/random@0.2.10", "wasi:random/random@0.2.12"]
-.iter().any(|name| imports.iter().any(|(actual, _)| actual == name));
+            .iter()
+            .any(|name| imports.iter().any(|(actual, _)| actual == name));
     if !supported_imports
         || !has_host
         || !has_request_web_imports
@@ -171,9 +148,7 @@ pub(crate) fn verify_component(
     let expected_exports = ["handle", "spin"];
     if exports.len() != expected_exports.len()
         || expected_exports.iter().any(|name| {
-            !exports.iter().any(|(actual, kind)| {
-                actual == name && *kind == wasmparser::ComponentExternalKind::Func
-            })
+            !exports.iter().any(|(actual, kind)| actual == name && *kind == wasmparser::ComponentExternalKind::Func)
         })
         || !runner_exports_match(types)
     {
@@ -190,43 +165,25 @@ type Signature<'a> = (&'a str, &'a [(&'a str, &'a str)], Option<&'a str>);
 const HOST_SIGNATURES: &[Signature<'_>] = &[
     ("op-worker-call", &[("args", "string")], Some("string")),
     ("op-worker-body-read", &[], Some("bytes-done")),
-    (
-        "op-worker-response-chunk",
-        &[("bytes", "bytes")],
-        Some("bool"),
-    ),
-    (
-        "op-worker-failure",
-        &[("code", "string"), ("detail", "option-string")],
-        None,
-    ),
+    ("op-worker-response-chunk", &[("bytes", "bytes")], Some("bool")),
+    ("op-worker-failure", &[("code", "string"), ("detail", "option-string")], None),
     ("now-ms", &[], Some("f64")),
     ("random-seed", &[], Some("u64")),
 ];
 
 const RESOURCE_SIGNATURES: &[Signature<'_>] = &[
-    (
-        "op-worker-operation",
-        &[("operation", "string"), ("args", "string")],
-        Some("string"),
-    ),
-    (
-        "op-worker-resource-read",
-        &[("handle", "u32")],
-        Some("bytes-done"),
-    ),
+    ("op-worker-operation", &[("operation", "string"), ("args", "string")], Some("string")),
+    ("op-worker-resource-read", &[("handle", "u32")], Some("bytes-done")),
     ("op-worker-resource-close", &[("handle", "u32")], None),
 ];
 
-const RESOURCE_WRITE_SIGNATURES: &[Signature<'_>] = &[(
-    "op-worker-resource-write",
-    &[("handle", "u32"), ("bytes", "bytes")],
-    None,
-)];
+const RESOURCE_WRITE_SIGNATURES: &[Signature<'_>] =
+    &[("op-worker-resource-write", &[("handle", "u32"), ("bytes", "bytes")], None)];
 
 fn host_interface_matches(types: TypesRef<'_>) -> bool {
-    let Some(ComponentEntityType::Instance(instance)) =
-        types.component_entity_type_of_import("konae:worker/host") else { return false;
+    let Some(ComponentEntityType::Instance(instance)) = types.component_entity_type_of_import("konae:worker/host")
+    else {
+        return false;
     };
     let exports = &types[instance].exports;
     let lookup = |name: &str| exports.get(name).copied();
@@ -244,45 +201,25 @@ fn crypto_interface_matches(types: TypesRef<'_>) -> bool {
         Some(_) => return false,
     };
     let exports = &types[instance].exports;
-    let signature = [
-        ("id", "u32"),
-        ("algorithm", "string"),
-        ("hash", "string"),
-        ("salt-length", "u32"),
-        ("data", "bytes"),
-    ];
+    let signature =
+        [("id", "u32"), ("algorithm", "string"), ("hash", "string"), ("salt-length", "u32"), ("data", "bytes")];
     let mut verification = signature.to_vec();
     verification.push(("signature", "bytes"));
     let expected: &[Signature<'_>] = &[
-        (
-            "digest",
-            &[("hash", "string"), ("data", "bytes")],
-            Some("result-bytes"),
-        ),
+        ("digest", &[("hash", "string"), ("data", "bytes")], Some("result-bytes")),
         ("random-bytes", &[("length", "u32")], Some("result-bytes")),
-        (
-            "import-key",
-            &[("options", "string"), ("material", "bytes")],
-            Some("result-string"),
-        ),
-        (
-            "export-key",
-            &[("id", "u32"), ("format", "string")],
-            Some("result-bytes"),
-        ),
+        ("import-key", &[("options", "string"), ("material", "bytes")], Some("result-string")),
+        ("export-key", &[("id", "u32"), ("format", "string")], Some("result-bytes")),
         ("sign", &signature, Some("result-bytes")),
         ("verify", &verification, Some("result-bool")),
     ];
-    exports.len() == expected.len()
-        && functions_match(types, expected, |name| exports.get(name).copied())
+    exports.len() == expected.len() && functions_match(types, expected, |name| exports.get(name).copied())
 }
 
 fn runner_exports_match(types: TypesRef<'_>) -> bool {
-    let expected: &[Signature<'_>] = &[
-        ("handle", &[("input", "string"), ("limit", "u32")], Some("string")), ("spin", &[], None), ];
-    functions_match(types, expected, |name| {
-        types.component_entity_type_of_export(name)
-    })
+    let expected: &[Signature<'_>] =
+        &[("handle", &[("input", "string"), ("limit", "u32")], Some("string")), ("spin", &[], None)];
+    functions_match(types, expected, |name| types.component_entity_type_of_export(name))
 }
 
 fn functions_match(
@@ -290,9 +227,7 @@ fn functions_match(
     signatures: &[Signature<'_>],
     lookup: impl Fn(&str) -> Option<ComponentEntityType>,
 ) -> bool {
-    signatures
-        .iter()
-        .all(|(name, params, result)| function_matches(types, lookup(name), params, *result))
+    signatures.iter().all(|(name, params, result)| function_matches(types, lookup(name), params, *result))
 }
 
 fn function_matches(
@@ -305,20 +240,12 @@ fn function_matches(
         return false;
     };
     let function = &types[id];
-    if function.async_
-        || function.params.len() != params.len() || function.result.is_some() != result.is_some() { return false;
+    if function.async_ || function.params.len() != params.len() || function.result.is_some() != result.is_some() {
+        return false;
     }
-    function
-        .params
-        .iter()
-        .zip(params)
-        .all(|((name, ty), (expected_name, expected_ty))| {
-            name.as_str() == *expected_name && value_matches(types, *ty, expected_ty)
-        })
-        && function
-            .result
-            .zip(result)
-            .is_none_or(|(actual, expected)| value_matches(types, actual, expected))
+    function.params.iter().zip(params).all(|((name, ty), (expected_name, expected_ty))| {
+        name.as_str() == *expected_name && value_matches(types, *ty, expected_ty)
+    }) && function.result.zip(result).is_none_or(|(actual, expected)| value_matches(types, actual, expected))
 }
 
 fn value_matches(types: TypesRef<'_>, actual: ComponentValType, expected: &str) -> bool {
@@ -329,10 +256,7 @@ fn value_matches(types: TypesRef<'_>, actual: ComponentValType, expected: &str) 
         (P(PrimitiveValType::Bool), "bool") => true,
         (P(PrimitiveValType::F64), "f64") => true,
         (P(PrimitiveValType::U64), "u64") => true,
-        (T(id), "bytes") => matches!(
-            types[id],
-            ComponentDefinedType::List(P(PrimitiveValType::U8))
-        ),
+        (T(id), "bytes") => matches!(types[id], ComponentDefinedType::List(P(PrimitiveValType::U8))),
         (T(id), "bytes-done") => {
             let ComponentDefinedType::Tuple(tuple) = &types[id] else {
                 return false;
@@ -342,41 +266,32 @@ fn value_matches(types: TypesRef<'_>, actual: ComponentValType, expected: &str) 
             };
             value_matches(types, *bytes, "bytes")
         }
-        (T(id), "option-string") => matches!(
-            types[id],
-            ComponentDefinedType::Option(P(PrimitiveValType::String))
-        ),
+        (T(id), "option-string") => matches!(types[id], ComponentDefinedType::Option(P(PrimitiveValType::String))),
         (T(id), expected) if expected.starts_with("result-") => {
-            let ComponentDefinedType::Result {
-                ok: Some(ok),
-                err: Some(err),
-            } = types[id] else { return false;
+            let ComponentDefinedType::Result { ok: Some(ok), err: Some(err) } = types[id] else {
+                return false;
             };
-            value_matches(types, ok, &expected["result-".len()..])
-                && value_matches(types, err, "string")
+            value_matches(types, ok, &expected["result-".len()..]) && value_matches(types, err, "string")
         }
         _ => false,
     }
 }
 #[cfg(test)]
 mod tests {
-    use sha2::{Digest, Sha256};
     use super::*;
     use serde_json::Value;
+    use sha2::{Digest, Sha256};
     use wasm_encoder::{
-        Alias, Component, ComponentAliasSection, ComponentExportKind, ComponentExportSection,
-        ComponentImportSection, ComponentTypeRef, ComponentTypeSection,
-        ComponentValType as EncodedValType, InstanceType, PrimitiveValType as EncodedPrimitive,
+        Alias, Component, ComponentAliasSection, ComponentExportKind, ComponentExportSection, ComponentImportSection,
+        ComponentTypeRef, ComponentTypeSection, ComponentValType as EncodedValType, InstanceType,
+        PrimitiveValType as EncodedPrimitive,
     };
 
     #[test]
     fn helper_statuses_match_shared_refusal_cases() {
         let cases: Value = serde_json::from_str(include_str!("../functions-wasm-cases.json")).unwrap();
-        for case in cases["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-.filter(|case| case["status"].is_string()) { let status: PrepareStatus = serde_json::from_value(case["status"].clone()).unwrap();
+        for case in cases["cases"].as_array().unwrap().iter().filter(|case| case["status"].is_string()) {
+            let status: PrepareStatus = serde_json::from_value(case["status"].clone()).unwrap();
             let error = helper_refusal(status, "orders");
             let refused = error.downcast_ref::<Refusal>().unwrap();
             assert_eq!(refused.code, case["code"], "{}", case["case"]);
@@ -390,7 +305,8 @@ mod tests {
         let cases: Value = serde_json::from_str(include_str!("../functions-wasm-cases.json")).unwrap();
         let cases = cases["cases"].as_array().unwrap();
         let expected = |case: &str| cases.iter().find(|item| item["case"] == case).unwrap();
-        let mut manifest = WasmManifest { abi: "old".into(), input_sha256: "00".repeat(32), component_sha256: "00".repeat(32), };
+        let mut manifest =
+            WasmManifest { abi: "old".into(), input_sha256: "00".repeat(32), component_sha256: "00".repeat(32) };
         let error = verify_component(&manifest, &manifest.input_sha256, b"bad").unwrap_err();
         assert_eq!(error.downcast_ref::<Refusal>().unwrap().code, expected("wrong component ABI")["code"]);
 
@@ -414,8 +330,8 @@ mod tests {
     #[test]
     fn generated_wit_fixtures_refuse_malformed_and_wrong_signatures() {
         let cases: Value = serde_json::from_str(include_str!("../functions-wasm-cases.json")).unwrap();
-        for case in cases["cases"]
-.as_array().unwrap().iter().filter(|case| case["fixture"].is_object()) { let fixture = &case["fixture"];
+        for case in cases["cases"].as_array().unwrap().iter().filter(|case| case["fixture"].is_object()) {
+            let fixture = &case["fixture"];
             let bytes = match fixture["kind"].as_str().unwrap() {
                 "malformed_wit" => vec![0, 97, 115, 109, 13, 0, 1, 255],
                 "wrong_host_signature" => component_fixture(true, false),
@@ -425,9 +341,13 @@ mod tests {
                     component_with_imports(&imports, fixture["kind"].as_str().unwrap())
                 }
                 "extra_import" => {
-                    let mut imports = ALLOWED_COMPONENT_IMPORTS.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+                    let mut imports =
+                        ALLOWED_COMPONENT_IMPORTS.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
                     imports.push(fixture["interface"].as_str().unwrap().to_owned());
-                    component_with_imports(&imports, "") } other => panic!("unknown WIT fixture {other}"), };
+                    component_with_imports(&imports, "")
+                }
+                other => panic!("unknown WIT fixture {other}"),
+            };
             let manifest = WasmManifest {
                 abi: ABI.into(),
                 input_sha256: "00".repeat(32),
@@ -457,7 +377,7 @@ mod tests {
 
         let prior_imports = imports.into_iter().filter(|name| name != CRYPTO_INTERFACE).collect::<Vec<_>>();
         let bytes = component_with_imports(&prior_imports, "");
-        let manifest = WasmManifest { component_sha256: format!("{:x}", Sha256::digest(&bytes)),..manifest };
+        let manifest = WasmManifest { component_sha256: format!("{:x}", Sha256::digest(&bytes)), ..manifest };
         verify_component(&manifest, &manifest.input_sha256, &bytes).unwrap();
     }
 
@@ -472,49 +392,15 @@ mod tests {
         let chunk = [bytes, bool_type];
         let cases = [
             ("read operations", close, handle, &chunk[..], None, true),
-            (
-                "read and write operations",
-                close,
-                handle,
-                &chunk,
-                Some(bytes),
-                true,
-            ),
-            (
-                "wrong write bytes",
-                close,
-                handle,
-                &chunk,
-                Some(string),
-                false,
-            ),
+            ("read and write operations", close, handle, &chunk, Some(bytes), true),
+            ("wrong write bytes", close, handle, &chunk, Some(string), false),
             ("missing close", None, handle, &chunk, None, false),
-            (
-                "wrong close name",
-                Some("op-worker-resource-done"),
-                handle,
-                &chunk,
-                None,
-                false,
-            ),
-            (
-                "wrong handle type",
-                close,
-                EncodedPrimitive::U64.into(),
-                &chunk,
-                None,
-                false,
-            ),
+            ("wrong close name", Some("op-worker-resource-done"), handle, &chunk, None, false),
+            ("wrong handle type", close, EncodedPrimitive::U64.into(), &chunk, None, false),
             ("missing done field", close, handle, &[bytes], None, false),
-            (
-                "wrong byte field",
-                close,
-                handle,
-                &[string, bool_type],
-                None,
-                false,
-            ),
-            ("wrong done field", close, handle, &[bytes, handle], None, false), ];
+            ("wrong byte field", close, handle, &[string, bool_type], None, false),
+            ("wrong done field", close, handle, &[bytes, handle], None, false),
+        ];
         for (case, close, handle_type, chunk, write_bytes, accepted) in cases {
             let mut host = host_fixture(false);
             let chunk_type = host.type_count();
@@ -565,22 +451,22 @@ mod tests {
         for ok in [bytes, string, bool_] {
             crypto.ty().defined_type().result(Some(ok), Some(string));
         }
-        let sign = [ ("id", u32_), ("algorithm", string), ("hash", string), ("salt-length", u32_), ("data", bytes), ];
+        let sign = [("id", u32_), ("algorithm", string), ("hash", string), ("salt-length", u32_), ("data", bytes)];
         let mut verify = sign.to_vec();
         verify.push(("signature", bytes));
         let digest_result = if fixture == "wrong_crypto_signature" { 2 } else { 1 };
         for (index, (name, params, result)) in [
-            (
-                "digest",
-                &[("hash", string), ("data", bytes)][..],
-                digest_result,
-            ),
+            ("digest", &[("hash", string), ("data", bytes)][..], digest_result),
             ("random-bytes", &[("length", u32_)], 1),
             ("import-key", &[("options", string), ("material", bytes)], 2),
             ("export-key", &[("id", u32_), ("format", string)], 1),
             ("sign", &sign, 1),
             ("verify", &verify, 3),
-        ].into_iter().enumerate() { crypto.ty().function().params(params.iter().copied()).result(Some(EncodedValType::Type(result)));
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            crypto.ty().function().params(params.iter().copied()).result(Some(EncodedValType::Type(result)));
             crypto.export(name, ComponentTypeRef::Func(4 + index as u32));
         }
         if fixture == "extra_crypto_export" {
@@ -591,7 +477,8 @@ mod tests {
         runner
             .ty()
             .function()
-.params([ ("input", EncodedPrimitive::String), ("limit", EncodedPrimitive::U32), ]).result(Some(EncodedPrimitive::String.into()));
+            .params([("input", EncodedPrimitive::String), ("limit", EncodedPrimitive::U32)])
+            .result(Some(EncodedPrimitive::String.into()));
         runner.export("handle", ComponentTypeRef::Func(0));
         runner.ty().function().params(std::iter::empty::<(&str, EncodedValType)>()).result(None);
         runner.export("spin", ComponentTypeRef::Func(1));
@@ -608,8 +495,15 @@ mod tests {
         let mut instance_index = 0;
         for name in import_names {
             let type_index = if name == "konae:worker/host" {
-                0 } else if name == CRYPTO_INTERFACE { 3 } else if runner_instance.is_none() { runner_instance = Some(instance_index);
-                1 } else { 2 };
+                0
+            } else if name == CRYPTO_INTERFACE {
+                3
+            } else if runner_instance.is_none() {
+                runner_instance = Some(instance_index);
+                1
+            } else {
+                2
+            };
             imports.import(name, ComponentTypeRef::Instance(type_index));
             instance_index += 1;
         }
@@ -617,7 +511,7 @@ mod tests {
         let mut aliases = ComponentAliasSection::new();
         let instance = runner_instance.unwrap();
         for name in ["handle", "spin"] {
-            aliases.alias(Alias::InstanceExport { instance, kind: ComponentExportKind::Func, name, });
+            aliases.alias(Alias::InstanceExport { instance, kind: ComponentExportKind::Func, name });
         }
         component.section(&aliases);
         let mut exports = ComponentExportSection::new();
@@ -632,13 +526,11 @@ mod tests {
         let mut host = InstanceType::new();
         host.ty().defined_type().list(EncodedPrimitive::U8);
         host.ty().defined_type().option(EncodedPrimitive::String);
-        host.ty().defined_type().tuple([ EncodedValType::Type(0), EncodedValType::Primitive(EncodedPrimitive::Bool), ]);
+        host.ty().defined_type().tuple([EncodedValType::Type(0), EncodedValType::Primitive(EncodedPrimitive::Bool)]);
         host.ty()
             .function()
-            .params([(
-                "args",
-                if wrong_host {
-                    EncodedPrimitive::U32 } else { EncodedPrimitive::String })]).result(Some(EncodedPrimitive::String.into()));
+            .params([("args", if wrong_host { EncodedPrimitive::U32 } else { EncodedPrimitive::String })])
+            .result(Some(EncodedPrimitive::String.into()));
         host.export("op-worker-call", ComponentTypeRef::Func(3));
         host.ty().function().params(std::iter::empty::<(&str, EncodedValType)>()).result(Some(EncodedValType::Type(2)));
         host.export("op-worker-body-read", ComponentTypeRef::Func(4));
@@ -646,11 +538,21 @@ mod tests {
         host.export("op-worker-response-chunk", ComponentTypeRef::Func(5));
         host.ty()
             .function()
-.params([ ("code", EncodedValType::Primitive(EncodedPrimitive::String)), ("detail", EncodedValType::Type(1)), ]).result(None);
+            .params([
+                ("code", EncodedValType::Primitive(EncodedPrimitive::String)),
+                ("detail", EncodedValType::Type(1)),
+            ])
+            .result(None);
         host.export("op-worker-failure", ComponentTypeRef::Func(6));
-        host.ty().function().params(std::iter::empty::<(&str, EncodedValType)>()).result(Some(EncodedPrimitive::F64.into()));
+        host.ty()
+            .function()
+            .params(std::iter::empty::<(&str, EncodedValType)>())
+            .result(Some(EncodedPrimitive::F64.into()));
         host.export("now-ms", ComponentTypeRef::Func(7));
-        host.ty().function().params(std::iter::empty::<(&str, EncodedValType)>()).result(Some(EncodedPrimitive::U64.into()));
+        host.ty()
+            .function()
+            .params(std::iter::empty::<(&str, EncodedValType)>())
+            .result(Some(EncodedPrimitive::U64.into()));
         host.export("random-seed", ComponentTypeRef::Func(8));
         host
     }
@@ -669,24 +571,27 @@ mod tests {
         if wrong_exports {
             for name in ALLOWED_COMPONENT_IMPORTS
                 .iter()
-.filter(|name| !matches!(**name, "konae:worker/host" | CRYPTO_INTERFACE)) { imports.import(*name, ComponentTypeRef::Instance(1));
+                .filter(|name| !matches!(**name, "konae:worker/host" | CRYPTO_INTERFACE))
+            {
+                imports.import(*name, ComponentTypeRef::Instance(1));
             }
         }
         component.section(&imports);
         let mut aliases = ComponentAliasSection::new();
         let source_names = if wrong_exports {
+            ["op-worker-call", "now-ms", "op-worker-failure", "op-worker-failure", "op-worker-body-read", "random-seed"]
+        } else {
             [
                 "op-worker-call",
-                "now-ms",
+                "op-worker-call",
                 "op-worker-failure",
                 "op-worker-failure",
                 "op-worker-body-read",
                 "random-seed",
             ]
-        } else {
-            [ "op-worker-call", "op-worker-call", "op-worker-failure", "op-worker-failure", "op-worker-body-read", "random-seed", ] };
+        };
         for name in source_names {
-            aliases.alias(Alias::InstanceExport { instance: 0, kind: ComponentExportKind::Func, name, });
+            aliases.alias(Alias::InstanceExport { instance: 0, kind: ComponentExportKind::Func, name });
         }
         component.section(&aliases);
         let mut exports = ComponentExportSection::new();

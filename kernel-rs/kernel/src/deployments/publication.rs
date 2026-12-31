@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    AppState, app_recovery::StorageConfig,
+    AppState,
+    app_recovery::StorageConfig,
     installation::{database, source_objects},
     layout,
 };
@@ -91,7 +92,8 @@ impl Publication {
                     "DELETE FROM installation_app_publications WHERE app_id=?1 AND pending=?2",
                     params![self.app, serde_json::to_string(self)?],
                 )? == 1,
-                "The pending app publication changed before completion.");
+                "The pending app publication changed before completion."
+            );
         }
         tx.commit()?;
         db.verify_read()
@@ -129,7 +131,9 @@ impl RecoveredPublication {
         if recovered.confirmed {
             let publication = &recovered.publication;
             let draft = publication.draft.as_deref().expect("pending publication has a draft");
-            let released = publication.released.as_deref()
+            let released = publication
+                .released
+                .as_deref()
                 .ok_or_else(|| anyhow::anyhow!("Missing published source reference for {app}."))?;
             source_objects::verify_publication(config, cut, app, sources_digest, draft, released).await?;
         }
@@ -142,11 +146,8 @@ impl RecoveredPublication {
             return Ok(None);
         }
         let pending: Option<String> = db
-            .query_row(
-                "SELECT pending FROM installation_app_publications WHERE app_id=?1",
-                [app],
-                |row| row.get(0),
-).optional()?;
+            .query_row("SELECT pending FROM installation_app_publications WHERE app_id=?1", [app], |row| row.get(0))
+            .optional()?;
         db.verify_read()?;
         let Some(pending) = pending else {
             return Ok(None);
@@ -154,12 +155,10 @@ impl RecoveredPublication {
         let publication: Publication = serde_json::from_str(&pending)?;
         ensure!(
             publication.version == 1 && publication.app == app && publication.draft.is_some(),
-            "Invalid pending publication for {app}.");
+            "Invalid pending publication for {app}."
+        );
         let confirmed = publication.candidate == Candidate::read(cut, app)?;
-        Ok(Some(Self {
-            publication,
-            confirmed,
-        }))
+        Ok(Some(Self { publication, confirmed }))
     }
 
     pub(crate) fn complete(self, state: &AppState) -> Result<()> {
@@ -197,8 +196,8 @@ mod tests {
         fs::write(layout::record(&restored, app), b"previous record")?;
 
         let captured = "a".repeat(64);
-        let record = || {
-            Publication::prepare(&root, app, Some(captured.clone()), Some(captured.clone()), None, Value::Null) };
+        let record =
+            || Publication::prepare(&root, app, Some(captured.clone()), Some(captured.clone()), None, Value::Null);
         record()?;
         RecoveredPublication::read_pending(&root, &restored, app)?.unwrap().complete(&state)?;
         assert!(RecoveredPublication::read_pending(&root, &restored, app)?.is_none());
@@ -247,7 +246,12 @@ mod tests {
         let empty = layout::sources(&root, app).join("empty");
         fs::create_dir(&empty)?;
         let digest = crate::sources::digest_folder(&layout::sources(&root, app)).await?;
-        let settings = crate::Settings::new(app, "Pending source", "pending-source", &serde_json::json!({"version":1,"visibility":"private"}));
+        let settings = crate::Settings::new(
+            app,
+            "Pending source",
+            "pending-source",
+            &serde_json::json!({"version":1,"visibility":"private"}),
+        );
         let installed = crate::Installed {
             hostname: "pending-source.localhost".into(),
             created_at: 1,

@@ -6,9 +6,7 @@ use super::Deployment;
 type HostsById = HashMap<String, Option<String>>;
 
 fn record_host(ids: &mut HostsById, id: &str, host: &str) {
-    ids.entry(id.to_owned())
-        .and_modify(|entry| *entry = None)
-        .or_insert_with(|| Some(host.to_owned()));
+    ids.entry(id.to_owned()).and_modify(|entry| *entry = None).or_insert_with(|| Some(host.to_owned()));
 }
 
 /// Readers can finish with the version they selected while a publication replaces it.
@@ -33,10 +31,11 @@ impl LiveDeployments {
         self.ids = Some(Arc::new(ids));
     }
 
-    fn entry_by_id(
-        &self, id: &str, accepts: impl Fn(&Deployment) -> bool,
-    ) -> Option<&Arc<Deployment>> {
-        if self.hosts.len() > 4 && let Some(ids) = &self.ids && let Some(host) = ids.get(id)? {
+    fn entry_by_id(&self, id: &str, accepts: impl Fn(&Deployment) -> bool) -> Option<&Arc<Deployment>> {
+        if self.hosts.len() > 4
+            && let Some(ids) = &self.ids
+            && let Some(host) = ids.get(id)?
+        {
             return self.hosts.get(host).filter(|app| accepts(app));
         }
         self.hosts.values().find(|app| app.id == id && accepts(app))
@@ -186,7 +185,7 @@ impl std::ops::Index<&str> for LiveDeployments {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::tests::{deployment, fixture, APP_HOST};
+    use crate::accounts::tests::{APP_HOST, deployment, fixture};
 
     fn populate(live: &mut LiveDeployments) {
         for i in 0..5 {
@@ -314,9 +313,9 @@ mod tests {
             black_box(live.shared_by_id(&ids[0]));
             let cold = start.elapsed();
             let missing = deployment("missing").id;
-            let queries: Vec<&str> = (0_usize..1000).map(|i| {
-                if i % 10 == 0 { missing.as_str() } else { ids[i * 7919 % size].as_str() }
-            }).collect();
+            let queries: Vec<&str> = (0_usize..1000)
+                .map(|i| if i % 10 == 0 { missing.as_str() } else { ids[i * 7919 % size].as_str() })
+                .collect();
             for id in &queries {
                 let before = scan(&live, id);
                 let after = live.shared_by_id(id);
@@ -338,8 +337,11 @@ mod tests {
                 samples.sort_unstable();
                 samples[3]
             };
-            eprintln!("apps={size} first_indexed={cold:?} median_ns_per_lookup scan={} indexed={} misses=10%",
-                median_ns(scan), median_ns(LiveDeployments::shared_by_id));
+            eprintln!(
+                "apps={size} first_indexed={cold:?} median_ns_per_lookup scan={} indexed={} misses=10%",
+                median_ns(scan),
+                median_ns(LiveDeployments::shared_by_id)
+            );
         }
     }
 }

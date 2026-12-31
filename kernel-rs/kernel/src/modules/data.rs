@@ -57,24 +57,15 @@ fn parse_data_registry(registry: &Value) -> Result<BTreeMap<String, ModuleData>>
 
 fn data_registry() -> &'static BTreeMap<String, ModuleData> {
     static DATA: OnceLock<BTreeMap<String, ModuleData>> = OnceLock::new();
-    DATA.get_or_init(|| {
-        parse_data_registry(registry()).expect("modules.json data metadata is valid")
-    })
+    DATA.get_or_init(|| parse_data_registry(registry()).expect("modules.json data metadata is valid"))
 }
 
 pub fn reserved_names() -> Vec<String> {
-    data_registry()
-        .values()
-        .flat_map(|data| data.reserved.iter().cloned())
-        .collect()
+    data_registry().values().flat_map(|data| data.reserved.iter().cloned()).collect()
 }
 
 pub fn is_reserved_name(name: &str) -> bool {
-    data_registry().values().any(|data| {
-        data.reserved
-            .iter()
-            .any(|reserved| reserved.eq_ignore_ascii_case(name))
-    })
+    data_registry().values().any(|data| data.reserved.iter().any(|reserved| reserved.eq_ignore_ascii_case(name)))
 }
 
 pub fn export_components() -> Vec<String> {
@@ -91,18 +82,11 @@ pub fn data_version(module: &str) -> Option<u64> {
 }
 
 pub fn has_migration(module: &str, migration: &str) -> bool {
-    data_registry().get(module).is_some_and(|data| {
-        data.migrations
-            .iter()
-            .any(|registered| registered == migration)
-    })
+    data_registry().get(module).is_some_and(|data| data.migrations.iter().any(|registered| registered == migration))
 }
 
 pub fn object_inventory(module: &str) -> Option<&'static str> {
-    data_registry()
-        .get(module)?
-        .objects
-        .map(BlobInventoryProvider::as_str)
+    data_registry().get(module)?.objects.map(BlobInventoryProvider::as_str)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,16 +115,10 @@ fn collect_blob_references<'a, P>(
                 ensure!(
                     existing.size == size,
                     "Modules {} and {module} disagree about blob {id}'s size.",
-                    existing.module);
-            } else {
-                references.insert(
-                    id.clone(),
-                    BlobReference {
-                        module: module.to_owned(),
-                        id,
-                        size,
-                    },
+                    existing.module
                 );
+            } else {
+                references.insert(id.clone(), BlobReference { module: module.to_owned(), id, size });
             }
         }
     }
@@ -155,9 +133,7 @@ pub(crate) fn blob_references_with(
     mut read: impl FnMut(&str, &Path, &str) -> Result<Vec<(String, u64)>>,
 ) -> Result<Vec<BlobReference>> {
     collect_blob_references(
-        inventories
-            .iter()
-            .map(|(module, provider)| (module.as_str(), provider.as_str())),
+        inventories.iter().map(|(module, provider)| (module.as_str(), provider.as_str())),
         |provider| read(provider, root, app),
     )
 }
@@ -165,7 +141,8 @@ pub(crate) fn blob_references_with(
 pub fn blob_references_in_data_dir(directory: &Path) -> Result<Vec<BlobReference>> {
     read_data_inventories(|provider| match provider {
         BlobInventoryProvider::FileIndex => crate::file_store::file_references_with_pending_uploads(
-            &directory.join("files"), &directory.join("database.sqlite"),
+            &directory.join("files"),
+            &directory.join("database.sqlite"),
         ),
         BlobInventoryProvider::IntakeVersions => {
             crate::file_intake::blob_references(&directory.join("database.sqlite"))
@@ -197,50 +174,37 @@ fn read_data_inventories(
     read: impl FnMut(BlobInventoryProvider) -> Result<Vec<(String, u64)>>,
 ) -> Result<Vec<BlobReference>> {
     collect_blob_references(
-        data_registry()
-            .iter()
-            .filter_map(|(module, data)| data.objects.map(|provider| (module.as_str(), provider))),
+        data_registry().iter().filter_map(|(module, data)| data.objects.map(|provider| (module.as_str(), provider))),
         read,
     )
 }
 
 pub fn blob_references_in_files_dir(directory: &Path) -> Result<Vec<BlobReference>> {
-    collect_blob_references(
-        [("files", directory)],
-        crate::file_store::file_index_references_in,
-    )
+    collect_blob_references([("files", directory)], crate::file_store::file_index_references_in)
 }
 
 pub fn data_versions() -> BTreeMap<String, u64> {
-    data_registry()
-        .iter()
-        .map(|(module, data)| (module.clone(), data.version))
-        .collect()
+    data_registry().iter().map(|(module, data)| (module.clone(), data.version)).collect()
 }
 
-pub fn data_versions_for_components<'a>(
-    components: impl IntoIterator<Item = &'a str>,
-) -> BTreeMap<String, u64> {
+pub fn data_versions_for_components<'a>(components: impl IntoIterator<Item = &'a str>) -> BTreeMap<String, u64> {
     let components = components.into_iter().collect::<HashSet<_>>();
     data_registry()
         .iter()
-        .filter(|(_, data)| {
-            data.components
-                .iter()
-                .any(|component| components.contains(component.as_str()))
-        })
+        .filter(|(_, data)| data.components.iter().any(|component| components.contains(component.as_str())))
         .map(|(module, data)| (module.clone(), data.version))
         .collect()
 }
 
 pub fn check_data_versions(versions: &BTreeMap<String, u64>) -> Result<()> {
     for (module, version) in versions {
-        let expected = data_version(module)
-            .with_context(|| format!("The package names unknown module data {module}."))?;
+        let expected =
+            data_version(module).with_context(|| format!("The package names unknown module data {module}."))?;
         let legacy_files = module == "files" && *version == 1 && expected == 2;
         ensure!(
             *version == expected || legacy_files,
-            "Module {module} data version {version} is not supported. This Kernel reads version {expected}.");
+            "Module {module} data version {version} is not supported. This Kernel reads version {expected}."
+        );
     }
     Ok(())
 }
@@ -281,19 +245,17 @@ mod tests {
             ("files".to_owned(), "file-index".to_owned()),
             ("private-test".to_owned(), "private-test".to_owned()),
         ]);
-        let references =
-            blob_references_with(&root, app, &inventories, |provider, _, _| match provider {
-                "file-index" => Ok(vec![("00000000-0000-4000-8000-000000000001".into(), 4)]),
-                "private-test" => Ok(vec![("00000000-0000-4000-8000-000000000002".into(), 9)]),
-                _ => unreachable!(),
-            }).unwrap();
+        let references = blob_references_with(&root, app, &inventories, |provider, _, _| match provider {
+            "file-index" => Ok(vec![("00000000-0000-4000-8000-000000000001".into(), 4)]),
+            "private-test" => Ok(vec![("00000000-0000-4000-8000-000000000002".into(), 9)]),
+            _ => unreachable!(),
+        })
+        .unwrap();
         assert!(!is_on(&defaults(), "files"));
         assert_eq!(
-            references
-                .iter()
-                .map(|reference| reference.id.as_str())
-                .collect::<Vec<_>>(),
-            [ "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", ]);
+            references.iter().map(|reference| reference.id.as_str()).collect::<Vec<_>>(),
+            ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002",]
+        );
         assert_eq!(references[1].module, "private-test");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -311,6 +273,11 @@ mod tests {
         assert!(check_data_versions(&unknown).unwrap_err().to_string().contains("unknown module data future-private"));
         let mut incompatible = current;
         incompatible.insert("files".into(), 99);
-        assert!(check_data_versions(&incompatible).unwrap_err().to_string().contains("Module files data version 99 is not supported"));
+        assert!(
+            check_data_versions(&incompatible)
+                .unwrap_err()
+                .to_string()
+                .contains("Module files data version 99 is not supported")
+        );
     }
 }

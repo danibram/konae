@@ -2,10 +2,10 @@ use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use kernel::digest;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use kernel::digest;
 use uuid::Uuid;
 
 use crate::{Konae, now_ms, projects::build_identity};
@@ -85,16 +85,21 @@ pub(crate) fn initialize(db: &Connection) -> Result<()> {
 pub(crate) fn collect(lease: &Lease, root: &Path, data_root: &Path) -> Result<CollectedBuild> {
     ensure!(
         lease.operation["kind"] == "build" && lease.operation["mode"] == "production",
-        "Expected a production build.");
+        "Expected a production build."
+    );
     check_candidate(&lease.owner, &lease.project, &lease.snapshot, &lease.modules, &lease.candidate_digest)?;
     let files = tree::collect(root)?;
     let paths = validation::static_paths(&lease.snapshot, &files)?;
-    let bundle = lease.snapshot["assetsBundle"].as_str().map(|hash| {
-        kernel::app_folders::assets::Upload::retained(&super::assets::directory(data_root, &lease.project)?, hash)
-    }).transpose()?;
+    let bundle = lease.snapshot["assetsBundle"]
+        .as_str()
+        .map(|hash| {
+            kernel::app_folders::assets::Upload::retained(&super::assets::directory(data_root, &lease.project)?, hash)
+        })
+        .transpose()?;
     kernel::app_folders::assets::validate_references(
         files.iter().filter_map(|(path, bytes)| Some((path.strip_prefix("dist/")?, bytes.as_slice()))),
-        &kernel::layout::assets(data_root, &lease.project), bundle.as_ref(),
+        &kernel::layout::assets(data_root, &lease.project),
+        bundle.as_ref(),
     )?;
     validation::server_artifact(&lease.snapshot, &lease.modules, &files, &paths)?;
     let entries = inventory(&files);
@@ -102,9 +107,9 @@ pub(crate) fn collect(lease: &Lease, root: &Path, data_root: &Path) -> Result<Co
     let artifact_digest = digest(&serde_json::to_vec(&entries)?);
     let bytes = serde_json::to_vec(&Transfer {
         inventory: entries,
-        files: files
-            .into_iter()
-.map(|(path, bytes)| (path, STANDARD.encode(bytes))).collect(), artifact_digest: artifact_digest.clone(), })?;
+        files: files.into_iter().map(|(path, bytes)| (path, STANDARD.encode(bytes))).collect(),
+        artifact_digest: artifact_digest.clone(),
+    })?;
     ensure!(bytes.len() <= kernel::transfers::MAX_TRANSFER, "Build artifacts exceed the review transfer limit.");
     Ok(CollectedBuild {
         build_id: lease.build_id.clone(),
@@ -116,14 +121,11 @@ pub(crate) fn collect(lease: &Lease, root: &Path, data_root: &Path) -> Result<Co
 }
 
 // The worker passes the transaction that commits the job's successful terminal.
-pub(crate) fn register(
-    tx: &Transaction<'_>,
-    lease: &Lease,
-    collected: CollectedBuild,
-) -> Result<Value> {
+pub(crate) fn register(tx: &Transaction<'_>, lease: &Lease, collected: CollectedBuild) -> Result<Value> {
     ensure!(
         collected.build_id == lease.build_id && collected.generation == lease.generation,
-        "Collected artifact belongs to another build lease.");
+        "Collected artifact belongs to another build lease."
+    );
     let snapshot = serde_json::to_vec(&lease.snapshot)?;
     let modules = serde_json::to_vec(&lease.modules)?;
     let bytes = (snapshot.len() + modules.len() + collected.bytes.len()) as u64;
@@ -176,7 +178,8 @@ fn check_quota(db: &Connection, owner: &str, project: &str, now: u64, bytes: u64
         ensure!(
             used.saturating_add(bytes) <= limit,
             "The {scope} has reached its retained build artifact limit of {} MiB.",
-            limit / MIB);
+            limit / MIB
+        );
     }
     Ok(())
 }
@@ -195,12 +198,7 @@ pub(crate) fn forget_project(tx: &Transaction<'_>, owner: &str, project: &str) -
     Ok(())
 }
 
-pub(crate) async fn resolve(
-    state: &Konae,
-    owner: &str,
-    project: &str,
-    build_ref: &str,
-) -> Result<ReviewedBuild> {
+pub(crate) async fn resolve(state: &Konae, owner: &str, project: &str, build_ref: &str) -> Result<ReviewedBuild> {
     let root = state.data_root.clone();
     let (owner, project, build_ref) = (owner.to_owned(), project.to_owned(), build_ref.to_owned());
     tokio::task::spawn_blocking(move || {
@@ -210,8 +208,8 @@ pub(crate) async fn resolve(
         check_candidate(&owner, &project, &source, &modules, &stored.candidate_digest)?;
         let files = decode_payload(&stored)?;
         let paths = validation::static_paths(&source, &files)?;
-        let server_artifact = validation::server_artifact(&source, &modules, &files, &paths)?
-.map(serde_json::to_value).transpose()?;
+        let server_artifact =
+            validation::server_artifact(&source, &modules, &files, &paths)?.map(serde_json::to_value).transpose()?;
         let artifact = validation::static_artifact(&files, &paths);
         ensure!(stored.expires_at > now_ms(), "Build reference expired.");
         Ok(ReviewedBuild {
@@ -241,7 +239,9 @@ pub(crate) async fn download(
     let (payload, expires_at) = tokio::task::spawn_blocking(move || -> Result<_> {
         let stored = load(&open(&root)?, &owner, &project_id, &build_ref, now_ms())?;
         decode_payload(&stored)?;
-        Ok((stored.payload, stored.expires_at)) }).await??;
+        Ok((stored.payload, stored.expires_at))
+    })
+    .await??;
     ensure!(expires_at > now_ms(), "Build reference expired.");
     kernel::transfers::build_download(state, principal, &payload, project).await
 }
@@ -257,13 +257,7 @@ struct StoredBuild {
     payload: Vec<u8>,
 }
 
-fn load(
-    db: &Connection,
-    owner: &str,
-    project: &str,
-    build_ref: &str,
-    now: u64,
-) -> Result<StoredBuild> {
+fn load(db: &Connection, owner: &str, project: &str, build_ref: &str, now: u64) -> Result<StoredBuild> {
     let read = db
         .query_row(
             "SELECT expires_at,artifact_digest,candidate_digest,input_digest,base_revision,
@@ -282,23 +276,19 @@ fn load(
                     row.get::<_, Option<Vec<u8>>>(5)?,
                     row.get::<_, Option<Vec<u8>>>(6)?,
                     row.get::<_, Option<Vec<u8>>>(7)?,
-)) }).optional()?;
+                ))
+            },
+        )
+        .optional()?;
     let Some(read) = read else {
         // The date only preserves the expiry response after GC deletes the scoped row.
-        anyhow::bail!(
-            if reference_expiry(build_ref).is_some_and(|expires| expires <= now) {
-                "Build reference expired." } else { "Build reference not found." });
+        anyhow::bail!(if reference_expiry(build_ref).is_some_and(|expires| expires <= now) {
+            "Build reference expired."
+        } else {
+            "Build reference not found."
+        });
     };
-    let (
-        expires_at,
-        artifact_digest,
-        candidate_digest,
-        input_digest,
-        base_revision,
-        snapshot,
-        modules,
-        payload,
-    ) = read;
+    let (expires_at, artifact_digest, candidate_digest, input_digest, base_revision, snapshot, modules, payload) = read;
     ensure!(expires_at > now, "Build reference expired.");
     Ok(StoredBuild {
         expires_at,
@@ -318,17 +308,12 @@ fn reference_expiry(reference: &str) -> Option<u64> {
     expires.parse().ok()
 }
 
-fn check_candidate(
-    owner: &str,
-    project: &str,
-    snapshot: &Value,
-    modules: &Value,
-    expected: &str,
-) -> Result<()> {
+fn check_candidate(owner: &str, project: &str, snapshot: &Value, modules: &Value, expected: &str) -> Result<()> {
     ensure!(snapshot["id"] == project, "Build belongs to another project.");
     ensure!(
         build_identity::candidate_digest(owner, snapshot, modules)? == expected,
-        "The candidate no longer matches the frozen build.");
+        "The candidate no longer matches the frozen build."
+    );
     Ok(())
 }
 
@@ -337,9 +322,16 @@ fn decode_payload(stored: &StoredBuild) -> Result<Files> {
     ensure!(
         transfer.artifact_digest == stored.artifact_digest
             && digest(&serde_json::to_vec(&transfer.inventory)?) == stored.artifact_digest,
-        "Reviewed artifact digest changed.");
-    let files = transfer.files.into_iter().map(|(path, bytes)| { tree::check_path(&path)?;
-            Ok((path, STANDARD.decode(bytes)?)) }).collect::<Result<Files>>()?;
+        "Reviewed artifact digest changed."
+    );
+    let files = transfer
+        .files
+        .into_iter()
+        .map(|(path, bytes)| {
+            tree::check_path(&path)?;
+            Ok((path, STANDARD.decode(bytes)?))
+        })
+        .collect::<Result<Files>>()?;
     ensure!(inventory(&files) == transfer.inventory, "Reviewed artifact bytes changed.");
     Ok(files)
 }
@@ -347,11 +339,7 @@ fn decode_payload(stored: &StoredBuild) -> Result<Files> {
 fn inventory(files: &Files) -> Vec<InventoryEntry> {
     files
         .iter()
-        .map(|(path, bytes)| InventoryEntry {
-            path: path.clone(),
-            sha256: digest(bytes),
-            size: bytes.len(),
-        })
+        .map(|(path, bytes)| InventoryEntry { path: path.clone(), sha256: digest(bytes), size: bytes.len() })
         .collect()
 }
 

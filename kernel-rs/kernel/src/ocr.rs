@@ -39,13 +39,12 @@ pub(crate) async fn scan(
     budget: &Budget,
 ) -> Result<Option<String>, String> {
     let files = FileReads::open(state, deployment).map_err(|error| error.code)?;
-    let Some(file) = files
-        .open_file(Some(actor), id, MAX_INPUT_BYTES)
-        .await
-        .map_err(|failure| match failure {
-            FileReadError::Limit => "function.ocr-limit",
-            _ => "function.ocr-unavailable",
-        })? else { return Ok(None);
+    let Some(file) = files.open_file(Some(actor), id, MAX_INPUT_BYTES).await.map_err(|failure| match failure {
+        FileReadError::Limit => "function.ocr-limit",
+        _ => "function.ocr-unavailable",
+    })?
+    else {
+        return Ok(None);
     };
     scan_input(state, file, language, budget).await
 }
@@ -64,28 +63,19 @@ pub(crate) async fn scan_input(
             return Ok::<_, std::io::Error>(None);
         };
         let (bytes, done) = file.read_chunk(BODY_CHUNK_BYTES).await?;
-        Ok(Some((axum::body::Bytes::from(bytes), (!done).then_some(file)))) });
-    let input = ScanInput {
-        body: Box::pin(tokio_util::io::StreamReader::new(stream)),
-        size,
-        content_type,
-        language,
-    };
+        Ok(Some((axum::body::Bytes::from(bytes), (!done).then_some(file))))
+    });
+    let input = ScanInput { body: Box::pin(tokio_util::io::StreamReader::new(stream)), size, content_type, language };
     budget.check().map_err(|error| error.code())?;
-    state
-        .ocr
-        .execute(input, tokio::time::Instant::from_std(budget.deadline()))
-        .await
-        .map(Some)
-        .map_err(|error| {
-            match error {
-                ProcessingError::Invalid => "function.ocr-input",
-                ProcessingError::Limit => "function.ocr-limit",
-                ProcessingError::Unavailable => "function.ocr-unavailable",
-                ProcessingError::Deadline => "deadline_exceeded",
-            }
-            .into()
-        })
+    state.ocr.execute(input, tokio::time::Instant::from_std(budget.deadline())).await.map(Some).map_err(|error| {
+        match error {
+            ProcessingError::Invalid => "function.ocr-input",
+            ProcessingError::Limit => "function.ocr-limit",
+            ProcessingError::Unavailable => "function.ocr-unavailable",
+            ProcessingError::Deadline => "deadline_exceeded",
+        }
+        .into()
+    })
 }
 #[cfg(test)]
 mod tests {
@@ -113,8 +103,13 @@ mod tests {
         tokio::fs::write(directory.join("index.json"), index.to_string()).await.unwrap();
         let budget = Budget::new(std::time::Duration::from_secs(5));
         let http = scan(&state, &deployment, "owner", &id, None, &budget).await;
-        let file = OpenFile::from_blob(id, "scan.pdf".into(), "application/pdf".into(), None,
-            crate::file_store::Blob { length: size, reader: Box::pin(tokio::io::empty()) });
+        let file = OpenFile::from_blob(
+            id,
+            "scan.pdf".into(),
+            "application/pdf".into(),
+            None,
+            crate::file_store::Blob { length: size, reader: Box::pin(tokio::io::empty()) },
+        );
         let intake = scan_input(&state, file, None, &budget).await;
         assert_eq!(http.unwrap_err(), "function.ocr-limit");
         assert_eq!(intake.unwrap_err(), "function.ocr-limit");
@@ -140,18 +135,27 @@ mod tests {
                     typst_version: crate::documents::DEFAULT_TYPST_VERSION.into(),
                 },
                 tokio::time::Instant::now() + crate::documents::RENDER_TIMEOUT,
-).await.unwrap();
+            )
+            .await
+            .unwrap();
         let data = tokio::fs::read(pdf.path()).await.unwrap();
-        let upload = json!({ "name": "sample.pdf", "type": "application/pdf", "dataUrl": crate::encode_base64(&data), });
+        let upload =
+            json!({ "name": "sample.pdf", "type": "application/pdf", "dataUrl": crate::encode_base64(&data), });
         let saved = crate::tests::response_json(
             crate::files::upload_file(
                 State(state.clone()),
                 owner_headers,
                 Request::new(Body::from(upload.to_string())),
-).await).await;
+            )
+            .await,
+        )
+        .await;
         let id = saved["result"]["id"].as_str().unwrap();
         let budget = Budget::new(std::time::Duration::from_secs(10));
-        assert_eq!(scan(&state, &deployment, &owner, id, None, &budget).await.unwrap(), Some("The trail is open.".into()));
+        assert_eq!(
+            scan(&state, &deployment, &owner, id, None, &budget).await.unwrap(),
+            Some("The trail is open.".into())
+        );
         assert_eq!(scan(&state, &deployment, &other, id, None, &budget).await.unwrap(), None);
     }
 }

@@ -53,8 +53,7 @@ pub enum Transport {
 }
 
 pub fn validate_declaration(raw: &str) -> Result<Declaration> {
-    parse_declaration(raw)
-        .map_err(|error| crate::refusal::refuse("ftps.invalid", error.to_string()).into())
+    parse_declaration(raw).map_err(|error| crate::refusal::refuse("ftps.invalid", error.to_string()).into())
 }
 
 fn parse_declaration(raw: &str) -> Result<Declaration> {
@@ -62,40 +61,43 @@ fn parse_declaration(raw: &str) -> Result<Declaration> {
     let value: Value = serde_json::from_str(raw).map_err(|_| anyhow::anyhow!("app/ftp.json is not valid JSON."))?;
     ensure!(value.is_object(), "app/ftp.json must be an object.");
     ensure!(
-        value.as_object().is_some_and(|object| object
-.keys().all(|key| key == "version" || key == "destinations")), "app/ftp.json has an unknown field.");
+        value.as_object().is_some_and(|object| object.keys().all(|key| key == "version" || key == "destinations")),
+        "app/ftp.json has an unknown field."
+    );
     ensure!(value["version"].as_f64() == Some(1.0), "app/ftp.json version must be 1.");
-    let destinations = value["destinations"]
-.as_object().context("app/ftp.json must declare between 1 and 32 destinations.")?;
+    let destinations =
+        value["destinations"].as_object().context("app/ftp.json must declare between 1 and 32 destinations.")?;
     ensure!(
         !destinations.is_empty() && destinations.len() <= 32,
-        "app/ftp.json must declare between 1 and 32 destinations.");
+        "app/ftp.json must declare between 1 and 32 destinations."
+    );
     for (id, destination) in destinations {
         ensure!(
             crate::valid_component_id(id),
-            "FTPS destination ID must use 1 to 64 ASCII letters, digits, '_' or '-'.");
+            "FTPS destination ID must use 1 to 64 ASCII letters, digits, '_' or '-'."
+        );
         ensure!(destination.is_object(), "FTPS destination {id} must be an object.");
         ensure!(
-            destination.as_object().is_some_and(|object| object
-                .keys()
-                .all(|key| key == "kind" || key == "folder" || key == "transport")),
-            "FTPS destination {id} has an unknown field.");
+            destination
+                .as_object()
+                .is_some_and(|object| object.keys().all(|key| key == "kind" || key == "folder" || key == "transport")),
+            "FTPS destination {id} has an unknown field."
+        );
         ensure!(
             destination["kind"] == "member" || destination["kind"] == "device",
-            "FTPS destination {id} kind must be \"member\" or \"device\".");
+            "FTPS destination {id} kind must be \"member\" or \"device\"."
+        );
         ensure!(
             destination.get("transport").is_none()
                 || destination["transport"] == "tls-required"
                 || destination["transport"] == "plain-allowed",
-            "FTPS destination {id} transport must be \"tls-required\" or \"plain-allowed\".");
+            "FTPS destination {id} transport must be \"tls-required\" or \"plain-allowed\"."
+        );
         if let Some(folder) = destination.get("folder") {
             crate::check_intake_path(folder.as_str(), format_args!("FTPS destination {id} folder"))?;
         }
     }
-    Ok(Declaration {
-        version: 1,
-        destinations: std::collections::BTreeMap::deserialize(destinations)?,
-    })
+    Ok(Declaration { version: 1, destinations: std::collections::BTreeMap::deserialize(destinations)? })
 }
 
 pub fn pin_declaration(manifest: &mut Value, source: Option<&str>) -> Result<()> {
@@ -112,10 +114,7 @@ fn pinned(manifest: &Value) -> Option<Declaration> {
     Declaration::deserialize(manifest.get("ftps")?).ok()
 }
 
-pub fn published_destination(
-    deployment: &crate::Deployment,
-    destination: &str,
-) -> Option<Destination> {
+pub fn published_destination(deployment: &crate::Deployment, destination: &str) -> Option<Destination> {
     pinned(&deployment.manifest)?.destinations.remove(destination)
 }
 
@@ -136,7 +135,10 @@ mod tests {
             if let Some(expected) = case["error"].as_str() {
                 let error = result.unwrap_err();
                 assert_eq!(error.to_string(), expected, "{}", case["case"]);
-                assert_eq!(error.downcast_ref::<crate::refusal::Refusal>().unwrap().code, case["code"].as_str().unwrap());
+                assert_eq!(
+                    error.downcast_ref::<crate::refusal::Refusal>().unwrap().code,
+                    case["code"].as_str().unwrap()
+                );
             }
         }
     }
@@ -146,10 +148,9 @@ mod tests {
         let mut manifest = json!({"visibility":"public", "ftps":{"destinations":{"old":{"kind":"device"}}}});
         pin_declaration(
             &mut manifest,
-            Some(
-                r#"{"version":1,"destinations":{"meters":{"kind":"device","folder":"readings"}}}"#,
-            ),
-).unwrap();
+            Some(r#"{"version":1,"destinations":{"meters":{"kind":"device","folder":"readings"}}}"#),
+        )
+        .unwrap();
         assert_eq!(manifest["ftps"]["destinations"]["meters"]["folder"], "readings");
         assert!(manifest["ftps"]["destinations"]["old"].is_null());
         pin_declaration(&mut manifest, None).unwrap();

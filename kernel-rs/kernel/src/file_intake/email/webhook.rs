@@ -20,12 +20,7 @@ use super::{
     event::{Envelope, EventTooLarge},
     message::{StagedMessage, deployment_for_source},
 };
-use crate::{
-    AppState, error,
-    file_intake::accept::IntakeSource,
-    limits::RateLimiter,
-    server::Operation,
-};
+use crate::{AppState, error, file_intake::accept::IntakeSource, limits::RateLimiter, server::Operation};
 
 const ADMISSION_PERIOD: Duration = Duration::from_secs(60);
 const BODY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -68,12 +63,10 @@ impl Webhooks {
                         rate: RateLimiter::new(webhook.messages_per_minute, ADMISSION_PERIOD, 1),
                         active: Semaphore::new(1),
                     },
-) }).collect();
-        Self {
-            endpoints,
-            rate: RateLimiter::new(30, ADMISSION_PERIOD, 1),
-            active: Semaphore::new(2),
-        }
+                )
+            })
+            .collect();
+        Self { endpoints, rate: RateLimiter::new(30, ADMISSION_PERIOD, 1), active: Semaphore::new(2) }
     }
 }
 
@@ -95,7 +88,8 @@ async fn receive(
     let mut credentials = request.headers().get_all(header::AUTHORIZATION).iter();
     let token = credentials
         .next()
-.and_then(crate::runtime::bearer_value).filter(|value| config::valid_token(value) && credentials.next().is_none());
+        .and_then(crate::runtime::bearer_value)
+        .filter(|value| config::valid_token(value) && credentials.next().is_none());
     let Some(endpoint) = endpoint.zip(token).and_then(|(endpoint, token)| {
         let supplied: [u8; 32] = Sha256::digest(token.as_bytes()).into();
         bool::from(endpoint.token_hash.ct_eq(&supplied)).then_some(endpoint)
@@ -104,7 +98,8 @@ async fn receive(
     };
 
     let media_type = crate::server::header_text(request.headers(), header::CONTENT_TYPE)
-.and_then(|value| value.split(';').next()).map(str::trim);
+        .and_then(|value| value.split(';').next())
+        .map(str::trim);
     if !media_type.is_some_and(|value| value.eq_ignore_ascii_case("message/rfc822"))
         || request.headers().contains_key(header::CONTENT_ENCODING)
     {
@@ -114,16 +109,15 @@ async fn receive(
         return message_too_large();
     }
 
-    let (Ok(_endpoint_slot), Ok(_installation_slot)) =
-        (endpoint.active.try_acquire(), webhooks.active.try_acquire()) else { return busy(Duration::from_secs(2));
+    let (Ok(_endpoint_slot), Ok(_installation_slot)) = (endpoint.active.try_acquire(), webhooks.active.try_acquire())
+    else {
+        return busy(Duration::from_secs(2));
     };
-    if let Err(wait) = endpoint
-.rate.check("").and_then(|()| webhooks.rate.check("")) { return busy(wait);
+    if let Err(wait) = endpoint.rate.check("").and_then(|()| webhooks.rate.check("")) {
+        return busy(wait);
     }
 
-    let Ok((deployment, is_email)) =
-        deployment_for_source(&state, &endpoint.app_id, &endpoint.source_id).await
-    else {
+    let Ok((deployment, is_email)) = deployment_for_source(&state, &endpoint.app_id, &endpoint.source_id).await else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "The email webhook's File Intake source is unavailable.");
     };
 
@@ -137,26 +131,18 @@ async fn receive(
         };
         let from = crate::server::header_text(&parts.headers, "x-konae-mail-from");
         let to = crate::server::header_text(&parts.headers, "x-konae-mail-to");
-        let Some((from, to)) = from
-            .zip(to)
-            .filter(|(from, to)| from.len() <= 254 && config::valid_address(to))
-        else {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "An email event requires X-Konae-Mail-From and X-Konae-Mail-To.",
-            );
+        let Some((from, to)) = from.zip(to).filter(|(from, to)| from.len() <= 254 && config::valid_address(to)) else {
+            return error(StatusCode::BAD_REQUEST, "An email event requires X-Konae-Mail-From and X-Konae-Mail-To.");
         };
         if !address.eq_ignore_ascii_case(to) {
             return error(StatusCode::FORBIDDEN, "The recipient differs from the email webhook address.");
         }
-        Some(Envelope { from, to: address }) } else { None };
+        Some(Envelope { from, to: address })
+    } else {
+        None
+    };
 
-    let raw = match timeout(
-        BODY_TIMEOUT,
-        read_message(body, endpoint.max_message_bytes),
-    )
-    .await
-    {
+    let raw = match timeout(BODY_TIMEOUT, read_message(body, endpoint.max_message_bytes)).await {
         Ok(Ok(raw)) if !raw.is_empty() => raw,
         Ok(Ok(_)) => return error(StatusCode::BAD_REQUEST, "The email message is empty."),
         Ok(Err(response)) => return response,
@@ -164,39 +150,36 @@ async fn receive(
     };
 
     let result = async {
-        let Some(message) =
-            StagedMessage::parse(&state, &raw, endpoint.max_message_bytes, is_email).await? else { return Ok(None);
+        let Some(message) = StagedMessage::parse(&state, &raw, endpoint.max_message_bytes, is_email).await? else {
+            return Ok(None);
         };
         let delivery = if let Some(envelope) = envelope {
             let event = message
                 .prepare_email(&envelope, &state.files.limits)?
-.accept(&state, &deployment, &endpoint.source_id, Some(&operation)).await?;
+                .accept(&state, &deployment, &endpoint.source_id, Some(&operation))
+                .await?;
             json!({"event": event})
         } else {
             let source = IntakeSource::DeclaredDuringRequest(&endpoint.source_id, &operation);
             let attachments = message.accept_attachments(&state, &deployment, source).await?;
-            json!({"attachments": attachments}) };
-        Ok(Some(delivery)) }.await;
+            json!({"attachments": attachments})
+        };
+        Ok(Some(delivery))
+    }
+    .await;
     response_for(&id, result)
 }
 
 fn response_for(id: &str, result: Result<Option<serde_json::Value>>) -> Response {
     match result {
         Ok(Some(value)) => Json(value).into_response(),
-        Ok(None) => error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid MIME or an attachment exceeds the email limits.",
-        ),
-        Err(failure) if failure.is::<EventTooLarge>() => error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "The stored email exceeds the file size limit.",
-        ),
+        Ok(None) => error(StatusCode::UNPROCESSABLE_ENTITY, "Invalid MIME or an attachment exceeds the email limits."),
+        Err(failure) if failure.is::<EventTooLarge>() => {
+            error(StatusCode::PAYLOAD_TOO_LARGE, "The stored email exceeds the file size limit.")
+        }
         Err(failure) => {
             eprintln!("Email webhook {id} could not confirm delivery: {failure:#}");
-            error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Could not confirm all email attachments. Retry the same message.",
-            )
+            error(StatusCode::SERVICE_UNAVAILABLE, "Could not confirm all email attachments. Retry the same message.")
         }
     }
 }
@@ -215,10 +198,7 @@ async fn read_message(body: Body, limit: usize) -> Result<Vec<u8>, Response> {
 }
 
 fn message_too_large() -> Response {
-    error(
-        StatusCode::PAYLOAD_TOO_LARGE,
-        "The email exceeds maxMessageBytes.",
-    )
+    error(StatusCode::PAYLOAD_TOO_LARGE, "The email exceeds maxMessageBytes.")
 }
 
 fn busy(wait: Duration) -> Response {

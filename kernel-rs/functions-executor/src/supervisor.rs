@@ -17,10 +17,7 @@ use std::{
     },
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    sync::{
-        Arc, Mutex, OnceLock,
-        mpsc,
-    },
+    sync::{Arc, Mutex, OnceLock, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -65,16 +62,10 @@ pub struct WorkerError {
 }
 impl WorkerError {
     pub fn new(code: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            detail: None,
-        }
+        Self { code: code.into(), detail: None }
     }
     pub fn with_detail(code: impl Into<String>, detail: Option<String>) -> Self {
-        Self {
-            code: code.into(),
-            detail: detail.map(|text| bounded_detail(&text)),
-        }
+        Self { code: code.into(), detail: detail.map(|text| bounded_detail(&text)) }
     }
     pub fn code(&self) -> &str {
         &self.code
@@ -90,14 +81,10 @@ impl fmt::Display for WorkerError {
 }
 impl std::error::Error for WorkerError {}
 pub fn error_code(error: &anyhow::Error) -> &str {
-    error
-        .downcast_ref::<WorkerError>()
-        .map_or("worker_failed", WorkerError::code)
+    error.downcast_ref::<WorkerError>().map_or("worker_failed", WorkerError::code)
 }
 pub fn error_detail(error: &anyhow::Error) -> Option<&str> {
-    error
-        .downcast_ref::<WorkerError>()
-        .and_then(WorkerError::detail)
+    error.downcast_ref::<WorkerError>().and_then(WorkerError::detail)
 }
 fn bounded_detail(detail: &str) -> String {
     let mut end = detail.len().min(4096);
@@ -125,7 +112,9 @@ fn remaining(budget: &impl ExecutionBudget) -> Result<Duration> {
     if budget.is_cancelled() {
         return Err(fail("cancelled"));
     }
-    Ok(left) } struct Until(Instant);
+    Ok(left)
+}
+struct Until(Instant);
 impl ExecutionBudget for Until {
     fn deadline(&self) -> Instant {
         self.0
@@ -142,7 +131,9 @@ struct SpawnRequest {
 
 fn child_spawner() -> std::io::Result<&'static mpsc::Sender<SpawnRequest>> {
     static SPAWNER: OnceLock<std::result::Result<mpsc::Sender<SpawnRequest>, ()>> = OnceLock::new();
-    SPAWNER.get_or_init(|| { let (sender, requests) = mpsc::channel::<SpawnRequest>();
+    SPAWNER
+        .get_or_init(|| {
+            let (sender, requests) = mpsc::channel::<SpawnRequest>();
             thread::Builder::new()
                 .name("konae-function-spawner".into())
                 .spawn(move || {
@@ -150,7 +141,8 @@ fn child_spawner() -> std::io::Result<&'static mpsc::Sender<SpawnRequest>> {
                         let result = request.command.spawn();
                         let _ = request.reply.send(result);
                     }
-                }).map_err(|_| ())?;
+                })
+                .map_err(|_| ())?;
             Ok(sender)
         })
         .as_ref()
@@ -161,10 +153,9 @@ fn spawn_child(mut command: Command) -> std::io::Result<Child> {
     command.process_group(0);
     let (reply, result) = mpsc::sync_channel(1);
     child_spawner()?
-.send(SpawnRequest { command, reply }).map_err(|_| std::io::Error::other("worker_spawner_failed"))?;
-    result
-        .recv()
-        .map_err(|_| std::io::Error::other("worker_spawner_failed"))?
+        .send(SpawnRequest { command, reply })
+        .map_err(|_| std::io::Error::other("worker_spawner_failed"))?;
+    result.recv().map_err(|_| std::io::Error::other("worker_spawner_failed"))?
 }
 
 fn kill_worker_group(pid: u32) {
@@ -188,14 +179,12 @@ fn set_nonblocking(fd: RawFd) -> std::io::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn reset_worker_oom_score() -> std::io::Result<()> {
-    let fd = unsafe {
-        libc::open(c"/proc/self/oom_score_adj".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC) };
+    let fd = unsafe { libc::open(c"/proc/self/oom_score_adj".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC) };
     if fd < 0 {
         return Err(std::io::Error::last_os_error());
     }
     let written = unsafe { libc::write(fd, b"0".as_ptr().cast(), 1) };
-    let result = if written == 1 {
-        Ok(()) } else { Err(std::io::Error::last_os_error()) };
+    let result = if written == 1 { Ok(()) } else { Err(std::io::Error::last_os_error()) };
     unsafe { libc::close(fd) };
     result
 }
@@ -226,14 +215,7 @@ impl Worker {
         limits: WorkerLimits,
         policy: MemoryPolicy,
     ) -> Result<Self> {
-        Self::spawn_with_expected_engine(
-            executable,
-            bundles,
-            budget,
-            limits,
-            policy,
-            crate::protocol::EngineKind::Deno,
-        )
+        Self::spawn_with_expected_engine(executable, bundles, budget, limits, policy, crate::protocol::EngineKind::Deno)
     }
 
     pub fn spawn_with_expected_engine(
@@ -295,25 +277,28 @@ impl Worker {
                     anyhow::ensure!(
                         !name.is_empty()
                             && name.len() <= 64
-                            && name
-.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'), fail("invalid_init"));
+                            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+                        fail("invalid_init")
+                    );
                     let fd = file.as_raw_fd();
                     anyhow::ensure!(fd > 2 && fds.insert(fd), fail("invalid_init"));
                     let metadata = file.metadata()?;
                     anyhow::ensure!(
                         metadata.is_file() && metadata.uid() == unsafe { libc::geteuid() },
-                        fail("invalid_init"));
+                        fail("invalid_init")
+                    );
                     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
                     anyhow::ensure!(flags >= 0 && flags & libc::O_ACCMODE == libc::O_RDONLY, fail("invalid_init"));
                 }
-                components.keys().cloned().collect() } };
+                components.keys().cloned().collect()
+            }
+        };
         remaining(budget)?;
         let generation = nonce()?;
         let strict_linux = matches!(policy, MemoryPolicy::LinuxCgroup { .. });
         let wasm_linux = matches!(policy, MemoryPolicy::Wasm);
         #[cfg(target_os = "linux")]
-        let worker_identity = if strict_linux || wasm_linux {
-            Some(worker_identity()?) } else { None };
+        let worker_identity = if strict_linux || wasm_linux { Some(worker_identity()?) } else { None };
         let mut containment = Containment::prepare(policy, limits.rss_bytes, &generation)?;
         let oom_kills_at_spawn = containment.oom_kill_count();
         remaining(budget)?;
@@ -330,7 +315,11 @@ impl Worker {
                 } else {
                     "disabled"
                 },
-).current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            )
+            .current_dir("/")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         if let WorkerInit::Prepared(components) = &init {
             let mut inherited: Vec<RawFd> = components.values().map(AsRawFd::as_raw_fd).collect();
             inherited.sort_unstable();
@@ -338,9 +327,7 @@ impl Worker {
                 child_command.pre_exec(move || {
                     for fd in &inherited {
                         let flags = libc::fcntl(*fd, libc::F_GETFD);
-                        if flags < 0
-                            || libc::fcntl(*fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0
-                        {
+                        if flags < 0 || libc::fcntl(*fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
                             return Err(std::io::Error::last_os_error());
                         }
                     }
@@ -349,12 +336,8 @@ impl Worker {
                             return Ok(());
                         }
                         #[cfg(target_os = "linux")]
-                        if libc::syscall(
-                            libc::SYS_close_range,
-                            start,
-                            end,
-                            libc::CLOSE_RANGE_CLOEXEC,
-) == 0 { return Ok(());
+                        if libc::syscall(libc::SYS_close_range, start, end, libc::CLOSE_RANGE_CLOEXEC) == 0 {
+                            return Ok(());
                         }
                         let mut limit = std::mem::MaybeUninit::<libc::rlimit>::zeroed();
                         if libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) != 0 {
@@ -369,7 +352,8 @@ impl Worker {
                                 }
                             }
                         }
-                        Ok(()) };
+                        Ok(())
+                    };
                     let mut start = 3u32;
                     for fd in &inherited {
                         let fd = *fd as u32;
@@ -377,14 +361,16 @@ impl Worker {
                         start = fd.saturating_add(1);
                     }
                     close_from(start, u32::MAX)?;
-                    Ok(()) });
+                    Ok(())
+                });
             }
         }
         #[cfg(target_os = "linux")]
         if let Some((uid, gid)) = worker_identity {
             if !wasm_linux {
                 child_command
-.env("KONAE_INTERNAL_FUNCTIONS_UID", uid.to_string()).env("KONAE_INTERNAL_FUNCTIONS_GID", gid.to_string());
+                    .env("KONAE_INTERNAL_FUNCTIONS_UID", uid.to_string())
+                    .env("KONAE_INTERNAL_FUNCTIONS_GID", gid.to_string());
             }
             let supervisor_pid = std::process::id() as i32;
             let network_filter = wasm_linux.then(crate::sandbox::network_filter);
@@ -394,7 +380,9 @@ impl Worker {
                     if let Some(network_filter) = &network_filter {
                         if libc::setgroups(0, std::ptr::null()) != 0
                             || libc::setresgid(gid, gid, gid) != 0
-                            || libc::setresuid(uid, uid, uid) != 0 { return Err(std::io::Error::last_os_error());
+                            || libc::setresuid(uid, uid, uid) != 0
+                        {
+                            return Err(std::io::Error::last_os_error());
                         }
                         crate::sandbox::drop_privileges()?;
                         network_filter()?;
@@ -403,27 +391,24 @@ impl Worker {
                             (libc::RLIMIT_NOFILE, 64, 64),
                             (libc::RLIMIT_NPROC, 64, 64),
                             (libc::RLIMIT_FSIZE, 0, 0),
-                            (
-                                libc::RLIMIT_AS,
-                                WASM_ADDRESS_SPACE_LIMIT,
-                                WASM_ADDRESS_SPACE_LIMIT,
-                            ),
+                            (libc::RLIMIT_AS, WASM_ADDRESS_SPACE_LIMIT, WASM_ADDRESS_SPACE_LIMIT),
                         ] {
-                            let limit = libc::rlimit {
-                                rlim_cur: soft as libc::rlim_t,
-                                rlim_max: hard as libc::rlim_t,
-                            };
+                            let limit = libc::rlimit { rlim_cur: soft as libc::rlim_t, rlim_max: hard as libc::rlim_t };
                             if libc::setrlimit(resource, &limit) != 0 {
                                 return Err(std::io::Error::last_os_error());
                             }
                         }
-                        if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
-                            || libc::getppid() != supervisor_pid { return Err(std::io::Error::last_os_error());
+                        if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 || libc::getppid() != supervisor_pid
+                        {
+                            return Err(std::io::Error::last_os_error());
                         }
                     } else if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
-                        || libc::getppid() != supervisor_pid { return Err(std::io::Error::last_os_error());
+                        || libc::getppid() != supervisor_pid
+                    {
+                        return Err(std::io::Error::last_os_error());
                     }
-                    Ok(()) });
+                    Ok(())
+                });
             }
         }
         let mut child = spawn_child(child_command)?;
@@ -480,48 +465,40 @@ impl Worker {
         };
         let initialized = (|| {
             let init_message = match &init {
-                WorkerInit::Sources(bundles) => ParentMessage::Init {
-                    abi: protocol::ABI.into(),
-                    bundles: bundles.clone(),
-                    generation,
-                    limits,
-                },
+                WorkerInit::Sources(bundles) => {
+                    ParentMessage::Init { abi: protocol::ABI.into(), bundles: bundles.clone(), generation, limits }
+                }
                 WorkerInit::Prepared(components) => ParentMessage::InitPrepared {
                     abi: protocol::ABI.into(),
                     generation,
                     limits,
-                    components: components
-.iter().map(|(name, file)| (name.clone(), file.as_raw_fd() as u32)).collect(), }, };
+                    components: components.iter().map(|(name, file)| (name.clone(), file.as_raw_fd() as u32)).collect(),
+                },
+            };
             worker.send(&init_message, budget)?;
             let ready = match worker.receive(budget) {
                 Ok(message) => message,
                 Err(error) => {
                     worker.stop();
                     let stderr = worker.stderr.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if stderr
-                        .windows(b"invalid_init".len())
-.any(|window| window == b"invalid_init") { return Err(fail("worker_protocol_mismatch"));
+                    if stderr.windows(b"invalid_init".len()).any(|window| window == b"invalid_init") {
+                        return Err(fail("worker_protocol_mismatch"));
                     }
                     return Err(error);
                 }
             };
             match ready {
-                ChildMessage::Ready {
-                    abi,
-                    generation,
-                    engine,
-                } if abi == protocol::ABI
-                    && generation == worker.generation
-                    && engine.is_some()
-                    && expected_engine.is_none_or(|expected| engine == Some(expected)) =>
+                ChildMessage::Ready { abi, generation, engine }
+                    if abi == protocol::ABI
+                        && generation == worker.generation
+                        && engine.is_some()
+                        && expected_engine.is_none_or(|expected| engine == Some(expected)) =>
                 {
                     Ok(())
                 }
-                ChildMessage::Failure {
-                    capability: None,
-                    code,
-                    detail,
-                } => Err(WorkerError::with_detail(code, detail).into()),
+                ChildMessage::Failure { capability: None, code, detail } => {
+                    Err(WorkerError::with_detail(code, detail).into())
+                }
                 _ => Err(fail("worker_initialization_failed")),
             }
         })();
@@ -574,10 +551,7 @@ impl Worker {
                 Ok(n) => offset += n,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     if let Err(error) = poll_writable(
-                        self.input
-                            .as_ref()
-                            .ok_or_else(|| self.crash_error("worker_failed"))?
-                            .as_raw_fd(),
+                        self.input.as_ref().ok_or_else(|| self.crash_error("worker_failed"))?.as_raw_fd(),
                         budget,
                     ) {
                         if matches!(error_code(&error), "deadline_exceeded" | "cancelled") {
@@ -607,7 +581,8 @@ impl Worker {
             match self.output.read(&mut chunk) {
                 Ok(0) => return Err(self.exit_error()),
                 Ok(n) => self.received.extend_from_slice(&chunk[..n]),
-                Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
+                Err(error)
+                    if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
                 Err(_) => return Err(self.exit_error()),
             }
         }
@@ -629,12 +604,11 @@ impl Worker {
     }
     fn capability(&mut self) -> Result<Capability> {
         self.request = self
-.request.checked_add(1).filter(|x| *x < (1u64 << 53)).ok_or_else(|| fail("worker_generation_exhausted"))?;
-        Ok(Capability {
-            generation: self.generation.clone(),
-            request: self.request,
-            token: nonce()?,
-        })
+            .request
+            .checked_add(1)
+            .filter(|x| *x < (1u64 << 53))
+            .ok_or_else(|| fail("worker_generation_exhausted"))?;
+        Ok(Capability { generation: self.generation.clone(), request: self.request, token: nonce()? })
     }
     pub fn invoke_with(
         &mut self,
@@ -693,22 +667,19 @@ impl Worker {
             || !input.body.is_empty()
             || input.body_len > 100_000_000
             || header_bytes(&input.headers) > protocol::MAX_HEADER_BYTES
-            || input.url.len() > 8192 || input.actor.len() > 4096 { return Err(fail("invalid_input"));
+            || input.url.len() > 8192
+            || input.actor.len() > 4096
+        {
+            return Err(fail("invalid_input"));
         }
         let capability = self.capability()?;
-        let message = ParentMessage::Invoke {
-            capability: capability.clone(),
-            function: function.to_owned(),
-            input,
-        };
+        let message = ParentMessage::Invoke { capability: capability.clone(), function: function.to_owned(), input };
         Ok((message, capability))
     }
     pub fn spin(&mut self, budget: &impl ExecutionBudget) -> Result<Output> {
         let capability = self.capability()?;
         self.execute(
-            ParentMessage::Spin {
-                capability: capability.clone(),
-            },
+            ParentMessage::Spin { capability: capability.clone() },
             capability,
             buffered_request(Vec::new()),
             None,
@@ -746,7 +717,8 @@ impl Worker {
                     kill_worker_group(pid);
                     unsafe { libc::kill(pid as i32, libc::SIGKILL) };
                 }
-            }) });
+            })
+        });
         let mut can_resynchronize = false;
         let result = (|| {
             self.send_at_frame_boundary(&message, budget, &mut can_resynchronize)?;
@@ -755,12 +727,7 @@ impl Worker {
             let mut native_error: Option<String> = None;
             loop {
                 let response = match self.receive(budget)? {
-                    ChildMessage::Operation {
-                        capability: received,
-                        sequence: seq,
-                        operation,
-                        args,
-                    } => {
+                    ChildMessage::Operation { capability: received, sequence: seq, operation, args } => {
                         if received != capability || seq != sequence + 1 {
                             can_resynchronize = false;
                             return Err(fail("capability_expired"));
@@ -783,8 +750,10 @@ impl Worker {
                             match operation.as_str() {
                                 "action" => callback(&operation, args),
                                 protocol::OCR_SCAN if ocr_scan => callback(&operation, args),
-                                operation if (operation == protocol::FILES_OPEN && files_open)
-                                    || (operation == protocol::DOCUMENTS_RENDER && documents_render) => {
+                                operation
+                                    if (operation == protocol::FILES_OPEN && files_open)
+                                        || (operation == protocol::DOCUMENTS_RENDER && documents_render) =>
+                                {
                                     callback(operation, args).and_then(|value| {
                                         if operation == protocol::DOCUMENTS_RENDER || !value.is_null() {
                                             streams.opened(&value)?;
@@ -798,11 +767,14 @@ impl Worker {
                                         Ok(value)
                                     })
                                 }
-                                protocol::FILES_SAVE_FINISH if files_save => {
-                                    streams.writer(&args).and_then(|handle| {
-                                        let value = callback(&operation, args)?;
-                                        streams.finished(handle);
-                                        Ok(value) }) } _ => Err("function.operation-forbidden".into()), } };
+                                protocol::FILES_SAVE_FINISH if files_save => streams.writer(&args).and_then(|handle| {
+                                    let value = callback(&operation, args)?;
+                                    streams.finished(handle);
+                                    Ok(value)
+                                }),
+                                _ => Err("function.operation-forbidden".into()),
+                            }
+                        };
                         if interrupted.is_none() {
                             interrupted = remaining(budget).err();
                         }
@@ -812,11 +784,8 @@ impl Worker {
                         if let Err(code) = &reply {
                             native_error.get_or_insert_with(|| code.clone());
                         }
-                        let response = ParentMessage::OperationResult {
-                            capability: capability.clone(),
-                            sequence,
-                            result: reply,
-                        };
+                        let response =
+                            ParentMessage::OperationResult { capability: capability.clone(), sequence, result: reply };
                         if let Some(error) = interrupted {
                             let emergency = Until(Instant::now() + CANCEL_GRACE);
                             self.send_at_frame_boundary(&response, &emergency, &mut can_resynchronize)?;
@@ -824,14 +793,13 @@ impl Worker {
                         }
                         response
                     }
-                    ChildMessage::BodyRead {
-                        capability: received,
-                        sequence: seq,
-                        maximum,
-                    } => {
+                    ChildMessage::BodyRead { capability: received, sequence: seq, maximum } => {
                         if received != capability
                             || seq != body_sequence + 1
-                            || maximum == 0 || maximum > protocol::BODY_CHUNK_BYTES { can_resynchronize = false;
+                            || maximum == 0
+                            || maximum > protocol::BODY_CHUNK_BYTES
+                        {
+                            can_resynchronize = false;
                             return Err(fail("worker_protocol_error"));
                         }
                         body_sequence = seq;
@@ -845,15 +813,8 @@ impl Worker {
                             bytes: chunk.bytes,
                         }
                     }
-                    ChildMessage::Resource {
-                        capability: received,
-                        sequence,
-                        handle,
-                        request,
-                        bytes,
-                    } => {
-                        if received != capability || !(files_open || files_save || documents_render)
-                        {
+                    ChildMessage::Resource { capability: received, sequence, handle, request, bytes } => {
+                        if received != capability || !(files_open || files_save || documents_render) {
                             can_resynchronize = false;
                             return Err(fail("worker_protocol_error"));
                         }
@@ -862,8 +823,7 @@ impl Worker {
                             return Err(fail(code));
                         }
                         remaining(budget)?;
-                        let chunk = streams.exchange(sequence, handle, request, &bytes)
-                            .map_err(|code| fail(&code))?;
+                        let chunk = streams.exchange(sequence, handle, request, &bytes).map_err(|code| fail(&code))?;
                         ParentMessage::ResourceChunk {
                             capability: capability.clone(),
                             sequence,
@@ -873,30 +833,28 @@ impl Worker {
                             bytes: chunk.bytes,
                         }
                     }
-                    ChildMessage::Reply {
-                        capability: received,
-                        output,
-                    } => {
+                    ChildMessage::Reply { capability: received, output } => {
                         if received != capability {
                             return Err(fail("capability_expired"));
                         }
                         self.synchronized = true;
-                        if let Some(code) = native_error { return Err(fail(&code)); }
+                        if let Some(code) = native_error {
+                            return Err(fail(&code));
+                        }
                         remaining(budget)?;
                         self.memory_check()?;
                         validate_output(&output, &self.limits)?;
                         return Ok(output);
                     }
-                    ChildMessage::Failure {
-                        capability: Some(received),
-                        code,
-                        detail,
-                    } if received == capability => {
+                    ChildMessage::Failure { capability: Some(received), code, detail } if received == capability => {
                         self.synchronized = true;
                         let code = native_error.as_deref().unwrap_or(&code);
-                        let code = if code == "cancelled"
-                            && !budget.is_cancelled()
-                            && budget.deadline() <= Instant::now() { "deadline_exceeded" } else { code };
+                        let code =
+                            if code == "cancelled" && !budget.is_cancelled() && budget.deadline() <= Instant::now() {
+                                "deadline_exceeded"
+                            } else {
+                                code
+                            };
                         return Err(WorkerError::with_detail(code, detail).into());
                     }
                     _ => return Err(fail("worker_protocol_error")),
@@ -912,7 +870,10 @@ impl Worker {
             if interrupted && can_resynchronize && !self.synchronized {
                 self.synchronized = self.cancel_and_resynchronize(capability);
             }
-            (!interrupted && !reusable_handler_error) || !self.synchronized } else { false };
+            (!interrupted && !reusable_handler_error) || !self.synchronized
+        } else {
+            false
+        };
         drop(abort);
         if should_stop {
             self.stop();
@@ -933,21 +894,15 @@ impl Worker {
     }
     fn cancel_and_resynchronize(&mut self, capability: Capability) -> bool {
         let grace = Until(Instant::now() + CANCEL_GRACE);
-        let message = ParentMessage::Cancel {
-            capability: capability.clone(),
-        };
+        let message = ParentMessage::Cancel { capability: capability.clone() };
         if self.send(&message, &grace).is_err() {
             return false;
         }
         match self.receive(&grace) {
-            Ok(ChildMessage::Failure {
-                capability: Some(received),
-                ..
-            }) => received == capability,
-            Ok(ChildMessage::Reply {
-                capability: received,
-                output,
-            }) => received == capability && validate_output(&output, &self.limits).is_ok(),
+            Ok(ChildMessage::Failure { capability: Some(received), .. }) => received == capability,
+            Ok(ChildMessage::Reply { capability: received, output }) => {
+                received == capability && validate_output(&output, &self.limits).is_ok()
+            }
             _ => false,
         }
     }
@@ -1007,13 +962,8 @@ pub fn validate_linux_worker_identity() -> Result<()> {
 
 pub fn validate_linux_worker_containment(root: &Path) -> Result<()> {
     let generation = nonce()?;
-    let mut containment = Containment::prepare(
-        MemoryPolicy::LinuxCgroup {
-            delegated_root: root.to_owned(),
-        },
-        1024 * 1024,
-        &generation,
-    )?;
+    let mut containment =
+        Containment::prepare(MemoryPolicy::LinuxCgroup { delegated_root: root.to_owned() }, 1024 * 1024, &generation)?;
     if !containment.cleanup() {
         return Err(fail("containment_unavailable"));
     }
@@ -1026,16 +976,19 @@ fn worker_identity() -> Result<(libc::uid_t, libc::gid_t)> {
     let uid = std::env::var("KONAE_FUNCTIONS_UID")
         .ok()
         .and_then(|value| value.parse::<libc::uid_t>().ok())
-.filter(|uid| *uid != 0 && *uid != u32::MAX && *uid != unsafe { libc::geteuid() }).ok_or_else(unavailable)?;
+        .filter(|uid| *uid != 0 && *uid != u32::MAX && *uid != unsafe { libc::geteuid() })
+        .ok_or_else(unavailable)?;
     let gid = std::env::var("KONAE_FUNCTIONS_GID")
         .ok()
         .and_then(|value| value.parse::<libc::gid_t>().ok())
-.filter(|gid| *gid != 0 && *gid != u32::MAX && *gid != unsafe { libc::getegid() }).ok_or_else(unavailable)?;
+        .filter(|gid| *gid != 0 && *gid != u32::MAX && *gid != unsafe { libc::getegid() })
+        .ok_or_else(unavailable)?;
     let status = std::fs::read_to_string("/proc/self/status").map_err(|_| unavailable())?;
     let effective = status
         .lines()
         .find_map(|line| line.strip_prefix("CapEff:\t"))
-.and_then(|value| u64::from_str_radix(value, 16).ok()).ok_or_else(unavailable)?;
+        .and_then(|value| u64::from_str_radix(value, 16).ok())
+        .ok_or_else(unavailable)?;
     let required = (1u64 << 5) | (1u64 << 6) | (1u64 << 7);
     if effective & required != required {
         return Err(unavailable());
@@ -1082,7 +1035,7 @@ mod tests {
 
     #[test]
     fn preserves_authored_framing_headers_for_kernel_validation() {
-        let output = Output { status: 200, headers: vec![("content-length".into(), "1".into())], body: "x".into(), };
+        let output = Output { status: 200, headers: vec![("content-length".into(), "1".into())], body: "x".into() };
         assert!(validate_output(&output, &WorkerLimits::default()).is_ok());
     }
 
@@ -1126,7 +1079,13 @@ mod tests {
 
     /// `play` is the other end of the worker's pipes. The process only gives the supervisor something to watch and to stop.
     fn played_worker(play: impl FnOnce(PipeReader, PipeWriter, u32) + Send + 'static) -> (Worker, JoinHandle<()>) {
-        let child = Command::new("/bin/sleep").arg("30").process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
+        let child = Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
         let pid = child.id();
         let (requests, input) = std::io::pipe().unwrap();
         let (output, replies) = std::io::pipe().unwrap();
@@ -1167,7 +1126,9 @@ mod tests {
     }
 
     fn next_reply(requests: &mut PipeReader, body: &str) -> Vec<u8> {
-        let ParentMessage::Invoke { capability, .. } = protocol::read_parent(requests).unwrap() else { panic!("expected a request") };
+        let ParentMessage::Invoke { capability, .. } = protocol::read_parent(requests).unwrap() else {
+            panic!("expected a request")
+        };
         let output = Output { status: 200, headers: Vec::new(), body: body.into() };
         protocol::encode(&ChildMessage::Reply { capability, output }).unwrap()
     }
@@ -1216,7 +1177,10 @@ mod tests {
 
     #[test]
     fn a_reply_that_was_half_read_when_its_request_was_cancelled_does_not_reach_the_next_one() {
-        let budget = Arc::new(CancellableBudget { deadline: Instant::now() + Duration::from_secs(2), cancelled: AtomicBool::new(false) });
+        let budget = Arc::new(CancellableBudget {
+            deadline: Instant::now() + Duration::from_secs(2),
+            cancelled: AtomicBool::new(false),
+        });
         let cancelled = budget.clone();
         let (mut worker, player) = played_worker(move |mut requests, mut replies, _| {
             let frame = next_reply(&mut requests, "first");
@@ -1237,7 +1201,10 @@ mod tests {
 
     #[test]
     fn a_cancelled_worker_that_never_finishes_its_reply_is_stopped() {
-        let budget = Arc::new(CancellableBudget { deadline: Instant::now() + Duration::from_secs(2), cancelled: AtomicBool::new(false) });
+        let budget = Arc::new(CancellableBudget {
+            deadline: Instant::now() + Duration::from_secs(2),
+            cancelled: AtomicBool::new(false),
+        });
         let cancelled = budget.clone();
         let (mut worker, player) = played_worker(move |mut requests, mut replies, _| {
             let frame = next_reply(&mut requests, "never whole");
@@ -1256,7 +1223,8 @@ mod tests {
         assert!(validate_bundles(&valid).is_ok());
         let oversized = BTreeMap::from([("orders".into(), "x".repeat(1024 * 1024 + 1))]);
         assert_eq!(error_code(&validate_bundles(&oversized).unwrap_err()), "bundle_too_large");
-        let total_oversized = (0..9).map(|index| (format!("function-{index}"), "x".repeat(1024 * 1024))).collect::<BTreeMap<_, _>>();
+        let total_oversized =
+            (0..9).map(|index| (format!("function-{index}"), "x".repeat(1024 * 1024))).collect::<BTreeMap<_, _>>();
         assert_eq!(error_code(&validate_bundles(&total_oversized).unwrap_err()), "bundle_too_large");
         let invalid_name = BTreeMap::from([("orders/1".into(), "x".into())]);
         assert_eq!(error_code(&validate_bundles(&invalid_name).unwrap_err()), "invalid_function_name");
@@ -1280,23 +1248,21 @@ mod tests {
     }
 }
 fn header_bytes(headers: &[(String, String)]) -> usize {
-    headers.iter().fold(0usize, |sum, (k, v)| {
-        sum.saturating_add(k.len()).saturating_add(v.len())
-    })
+    headers.iter().fold(0usize, |sum, (k, v)| sum.saturating_add(k.len()).saturating_add(v.len()))
 }
 fn validate_output(output: &Output, limits: &WorkerLimits) -> Result<()> {
-    if output.body.len() > limits.response_bytes
-        || header_bytes(&output.headers) > protocol::MAX_HEADER_BYTES { return Err(fail("response_too_large"));
+    if output.body.len() > limits.response_bytes || header_bytes(&output.headers) > protocol::MAX_HEADER_BYTES {
+        return Err(fail("response_too_large"));
     }
     if !(200..=599).contains(&output.status) || output.headers.len() > 128 {
         return Err(fail("invalid_response"));
     }
     for (name, value) in &output.headers {
         if name.is_empty()
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-            || value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) { return Err(fail("invalid_response"));
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+            || value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+        {
+            return Err(fail("invalid_response"));
         }
     }
     Ok(())
@@ -1305,7 +1271,8 @@ fn validate_output(output: &Output, limits: &WorkerLimits) -> Result<()> {
 fn resident_bytes(pid: u32) -> Option<usize> {
     let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::zeroed();
     let size = std::mem::size_of::<libc::proc_taskinfo>();
-    let read = unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDTASKINFO, 0, info.as_mut_ptr().cast(), size as i32) };
+    let read =
+        unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDTASKINFO, 0, info.as_mut_ptr().cast(), size as i32) };
     (read == size as i32).then(|| unsafe { info.assume_init().pti_resident_size as usize })
 }
 #[cfg(target_os = "linux")]

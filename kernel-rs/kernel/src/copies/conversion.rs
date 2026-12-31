@@ -1,11 +1,8 @@
 use super::*;
-use futures_util::FutureExt;
 use aws_sdk_s3::{Client, primitives::ByteStream};
+use futures_util::FutureExt;
 
-pub(crate) async fn convert_targets(
-    state: &AppState,
-    target: &crate::app_recovery::StorageConfig,
-) -> Result<()> {
+pub(crate) async fn convert_targets(state: &AppState, target: &crate::app_recovery::StorageConfig) -> Result<()> {
     let previous = crate::file_store::S3Settings::copies(&crate::file_store::env_var)?;
     let targets = match CopyConfig::configured(&state.data_root, previous.is_some())? {
         Some(config) => config.targets,
@@ -25,17 +22,39 @@ pub(crate) async fn convert_targets(
             match source {
                 Target::Directory(path) => {
                     if path.try_exists()? {
-                        transfer_legacy(&Source::Directory(path), &legacy_destination, old_key.as_ref(), new_key, &state.installation, &scratch).await?;
+                        transfer_legacy(
+                            &Source::Directory(path),
+                            &legacy_destination,
+                            old_key.as_ref(),
+                            new_key,
+                            &state.installation,
+                            &scratch,
+                        )
+                        .await?;
                     }
                 }
                 Target::S3 { prefix } => {
                     let settings = previous.as_ref().context("The original copy bucket settings are missing.")?;
-                    let source = Source::S3 { client: crate::file_store::s3_client(settings), bucket: settings.bucket.clone(), prefix };
-                    transfer_legacy(&source, &legacy_destination, old_key.as_ref(), new_key, &state.installation, &scratch).await?;
+                    let source = Source::S3 {
+                        client: crate::file_store::s3_client(settings),
+                        bucket: settings.bucket.clone(),
+                        prefix,
+                    };
+                    transfer_legacy(
+                        &source,
+                        &legacy_destination,
+                        old_key.as_ref(),
+                        new_key,
+                        &state.installation,
+                        &scratch,
+                    )
+                    .await?;
                 }
                 Target::Points => bail!("Restore points cannot be converted."),
                 Target::BlocksDirectory(path) => {
-                    if !path.try_exists()? { continue; }
+                    if !path.try_exists()? {
+                        continue;
+                    }
                     let id = blocks::identity(&path).context("Invalid block repository path.")?;
                     let prefix = format!("copies-v3/{id}/");
                     for file in regular_files(&path)? {
@@ -48,7 +67,15 @@ pub(crate) async fn convert_targets(
                     let source = crate::file_store::s3_client(settings);
                     for key in list_s3_keys(&source, &settings.bucket, &prefix).await? {
                         let file = scratch.join("object");
-                        let mut input = source.get_object().bucket(&settings.bucket).key(&key).send().boxed().await?.body.into_async_read();
+                        let mut input = source
+                            .get_object()
+                            .bucket(&settings.bucket)
+                            .key(&key)
+                            .send()
+                            .boxed()
+                            .await?
+                            .body
+                            .into_async_read();
                         let mut output = tokio::fs::File::create(&file).await?;
                         tokio::io::copy(&mut input, &mut output).await?;
                         drop(output);
@@ -57,7 +84,9 @@ pub(crate) async fn convert_targets(
                 }
             }
         }
-        Ok(()) }.await;
+        Ok(())
+    }
+    .await;
     let _ = tokio::fs::remove_dir_all(scratch).await;
     result
 }
@@ -80,13 +109,25 @@ async fn transfer_legacy(
             reader.restore(&stage).await?;
             send_to_s3(
                 S3CopyTarget { client, bucket, prefix, key: Some(new_key.files()) },
-                &stage, reader.manifest(), &id, &mut cache, &HashMap::new(), installation,
-            ).await?;
+                &stage,
+                reader.manifest(),
+                &id,
+                &mut cache,
+                &HashMap::new(),
+                installation,
+            )
+            .await?;
             tokio::fs::remove_dir_all(&stage).await?;
             complete.push(id.clone());
         }
         let stored = CopyReader::open(destination, &id, Some(new_key.files()), installation).await?;
-        let files = |manifest: &Manifest| manifest.files.iter().map(|file| (file.path.clone(), file.size, file.sha256.clone())).collect::<std::collections::BTreeSet<_>>();
+        let files = |manifest: &Manifest| {
+            manifest
+                .files
+                .iter()
+                .map(|file| (file.path.clone(), file.size, file.sha256.clone()))
+                .collect::<std::collections::BTreeSet<_>>()
+        };
         ensure!(files(stored.manifest()) == files(reader.manifest()), "Copy {id} differs from the original.");
         stored.verify().await?;
     }
@@ -96,11 +137,15 @@ async fn transfer_legacy(
             recovery::write(std::slice::from_ref(&target), Some(client), bucket, &entry, Some(new_key)).await?;
         }
         recovery::start_with_key(&target, Some(client), bucket, Some(new_key)).await?;
-        let confirmed = read_source_record(destination, Some(new_key)).await?.context("The migrated revocation record is missing.")?;
+        let confirmed = read_source_record(destination, Some(new_key))
+            .await?
+            .context("The migrated revocation record is missing.")?;
         let entries = recovery::parse(&confirmed)?;
         for original in recovery::parse(&record)? {
-            ensure!(entries.iter().any(|entry| serde_json::to_value(entry).ok() == serde_json::to_value(&original).ok()),
-                "A migrated revocation entry did not read back.");
+            ensure!(
+                entries.iter().any(|entry| serde_json::to_value(entry).ok() == serde_json::to_value(&original).ok()),
+                "A migrated revocation entry did not read back."
+            );
         }
     }
     Ok(())
@@ -126,15 +171,27 @@ async fn transfer_file(client: &Client, bucket: &str, key: &str, file: &Path) ->
     let stored = match client.get_object().bucket(bucket).key(key).send().boxed().await {
         Ok(object) => object,
         Err(failure) if failure.as_service_error().is_some_and(|error| error.is_no_such_key()) => {
-            client.put_object().bucket(bucket).key(key).if_none_match("*").body(ByteStream::from_path(file).await?).send().boxed().await?;
+            client
+                .put_object()
+                .bucket(bucket)
+                .key(key)
+                .if_none_match("*")
+                .body(ByteStream::from_path(file).await?)
+                .send()
+                .boxed()
+                .await?;
             client.get_object().bucket(bucket).key(key).send().boxed().await?
         }
         Err(failure) => return Err(failure.into()),
     };
     let digest = crate::file_store::blob_digest(crate::file_store::Blob {
-        length: stored.content_length().and_then(|length| length.try_into().ok()).context("Copy object has no length.")?,
+        length: stored
+            .content_length()
+            .and_then(|length| length.try_into().ok())
+            .context("Copy object has no length.")?,
         reader: Box::pin(stored.body.into_async_read()),
-    }).await?;
+    })
+    .await?;
     ensure!(digest == wanted, "Copy object {key} differs from the original.");
     Ok(())
 }

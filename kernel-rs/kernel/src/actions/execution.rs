@@ -4,14 +4,12 @@ use anyhow::Result;
 use rusqlite::{Connection, params_from_iter, types::Value as SqlValue};
 use serde_json::{Value, json};
 
+use super::results::bounded_object;
 use crate::{
     ActionDefinition, ActionLock,
-    actions::{
-        QUERY_RESULT_TOO_LARGE, ResultBudget, ResultTooLarge, bounded_row, bounded_rows,
-    },
+    actions::{QUERY_RESULT_TOO_LARGE, ResultBudget, ResultTooLarge, bounded_row, bounded_rows},
     app_db, notify,
 };
-use super::results::bounded_object;
 
 pub struct Ran {
     pub answer: Value,
@@ -23,11 +21,7 @@ pub struct Ran {
 
 impl Ran {
     pub fn changed(&self, now: u64) -> notify::Changed<'_> {
-        notify::Changed {
-            count: self.answer["changes"].as_u64().unwrap_or(0),
-            rows: &self.rows,
-            now,
-        }
+        notify::Changed { count: self.answer["changes"].as_u64().unwrap_or(0), rows: &self.rows, now }
     }
 }
 
@@ -35,10 +29,7 @@ pub(crate) enum SqlExecution {
     Standard,
     QueryForResponse,
     MutationWithEffects(notify::MutationContext),
-    ScheduledMutation {
-        slot: crate::schedule::Slot,
-        effects: Option<notify::MutationContext>,
-    },
+    ScheduledMutation { slot: crate::schedule::Slot, effects: Option<notify::MutationContext> },
 }
 
 impl ActionLock {
@@ -64,11 +55,7 @@ impl ActionLock {
     }
 
     #[cfg(test)]
-    pub(crate) async fn run_sql_unmetered(
-        &self,
-        action: &ActionDefinition,
-        params: Vec<SqlValue>,
-    ) -> Result<Ran> {
+    pub(crate) async fn run_sql_unmetered(&self, action: &ActionDefinition, params: Vec<SqlValue>) -> Result<Ran> {
         self.run_blocking(action, params, None, SqlExecution::Standard, Vec::new()).await
     }
 
@@ -85,7 +72,8 @@ impl ActionLock {
         tokio::task::spawn_blocking(move || {
             let (_permit, _wakes) = (permit, wakes);
             execute_sql(lock.path(), &action, params, execution)
-        }).await?
+        })
+        .await?
     }
 }
 
@@ -103,22 +91,22 @@ fn execute_sql(path: &Path, action: &ActionDefinition, params: Vec<SqlValue>, ex
     }
 }
 
-pub fn run_query(
-    path: &Path,
-    action: &ActionDefinition,
-    params: Vec<SqlValue>,
-) -> Result<Vec<Value>> {
+pub fn run_query(path: &Path, action: &ActionDefinition, params: Vec<SqlValue>) -> Result<Vec<Value>> {
     read_query(path, action, params, false).map(|(rows, _)| rows)
 }
 
 fn read_query(
-    path: &Path, action: &ActionDefinition, params: Vec<SqlValue>, for_response: bool,
+    path: &Path,
+    action: &ActionDefinition,
+    params: Vec<SqlValue>,
+    for_response: bool,
 ) -> Result<(Vec<Value>, std::time::Duration)> {
     if for_response || crate::app_recovery::protects_path(path) {
         let connection = if for_response {
             crate::app_recovery::open_read_for_response(path)?
         } else {
-            crate::app_recovery::open_read_only(path)? };
+            crate::app_recovery::open_read_only(path)?
+        };
         crate::app_data::restrict_app_database(&connection, Default::default())?;
         if for_response {
             crate::app_data::arm_deadline(&connection)?;
@@ -145,7 +133,8 @@ pub(super) fn query_protected(
 ) -> Result<Vec<Value>> {
     if let Some((search, binding)) = super::search::read(action, "<query>")? {
         return super::search::query_protected(connection, search, binding, params, |connection, params| {
-            query_rows(connection, action, params) });
+            query_rows(connection, action, params)
+        });
     }
     query_rows(connection, action, params)
 }
@@ -157,25 +146,18 @@ pub fn run_query_on_connection(
 ) -> Result<Vec<Value>> {
     if let Some((search, binding)) = super::search::read(action, "<query>")? {
         return super::search::query(connection, search, binding, params, |connection, params| {
-            query_rows(connection, action, params) });
+            query_rows(connection, action, params)
+        });
     }
     query_rows(connection, action, params)
 }
 
-pub(super) fn query_snapshot(
-    connection: &Connection,
-    action: &ActionDefinition,
-    params: Vec<SqlValue>,
-) -> Result<Ran> {
+pub(super) fn query_snapshot(connection: &Connection, action: &ActionDefinition, params: Vec<SqlValue>) -> Result<Ran> {
     let (rows, sqlite) = timed_rows(|| query_rows(connection, action, params))?;
     Ok(Ran { answer: rows.into(), rows: Vec::new(), notify_intent: None, sqlite, recovered_slot: None })
 }
 
-fn query_rows(
-    connection: &Connection,
-    action: &ActionDefinition,
-    params: Vec<SqlValue>,
-) -> Result<Vec<Value>> {
+fn query_rows(connection: &Connection, action: &ActionDefinition, params: Vec<SqlValue>) -> Result<Vec<Value>> {
     let mut statement = connection.prepare_cached(&action.statement)?;
     let names = statement.column_names().into_iter().map(str::to_owned).collect::<Vec<_>>();
     let mut budget = ResultBudget::default();
@@ -185,7 +167,12 @@ fn query_rows(
     })?)
 }
 
-pub fn run_mutation(path: &Path, action: &ActionDefinition, params: Vec<SqlValue>, notify_context: Option<notify::MutationContext>) -> Result<Ran> {
+pub fn run_mutation(
+    path: &Path,
+    action: &ActionDefinition,
+    params: Vec<SqlValue>,
+    notify_context: Option<notify::MutationContext>,
+) -> Result<Ran> {
     run_mutation_transaction(path, action, params, notify_context, None)
 }
 
@@ -213,9 +200,10 @@ fn run_mutation_transaction(
         });
     }
     #[cfg(all(feature = "testing", target_os = "linux"))]
-    let cut = std::env::var("KONAE_TEST_POWER_CUT").ok().filter(|phase|
+    let cut = std::env::var("KONAE_TEST_POWER_CUT").ok().filter(|phase| {
         matches!(phase.as_str(), "before" | "after")
-        && params.first() == Some(&SqlValue::Text(format!("power-cut-{phase}"))));
+            && params.first() == Some(&SqlValue::Text(format!("power-cut-{phase}")))
+    });
     let ran = run_mutation_effects_on_connection(&transaction, &internal_access, action, params, notify_context)?;
     if let Some(slot) = slot {
         with_kernel_effect_access(&internal_access, || slot.record(&transaction, &ran))?;
@@ -248,14 +236,16 @@ pub fn run_mutation_on_connection(
     let sqlite_started = std::time::Instant::now();
     let mut columns = action.notify.as_ref().map(|_| notify::returning("", action)).unwrap_or_default();
     if let Some(issue) = &action.issue {
-        for column in &issue.snapshot { if !columns.contains(column) { columns.push(column.clone()); } }
+        for column in &issue.snapshot {
+            if !columns.contains(column) {
+                columns.push(column.clone());
+            }
+        }
     }
     let mut rows = Vec::new();
     let mut budget = ResultBudget::default();
     let changes = if columns.is_empty() {
-        connection
-            .prepare_cached(&action.statement)?
-            .execute(params_from_iter(params))? as u64
+        connection.prepare_cached(&action.statement)?.execute(params_from_iter(params))? as u64
     } else {
         let mut statement = connection.prepare_cached(&notify::with_returning(&action.statement, &columns))?;
         let mut cursor = statement.query(params_from_iter(params))?;
@@ -266,7 +256,8 @@ pub fn run_mutation_on_connection(
                 let object = bounded_object(row, &columns, &mut budget)?
                     .ok_or_else(|| anyhow::anyhow!("{QUERY_RESULT_TOO_LARGE}"))?;
                 serialized_bytes = serialized_bytes
-.saturating_add(usize::from(!rows.is_empty())).saturating_add(serde_json::to_vec(&object)?.len());
+                    .saturating_add(usize::from(!rows.is_empty()))
+                    .saturating_add(serde_json::to_vec(&object)?.len());
                 if serialized_bytes > 2 * 1024 * 1024 {
                     anyhow::bail!("{QUERY_RESULT_TOO_LARGE}");
                 }
@@ -275,7 +266,8 @@ pub fn run_mutation_on_connection(
         }
         drop(cursor);
         drop(statement);
-        connection.changes() };
+        connection.changes()
+    };
     let last_insert_id = connection.last_insert_rowid();
     Ok(Ran {
         answer: json!({"changes": changes, "lastInsertId": last_insert_id}),
@@ -296,21 +288,35 @@ pub(crate) fn run_mutation_effects_on_connection(
     let mut ran = run_mutation_on_connection(connection, action, params)?;
     let context = notify_context;
     if action.notify.is_some() && ran.answer["changes"].as_u64().unwrap_or(0) > 0 {
-        let context = context.clone().ok_or_else(|| anyhow::anyhow!("A notify mutation requires its app execution context."))?;
+        let context =
+            context.clone().ok_or_else(|| anyhow::anyhow!("A notify mutation requires its app execution context."))?;
         let id = uuid::Uuid::new_v4().to_string();
         let effect = notify::IntentEffect::new(id.clone(), action, context, &ran)?;
         crate::app_data::with_kernel_effect_access(internal_access, || {
-            crate::execution::prepare_effect(connection, &effect) })?;
+            crate::execution::prepare_effect(connection, &effect)
+        })?;
         ran.notify_intent = Some(id);
     }
     if action.issue.is_some() && ran.answer["changes"].as_u64().unwrap_or(0) > 0 {
-        let context = context.ok_or_else(|| anyhow::anyhow!("A Documents issue requires its app execution context."))?;
-        if let Some(effect) = crate::documents::IssueEffect::from_mutation(action, crate::documents::MutationContext {
-            app: context.app, release: context.release, action: context.action, input: context.input,
-            at: context.at, read_rule: context.documents_rule.ok_or_else(|| anyhow::anyhow!("The Documents download rule is unavailable."))?,
-        }, &ran)? {
+        let context =
+            context.ok_or_else(|| anyhow::anyhow!("A Documents issue requires its app execution context."))?;
+        if let Some(effect) = crate::documents::IssueEffect::from_mutation(
+            action,
+            crate::documents::MutationContext {
+                app: context.app,
+                release: context.release,
+                action: context.action,
+                input: context.input,
+                at: context.at,
+                read_rule: context
+                    .documents_rule
+                    .ok_or_else(|| anyhow::anyhow!("The Documents download rule is unavailable."))?,
+            },
+            &ran,
+        )? {
             crate::app_data::with_kernel_effect_access(internal_access, || {
-                crate::execution::prepare_effect(connection, &effect) })?;
+                crate::execution::prepare_effect(connection, &effect)
+            })?;
         }
     }
     Ok(ran)
@@ -318,12 +324,17 @@ pub(crate) fn run_mutation_effects_on_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{future::{Future, poll_fn}, task::Poll, time::Duration};
+    use std::{
+        future::{Future, poll_fn},
+        task::Poll,
+        time::Duration,
+    };
     use tokio::sync::oneshot;
 
     #[test]
     fn cancelled_request_keeps_the_database_locked_until_sql_finishes() {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
+        let runtime =
+            tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
         runtime.block_on(async {
             let root = std::env::temp_dir().join(format!("konae-action-cancel-{}", uuid::Uuid::new_v4()));
             let state = crate::AppState::for_test(&root);
@@ -334,10 +345,14 @@ mod tests {
             Connection::open(&path).unwrap().execute_batch("CREATE TABLE notes(body TEXT)").unwrap();
             let action: ActionDefinition = serde_json::from_value(json!({
                 "kind": "mutation", "access": "anonymous", "bindings": [],
-                "statement": "INSERT INTO notes VALUES ('wrote')" })).unwrap();
+                "statement": "INSERT INTO notes VALUES ('wrote')" }))
+            .unwrap();
             let (started, running) = oneshot::channel();
             let (release, queued) = oneshot::channel();
-            let blocker = tokio::task::spawn_blocking(move || { started.send(()).unwrap(); queued.blocking_recv().unwrap(); });
+            let blocker = tokio::task::spawn_blocking(move || {
+                started.send(()).unwrap();
+                queued.blocking_recv().unwrap();
+            });
             running.await.unwrap();
             {
                 let lock = crate::action_lock(&state, app, &action.kind).await;
@@ -346,14 +361,17 @@ mod tests {
                 tokio::pin!(run);
                 poll_fn(|cx| {
                     assert!(run.as_mut().poll(cx).is_pending());
-                    Poll::Ready(()) }).await;
+                    Poll::Ready(())
+                })
+                .await;
             }
             let waiting = tokio::time::timeout(Duration::from_millis(30), crate::database_lock(&state, app)).await;
             release.send(()).unwrap();
             blocker.await.unwrap();
             assert!(waiting.is_err());
             let _database = crate::database_lock(&state, app).await;
-            let rows: i64 = Connection::open(&path).unwrap().query_row("SELECT count(*) FROM notes", [], |row| row.get(0)).unwrap();
+            let rows: i64 =
+                Connection::open(&path).unwrap().query_row("SELECT count(*) FROM notes", [], |row| row.get(0)).unwrap();
             assert_eq!(rows, 1);
             std::fs::remove_dir_all(root).unwrap();
         });

@@ -34,10 +34,9 @@ impl Replica {
         );
         let mut replica = Self::default();
         for entry in value.split(',') {
-            let (app, action) = entry.split_once('/')
-                .filter(|(app, action)| {
-                    crate::runtime::valid_app_id(app) && crate::actions::shape::valid_name(action)
-                })
+            let (app, action) = entry
+                .split_once('/')
+                .filter(|(app, action)| crate::runtime::valid_app_id(app) && crate::actions::shape::valid_name(action))
                 .with_context(|| format!("Expected app/action pairs in {SELECTOR}."))?;
             let actions = replica.actions.entry(app.into()).or_default();
             ensure!(actions.insert(action.into()), "Duplicate entry in {SELECTOR}: {entry}.");
@@ -56,12 +55,15 @@ impl Replica {
     async fn confirm_within(&self, limit: Duration) -> Result<()> {
         let mut receipt = {
             let mut pending = self.pending.lock().unwrap();
-            pending.get_or_insert_with(|| {
-                self.wake.notify_one();
-                watch::Sender::new(())
-            }).subscribe()
+            pending
+                .get_or_insert_with(|| {
+                    self.wake.notify_one();
+                    watch::Sender::new(())
+                })
+                .subscribe()
         };
-        tokio::time::timeout(limit, receipt.changed()).await
+        tokio::time::timeout(limit, receipt.changed())
+            .await
             .context("Timed out waiting for the disk replica.")?
             .context("The disk replica could not confirm the write.")
     }
@@ -87,7 +89,8 @@ impl Replica {
                     return;
                 }
             }
-        }).await;
+        })
+        .await;
     }
 }
 

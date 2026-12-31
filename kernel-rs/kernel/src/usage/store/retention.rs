@@ -24,11 +24,9 @@ fn daily_retention_respects_both_limits_and_the_last_pruned_day() -> Result<()> 
             .collect::<rusqlite::Result<Vec<_>>>()?;
         assert_eq!(days, expected);
         let marker = tx
-            .query_row(
-                "SELECT value FROM metric_meta WHERE key='usage_daily_pruned_through'",
-                [],
-                |row| row.get::<_, u64>(0),
-            )
+            .query_row("SELECT value FROM metric_meta WHERE key='usage_daily_pruned_through'", [], |row| {
+                row.get::<_, u64>(0)
+            })
             .optional()?;
         assert_eq!(marker.map(day).as_deref(), last);
         Ok(())
@@ -52,12 +50,9 @@ fn daily_retention_respects_both_limits_and_the_last_pruned_day() -> Result<()> 
 fn bench_daily_retention() -> Result<()> {
     let root = std::env::temp_dir().join(format!("konae-retention-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root)?;
-    for (rows, extra) in [
-        (10, None),
-        (MAX_USAGE_ROWS, None),
-        (MAX_USAGE_ROWS, Some("2026-01-03")),
-        (MAX_USAGE_ROWS, Some("2026-01-01")),
-    ] {
+    for (rows, extra) in
+        [(10, None), (MAX_USAGE_ROWS, None), (MAX_USAGE_ROWS, Some("2026-01-03")), (MAX_USAGE_ROWS, Some("2026-01-01"))]
+    {
         let path = root.join(format!("{rows}-{}.sqlite", extra.unwrap_or("none")));
         let mut db = open(&path)?;
         db.execute(
@@ -71,33 +66,26 @@ fn bench_daily_retention() -> Result<()> {
                 let prune = [prune_expired_or_excess, prune_daily][j];
                 let tx = db.transaction()?;
                 if let Some(date) = extra {
-                    tx.execute(
-                        "INSERT INTO usage_daily VALUES(?1,'view','extra',1)",
-                        [date],
-                    )?;
+                    tx.execute("INSERT INTO usage_daily VALUES(?1,'view','extra',1)", [date])?;
                 } else {
-                    tx.execute("UPDATE usage_daily SET count=count+1 WHERE day='2026-01-03' AND kind='view' AND name='1'", [])?;
+                    tx.execute(
+                        "UPDATE usage_daily SET count=count+1 WHERE day='2026-01-03' AND kind='view' AND name='1'",
+                        [],
+                    )?;
                 }
                 let start = Instant::now();
                 prune(&tx, "usage_daily", MAX_USAGE_ROWS, "2026-01-03")?;
                 if i > 0 {
                     times[j].push(start.elapsed().as_nanos());
                 }
-                assert_eq!(
-                    tx.query_row("SELECT COUNT(*) FROM usage_daily", [], |r| r
-                        .get::<_, i64>(0))?,
-                    rows
-                );
+                assert_eq!(tx.query_row("SELECT COUNT(*) FROM usage_daily", [], |r| r.get::<_, i64>(0))?, rows);
                 tx.rollback()?;
             }
         }
         for ns in &mut times {
             ns.sort_unstable();
         }
-        eprintln!(
-            "{rows} rows, extra={extra:?}, median ns before={} after={}",
-            times[0][10], times[1][10]
-        );
+        eprintln!("{rows} rows, extra={extra:?}, median ns before={} after={}", times[0][10], times[1][10]);
     }
     std::fs::remove_dir_all(root)?;
     Ok(())
