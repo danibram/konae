@@ -416,17 +416,16 @@ pub async fn import_folder(
         database.is_file() || !crate::modules::is_on(&deployment.modules, "actions"),
         "{} holds no database.sqlite to import while actions is on.",
         data.display());
-    let stage = state.data_root.join("transfers").join(format!(".import-folder-{}", Uuid::new_v4()));
-    tokio::fs::create_dir_all(&stage).await?;
+    let stage = crate::temporary::TemporaryDirectory::create_with_parents(&state.data_root.join("transfers"), ".import-folder-")?;
     let result = async {
         let present = |name: &str| Some(data.join(name)).filter(|path| path.is_file());
         let references = crate::modules::blob_references_in_data_dir(&data)?;
         let files = if data.join("files").is_dir() || !references.is_empty() {
-            let archive = stage.join("files.tar");
+            let archive = stage.0.join("files.tar");
             package::folder_files_tar_with_references(&data.join("files"), &archive, &references)?;
             Some(archive) } else { None };
         let database = if let Some(source) = present("database.sqlite") {
-            let database = stage.join("database.sqlite");
+            let database = stage.0.join("database.sqlite");
             copies::vacuum_into(&source, &database)?;
             if crate::app_data::search::has_indexes(&Connection::open(&database)?)? {
                 let declaration = read_optional_transform_document(&folder.join("app").join(crate::app_data::search::FILE))?;
@@ -447,7 +446,7 @@ pub async fn import_folder(
         tokio::task::spawn_blocking(move || {
             package::check_components_for_modules(&components, &limits, actions_on) }).await??;
         import_incoming(state, deployment, incoming, target, confirmation, &[HOLDS_DATA]).await }.await;
-    let _ = tokio::fs::remove_dir_all(&stage).await;
+    drop(stage);
     let outcome = result?;
     if matches!(outcome, Outcome::Imported { .. }) && !state.app_recovery.protects(&deployment.id) {
         if let Some(modules) = crate::folder::decide_app_modules(
@@ -1179,6 +1178,14 @@ mod tests {
         crate::copies::operation::check(&root)?;
 
         std::fs::write(&release, good)?;
+        let request = json!({"operation":"restore-backup","backupId":backup.id}).to_string();
+        let refused = crate::admin_database_with(&state, &id, request.as_bytes(), || {
+            assert_eq!(page()?, live_page);
+            anyhow::bail!("The source revision could not move.")
+        }).await;
+        assert_eq!(refused.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(value()?, "live");
+        assert_eq!(page()?, live_page);
         crate::app_data::restore_backup(&state, &id, &backup.id).await?;
         assert_eq!(value()?, "saved");
         assert!(page()?.contains("saved"));

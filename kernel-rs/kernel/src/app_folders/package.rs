@@ -207,7 +207,7 @@ pub async fn export(
         "An export needs {} free transfers. Cancel completed transfers first.",
         component_names.len() + 1);
     let folder = crate::layout::data(&state.data_root, &deployment.id);
-    let scratch = state.data_root.join("transfers").join(format!(".package-{}", Uuid::new_v4()));
+    let scratch = crate::temporary::TemporaryDirectory::create_with_parents(&state.data_root.join("transfers"), ".package-")?;
     let captured = {
         let _publication = crate::AppLock::lock_project_publication(state, &deployment.project_id, &id, false).await;
         let deployment = crate::deployment_by_id(state, &id).await.unwrap_or(deployment);
@@ -227,7 +227,7 @@ pub async fn export(
             _ => file_store::indexed_files(&state.data_root, &deployment.id)
 .await?.unwrap_or_default().iter().map(|(_, size)| size).sum(), };
         require_volume_space(&state.data_root, folder_size(&folder)? + elsewhere, "capture this app")?;
-        let (source, target) = (folder.clone(), scratch.clone());
+        let (source, target) = (folder.clone(), scratch.0.clone());
         let app_folder = crate::layout::folder(&state.data_root, &deployment.id);
         let export_settings = crate::sources::settings_for_export(&state.data_root, &deployment.id).await?;
         let published_snapshot = export_settings.released.clone();
@@ -264,10 +264,7 @@ pub async fn export(
         published_snapshot,
     ) = match captured {
         Ok(value) => value,
-        Err(error_value) => {
-            let _ = tokio::fs::remove_dir_all(&scratch).await;
-            return Err(error_value.context("The export capture failed"));
-        }
+        Err(error_value) => return Err(error_value.context("The export capture failed")),
     };
     let manifest = Manifest {
         format: PACKAGE_FORMAT.into(),
@@ -305,8 +302,9 @@ pub async fn export(
     let mut downloads = serde_json::Map::new();
     let mut failure = None;
     let folder_download = {
-        let folder_tar = scratch.join("folder.tar");
-        let (size, sha256) = copies::checksum_file(&folder_tar)?;
+        let folder_tar = scratch.0.join("folder.tar");
+        let measured = folder_tar.clone();
+        let (size, sha256) = tokio::task::spawn_blocking(move || copies::checksum_file(&measured)).await??;
         (FOLDER_DOWNLOAD.to_owned(), folder_tar, size, sha256) };
     for (name, path, size, sha256) in components.iter().chain(std::iter::once(&folder_download)) {
         let body = json!({"size":size,"sha256":sha256,"projectId":deployment.project_id,
@@ -321,7 +319,7 @@ pub async fn export(
             }
         }
     }
-    let _ = tokio::fs::remove_dir_all(&scratch).await;
+    drop(scratch);
     if let Some(error_value) = failure {
         for created in downloads.values() {
             let id = created["transferId"].as_str().unwrap_or_default();
@@ -678,16 +676,13 @@ pub(crate) fn files_index_from_archive(archive: &Path) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn references_for_archive(archive: &Path, database: Option<&Path>, scratch_root: &Path) -> Result<Vec<crate::modules::BlobReference>> {
-    let scratch = scratch_root.join(format!(".package-inventory-{}", Uuid::new_v4()));
-    let result = (|| {
-        std::fs::create_dir_all(scratch.join("files"))?;
-        if let Some(database) = database.filter(|path| path.is_file()) {
-            std::fs::copy(database, scratch.join("database.sqlite"))?;
-        }
-        std::fs::write(scratch.join("files/index.json"), files_index_from_archive(archive)?)?;
-        crate::modules::blob_references_in_data_dir(&scratch) })();
-    let _ = std::fs::remove_dir_all(scratch);
-    result
+    let scratch = crate::temporary::TemporaryDirectory::create_with_parents(scratch_root, ".package-inventory-")?;
+    std::fs::create_dir(scratch.0.join("files"))?;
+    if let Some(database) = database.filter(|path| path.is_file()) {
+        std::fs::copy(database, scratch.0.join("database.sqlite"))?;
+    }
+    std::fs::write(scratch.0.join("files/index.json"), files_index_from_archive(archive)?)?;
+    crate::modules::blob_references_in_data_dir(&scratch.0)
 }
 
 fn parse_octal(field: &[u8]) -> Result<u64> {

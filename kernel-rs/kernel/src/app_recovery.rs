@@ -794,6 +794,7 @@ impl AppRecovery {
     }
 
     async fn close_app(&self, app_id: &str, next: Offline) -> Result<()> {
+        crate::functions::forget_release(app_id);
         let databases = {
             let mut registry = self.registry();
             if next == Offline::Evicted {

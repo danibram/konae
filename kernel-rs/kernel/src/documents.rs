@@ -379,14 +379,16 @@ struct RenderAttempt {
 
 struct RenderJob {
     attempt: RenderAttempt,
-    input: RenderInput,
+    input: serde_json::Result<RenderInput>,
 }
 
-pub fn claim(db: &Connection) -> rusqlite::Result<Option<(String, i64, String, RenderInput)>> {
-    Ok(claim_render(db)?.map(|job| {
-        let RenderAttempt { key, number, token } = job.attempt;
-        (key, number, token, job.input)
-    }))
+fn stored_input(snapshot: &str, template: String, resources: &str, typst_version: String) -> serde_json::Result<RenderInput> {
+    Ok(RenderInput {
+        snapshot: serde_json::from_str(snapshot)?,
+        template,
+        resources: serde_json::from_str(resources)?,
+        typst_version,
+    })
 }
 
 fn claim_render(db: &Connection) -> rusqlite::Result<Option<RenderJob>> {
@@ -417,12 +419,7 @@ fn claim_render(db: &Connection) -> rusqlite::Result<Option<RenderJob>> {
                     number: row.get("attempt")?,
                     token: row.get("attempt_token")?,
                 },
-                input: RenderInput {
-                    snapshot: serde_json::from_str(&snapshot).unwrap_or(Value::Null),
-                    template: row.get("template")?,
-                    resources: serde_json::from_str(&resources).unwrap_or_default(),
-                    typst_version: row.get("typst_version")?,
-                },
+                input: stored_input(&snapshot, row.get("template")?, &resources, row.get("typst_version")?),
             }) }).optional()?;
     tx.commit()?;
     Ok(job)
@@ -474,12 +471,7 @@ pub(crate) fn check_pending_on_connection(db: &Connection) -> Result<()> {
 )) })?;
         for row in rows {
             let (snapshot, template, resources, version) = row?;
-            let input = RenderInput {
-                snapshot: serde_json::from_str(&snapshot)?,
-                template,
-                resources: serde_json::from_str(&resources)?,
-                typst_version: version,
-            };
+            let input = stored_input(&snapshot, template, &resources, version)?;
             ensure!(
                 serde_json::to_vec(&input)?.len() <= MAX_RENDER_INPUT_BYTES,
                 "A pending Documents issue exceeds the render input limit.");
@@ -651,7 +643,10 @@ async fn run_one(state: &crate::AppState, app: &str) -> Result<bool> {
         return Ok(false);
     };
     let deadline = tokio::time::Instant::now() + RENDER_TIMEOUT;
-    let rendered = state.documents.execute(input, deadline).await;
+    let rendered = match input {
+        Ok(input) => state.documents.execute(input, deadline).await.map_err(anyhow::Error::from),
+        Err(damaged) => Err(anyhow::Error::from(damaged).context("The document's saved input is damaged")),
+    };
     let _operation = state.copies.operations.read().await;
     let _lock = crate::database_lock(state, app).await;
     if !database.is_file() || crate::maintenance::pause(&state.data_root, app).is_some() {
@@ -665,7 +660,7 @@ async fn run_one(state: &crate::AppState, app: &str) -> Result<bool> {
 
     let result = match rendered {
         Ok(ref pdf) => store_rendered(state, app, &database, &attempt, pdf).await,
-        Err(error) => Err(error.into()),
+        Err(error) => Err(error),
     };
     if let Err(error) = result {
         state.app_recovery.ensure_available(app)?;
@@ -896,7 +891,7 @@ mod tests {
                 if active {
                     let job = job.unwrap();
                     assert_eq!(job.attempt.key, "doc-2");
-                    assert_eq!(job.input.snapshot, json!({"id": 2}));
+                    assert_eq!(job.input.unwrap().snapshot, json!({"id": 2}));
                     assert_eq!(job.attempt.number, run as i64 + 1);
                     assert_ne!(job.attempt.token, last_token);
                     last_token = job.attempt.token;
@@ -1069,10 +1064,13 @@ mod tests {
         assert_eq!(original_bytes, pdf);
         assert_eq!(imported_bytes, pdf);
         let imported_db = Connection::open(imported.join("database.sqlite")).unwrap();
-        let recovered = claim(&imported_db).unwrap().unwrap();
-        assert_eq!(recovered.0, "pending-issue");
-        assert_eq!(recovered.3.template, "#text(issue.id)");
-        assert_eq!(recovered.3.resources["fonts/note.txt"], "portable");
+        let recovered = claim_render(&imported_db).unwrap().unwrap();
+        let input = recovered.input.unwrap();
+        assert_eq!(recovered.attempt.key, "pending-issue");
+        assert_eq!(input.template, "#text(issue.id)");
+        assert_eq!(input.resources["fonts/note.txt"], "portable");
+        imported_db.execute("UPDATE __konae_documents SET snapshot_json='{' WHERE issue_key='pending-issue'", []).unwrap();
+        assert!(claim_render(&imported_db).unwrap().unwrap().input.is_err());
         drop(imported_db);
         std::fs::remove_dir_all(root).unwrap();
     }

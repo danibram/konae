@@ -37,6 +37,10 @@ fn pinned() -> std::sync::MutexGuard<'static, HashMap<String, PinnedRelease>> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+pub(crate) fn forget(app: &str) {
+    pinned().remove(app);
+}
+
 fn digest_of(published: &Published) -> String {
     format!(
         "{:x}",

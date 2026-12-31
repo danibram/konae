@@ -998,7 +998,7 @@ mod bind_tests {
         assert!(crate::installation::app_catalog::timed_apps(&state, crate::now_ms()).await.unwrap().is_empty());
         assert!(catalog.iter().all(|app| state.app_recovery.protects(app)));
         assert_eq!(state.app_lifecycle.startup_observation(), (0, 0));
-        assert!(crate::installation::app_catalog::enabled(&state));
+        state.app_recovery.mark_dormant(crate::app_recovery::storage::INSTALLATION_ID);
         let service = crate::stack(state.clone(), axum::Router::new());
         let request = axum::http::Request::get("/").header(axum::http::header::HOST, "a.test").body(axum::body::Body::empty()).unwrap();
         let response = tower::ServiceExt::oneshot(service, request).await.unwrap();

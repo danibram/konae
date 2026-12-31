@@ -5,6 +5,7 @@ pub mod http;
 pub mod invocation;
 mod manifest_artifact;
 mod pinned_release;
+pub(crate) use pinned_release::forget as forget_release;
 pub(crate) mod otlp;
 mod preparation;
 pub mod runtime;
