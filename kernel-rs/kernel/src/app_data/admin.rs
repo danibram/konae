@@ -482,7 +482,7 @@ mod inspect_tests {
         let (state, _) = crate::tests::login_test_state(&root, "private").await;
         let id = state.deployments.read().await.values().next().unwrap().id.clone();
         crate::initialize_database(&database_path(&state, &id)).unwrap();
-        let sql = "SELECT count(*) AS n FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000000) SELECT i FROM n) LIMIT 1";
+        let sql = "SELECT count(*) AS n FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000000) SELECT i FROM n) LIMIT 1";
         let request = json!({"operation":"query","sql":sql}).to_string();
         let query = async {
             let answer = admin_database(&state, &id, request.as_bytes()).await;

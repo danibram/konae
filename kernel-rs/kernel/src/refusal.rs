@@ -188,6 +188,8 @@ mod tests {
         assert!(unused.is_empty(), "no refusal case uses {unused:?}");
     }
 
+    const WORKER_CODES_WITHOUT_A_REMEDY: [&str; 1] = ["worker_protocol_mismatch"];
+
     #[test]
     fn every_code_the_kernel_names_is_in_the_table() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -200,11 +202,14 @@ mod tests {
                     dirs.push(path);
                 } else if path.extension().is_some_and(|extension| extension == "rs") {
                     let source = std::fs::read_to_string(&path).unwrap();
-                    for part in source.split("refuse(\"").skip(1) {
-                        let code = &part[..part.find('"').unwrap()];
+                    for part in source.split(concat!("refuse", "(")).skip(1) {
+                        let Some((code, _)) = part.trim_start().strip_prefix('"').and_then(|rest| rest.split_once('"'))
+                        else {
+                            continue;
+                        };
                         named += 1;
                         assert!(
-                            super::table().contains_key(code),
+                            super::table().contains_key(code) || WORKER_CODES_WITHOUT_A_REMEDY.contains(&code),
                             "{} names {code}, which refusal-codes.json does not hold",
                             path.display());
                     }

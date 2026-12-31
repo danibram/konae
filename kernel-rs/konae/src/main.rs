@@ -237,18 +237,31 @@ mod startup_tests {
 
     #[test]
     fn every_code_konae_names_is_in_the_kernel_table() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_none_or(|extension| extension != "rs") {
-                continue;
-            }
-            let source = std::fs::read_to_string(&path).unwrap();
-            for part in source.split("refuse(\"").skip(1) {
-                let code = &part[..part.find('"').unwrap()];
-                assert!(refusal::table().contains_key(code), "{} names {code}, which refusal-codes.json does not hold", path.display());
+        let mut named = 0;
+        let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    let source = std::fs::read_to_string(&path).unwrap();
+                    for part in source.split(concat!("refuse", "(")).skip(1) {
+                        let Some((code, _)) = part.trim_start().strip_prefix('"').and_then(|rest| rest.split_once('"'))
+                        else {
+                            continue;
+                        };
+                        named += 1;
+                        assert!(
+                            refusal::table().contains_key(code),
+                            "{} names {code}, which refusal-codes.json does not hold",
+                            path.display()
+                        );
+                    }
+                }
             }
         }
+        assert!(named > 0);
     }
 
     #[test]
