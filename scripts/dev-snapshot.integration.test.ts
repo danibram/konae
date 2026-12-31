@@ -4,8 +4,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { buildLocal, initLocal, localKernel } from "./konae";
 import { McpClient } from "../src/mcp/client";
+import { useLocalKernel } from "./local-integration";
 
-test.skipIf(!process.env.KONAE_RUN_LOCAL_DEV_INTEGRATION)("dev pins the web and Functions through another build and keeps local rows on reload", async () => {
+useLocalKernel();
+
+test("dev pins the web and Functions through another build and keeps local rows on reload", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "konae-dev-snapshot-"));
   const settings = await initLocal(root, { name: "Dev snapshot", template: "tasks" });
   const put = (relative: string, value: string) => writeFile(path.join(root, relative), value);

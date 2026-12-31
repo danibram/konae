@@ -3,11 +3,12 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { buildLocal, initLocal } from "./konae";
+import { useLocalKernel } from "./local-integration";
 
-const binary = process.env.KONAE_KERNEL_BIN;
+const binary = useLocalKernel();
 const curl = Bun.which("curl");
 const openssl = Bun.which("openssl");
-const integration = binary && curl && openssl ? test : test.skip;
+const integration = curl && openssl ? test : test.skip;
 
 function freePorts() {
   const servers = Array.from({ length: 3 }, () => Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }));
@@ -60,7 +61,7 @@ integration("a member can upload once through FTPS and only that member can read
       advertisedHost: "127.0.0.1", advertisedPort: ftpsPort, certificate: "cert.pem", privateKey: "key.pem" }), { mode: 0o600 });
     const origin = `http://${settings.slug}.localhost:${httpPort}`;
     const log = Bun.file(path.join(root, "kernel.log"));
-    server = Bun.spawn([binary!], { stdout: "ignore", stderr: log, env: {
+    server = Bun.spawn([binary], { stdout: "ignore", stderr: log, env: {
       ...process.env,
       KONAE_DATA_DIR: installation, KONAE_BIND: "127.0.0.1",
       KONAE_KERNEL_PORT: String(httpPort), KONAE_HOST_SUFFIX: "localhost",

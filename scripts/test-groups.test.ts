@@ -8,7 +8,9 @@ test("Bun runs each integration file once and picks up new nested tests", async 
   const cwd = await mkdtemp(join(tmpdir(), "konae-test-groups-"));
   try {
     const files = [...new Bun.Glob("tests/*.test.ts").scanSync({ cwd: join(import.meta.dir, "..") }), "tests/nested/new.test.ts"];
-    const outside = ["scripts/konae-export.test.ts", "scripts/another.test.ts", "src/outside.test.ts"];
+    const local = ["scripts/konae-export.test.ts", "scripts/new.integration.test.ts"];
+    const remaining = ["scripts/another.test.ts", "src/outside.test.ts"];
+    const outside = [...local, ...remaining];
     for (const file of [...files, ...outside]) {
       await Bun.write(join(cwd, file), `
         import { test } from "bun:test";
@@ -31,9 +33,9 @@ test("Bun runs each integration file once and picks up new nested tests", async 
     for (const group of groups) integrations.push(...await run(group));
     expect(integrations.sort()).toEqual(files.sort());
 
-    const [exportGroup, rest] = otherGroups(true);
-    expect(await run(exportGroup)).toEqual([outside[0]]);
-    expect(await run(rest)).toEqual(outside.slice(1).sort());
+    const [localGroup, rest] = otherGroups(true, cwd);
+    expect(await run(localGroup)).toEqual(local.sort());
+    expect(await run(rest)).toEqual(remaining.sort());
     expect(await run(otherGroups(false)[0])).toEqual(outside.sort());
   } finally {
     await rm(cwd, { force: true, recursive: true });

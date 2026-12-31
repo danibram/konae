@@ -1,8 +1,9 @@
-export function otherGroups(split: boolean): string[][] {
+export function otherGroups(split: boolean, cwd = process.cwd()): string[][] {
   const rest = ["--path-ignore-patterns", "tests/**"];
   if (!split) return [rest];
-  const exportFile = "scripts/konae-export.test.ts";
-  return [[`./${exportFile}`], [...rest, "--path-ignore-patterns", exportFile]];
+  const local = ["scripts/konae-export.test.ts", ...new Bun.Glob("scripts/*.integration.test.ts").scanSync({ cwd })];
+  for (const file of local) rest.push("--path-ignore-patterns", file);
+  return [local.map(file => `./${file}`), rest];
 }
 
 const integrationFile = (name: string) => `./tests/${name}.integration.test.ts`;

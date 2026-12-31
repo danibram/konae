@@ -10,26 +10,21 @@ function run(args: string[], env = process.env) {
   }).exited;
 }
 
-async function integrations() {
+async function runGroups() {
   // Port overrides can put suites from different groups on the same address.
   const customPorts = Object.keys(process.env).some(name => /^KONAE_.*_PORT$/.test(name));
-  if (!parallel || customPorts) {
-    return [await run(["./tests/"])];
-  }
+  const integrations = parallel && !customPorts ? integrationGroups() : [["./tests/"]];
 
   const { buildKernel, kernelBinary } = await import("../examples/replay-support");
   await buildKernel();
   const env = { ...process.env, KONAE_TEST_BUILT_KERNEL: kernelBinary };
-  return Promise.all(integrationGroups().map(group => run(group, env)));
+  return Promise.all([...otherGroups(parallel), ...integrations].map(group => run(group, env)));
 }
 
 const args = Bun.argv.slice(2);
 if (args.length || localTestWorkers === 1) {
   process.exitCode = await run(args);
 } else {
-  const results = await Promise.all([
-    ...otherGroups(parallel).map(group => run(group)),
-    integrations().catch(error => { console.error(error); return [1]; }),
-  ]);
-  process.exitCode = results.flat().find(code => code !== 0) ?? 0;
+  const results = await runGroups();
+  process.exitCode = results.find(code => code !== 0) ?? 0;
 }

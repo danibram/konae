@@ -7,8 +7,9 @@ import path from "node:path";
 import { packageComponentFiles, type PackageComponentName } from "../src/lib/portable-package";
 import { acquireLocalLifecycleLock, buildLocal, initLocal, localKernel, readSettings, resetData } from "./konae";
 import { PULL_DIRECTORY, readPulled, type Pulled } from "./pull";
+import { useLocalKernel } from "./local-integration";
 
-const enabled = process.env.KONAE_RUN_LOCAL_RESET_INTEGRATION === "1";
+useLocalKernel();
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
@@ -122,7 +123,7 @@ async function createPull(root: string, settings: { id: string; visibility: "pub
   return (await readPulled(root))!;
 }
 
-test.skipIf(!enabled)("compiled Kernel resets a fresh app and keeps an empty backup under the lifecycle lock", async () => {
+test("compiled Kernel resets a fresh app and keeps an empty backup under the lifecycle lock", async () => {
   const { root, settings, kernel } = await appFolder("Empty reset");
   expect(await readFile(path.join(root, "data/database.sqlite")).then(() => true, () => false)).toBe(false);
   const record = await resetData(root, kernel, undefined);
@@ -137,7 +138,7 @@ test.skipIf(!enabled)("compiled Kernel resets a fresh app and keeps an empty bac
   finally { await release(); }
 });
 
-test.skipIf(!enabled)("compiled Kernel imports raw verified data and retires only this app's pending effects with rollback", async () => {
+test("compiled Kernel imports raw verified data and retires only this app's pending effects with rollback", async () => {
   const { root, settings, kernel } = await appFolder("Reset import");
   await startAndStop(kernel, async (port) => {
     const host = `${settings.slug}.localhost:${port}`;

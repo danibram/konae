@@ -6,11 +6,14 @@ import path from "node:path";
 import { packageComponentFiles } from "../src/lib/portable-package";
 import { bootLocalKernel, importWithLocalKernel, rehearsePulledSnapshot } from "./rehearse";
 import { buildLocal, initLocal, localKernel, readSettings } from "./konae";
+import { useLocalKernel } from "./local-integration";
 
 const fixtureRoots: string[] = [];
 afterEach(async () => { for (const root of fixtureRoots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
-test.skipIf(!process.env.KONAE_REHEARSAL_KERNEL_BIN)("Kernel rehearsal checks the current candidate against pulled data and leaves both copies alone", async () => {
+useLocalKernel();
+
+test("Kernel rehearsal checks the current candidate against pulled data and leaves both copies alone", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "konae-rehearsal-kernel-"));
   fixtureRoots.push(root);
   await initLocal(root, { name: "Rehearsal", template: "tasks" });

@@ -5,11 +5,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { buildLocal, fingerprintLocal, initLocal, localKernel, readSettings } from "./konae";
 import { bootLocalKernel } from "./rehearse";
+import { useLocalKernel } from "./local-integration";
 
+const binary = useLocalKernel(process.env.KONAE_SCHEMA_KERNEL_BIN);
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
-test.skipIf(!process.env.KONAE_SCHEMA_KERNEL_BIN)("schema fingerprints read source or data without creating an app runtime", async () => {
+test("schema fingerprints read source or data without creating an app runtime", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "konae-schema-cli-"));
   roots.push(root);
   await mkdir(path.join(root, "app"));
@@ -23,7 +25,7 @@ test.skipIf(!process.env.KONAE_SCHEMA_KERNEL_BIN)("schema fingerprints read sour
   db.close();
   const before = await readFile(database);
   const previous = process.env.KONAE_KERNEL_BIN;
-  process.env.KONAE_KERNEL_BIN = process.env.KONAE_SCHEMA_KERNEL_BIN;
+  process.env.KONAE_KERNEL_BIN = binary;
   try {
     const source = await fingerprintLocal(root);
     expect(source).toMatch(/^sha256:[a-f0-9]{64}$/);
@@ -39,13 +41,13 @@ test.skipIf(!process.env.KONAE_SCHEMA_KERNEL_BIN)("schema fingerprints read sour
   } finally { if (previous === undefined) delete process.env.KONAE_KERNEL_BIN; else process.env.KONAE_KERNEL_BIN = previous; } });
 
 
-test.skipIf(!process.env.KONAE_SCHEMA_KERNEL_BIN)("test-mode restart applies a schema-only edit with unchanged build files", async () => {
+test("test-mode restart applies a schema-only edit with unchanged build files", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "konae-schema-restart-"));
   roots.push(root);
   await initLocal(root, { name: "Schema restart", template: "tasks" });
   const settings = await readSettings(root);
   const previous = process.env.KONAE_KERNEL_BIN;
-  process.env.KONAE_KERNEL_BIN = process.env.KONAE_SCHEMA_KERNEL_BIN;
+  process.env.KONAE_KERNEL_BIN = binary;
   try {
     await buildLocal(root, { development: true });
     const beforeBuild = await readFile(path.join(root, "dist/index.html"));
@@ -62,13 +64,13 @@ test.skipIf(!process.env.KONAE_SCHEMA_KERNEL_BIN)("test-mode restart applies a s
     expect(result.rows).toEqual([{ title: "keep this row", note: null }]);
   } finally { if (previous === undefined) delete process.env.KONAE_KERNEL_BIN; else process.env.KONAE_KERNEL_BIN = previous; } });
 
-test.skipIf(!process.env.KONAE_SCHEMA_KERNEL_BIN)("local startup confirms a data transformation and applies it once across restarts", async () => {
+test("local startup confirms a data transformation and applies it once across restarts", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "konae-transform-restart-"));
   roots.push(root);
   await initLocal(root, { name: "Transform restart", template: "tasks" });
   const settings = await readSettings(root);
   const previous = process.env.KONAE_KERNEL_BIN;
-  process.env.KONAE_KERNEL_BIN = process.env.KONAE_SCHEMA_KERNEL_BIN;
+  process.env.KONAE_KERNEL_BIN = binary;
   try {
     await buildLocal(root, { development: true });
     const kernel = await localKernel(root, settings, { build: false });
