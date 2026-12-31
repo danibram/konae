@@ -190,10 +190,10 @@ impl Repository {
     /// themselves, so they still restore it.
     pub async fn retire_head(&self) -> Result<()> {
         self.ensure_layout_2()?;
-        let Some(current) = self.read_head().await? else { return Ok(()) };
-        if current.head.until_ms > now_ms()? {
-            return Err(LeaseHeld.into());
+        if !self.has_head().await? {
+            return Ok(());
         }
+        self.claim().await?;
         self.client.delete_object().bucket(&self.bucket).key(self.object_name("head")).send().boxed().await
             .with_context(|| format!("Could not retire the head of {}.", self.scope))?;
         Ok(())

@@ -910,6 +910,11 @@ struct SavedEnvelope {
     path: PathBuf,
 }
 
+struct SealedPut {
+    request: aws_sdk_s3::operation::put_object::builders::PutObjectFluentBuilder,
+    plaintext_sha256: String,
+}
+
 impl Repository {
     pub fn new(
         client: Client,
@@ -1183,7 +1188,7 @@ impl Repository {
                         if writes.len() == OBJECT_WRITES {
                             writes.try_next().await?;
                         }
-                        writes.push(self.put_app_data(key.clone(), sha256.clone(), bytes));
+                        writes.push(self.put_app_data(key.clone(), bytes));
                         stored.insert(sha256.clone(), key.clone());
                         key
                     }
@@ -2228,16 +2233,9 @@ impl Repository {
         Some(format!("{app}/{UPLOADS}"))
     }
 
-    async fn put_app_data(&self, key: String, sha256: String, bytes: Vec<u8>) -> Result<()> {
-        let result = self.prepare_conditional_put(&key, bytes, None)?.send().boxed().await;
-        match result {
-            Ok(_) => Ok(()),
-            Err(failure) if crate::s3_status(&failure) == Some(412) => {
-                self.get_verified(&key, &sha256, APP_BLOCK_BYTES).await?;
-                Ok(())
-            }
-            Err(failure) => Err(failure).context("Could not write immutable app-cut block."),
-        }
+    async fn put_app_data(&self, key: String, bytes: Vec<u8>) -> Result<()> {
+        self.put_confirmed(&key, bytes).await.context("Could not write immutable app-cut block.")?;
+        Ok(())
     }
 
     async fn keep_recovery_current(&self, lease: &mut Lease) -> Result<()> {
@@ -2700,17 +2698,21 @@ impl Repository {
     fn prepare_conditional_put(
         &self, key: &str, bytes: Vec<u8>, etag: Option<&str>,
     ) -> Result<aws_sdk_s3::operation::put_object::builders::PutObjectFluentBuilder> {
+        Ok(self.seal_conditional_put(key, bytes, etag)?.request)
+    }
+
+    fn seal_conditional_put(&self, key: &str, bytes: Vec<u8>, etag: Option<&str>) -> Result<SealedPut> {
         let plaintext_sha256 = hex::encode(Sha256::digest(&bytes));
         let encrypted = self.key.seal(&self.scope, key, self.encode(bytes)?)?;
         let ciphertext_sha256 = hex::encode(Sha256::digest(&encrypted));
         let checksum = STANDARD.encode(hex::decode(&ciphertext_sha256)?);
         let request = self.client.put_object().bucket(&self.bucket)
             .key(format!("{}/{key}", self.scope))
-            .metadata("konae-plaintext-sha256", plaintext_sha256)
+            .metadata("konae-plaintext-sha256", &plaintext_sha256)
             .metadata("konae-ciphertext-sha256", ciphertext_sha256)
             .checksum_sha256(checksum)
             .body(encrypted.into());
-        Ok(crate::put_if_current(request, etag))
+        Ok(SealedPut { request: crate::put_if_current(request, etag), plaintext_sha256 })
     }
 
     async fn put_object(&self, group: &str, bytes: Vec<u8>) -> Result<Object> {
@@ -2718,15 +2720,24 @@ impl Repository {
     }
 
     async fn put_named(&self, key: String, bytes: Vec<u8>) -> Result<Object> {
-        let sha256 = hex::encode(Sha256::digest(&bytes));
-        self.put_immutable(&key, bytes).await?;
+        let sha256 = self.put_confirmed(&key, bytes).await?;
         Ok(Object { key, sha256 })
     }
 
-    async fn put_immutable(&self, key: &str, bytes: Vec<u8>) -> Result<()> {
-        self.prepare_conditional_put(key, bytes, None)?
-            .send().boxed().await.context("Could not write immutable durable database object.")?;
-        Ok(())
+    async fn put_confirmed(&self, key: &str, bytes: Vec<u8>) -> Result<String> {
+        let size = bytes.len();
+        let SealedPut { request, plaintext_sha256 } = self.seal_conditional_put(key, bytes, None)?;
+        let Err(upload) = request.send().boxed().await else {
+            return Ok(plaintext_sha256);
+        };
+        let upload = anyhow::Error::from(upload);
+        // The local copy cache cannot confirm that S3 still has the reserved key.
+        let (_, stored, _) = self.fetch_envelope(key, size, None).await
+            .with_context(|| format!("Could not confirm {key} after its upload failed: {upload:#}"))?
+            .with_context(|| format!("Could not write immutable durable database object {key}: {upload:#}"))?;
+        ensure!(hex::encode(Sha256::digest(&stored)) == plaintext_sha256,
+            "Stored immutable object {key} has other contents.");
+        Ok(plaintext_sha256)
     }
 
     async fn get_verified(&self, key: &str, sha256: &str, limit: usize) -> Result<Vec<u8>> {

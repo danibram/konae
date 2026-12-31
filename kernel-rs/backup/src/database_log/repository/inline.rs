@@ -1,5 +1,4 @@
 use super::*;
-use futures_util::FutureExt;
 
 pub(super) const INLINE_FORMAT: u32 = 2;
 const MAX_PAYLOAD: usize = 128 * 1024;
@@ -297,7 +296,9 @@ impl Repository {
         for upload in uploads {
             match upload {
                 SegmentUpload::EmbeddedTail(tail, payload) => self.store_inline_segment(&tail, payload).await?,
-                SegmentUpload::New(key, payload) => self.put_immutable(&key, payload).await?,
+                SegmentUpload::New(key, payload) => {
+                    self.put_named(key, payload).await?;
+                }
             }
         }
         Ok(head)
@@ -361,19 +362,8 @@ impl Repository {
 
     async fn store_inline_segment(&self, tail: &SegmentRef, payload: Vec<u8>) -> Result<()> {
         ensure!(self.saved.is_none(), "Cannot write to a saved history.");
-        let object = &tail.object;
-        let request = self.prepare_conditional_put(&object.key, payload, None)?;
-        if let Err(upload) = request.send().boxed().await {
-            // The local copy cache cannot confirm that S3 still has the reserved key.
-            let (_, stored, _) = self
-                .fetch_envelope(&object.key, SEGMENT_OBJECT_BYTES, None)
-                .await?
-                .with_context(|| format!("Could not confirm immutable WAL segment: {upload}"))?;
-            ensure!(
-                hex::encode(Sha256::digest(&stored)) == object.sha256,
-                "Stored WAL segment checksum differs."
-            );
-        }
+        let stored = self.put_confirmed(&tail.object.key, payload).await?;
+        ensure!(stored == tail.object.sha256, "Stored WAL segment checksum differs.");
         Ok(())
     }
 }
