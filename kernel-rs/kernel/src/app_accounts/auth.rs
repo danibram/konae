@@ -161,6 +161,7 @@ pub struct AuthSession {
 #[derive(Debug)]
 pub enum AuthError {
     InvalidEmail,
+    InvalidCursor,
     WeakPassword,
     InvalidCredentials,
     EmailTaken,
@@ -183,6 +184,7 @@ impl fmt::Display for AuthError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidEmail => write!(f, "Enter a valid email address."),
+            Self::InvalidCursor => write!(f, "Invalid cursor. Pass back the nextCursor of an earlier page."),
             Self::WeakPassword => write!(f, "Password must contain 8 to 1024 bytes."),
             Self::InvalidCredentials => write!(f, "Email or password is incorrect."),
             Self::EmailTaken => write!(f, "An account with that email already exists."),

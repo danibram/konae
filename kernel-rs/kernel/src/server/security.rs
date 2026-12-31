@@ -177,8 +177,11 @@ pub async fn from_app_origin(state: &AppState, headers: &HeaderMap) -> bool {
 }
 
 pub async fn headers(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
-    let publication = crate::routing::deployment_for_request(&state, request.headers(), request.uri().path()).await
-        .map(|deployment| PublicationHeaders::from_deployment(&state, &deployment));
+    let deployment = match crate::routing::deployment_for_request(&state, request.headers(), request.uri().path()).await {
+        Ok(deployment) => deployment,
+        Err(failure) => return address_unavailable(&failure),
+    };
+    let publication = deployment.map(|deployment| PublicationHeaders::from_deployment(&state, &deployment));
     if state.execution_mode.is_test() && publication.is_some() {
         request.headers_mut().remove(header::IF_NONE_MATCH);
     }
@@ -191,6 +194,13 @@ pub async fn headers(State(state): State<AppState>, mut request: Request, next: 
         Err(_) => (platform_error(StatusCode::INTERNAL_SERVER_ERROR, "Page is too large to serve."), true),
     };
     isolate_response(response.headers_mut(), hsts, noindex);
+    response
+}
+
+pub(crate) fn address_unavailable(failure: &anyhow::Error) -> Response {
+    eprintln!("The address of a request could not be read: {failure:#}");
+    let mut response = platform_error(StatusCode::SERVICE_UNAVAILABLE, "This address is unavailable for a moment. Try again.");
+    isolate_response(response.headers_mut(), None, true);
     response
 }
 

@@ -263,7 +263,7 @@ pub fn cookie_secure(name: &str) -> &'static str {
 
 pub fn auth_error(error_value: AuthError) -> Response {
     let status = match error_value {
-        AuthError::InvalidEmail | AuthError::WeakPassword => StatusCode::BAD_REQUEST,
+        AuthError::InvalidEmail | AuthError::InvalidCursor | AuthError::WeakPassword => StatusCode::BAD_REQUEST,
         AuthError::EmailTaken | AuthError::AccountExists => StatusCode::CONFLICT,
         AuthError::InvitedEmailDiffers => StatusCode::FORBIDDEN,
         AuthError::InvalidCredentials => StatusCode::UNAUTHORIZED,

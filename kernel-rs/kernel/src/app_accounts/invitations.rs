@@ -755,9 +755,13 @@ fn list_users(
 }
 
 fn list_invitations(db: &Connection, cursor: Option<&str>, limit: usize) -> Result<Value, AuthError> {
-    let (before_at, before_id) = cursor
-        .and_then(|value| value.split_once(':'))
-.and_then(|(at, id)| at.parse::<i64>().ok().map(|at| (at, id.to_owned()))).unwrap_or((i64::MAX, String::new()));
+    let (before_at, before_id) = match cursor {
+        None => (i64::MAX, ""),
+        Some(cursor) => cursor.split_once(':')
+            .and_then(|(at, id)| Some((at.parse::<i64>().ok()?, id)))
+            .filter(|(_, id)| !id.is_empty())
+            .ok_or(AuthError::InvalidCursor)?,
+    };
     let now = auth::now_seconds();
     let sql = "SELECT i.id, i.email, i.state, i.inviter, i.created_at, i.expires_at, i.accepted_at, i.revoked_at,
                     i.delivery, i.sends, c.token_hash IS NOT NULL, c.expires_at, u.state = 'active'
@@ -1645,6 +1649,10 @@ mod tests {
         assert!(matches!(answer(pending.clone()).await, Err(AuthError::InvalidChallenge)), "the old link fails at the destination");
         let listed = run(&fixture.state, &imported, &Inviter { id: OWNER.into(), email: None }, "app_invitations_list", &json!({"limit": 1})).await.unwrap();
         let rest = run(&fixture.state, &imported, &Inviter { id: OWNER.into(), email: None }, "app_invitations_list", &json!({"cursor": listed["nextCursor"]})).await.unwrap();
+        for damaged in ["x", "1700000000", "1700000000:", "later:id"] {
+            let refused = run(&fixture.state, &imported, &Inviter { id: OWNER.into(), email: None }, "app_invitations_list", &json!({"cursor": damaged})).await.unwrap_err();
+            assert!(refused.to_string().contains("Invalid cursor."), "{damaged}: {refused}");
+        }
         let mut statuses: Vec<(String, String)> = [&listed, &rest]
             .iter()
             .flat_map(|page| page["invitations"].as_array().unwrap().clone())

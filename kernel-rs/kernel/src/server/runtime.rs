@@ -716,7 +716,7 @@ pub async fn runtime_call(
             let source = transfer_path(state, id)?;
             let mut result = response_value(files::upload_from_path(state, headers, upload, &source).await).await?;
             result.as_object_mut().unwrap().remove("url");
-            crate::transfers::store(state)?.execute("INSERT INTO file_receipts(transfer_id,principal,request_hash,body) VALUES(?1,?2,?3,?4)",params![id,principal,request_hash,result.to_string()])?;
+            crate::transfers::store(state)?.execute("INSERT INTO file_receipts(transfer_id,principal,request_hash,body,created) VALUES(?1,?2,?3,?4,?5)",params![id,principal,request_hash,result.to_string(),now_ms()])?;
             if let Some(deployment) = app {
                 if counted(state, deployment, headers).await {
                     crate::usage::count(&state.data_root, deployment, crate::usage::Operation::Upload);

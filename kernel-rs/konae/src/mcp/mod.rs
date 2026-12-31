@@ -1308,7 +1308,7 @@ async fn dispatch_admin_call(
         "modules_read" => {
             let deployment = owned_deployment(state, owner, a["projectId"].as_str().unwrap_or_default(), "read").await?;
             let mut value = kernel::modules::read(state, &deployment);
-            value["modules"]["auth"]["current"] = sign_in_methods_value(state, &deployment);
+            value["modules"]["auth"]["current"] = sign_in_methods_value(state, &deployment)?;
             Ok(value) } "module_set" => { let id = a["projectId"].as_str().unwrap_or_default();
             let module = a["module"].as_str().unwrap_or_default();
             let scope = kernel::modules::configuration_permission(module).ok_or_else(|| anyhow::Error::new(kernel::refusal::refuse("module.unknown", format!("Unknown module {module}."))))?;
@@ -1518,8 +1518,8 @@ pub(super) fn inviter_email(state: &Konae, owner_id: &str) -> Option<String> {
     db.query_row("SELECT email FROM app_users WHERE id = ?1", [owner_id], |row| row.get(0)).optional().ok().flatten()
 }
 
-fn sign_in_methods_value(state: &Konae, deployment: &Deployment) -> Value {
-    let client = super::google::client_set(state, deployment);
+fn sign_in_methods_value(state: &Konae, deployment: &Deployment) -> Result<Value> {
+    let client = super::google::client_set(state, deployment)?;
     let mut offered = deployment.sign_in_methods.clone();
     if !super::google::offered(state, deployment) {
         offered.retain(|method| *method != SignInMethod::Google);
@@ -1536,7 +1536,7 @@ fn sign_in_methods_value(state: &Konae, deployment: &Deployment) -> Value {
     if deployment.sign_in_methods.contains(&SignInMethod::Google) && !client.complete() {
         value["notice"] = json!(GOOGLE_CLIENT_MISSING);
     }
-    value
+    Ok(value)
 }
 
 const GOOGLE_CLIENT_MISSING: &str = "This app asks for Google sign-in, but its Google client ID and client secret are not set on this installation, so its sign-in page omits Google. Set both, and add this app's redirect URIs to the Google client. Until then, people who signed in with Google sign in with a password, or set one with Forgot your password.";
@@ -3036,12 +3036,12 @@ mod tests {
             vec![SignInMethod::Password, SignInMethod::Google]);
 
         deployment.sign_in_methods = vec![SignInMethod::Password, SignInMethod::Google];
-        let value = sign_in_methods_value(&state, &deployment);
+        let value = sign_in_methods_value(&state, &deployment).unwrap();
         assert_eq!(value["googleClient"], json!({"clientIdSet": true, "clientSecretSet": true}));
         assert_eq!(value["offered"], json!(["password", "google"]));
         let mut mixed = deployment.clone();
         mixed.sign_in_methods = requested_sign_in_methods(&state, &deployment, &json!(["password","google","passkey"])).unwrap();
-        assert_eq!(sign_in_methods_value(&state, &mixed)["offered"], json!(["password","google","passkey"]));
+        assert_eq!(sign_in_methods_value(&state, &mixed).unwrap()["offered"], json!(["password","google","passkey"]));
         assert_eq!(value["redirectUris"], json!(["http://practice.localhost:8790/_konae/auth/google/callback"]));
         assert!(!value.to_string().contains("GOCSPX"));
 
@@ -3049,10 +3049,10 @@ mod tests {
         assert_eq!(deleted.unwrap_err().to_string(), "Google sign-in is on for this app and needs google_client_secret. Turn Google off before deleting it.");
 
         db.execute("DELETE FROM secrets", []).unwrap();
-        let value = sign_in_methods_value(&state, &deployment);
+        let value = sign_in_methods_value(&state, &deployment).unwrap();
         assert_eq!((value["methods"].clone(), value["offered"].clone()), (json!(["password", "google"]), json!(["password"])));
         assert_eq!(value["notice"], GOOGLE_CLIENT_MISSING);
-        assert_eq!(sign_in_methods_value(&state, &mixed)["offered"], json!(["password","passkey"]));
+        assert_eq!(sign_in_methods_value(&state, &mixed).unwrap()["offered"], json!(["password","passkey"]));
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -9,11 +9,11 @@ pub async fn deployment_for(state: &AppState, headers: &HeaderMap) -> Option<Dep
 }
 
 pub async fn deployment_for_host(state: &AppState, headers: &HeaderMap) -> Option<Deployment> {
-    shared_for_host(state, headers).await.as_deref().cloned()
+    shared_for_host(state, headers).await.ok().flatten().as_deref().cloned()
 }
 
 pub(crate) async fn shared_deployment_for(state: &AppState, headers: &HeaderMap) -> Option<Arc<Deployment>> {
-    if let Some(deployment) = shared_for_host(state, headers).await { return Some(deployment); }
+    if let Some(deployment) = shared_for_host(state, headers).await.ok().flatten() { return Some(deployment); }
     let id = path::resolved_deployment_id(headers)?;
     state.deployments.read().await.shared_by_id(id)
 }
@@ -33,23 +33,28 @@ impl LikelyApp {
     }
 }
 
-async fn shared_for_host(state: &AppState, headers: &HeaderMap) -> Option<Arc<Deployment>> {
-    let host = headers.get(header::HOST)?.to_str().ok()?.split(':').next()?;
+async fn shared_for_host(state: &AppState, headers: &HeaderMap) -> anyhow::Result<Option<Arc<Deployment>>> {
+    let Some(host) = headers.get(header::HOST).and_then(|host| host.to_str().ok()?.split(':').next()) else {
+        return Ok(None);
+    };
     if domain::Rules::of(state).installation_hosts.iter().any(|own| own.eq_ignore_ascii_case(host.trim_end_matches('.'))) {
-        return None;
+        return Ok(None);
     }
-    if let Some(deployment) = state.deployments.read().await.shared_by_host(host) { return Some(deployment); }
+    if let Some(deployment) = state.deployments.read().await.shared_by_host(host) { return Ok(Some(deployment)); }
 
     let id = if crate::installation::app_catalog::enabled(state) {
-        crate::installation::app_catalog::route(state, "host", host).await.ok().flatten()?
+        crate::installation::app_catalog::route(state, "host", host).await?
     } else {
-        domain::serving(state, host)?
+        domain::serving(state, host)
     };
-    state.deployments.read().await.shared_by_id(&id)
+    let Some(id) = id else { return Ok(None) };
+    Ok(state.deployments.read().await.shared_by_id(&id))
 }
 
-pub(crate) async fn deployment_for_request(state: &AppState, headers: &HeaderMap, path: &str) -> Option<Arc<Deployment>> {
-    if let Some(deployment) = shared_for_host(state, headers).await { return Some(deployment); }
-    let id = path::resolve(state, headers, path).await?.deployment_id?;
-    state.deployments.read().await.shared_by_id(&id)
+pub(crate) async fn deployment_for_request(state: &AppState, headers: &HeaderMap, path: &str) -> anyhow::Result<Option<Arc<Deployment>>> {
+    if let Some(deployment) = shared_for_host(state, headers).await? { return Ok(Some(deployment)); }
+    let Some(id) = path::resolve(state, headers, path).await?.and_then(|found| found.deployment_id) else {
+        return Ok(None);
+    };
+    Ok(state.deployments.read().await.shared_by_id(&id))
 }
