@@ -263,10 +263,7 @@ impl Transport for SmtpTransport {
                 Err(error_value) => return SendOutcome::Rejected(format!("message could not be built: {error_value}")),
             };
             match self.mailer.send(message).await {
-                Ok(response) => SendOutcome::Accepted {
-                    provider_id: response.first_line().map(|line| line.chars().take(200).collect()),
-                    delivered: false,
-                },
+                Ok(_) => SendOutcome::Accepted { provider_id: None, delivered: false },
                 Err(error_value) => {
                     let code = error_value.status().map(|code| code.to_string()).unwrap_or_default();
                     if code == "530" || code == "535" {
