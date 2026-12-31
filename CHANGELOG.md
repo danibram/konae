@@ -24,7 +24,9 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - When an MCP write is refused before it changes anything, such as an expired release plan or a stale source revision, the agent can continue with its next write. It no longer waits for the owner to acknowledge an unknown result.
 - A failed owner sign-out now answers `503` instead of reporting success. MCP answers `503` instead of `401` when the Kernel cannot read a credential, so a client keeps a valid token.
 - Long owner queries and backups no longer pause other requests on the same worker thread.
+- A request that arrives while a database gives up its S3 writer lease is now refused. It could wait forever.
 - Finished file receipts and expired sign-in grants of app MCP clients are now deleted. Upload receipts last 24 hours.
+- `KONAE_FILE_MAX_BYTES` must now be below 8 GiB, the largest file an export can hold. The Kernel refuses to start with a higher value.
 
 ## [0.35.2] - 2026-12-31
 
