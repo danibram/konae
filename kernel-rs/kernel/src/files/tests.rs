@@ -350,6 +350,25 @@ async fn a_deleted_file_frees_its_quota_and_reads_as_missing(s3: bool) {
 }
 
 #[tokio::test]
+async fn a_file_the_store_cannot_read_is_not_reported_as_missing() {
+    let root = crate::tests::TempRoot::new("konae-file-unreadable");
+    let (state, visitor) = login_on(&root, "public", false).await;
+    let deployment = state.deployments.read().await.values().next().cloned().unwrap();
+    let (alice, _) = signed_in(&state, &deployment.id, &visitor, "alice@example.test");
+    let id = upload(&state, &alice, 2, Some("public")).await;
+    let folder = crate::layout::files(&root, &deployment.id);
+    let set_aside = root.join("files-set-aside");
+    let read = || serve_file(State(state.clone()), AxumPath(id.clone()), visitor.clone());
+
+    std::fs::rename(&folder, &set_aside).unwrap();
+    std::fs::write(&folder, b"not a folder").unwrap();
+    assert_eq!(read().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    std::fs::remove_file(&folder).unwrap();
+    std::fs::rename(&set_aside, &folder).unwrap();
+    assert_eq!(read().await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn a_failed_blob_delete_does_not_restore_the_index_entry() {
     let root = std::env::temp_dir().join(format!("konae-file-delete-failure-{}", Uuid::new_v4()));
     let (state, visitor) = login_on(&root, "public", false).await;

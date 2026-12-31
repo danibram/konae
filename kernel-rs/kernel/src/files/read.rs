@@ -125,7 +125,8 @@ impl FileReadError {
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "File exceeds the read limit.",
             ),
-            Self::Index | Self::BlobMissing | Self::Store => file_not_found(),
+            Self::BlobMissing => file_not_found(),
+            Self::Index | Self::Store => error(StatusCode::SERVICE_UNAVAILABLE, "The file could not be read. Try again."),
             Self::Unavailable(message) => error(StatusCode::SERVICE_UNAVAILABLE, &message),
         }
     }

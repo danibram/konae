@@ -1108,6 +1108,11 @@
               "source": "kernel"
             },
             {
+              "message": "The file could not be read. Try again.",
+              "when": "reading the path, when the Kernel cannot read the file index or the stored bytes (503)",
+              "source": "kernel"
+            },
+            {
               "message": "authentication-required",
               "when": "reading the path on a private Deployment without a session (401)",
               "source": "kernel"

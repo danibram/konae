@@ -435,6 +435,11 @@ async fn a_server_action_renders_a_pdf_and_the_named_rule_separates_accounts() {
     let refused = get(alice.clone()).await;
     assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(axum::body::to_bytes(refused.into_body(), 1000).await.unwrap(), "Stored document size does not match its record.");
+
+    db.execute_batch("ALTER TABLE invoices RENAME TO moved_invoices").unwrap();
+    let unreadable = get(alice).await;
+    assert_eq!(unreadable.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(axum::body::to_bytes(unreadable.into_body(), 1000).await.unwrap(), "The document could not be read. Try again.");
 }
 
 #[tokio::test]

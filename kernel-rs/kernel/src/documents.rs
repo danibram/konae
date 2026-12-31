@@ -147,7 +147,8 @@ async fn authorize(state: &crate::AppState, key: String, headers: &HeaderMap) ->
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         ).optional()?;
         Ok(row) }).await;
-    let (_, stored_rule, file, size) = record.ok().and_then(Result::ok).flatten()
+    let (_, stored_rule, file, size) = record.map_err(anyhow::Error::from).flatten()
+        .map_err(|failure| document_unreadable(&deployment.id, &failure))?
 .filter(|(release, _, _, _)| !release.is_empty()).ok_or_else(document_missing)?;
     let rule = serde_json::from_str::<crate::ActionDefinition>(&stored_rule).ok()
 .filter(|rule| rule.kind == "query" && rule.access == "authenticated").ok_or_else(rule_unavailable)?;
@@ -155,8 +156,9 @@ async fn authorize(state: &crate::AppState, key: String, headers: &HeaderMap) ->
         .map_err(|_| rule_unavailable())?;
     let permit = state.guards.statement_permit(&deployment.id).await
         .map_err(crate::integrations::http::rate_limited)?;
-    let allowed = app_lock.run_sql(state, &rule, params, permit, crate::actions::SqlExecution::Standard).await
-        .is_ok_and(|result| result.answer.as_array().is_some_and(|rows| !rows.is_empty()));
+    let answer = app_lock.run_sql(state, &rule, params, permit, crate::actions::SqlExecution::Standard).await
+        .map_err(|failure| document_unreadable(&deployment.id, &failure))?.answer;
+    let allowed = answer.as_array().is_some_and(|rows| !rows.is_empty());
     if !allowed {
         return Err(document_missing());
     }
@@ -167,12 +169,18 @@ async fn authorize(state: &crate::AppState, key: String, headers: &HeaderMap) ->
 impl IssuedPdf {
     async fn open(self, state: &crate::AppState) -> Result<(Blob, Option<String>), Response> {
         let digest = state.app_recovery.confirmed_blob_digest(&self.app, &self.file, self.size).await;
-        let blob = state.files.store.get(&self.app, &self.file, None).await.ok().flatten().ok_or_else(document_missing)?;
+        let blob = state.files.store.get(&self.app, &self.file, None).await
+            .map_err(|failure| document_unreadable(&self.app, &failure))?.ok_or_else(document_missing)?;
         if blob.length != self.size || blob.length > MAX_PDF_BYTES {
             return Err((StatusCode::INTERNAL_SERVER_ERROR, "Stored document size does not match its record.").into_response());
         }
         Ok((blob, digest.map_err(|_| unverified_document())?))
     }
+}
+
+fn document_unreadable(app: &str, failure: &anyhow::Error) -> Response {
+    eprintln!("Could not read an issued document of {app}: {failure:#}");
+    (StatusCode::SERVICE_UNAVAILABLE, "The document could not be read. Try again.").into_response()
 }
 
 fn unverified_document() -> Response {
