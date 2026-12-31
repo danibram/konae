@@ -185,17 +185,15 @@ pub(crate) fn tick(
     if due.is_empty() {
         return false;
     }
-    if !running.lock().unwrap_or_else(|error| error.into_inner()).insert(deployment.id.clone()) {
-        return true;
-    }
-    let (state, deployment, running) = (state.clone(), deployment.clone(), running.clone());
+    let Some(turn) = crate::schedule::AppTurn::claim(running, &deployment.id) else { return true };
+    let (state, deployment) = (state.clone(), deployment.clone());
     tokio::spawn(async move {
+        let _turn = turn;
         for id in due {
             if let Err(error) = run(&state, &deployment, &id, at, false).await {
                 eprintln!("Cron {id} on Deployment {} failed. {error:#}", deployment.id);
             }
         }
-        running.lock().unwrap_or_else(|error| error.into_inner()).remove(&deployment.id);
     });
     true
 }

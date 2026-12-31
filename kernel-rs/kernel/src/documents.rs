@@ -404,7 +404,7 @@ fn claim_render(db: &Connection) -> rusqlite::Result<Option<RenderJob>> {
              ORDER BY created_at,issue_key LIMIT 1
            )),
            (SELECT issue_key FROM __konae_documents WHERE state='failed'
-            ORDER BY created_at,issue_key LIMIT 1)
+            ORDER BY attempt,created_at,issue_key LIMIT 1)
          )
          RETURNING issue_key,attempt,attempt_token,snapshot_json,template,resources_json,typst_version",
         [token],
@@ -915,6 +915,26 @@ mod tests {
                 samples[(N * 95).div_ceil(100) - 1]
             );
         }
+    }
+
+    #[test]
+    fn a_render_that_keeps_failing_does_not_hold_back_another() {
+        let db = Connection::open_in_memory().unwrap();
+        ensure_schema(&db).unwrap();
+        let tx = db.unchecked_transaction().unwrap();
+        crate::execution::prepare_effect(&tx, &effect(1700, "r1")).unwrap();
+        tx.commit().unwrap();
+        db.execute_batch(
+            "CREATE TEMP TABLE another AS SELECT * FROM __konae_documents;
+             UPDATE another SET issue_key='newer',created_at=created_at+1;
+             INSERT INTO __konae_documents SELECT * FROM another;",
+        ).unwrap();
+        let failed = std::iter::repeat_with(|| {
+            let attempt = claim_render(&db).unwrap().unwrap().attempt;
+            attempt.fail(&db, &anyhow::anyhow!("no fonts")).unwrap();
+            attempt.key
+        }).take(4).collect::<Vec<_>>();
+        assert_eq!(failed.iter().filter(|key| *key == "newer").count(), 2, "{failed:?}");
     }
 
     #[test]
