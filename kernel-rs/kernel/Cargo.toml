@@ -63,3 +63,6 @@ webauthn-rs = { version = "0.6.3", features = ["conditional-ui", "danger-allow-s
 [dev-dependencies]
 hyper-util = { version = "0.1", features = ["http2", "server-auto", "service"] }
 wasm-encoder = "=0.245.1"
+
+[lints]
+workspace = true

@@ -225,7 +225,7 @@ async fn concurrent_streams_check_quota_again_before_publishing() {
     let first_id = Uuid::new_v4().to_string();
     let second_id = Uuid::new_v4().to_string();
     let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        tokio::join!(send(&first_id), send(&second_id)) }).await.unwrap();
+        tokio::join!(Box::pin(send(&first_id)), Box::pin(send(&second_id))) }).await.unwrap();
     let (accepted, refused) = match (first, second) {
         (Ok(accepted), Err(refused)) | (Err(refused), Ok(accepted)) => (accepted, refused),
         pair => panic!("Expected one accepted file and one quota refusal, got {pair:?}"),
@@ -553,8 +553,8 @@ async fn a_visitor_is_asked_to_sign_in_on_a_private_app_and_told_not_found_on_a_
 
 #[tokio::test]
 async fn ftps_journal_recovers_pending_and_keeps_consumption_after_delete() {
-    ftps_journal_recovery(false).await;
-    ftps_journal_recovery(true).await;
+    Box::pin(ftps_journal_recovery(false)).await;
+    Box::pin(ftps_journal_recovery(true)).await;
 }
 
 async fn ftps_journal_recovery(s3: bool) {
