@@ -658,7 +658,7 @@ async fn a_store_that_answers_no_rival_write_does_not_pass_the_condition_check()
     open(store()?.0)?.require_enforced_conditions().await?;
     let silent = Client::from_conf(config.interceptor(FailRivalWrites(AtomicU32::new(0))).build());
     let failure = open(silent)?.require_enforced_conditions().await.expect_err("Accepted a store without rival answers.");
-    assert!(format!("{failure:#}").contains("refused no rival write"), "{failure:#}");
+    assert!(format!("{failure:#}").contains("answered no rival write"), "{failure:#}");
     Ok(())
 }
 

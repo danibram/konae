@@ -34,9 +34,10 @@ impl Repository {
         }
         let rivals = join_all((0..RIVAL_WRITERS).map(|_| self.accepts(key, "raced", Some(&current)))).await;
         let accepted = rivals.iter().filter(|answer| matches!(answer, Ok(true))).count();
-        if accepted <= 1 && !rivals.iter().any(|answer| matches!(answer, Ok(false))) {
-            let failure = rivals.into_iter().find_map(Result::err).context("The S3 store answered no rival write.")?;
-            return Err(failure).context("The S3 store refused no rival write.");
+        if rivals.iter().all(Result::is_err)
+            && let Some(Err(failure)) = rivals.into_iter().next()
+        {
+            return Err(failure).context("The S3 store answered no rival write.");
         }
         Ok(accepted <= 1)
     }
