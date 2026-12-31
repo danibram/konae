@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { buildKernel } from "./kernel-harness";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -72,8 +73,7 @@ async function title(response: Response) {
 }
 
 beforeAll(async () => {
-  const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], { stdout: "ignore", stderr: "inherit" });
-  expect(await build.exited).toBe(0);
+  await buildKernel();
   root = await mkdtemp(path.join(tmpdir(), "konae-static-"));
   const port = Number(process.env.KONAE_STATIC_TEST_PORT ?? 19810 + Math.floor(Math.random() * 40));
   url = `http://127.0.0.1:${port}`;

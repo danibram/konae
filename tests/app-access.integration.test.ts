@@ -1,10 +1,11 @@
 import { beforeAll, expect, test } from "bun:test";
-import { chromium, type Page } from "playwright";
+import type { Page } from "playwright";
 import { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { testPages } from "./browser-harness";
 import { appFetch, buildKernel, password, release, startKernel, type Kernel } from "./kernel-harness";
 
 beforeAll(buildKernel, 300_000);
@@ -51,9 +52,9 @@ async function publish(kernel: Kernel, data: string, projectId: string, access: 
 }
 
 async function withDevice(run: (page: Page) => Promise<void>) {
-  const browser = await chromium.launch({ executablePath: process.env.KONAE_TEST_CHROMIUM });
+  const pages = testPages();
   try {
-    const page = await browser.newPage();
+    const page = await pages.newPage();
     page.setDefaultTimeout(8000);
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("WebAuthn.enable");
@@ -62,19 +63,20 @@ async function withDevice(run: (page: Page) => Promise<void>) {
     } });
     await run(page);
   } finally {
-    await browser.close();
+    await pages.close();
   }
 }
 
 test.each([["password", "passkey"], ["passkey"]])("an emailed invitation creates an account with a passkey: %s %s", async (...signInMethods) => {
   await withApp("invited", { visibility: "private", signInMethods, mode: "invitation" }, (app) => withDevice(async (page) => {
+    const workspace = page.getByRole("main").filter({ hasText: /^Workspace$/ });
     const invited = await app.invite("ana@example.test");
     expect(invited).toMatchObject({ status: "invited" });
     await page.goto(invited.acceptUrl!);
     await page.getByRole("button", { name: "Accept with a passkey" }).waitFor();
     expect(await page.getByRole("button", { name: "Accept and enter" }).count()).toBe(signInMethods.includes("password") ? 1 : 0);
     await page.getByRole("button", { name: "Accept with a passkey" }).click();
-    await page.getByText("Workspace", { exact: true }).waitFor();
+    await workspace.waitFor();
     const [ana] = await app.users();
     expect(ana).toMatchObject({ email: "ana@example.test", state: "active" });
     expect(ana.passkeys).toHaveLength(1);
@@ -84,7 +86,7 @@ test.each([["password", "passkey"], ["passkey"]])("an emailed invitation creates
     await page.context().clearCookies();
     await page.goto(app.address.href);
     await page.getByRole("button", { name: "Sign in with a passkey" }).click();
-    await page.getByText("Workspace", { exact: true }).waitFor();
+    await workspace.waitFor();
 
     const link = (await app.invite("bea@example.test")).acceptUrl!;
     const token = new URLSearchParams(new URL(link).hash.slice(1)).get("invitation")!;
@@ -97,6 +99,7 @@ test.each([["password", "passkey"], ["passkey"]])("an emailed invitation creates
     expect((await start()).status).toBe(403);
     await page.context().clearCookies();
     await page.goto(link);
+    await page.getByRole("alert").filter({ hasText: /\S/ }).waitFor();
     expect(await page.getByRole("button", { name: "Accept with a passkey" }).isVisible()).toBe(false);
     expect((await app.users()).find((user) => user.userId === bea.userId)).toMatchObject({ state: "suspended", passkeys: [] });
   }));

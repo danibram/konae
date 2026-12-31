@@ -1,10 +1,15 @@
 import { open, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { McpClient, encodeBase64, type Transfer } from "../src/mcp/client";
-import { clientWithHeaders, kernelBinary, kernelEnvironment, ownerSession, publishTransfer, waitForKernel } from "../examples/replay-support";
+import { buildKernel as compileKernel, clientWithHeaders, kernelBinary, kernelEnvironment, ownerSession, publishTransfer, waitForKernel } from "../examples/replay-support";
 import type { PackageManifest } from "../src/lib/portable-package";
 
-export { buildKernel, kernelBinary, setSignupPolicy, type Deployment } from "../examples/replay-support";
+export { kernelBinary, setSignupPolicy, type Deployment } from "../examples/replay-support";
+
+let kernelBuild = process.env.KONAE_TEST_BUILT_KERNEL === kernelBinary ? Promise.resolve() : undefined;
+export function buildKernel() {
+  return kernelBuild ??= compileKernel();
+}
 
 export const password = "kernel-harness-password";
 let nextClient = 0;

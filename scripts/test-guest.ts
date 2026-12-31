@@ -2,6 +2,7 @@ import { $ } from "bun";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { availableParallelism, homedir, tmpdir, totalmem } from "node:os";
 import path from "node:path";
+import { guestTimings } from "./test-groups";
 
 const cache = path.resolve(process.env.KONAE_CACHE_DIR ?? path.join(process.env.XDG_CACHE_HOME ?? path.join(homedir(), ".cache"), "konae"));
 const env: NodeJS.ProcessEnv = { ...process.env, KONAE_CACHE_DIR: cache };
@@ -29,20 +30,13 @@ try {
     KONAE_TEST_BUN: resource(tools.bun),
   };
   // Seed Bun's longest-first scheduling with approximate durations in milliseconds.
-  const files = {
-    "scripts/guest-build-cli.test.ts": 135000,
-    "scripts/build-local.test.ts": 125000,
-    "scripts/guest-generated.test.ts": 81000,
-    "scripts/guest-npm.test.ts": 80000,
-    "scripts/guest-lock.test.ts": 31000,
-    "scripts/guest-bun.test.ts": 3000,
-  };
+  const files = guestTimings;
   const timings = path.join(directory, "timings.json");
   await Bun.write(timings, JSON.stringify({ version: 1, files }));
   const cpus = availableParallelism();
   const memoryGiB = totalmem() / 1024 ** 3;
   const workers = cpus < 8 || memoryGiB < 8 ? 1 : cpus < 12 || memoryGiB < 16 ? 2 : 3;
-  const result = await $`${bun} test --parallel=${workers} --timings=${timings} ${Object.keys(files)}`.env(guestEnv).nothrow();
+  const result = await $`${bun} test --parallel=${workers} --timings=${timings} ${Bun.argv.slice(2)} ${Object.keys(files)}`.env(guestEnv).nothrow();
   process.exitCode = result.exitCode;
 } finally {
   await rm(directory, { force: true, recursive: true });

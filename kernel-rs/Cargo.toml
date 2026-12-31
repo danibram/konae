@@ -31,3 +31,6 @@ url = "2"
 
 [profile.dev]
 debug = false
+
+[profile.dev.package.ring]
+opt-level = 3

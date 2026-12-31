@@ -6,9 +6,9 @@ import { Database } from "bun:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { buildLocal, initLocal } from "./konae";
+import { useLocalKernel } from "./local-integration";
 
-const binary = process.env.KONAE_KERNEL_BIN;
-const integration = binary ? test : test.skip;
+const binary = useLocalKernel();
 
 async function freePort() {
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
@@ -22,7 +22,7 @@ async function challenge(verifier: string) {
   return Buffer.from(digest).toString("base64url");
 }
 
-integration("app OAuth grants run MCP SDK calls as two isolated app members", async () => {
+test("app OAuth grants run MCP SDK calls as two isolated app members", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "konae-app-mcp-oauth-"));
   let child: ReturnType<typeof Bun.spawn> | undefined;
   try {
@@ -55,7 +55,7 @@ integration("app OAuth grants run MCP SDK calls as two isolated app members", as
     let eventsPort = await freePort();
     while (eventsPort === port) eventsPort = await freePort();
     child = Bun.spawn([process.execPath, path.resolve("scripts/konae.ts"), "dev", "--dir", root, "--port", String(port), "--events-port", String(eventsPort)], {
-      env: {...process.env, KONAE_KERNEL_BIN: binary! }, stdout: "pipe", stderr: "pipe" });
+      env: {...process.env, KONAE_KERNEL_BIN: binary }, stdout: "pipe", stderr: "pipe" });
     let output = "";
     void (async () => { for await (const chunk of child!.stdout as ReadableStream<Uint8Array>) output += new TextDecoder().decode(chunk); })();
     void (async () => { for await (const chunk of child!.stderr as ReadableStream<Uint8Array>) output += new TextDecoder().decode(chunk); })();

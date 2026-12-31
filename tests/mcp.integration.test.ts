@@ -1589,17 +1589,21 @@ describe("authenticated MCP", () => {
   test("password hashing does not hold the identity lock", async () => {
     const { receipt } = await release("auth_lock_proof");
     const user = await appUser(receipt.hostname, "steady@app.test");
+    await user.connect();
     const login = (email: string, pw: string) => fetch(`${url}/_konae/auth/login`, { method: "POST", headers: { host: receipt.hostname, "content-type": "application/json", "x-forwarded-for": freshClient() }, body: JSON.stringify({ email, password: pw }) });
-    let started = performance.now();
     expect((await login("steady@app.test", password)).status).toBe(200);
-    const oneHash = performance.now() - started;
+    const started = performance.now();
     const flood = Array.from({ length: 6 }, (_, i) => login(`flood${i}@app.test`, "wrong-password-123"));
-    await Bun.sleep(20);
-    started = performance.now();
+    const firstLoginFinished = Promise.race(flood).then(() => performance.now());
+    // Give the Kernel a round trip to start the concurrent requests before logout.
+    const ready = await fetch(`${url}/_konae/health`);
+    await ready.arrayBuffer();
+    expect(ready.ok).toBe(true);
     await user.call("auth_logout");
     const logout = performance.now() - started;
     expect((await Promise.all(flood)).map(r => r.status)).toEqual(Array(6).fill(401));
-    expect(logout).toBeLessThan(oneHash / 2);
+    const firstLogin = (await firstLoginFinished) - started;
+    expect(logout).toBeLessThan(firstLogin / 2);
   }, 60_000);
 
   test("the signup policy survives a Kernel restart", async () => {

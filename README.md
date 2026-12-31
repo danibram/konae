@@ -224,15 +224,32 @@ The documentation is markdown under [`docs/`](./docs/README.md). The docs site i
 ```bash
 cargo test --manifest-path kernel-rs/Cargo.toml
 bun run build
-bun test --timeout 30000
-bun run test:e2e:local
+bun run test
+bun run test:contracts
+bun run test:e2e
 # Needs the Docker stack
 bun run test:e2e:rustfs
 ```
 
+Run `bun run test` for the default Bun suite. To check one file, run `bun run test tests/import.integration.test.ts`. Passing a filter or flag keeps Bun in one process.
+
+On Apple silicon, run `bun run test:all` for every Bun test. It runs the guest files with Bun 1.5, the copy tests against a private RustFS bucket, and the managed release tests with Wasm in Linux. The other files run locally. With at least four available CPUs and 8 GiB of RAM, Bun builds the local Kernel alongside the guest and Linux tests. The command checks the reports for skipped tests and missing or repeated files. Cargo tests and Playwright have separate commands.
+
+Start the [Podman machine](tests/managed-build/linux-run.md) first. You need the usual local test tools, Git, Python 3, jq and access to the npm registry. The first run downloads RustFS and its client, checks their hashes and caches them under `KONAE_CACHE_DIR`. The process deletes the bucket and temporary credentials on exit. The Linux tests reuse Podman's Cargo caches and leave the machine running.
+
+Bun runs the local integration tests by default. To run only those tests, use `bun run test scripts/*.integration.test.ts`. Cargo builds the owner server and the standalone Kernel from the checkout. To test prebuilt binaries, set `KONAE_KERNEL_BIN` for the standalone Kernel and `KONAE_OWNER_BIN` for the owner server. The Documents test needs `typst` on your path. The FTPS test needs `curl` and `openssl`. Bun skips those tests when their tools are missing.
+
+On machines with at least four available CPUs and 8 GiB of RAM, Bun runs `tests/` alongside the rest of the suite. With at least eight CPUs and 16 GiB, Bun groups the CLI export tests with the local integrations and splits `tests/` into three groups. All groups share one Cargo build. Each group prints its own summary. Setting a `KONAE_*_PORT` override keeps the integrations together so two groups cannot claim the same port.
+
+`bun run test:contracts` runs the Bun contract tests while TypeScript checks the editor and Cargo checks the Kernel. TypeScript reuses its previous results for unchanged files.
+
+`bun run test:e2e` and `bun run test:e2e:local` run the same editor tests. Playwright uses two workers with at least four available CPUs and 8 GiB of RAM, and one otherwise. Run `bun run test:e2e --workers=1` to run the tests in sequence.
+
 Run `bun run test:guest` to include the guest builds that the default suite skips. Bun 1.5.0 compiles one temporary CLI and runs the tests. The command verifies the Linux toolchain and installs Node and npm in the temporary directory if either is missing. The tests need network access to the npm registry.
 
 Bun distributes the test files across up to three workers. Each worker runs one test at a time.
+
+On Apple silicon, run [`bun run test:managed`](tests/managed-build/linux-run.md) to test publication, app transfers and the editor against a Linux build worker in Podman.
 
 With Bun 1.5, `bun run build:bun` checks types and bundles the editor into `out/editor-bun/`. Set `KONAE_EDITOR_DIR` to that directory to try it locally. Releases still use `bun run build` with TypeScript and Vite.
 

@@ -27,7 +27,7 @@ export function runCliWithoutKonaeEnv(args: string[], overrides: NodeJS.ProcessE
 }
 
 export async function buildKernel() {
-  const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], {
+  const build = Bun.spawn(["cargo", "build", "--locked", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], {
     cwd: repo, stdout: "ignore", stderr: "inherit",
   });
   assert.equal(await build.exited, 0, "The Kernel must compile.");

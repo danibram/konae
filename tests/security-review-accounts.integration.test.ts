@@ -5,7 +5,7 @@ import { appUser, freshClient, hostFetch, password, repo, startLab, testPort, ty
 
 let lab: Lab;
 beforeAll(async () => {
-  lab = await startLab(testPort("KONAE_REVIEW_ACCOUNTS_PORT", 24200), { KONAE_MAIL_LIMIT_RECIPIENT_PER_MINUTE: "100" });
+  lab = await startLab(testPort("KONAE_REVIEW_ACCOUNTS_PORT", 22600), { KONAE_MAIL_LIMIT_RECIPIENT_PER_MINUTE: "100" });
 }, 180_000);
 afterAll(async () => { await lab?.stop(); });
 

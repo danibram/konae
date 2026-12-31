@@ -1,4 +1,4 @@
-import { setSignupPolicy } from "./kernel-harness";
+import { buildKernel, setSignupPolicy } from "./kernel-harness";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -43,8 +43,7 @@ async function start(name: string, port: number): Promise<Kernel> {
 
 beforeAll(async () => {
   if (!prebuiltKonae) {
-    const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], { stdout: "ignore", stderr: "inherit" });
-    expect(await build.exited).toBe(0);
+    await buildKernel();
   }
   root = await mkdtemp(path.join(tmpdir(), "konae-pull-"));
   const port = Number(process.env.KONAE_PULL_TEST_PORT) || 19900 + Math.floor(Math.random() * 80);

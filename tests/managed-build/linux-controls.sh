@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Run in a transient systemd service with its own mount namespace and cgroup.
 group=$(cut -d: -f3 /proc/self/cgroup)
-case "$group" in /system.slice/konae-ci47-*.service) ;; *) echo "Use the systemd-run command in linux-run.md" >&2; exit 2 ;; esac
+case "$group" in /system.slice/konae-ci47-*.service) ;; *) echo "Run bun run test:managed from the repository root on the Mac." >&2; exit 2 ;; esac
 root=/sys/fs/cgroup$group
 [[ $(stat -fc %T "$root") == cgroup2fs ]]
 [[ $(readlink /proc/self/ns/mnt) != "$(readlink /proc/1/ns/mnt)" ]]

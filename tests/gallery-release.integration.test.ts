@@ -2,7 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium, type Browser, type Page } from "playwright";
+import type { Page } from "playwright";
 import { renderMarkdown } from "../examples/site/render.js";
 import { readSite } from "../scripts/docs-site";
 import { parseServerActionSource } from "../src/kernel/actions";
@@ -10,6 +10,7 @@ import { sqlStatementTokens } from "../src/lib/sql-tokens";
 import { renderCapsuleDocument } from "../src/lib/static-artifact.js";
 import { galleryTemplate } from "../src/lib/templates/gallery";
 import { sdkContract } from "../src/sdk/contract";
+import { testPages } from "./browser-harness";
 import { account, appFetch, buildKernel, release, startKernel, type Deployment, type Kernel } from "./kernel-harness";
 
 beforeAll(buildKernel, 300_000);
@@ -43,8 +44,8 @@ async function publishGallery({ owner }: Kernel) {
   return { receipt, guard: remove.guard };
 }
 
-async function openGallery(browser: Browser, kernel: Kernel, app: Deployment, email: string) {
-  const page = await browser.newPage();
+async function openGallery(pages: ReturnType<typeof testPages>, kernel: Kernel, app: Deployment, email: string) {
+  const page = await pages.newPage();
   page.setDefaultTimeout(8000);
   const [name, value] = (await account(kernel, app.hostname, "signup", email)).split("=");
   await page.context().addCookies([{ name, value, url: app.url }]);
@@ -83,11 +84,10 @@ function recordActions(page: Page) {
 test("published Gallery renders the documented file URL and lets only the uploader remove the photo", async () => {
   const data = await mkdtemp(join(tmpdir(), "konae-gallery-"));
   const kernel = await startKernel({ data, port: 27600 + Math.floor(Math.random() * 200), setupKey: "gallery-setup-secret", ownerEmail: "gallery@owner.test" });
-  let browser: Browser | undefined;
+  const pages = testPages();
   try {
     const { receipt, guard } = await publishGallery(kernel);
-    browser = await chromium.launch({ executablePath: process.env.KONAE_TEST_CHROMIUM });
-    const ana = await openGallery(browser, kernel, receipt, "ana@example.test");
+    const ana = await openGallery(pages, kernel, receipt, "ana@example.test");
     const buffer = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
     await ana.getByLabel("Title").fill("Dawn");
     await ana.getByLabel("Image").setInputFiles({ name: "dawn.png", mimeType: "image/png", buffer });
@@ -96,7 +96,7 @@ test("published Gallery renders the documented file URL and lets only the upload
     const fileId = await remove.getAttribute("data-remove");
     expect(fileId).toBeTruthy();
 
-    const bruno = await openGallery(browser, kernel, receipt, "bruno@example.test");
+    const bruno = await openGallery(pages, kernel, receipt, "bruno@example.test");
     const path = `/_konae/files/${fileId}`;
     await checkFileUrlExample(kernel, bruno, path);
     expect(await bruno.getByRole("button", { name: "Remove" }).count()).toBe(0);
@@ -117,7 +117,7 @@ test("published Gallery renders the documented file URL and lets only the upload
     expect(await bruno.evaluate('miniapp.actions.call("photos.list")')).toEqual([]);
     expect((await appFetch(kernel, receipt.hostname, path)).status).toBe(404);
   } finally {
-    await browser?.close();
+    await pages.close();
     await kernel.stop();
     await rm(data, { recursive: true, force: true });
   }
