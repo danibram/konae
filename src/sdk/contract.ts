@@ -8,6 +8,7 @@ export type SdkArgument = {
 };
 
 export type SdkError = {
+  code?: string;
   message: string;
   when: string;
   source: "kernel" | "sdk";
@@ -119,7 +120,8 @@ const returnTo = { name: "returnTo", type: "string", required: false, descriptio
 const tooManyAttempts: SdkError = { message: "Too many sign-in attempts. Try again later.", when: "the Deployment, the client or the email reached its limit (429)", source: "kernel", status: 429, preview: null };
 const badLink: SdkError = { message: "This link is invalid, expired or already used.", when: "the link was used, replaced, revoked or is too old (410)", source: "kernel", status: 410, preview: null };
 const passkeyErrors: SdkError[] = [
-  { message: "No passkey confirmed. Try again.", when: "the person closed the device prompt or it timed out", source: "sdk", preview: ["The editor preview has no passkeys. Use the published app."] },
+  { code: "passkey.device", message: "The device could not complete the passkey request. Try again.", when: "the browser could not prepare, obtain or encode a credential. See error.cause for the browser error", source: "sdk", preview: ["The editor preview has no passkeys. Use the published app."] },
+  { code: "passkey.unconfirmed", message: "No passkey confirmed. Try again.", when: "the browser returned NotAllowedError, for example after a cancellation or timeout", source: "sdk", preview: ["The editor preview has no passkeys. Use the published app."] },
   { message: "Passkey verification failed. Try again or ask the owner for a new link.", when: "the app does not offer passkeys at this address, or the passkey does not belong to an active account (403)", source: "kernel", status: 403, preview: null },
 ];
 

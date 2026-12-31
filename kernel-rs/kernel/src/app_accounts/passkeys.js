@@ -39,10 +39,17 @@ async function run(action, trigger, data) {
   try {
     let step = action === "password" ? await post(data, "/_konae/auth/login") : await post({purpose: action, ...data});
     while (step.options) {
-      const credential = ["register", "signup", "invite"].includes(step.purpose)
-        ? await navigator.credentials.create({publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(step.options)})
-        : await navigator.credentials.get({publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(step.options)});
-      step = await post({purpose: step.purpose, credential: credential.toJSON()});
+      let credential;
+      try {
+        const key = ["register", "signup", "invite"].includes(step.purpose)
+          ? await navigator.credentials.create({publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(step.options)})
+          : await navigator.credentials.get({publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(step.options)});
+        credential = key.toJSON();
+      } catch (error) {
+        if (error.name === "NotAllowedError") throw error;
+        throw Error("The device could not complete the passkey request. Try again.", { cause: error });
+      }
+      step = await post({purpose: step.purpose, credential});
     }
     if (addition && action !== "register") await checkAddition(true);
     else if (accountPage && !token && action === "login") location.reload();

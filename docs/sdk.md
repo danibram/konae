@@ -201,7 +201,8 @@ Returns the session as session() does: { userId, name, role: "member" }.
 
 | Message | When | Source | Editor preview |
 | --- | --- | --- | --- |
-| `No passkey confirmed. Try again.` | the person closed the device prompt or it timed out | SDK | `The editor preview has no passkeys. Use the published app.` |
+| `The device could not complete the passkey request. Try again.` | `error.code` = `passkey.device`. the browser could not prepare, obtain or encode a credential. See error.cause for the browser error | SDK | `The editor preview has no passkeys. Use the published app.` |
+| `No passkey confirmed. Try again.` | `error.code` = `passkey.unconfirmed`. the browser returned NotAllowedError, for example after a cancellation or timeout | SDK | `The editor preview has no passkeys. Use the published app.` |
 | `Passkey verification failed. Try again or ask the owner for a new link.` | the app does not offer passkeys at this address, or the passkey does not belong to an active account (403) | Kernel | Never refuses |
 
 Editor preview: Refuses with "The editor preview has no passkeys. Use the published app."
@@ -285,7 +286,8 @@ Returns the session as session() does: { userId, name, role: "member" }.
 | Message | When | Source | Editor preview |
 | --- | --- | --- | --- |
 | `This app does not let people create an account with only a passkey.` | the owner has not turned it on | Kernel | `The editor preview has no passkeys. Use the published app.` |
-| `No passkey confirmed. Try again.` | the person closed the device prompt or it timed out | SDK | `The editor preview has no passkeys. Use the published app.` |
+| `The device could not complete the passkey request. Try again.` | `error.code` = `passkey.device`. the browser could not prepare, obtain or encode a credential. See error.cause for the browser error | SDK | `The editor preview has no passkeys. Use the published app.` |
+| `No passkey confirmed. Try again.` | `error.code` = `passkey.unconfirmed`. the browser returned NotAllowedError, for example after a cancellation or timeout | SDK | `The editor preview has no passkeys. Use the published app.` |
 | `Passkey verification failed. Try again or ask the owner for a new link.` | the app does not offer passkeys at this address, or the passkey does not belong to an active account (403) | Kernel | Never refuses |
 
 Editor preview: Refuses with "The editor preview has no passkeys. Use the published app."

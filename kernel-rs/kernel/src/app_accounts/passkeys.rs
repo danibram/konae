@@ -12,6 +12,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use webauthn_rs::prelude::*;
 
+const CHALLENGE_SECONDS: i64 = 300;
+
 pub(super) fn migrate(db: &Connection) -> rusqlite::Result<()> {
     if !db.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('app_users') WHERE name='handle')",
@@ -786,7 +788,7 @@ pub(super) async fn request(
                 crate::http_only_cookie(
                     browser_cookie(&state),
                     &token,
-                    180,
+                    CHALLENGE_SECONDS,
                     crate::CookieSameSite::Strict,
                 )
                 .unwrap(),
@@ -935,14 +937,17 @@ fn save_key(
     credential: Value,
     registration: &PasskeyRegistration,
 ) -> Result<()> {
-    ensure!(
-        credential["clientExtensionResults"]["credProps"]["rk"] == true,
-        "Discoverable credential required"
-    );
-    let posted = credential["id"].clone();
-    let key = web.finish_passkey_registration(&serde_json::from_value(credential)?, registration)?;
+    let credential: RegisterPublicKeyCredential = serde_json::from_value(credential)?;
+    // Registration requires a discoverable key. WebAuthn makes the browser's rk report optional.
+    let resident = credential
+        .extensions
+        .cred_props
+        .as_ref()
+        .and_then(|props| props.rk);
+    ensure!(resident != Some(false), "Discoverable credential required");
+    let key = web.finish_passkey_registration(&credential, registration)?;
     let kid = URL_SAFE_NO_PAD.encode(key.cred_id());
-    ensure!(posted == kid, "Credential mismatch");
+    ensure!(credential.id == kid, "Credential mismatch");
     ensure!(!revoked(db, &kid)?, "Revoked credential");
     db.execute(
         "INSERT INTO passkeys(id,user_id,rp,credential,created) VALUES(?1,?2,?3,?4,?5)",
@@ -968,7 +973,9 @@ fn ceremony(
     let now = auth::now_seconds();
     let address = url.origin().ascii_serialization();
     let rp = url.domain().context("Missing RP")?;
-    let web = WebauthnBuilder::new(rp, url)?.build()?;
+    let web = WebauthnBuilder::new(rp, url)?
+        .timeout(std::time::Duration::from_secs(CHALLENGE_SECONDS as u64))
+        .build()?;
     let hash = auth::hash_token(token);
     let purpose = input["purpose"].as_str().context("Missing purpose")?;
     let credential = input["credential"].clone();
@@ -1121,7 +1128,7 @@ fn ceremony(
     db.execute("DELETE FROM passkey_challenges WHERE rowid NOT IN (SELECT rowid FROM passkey_challenges ORDER BY rowid DESC LIMIT 127)",[])?;
     db.execute(
         "INSERT INTO passkey_challenges VALUES(?1,?2,?3,?4,?5,?6,?7)",
-        params![hash, address, purpose, state, account, link, now + 180],
+        params![hash, address, purpose, state, account, link, now + CHALLENGE_SECONDS],
     )?;
     Ok(Step::Challenge(
         json!({"options":options,"purpose":purpose}),

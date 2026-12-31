@@ -6,6 +6,14 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.35.2] - 2026-12-31
+
+### Fixed
+
+- App signup now accepts passkeys when a provider omits the optional discoverability report. The browser still has to create a discoverable credential. Passkey prompts and registration challenges now share a five-minute timeout.
+- Apps can distinguish device failures from unconfirmed passkey prompts through `error.code` and inspect the original browser error in `error.cause`. Rebuild and publish the app to include the updated SDK.
+- Shutdown now waits for scheduled copies and disk replication to finish.
+
 ### Changed
 
 - The [S3 tests and recovery drills](./README.md#tests) now use RustFS 1.0.4. Run `bun run test:e2e:rustfs` against the local stack or `python3 tests/smoke/with-rustfs.py <command>` for an isolated bucket. Compose now calls the services `rustfs` and `rustfs-init` and keeps the existing `minio-data` volume.

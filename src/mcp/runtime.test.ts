@@ -24,6 +24,49 @@ test("page params always return an object", async () => {
   expect(await runtime('{"slug":"hello"}').then((miniapp) => miniapp.page.params)).toEqual({ slug: "hello" });
 });
 
+test.each([
+  ["signup", "UnknownError"], ["signup", "NotReadableError"], ["login", "UnknownError"], ["signup", "NotAllowedError"],
+])("passkey %s stops before verification on %s", async (purpose, name) => {
+  const source = await readFile(new URL("./runtime.js", import.meta.url), "utf8");
+  const window: Record<string, any> = {};
+  const requests: string[] = [];
+  const request = async (path: string) => {
+    requests.push(path);
+    return Response.json({ purpose, options: {} });
+  };
+  const cause = new DOMException("Device prompt failed.", name);
+  const fail = async () => { throw cause; };
+  const credential = { parseCreationOptionsFromJSON: () => ({}), parseRequestOptionsFromJSON: () => ({}) };
+  new Function("window", "location", "document", "navigator", "PublicKeyCredential", "fetch", source)(
+    window, { pathname: "/" }, {}, { credentials: { create: fail, get: fail } }, credential, request,
+  );
+  const auth = window.miniapp.auth;
+  const result = purpose === "signup" ? auth.signUpWithPasskey({ name: "Ana" }) : auth.signInWithPasskey();
+  const expected = name === "NotAllowedError" ? { code: "passkey.unconfirmed", message: "No passkey confirmed. Try again." } : { code: "passkey.device" };
+  await expect(result).rejects.toMatchObject({ ...expected, cause });
+  expect(requests).toEqual(["/_konae/passkeys"]);
+});
+
+test.each(["parse", "null", "encode"])("passkey signup handles a %s failure before verification", async (phase) => {
+  const source = await readFile(new URL("./runtime.js", import.meta.url), "utf8");
+  const window: Record<string, any> = {};
+  let calls = 0;
+  const request = async () => {
+    calls++;
+    return Response.json({ purpose: "signup", options: {} });
+  };
+  const create = async () => phase === "null" ? null : { toJSON() { throw Error("encoding failed"); } };
+  const credential = { parseCreationOptionsFromJSON() {
+    if (phase === "parse") throw Error("invalid options");
+    return {};
+  } };
+  new Function("window", "location", "document", "navigator", "PublicKeyCredential", "fetch", source)(
+    window, { pathname: "/" }, {}, { credentials: { create } }, credential, request,
+  );
+  await expect(window.miniapp.auth.signUpWithPasskey({ name: "Ana" })).rejects.toMatchObject({ code: "passkey.device" });
+  expect(calls).toBe(1);
+});
+
 async function signInFrom(address: string, act: (auth: Record<string, any>) => unknown = (auth) => auth.signIn(), signedIn = false) {
   const source = await readFile(new URL("./runtime.js", import.meta.url), "utf8");
   const opened: string[] = [];

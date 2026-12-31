@@ -182,6 +182,47 @@ const ownScreens = {
   "auth/password.html": screen(`<h1>Our reset</h1><p id="who"></p>`, `$("who").textContent = JSON.stringify(await auth.readLink());`),
 };
 
+test("passkey signup requires discoverability even when the provider omits the optional rk result", async () => {
+  const screens = { ...ownScreens, "index.html": screen("<h1>Workspace</h1>", "") };
+  await withApp("devicekeys", { visibility: "public", signInMethods: ["password", "passkey"], mode: "open", files: screens }, async (app) => {
+    await app.set({ signupPolicy: { mode: "open", allowlist: [], passkeys: true } });
+    for (const result of [{ credProps: { rk: false } }, {}, { credProps: {} }]) {
+      await withDevice(async (page) => {
+        await page.goto(new URL("/auth/sign-in.html", app.address).href);
+        await page.route("**/_konae/passkeys", async (route) => {
+          const body = route.request().postDataJSON();
+          if (body.purpose !== "signup" || !body.credential) return route.continue();
+          body.credential.clientExtensionResults = result;
+          await route.continue({ postData: JSON.stringify(body) });
+        });
+        await page.getByLabel("Name").fill("Ana");
+        const start = page.waitForResponse("**/_konae/passkeys");
+        await page.getByRole("button", { name: "Join with a passkey" }).click();
+        const response = await start;
+        const { options } = await response.json();
+        expect(options.timeout).toBe(300_000);
+        expect(await response.headerValue("set-cookie")).toContain("Max-Age=300");
+        expect(options.authenticatorSelection).toMatchObject({
+          residentKey: "required", requireResidentKey: true, userVerification: "required",
+        });
+        if (result.credProps?.rk === false) {
+          await page.locator("#say", { hasText: "Passkey verification failed" }).waitFor();
+          expect(await app.users()).toHaveLength(0);
+          return;
+        }
+        await page.getByText("Workspace", { exact: true }).waitFor();
+        const created = await page.evaluate("miniapp.auth.session()");
+        expect(created).toMatchObject({ name: "Ana", role: "member" });
+        await page.context().clearCookies();
+        await page.goto(new URL("/auth/sign-in.html", app.address).href);
+        await page.getByRole("button", { name: "Enter with a passkey" }).click();
+        await page.getByText("Workspace", { exact: true }).waitFor();
+        expect(await page.evaluate("miniapp.auth.session()")).toEqual(created);
+      });
+    }
+  });
+}, 60_000);
+
 test("a public app draws its own sign-in and password screens", async () => {
   await withApp("screens", { visibility: "public", signInMethods: ["password", "passkey"], mode: "open", files: { ...files, ...ownScreens } }, async (app) => {
     const at = (route: string) => new URL(route, app.address).href;

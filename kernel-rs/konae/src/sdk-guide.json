@@ -204,9 +204,16 @@
           "returns": "the session as session() does: { userId, name, role: \"member\" }",
           "errors": [
             {
+              "message": "The device could not complete the passkey request. Try again.",
+              "when": "the browser could not prepare, obtain or encode a credential. See error.cause for the browser error",
+              "source": "sdk",
+              "code": "passkey.device"
+            },
+            {
               "message": "No passkey confirmed. Try again.",
-              "when": "the person closed the device prompt or it timed out",
-              "source": "sdk"
+              "when": "the browser returned NotAllowedError, for example after a cancellation or timeout",
+              "source": "sdk",
+              "code": "passkey.unconfirmed"
             },
             {
               "message": "Passkey verification failed. Try again or ask the owner for a new link.",
@@ -330,9 +337,16 @@
               "source": "kernel"
             },
             {
+              "message": "The device could not complete the passkey request. Try again.",
+              "when": "the browser could not prepare, obtain or encode a credential. See error.cause for the browser error",
+              "source": "sdk",
+              "code": "passkey.device"
+            },
+            {
               "message": "No passkey confirmed. Try again.",
-              "when": "the person closed the device prompt or it timed out",
-              "source": "sdk"
+              "when": "the browser returned NotAllowedError, for example after a cancellation or timeout",
+              "source": "sdk",
+              "code": "passkey.unconfirmed"
             },
             {
               "message": "Passkey verification failed. Try again or ask the owner for a new link.",

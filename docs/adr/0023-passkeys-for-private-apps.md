@@ -46,6 +46,8 @@ Use the exact hostname of the app's selected HTTPS address as the relying party 
 
 Use a maintained server library for [WebAuthn registration and authentication](https://www.w3.org/TR/webauthn-3/#sctn-rp-operations). Require discoverable credentials and user verification. Bind each fresh challenge to its purpose, app, origin and browser transaction. Bind registration to the authorized account. Before issuing a session, check the signature, credential ID and returned user handle against one active account in this app. Recheck policy, account state and revocation when consuming the challenge. One successful response consumes it once.
 
+The browser, challenge and transaction cookie use a five-minute timeout. Request `residentKey: "required"` and `requireResidentKey: true` on every registration. The [WebAuthn credential properties extension](https://www.w3.org/TR/webauthn-3/#sctn-authenticator-credential-properties-extension) makes the unsigned `rk` report optional. Reject an explicit `false`. When the report is absent, rely on the browser to enforce the request and verify the registration as usual. A provider that ignores the requirement could leave someone unable to sign back in. Test registration and a fresh sign-in on the same device.
+
 ### Loss and recovery
 
 Users can add a second passkey after proving possession of an existing one. Access > Users lists credentials and lets the owner revoke one. Revocation ends the account's sessions and outstanding authorizations. Warn before removing the last usable credential, but allow immediate revocation after loss.
