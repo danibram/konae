@@ -241,6 +241,8 @@ Bun runs the local integration tests by default. To run only those tests, use `b
 
 On machines with at least four available CPUs and 8 GiB of RAM, Bun runs `tests/` alongside the rest of the suite. With at least eight CPUs and 16 GiB, Bun groups the CLI export tests with the local integrations and splits `tests/` into three groups. All groups share one Cargo build. Each group prints its own summary. Setting a `KONAE_*_PORT` override keeps the integrations together so two groups cannot claim the same port.
 
+Run `bun run format:rust` before you commit Rust. It formats every tracked Rust file with the settings in `rustfmt.toml` and the pinned toolchain. Each `vendor` folder turns formatting off. Pull requests run `bun run format:rust --check`. If you have not installed rustfmt, run `rustup component add rustfmt --toolchain 1.91.0`. If you change a source of the SQL checker, run `scripts/render-sql-checks.sh` after formatting.
+
 `bun run test:contracts` runs the Bun contract tests while TypeScript checks the editor and Cargo checks the Kernel. TypeScript reuses its previous results for unchanged files.
 
 `bun run test:e2e` and `bun run test:e2e:local` run the same editor tests. Playwright uses two workers with at least four available CPUs and 8 GiB of RAM, and one otherwise. Run `bun run test:e2e --workers=1` to run the tests in sequence.
