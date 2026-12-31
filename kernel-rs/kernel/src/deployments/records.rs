@@ -206,7 +206,14 @@ pub(crate) async fn load_deployments_after_recovery(
                 eprintln!("konae: apps/{id} is waiting for its published build to be regenerated.");
                 continue;
             }
-            let Ok(bytes) = tokio::fs::read(&record).await else { continue };
+            let bytes = match crate::optional_file(tokio::fs::read(&record).await) {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) => continue,
+                Err(error) => {
+                    eprintln!("konae: skipping apps/{id}: cannot read {}: {error}", record.display());
+                    continue;
+                }
+            };
             let installed = if recovered.is_none() {
                 Some(serde_json::from_slice(&bytes).with_context(|| format!("{} is not a Deployment record.", record.display()))?)
             } else {

@@ -44,8 +44,10 @@ pub async fn list_backups(state: &AppState, id: &str) -> Result<Vec<Value>> {
         if entry.path().extension().and_then(|s| s.to_str()) != Some("json") {
             continue;
         }
-        let backup: DatabaseBackup = serde_json::from_slice(&tokio::fs::read(entry.path()).await?)?;
-        backups.push(backup.view());
+        match serde_json::from_slice::<DatabaseBackup>(&tokio::fs::read(entry.path()).await?) {
+            Ok(backup) => backups.push(backup.view()),
+            Err(error) => eprintln!("Backup record {} is damaged: {error}", entry.path().display()),
+        }
     }
     backups.sort_by(|a, b| b["createdAt"].as_u64().cmp(&a["createdAt"].as_u64()));
     Ok(backups)
@@ -78,7 +80,10 @@ pub(super) async fn create_backup_held(state: &AppState, id: &str, label: &str) 
         key: format!("{backup_id}.sqlite"),
         holds: Vec::new(),
     };
-    tokio::fs::write(dir.join(format!("{backup_id}.json")), serde_json::to_vec(&backup)?).await?;
+    if let Err(error) = crate::write_atomic(&dir.join(format!("{backup_id}.json")), &serde_json::to_vec(&backup)?).await {
+        let _ = konae_backup::sqlite_files::remove_database(&snapshot_path);
+        return Err(error.into());
+    }
     Ok(backup.view())
 }
 
@@ -204,6 +209,16 @@ mod tests {
 
     fn payload_bytes(path: &Path) -> Result<u64> {
         Ok(Connection::open(path)?.query_row("SELECT sum(length(body)) FROM payload", [], |row| row.get(0))?)
+    }
+
+    #[tokio::test]
+    async fn a_damaged_backup_record_does_not_hide_the_others() -> Result<()> {
+        let root = TempRoot::new("konae-damaged-record");
+        let (state, id, record) = local_backup(&root, 1).await?;
+        fs::write(backup_dir(&state, &id).join("damaged.json"), b"{\"id\":")?;
+        let listed = list_backups(&state, &id).await?;
+        assert_eq!(listed.iter().map(|backup| backup["id"].as_str()).collect::<Vec<_>>(), [Some(record.id.as_str())]);
+        Ok(())
     }
 
     #[tokio::test]

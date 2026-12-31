@@ -1007,15 +1007,29 @@ fn open_database_with_fence(
             }
             (None, Some(ProtectedRead { _local: local, fence: Some((app, verification)) })) } } else { (None, None) };
     let generation = reader.as_ref().and_then(|r| r.fence.as_ref()).map(|(app, _)| app.reader_generation);
-    let connection = match idle {
-        Some(idle) if idle.generation == generation && flags == OpenFlags::SQLITE_OPEN_READ_ONLY => idle.connection,
-        _ => Connection::open_with_flags(path, flags)?,
+    let opened = || -> Result<Connection> {
+        let connection = match idle {
+            Some(idle) if idle.generation == generation && flags == OpenFlags::SQLITE_OPEN_READ_ONLY => idle.connection,
+            _ => Connection::open_with_flags(path, flags)?,
+        };
+        if crate::copies::disk::selected() && flags.contains(OpenFlags::SQLITE_OPEN_READ_WRITE) {
+            connection.pragma_update(None, "synchronous", "FULL")?;
+        }
+        if guard.is_some() {
+            connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        }
+        Ok(connection)
+    }();
+    let connection = match opened {
+        Ok(connection) => connection,
+        Err(error) => {
+            if let Some(writer) = guard {
+                writer.finish();
+            }
+            return Err(error);
+        }
     };
-    if crate::copies::disk::selected() && flags.contains(OpenFlags::SQLITE_OPEN_READ_WRITE) {
-        connection.pragma_update(None, "synchronous", "FULL")?;
-    }
     if let Some(guard) = guard.as_mut() {
-        connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
         guard.install_wal_hook(&connection, "main", guard.app.clone());
     }
     Ok(ProtectedConnection {

@@ -236,7 +236,7 @@ async fn invoke(
                 if counted {
                     usage::execution(&state.data_root, &deployment.id, &name, "runtime", "failed");
                 }
-                Err(ActionFailure::Invalid(error_value.to_string())) } } }).await;
+                Err(ActionFailure::from_execution(error_value)) } } }).await;
     *data_and_identity_only = verify_read_response || plain;
     result.unwrap_or_else(|failure| Err(ActionFailure::Internal(failure.to_string())))
 }

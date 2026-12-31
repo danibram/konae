@@ -1845,10 +1845,7 @@ async fn run_then(
                     Ok(ran)
                 }).await
             },
-            Err(_) => {
-                let message = "The continuation could not acquire an app and installation SQL slot.";
-                return persist_then_outcome(state, deployment, identity, &then.action, ThenOutcome::Failed(message.into())).await;
-            },
+            Err(_) => anyhow::bail!("Continuation {} waits for a free SQL slot.", then.action),
         }
     };
     match operation {
@@ -1860,7 +1857,11 @@ async fn run_then(
                 crate::usage::signal(&state.data_root, &deployment.id, &then.action, mutation, &values, None);
                 if ran.notify_intent.is_some() { crate::notify::wake_for_commit(state, &deployment.id); }
             }
-            Ok(()) } Ok(Err(error_value)) => { let outcome = continuation_error(&error_value);
+            Ok(()) }
+        Ok(Err(error)) if crate::actions::database_unavailable(&error) => {
+            Err(error.context(format!("Continuation {} could not use the app's database.", then.action)))
+        }
+        Ok(Err(error_value)) => { let outcome = continuation_error(&error_value);
             let refused = matches!(outcome, ThenOutcome::Refused(_));
             persist_then_outcome(state, deployment, identity, &then.action, outcome).await?;
             if refused {
@@ -2561,6 +2562,38 @@ mod tests {
         let waiting = connection(&root).unwrap().query_row(
             "SELECT state, attempts FROM __konae_calls ORDER BY rowid DESC LIMIT 1", [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))).unwrap();
         assert_eq!(waiting, ("pending".to_owned(), 0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_continuation_without_a_free_sql_slot_stays_pending() {
+        let (mut state, root) = editor_apps_state("konae-calls-busy").await;
+        let app = publish(&state, call_action("https://hooks.invalid/send"), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
+        assert_eq!(enqueue(&state, &app, "hook.send", &json!({})).await.status(), StatusCode::OK);
+        let (call_id, revision): (String, String) = connection(&root).unwrap()
+            .query_row("SELECT id, release FROM __konae_calls", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        let leased_until = now() + LEASE_MS;
+        connection(&root).unwrap().execute(
+            "UPDATE __konae_calls SET state='delivered', attempts=1, then_state='processing', leased_until=?1", [leased_until],
+        ).unwrap();
+        state.guards = Arc::new(crate::limits::Guards::new(Vec::new()).with_statement_wait(Duration::from_millis(5)));
+        let program: ActionProgram = serde_json::from_value(call_action("https://hooks.invalid/send")).unwrap();
+        let then = Then { action: "hook.logged".into(), inputs: Vec::new() };
+        let input = json!({});
+        let attempt = Attempt::default();
+        let continuation = async || run_then(
+            &state, &app, &program.actions[&then.action], &then, &input, &attempt,
+            ThenAttempt { call_id: &call_id, release: &revision, number: 1, leased_until },
+        ).await;
+        let outcome = || connection(&root).unwrap()
+            .query_row("SELECT then_state FROM __konae_calls", [], |row| row.get::<_, String>(0)).unwrap();
+        let mut slots = Vec::new();
+        while let Ok(slot) = state.guards.statement_permit(&app.id).await { slots.push(slot); }
+        assert!(continuation().await.is_err());
+        assert_eq!(outcome(), "processing");
+        drop(slots);
+        continuation().await.unwrap();
+        assert_eq!(outcome(), "done");
         let _ = std::fs::remove_dir_all(&root);
     }
 
