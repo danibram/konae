@@ -48,8 +48,8 @@ impl Target {
         let sources = layout::sources(&state.data_root, id);
         let settings = Settings::read(&state.data_root, id)?;
         Ok(Self {
-            sql: std::fs::read_to_string(sources.join("schema.sql")).unwrap_or_default(),
-            program: read_actions(std::fs::read_to_string(sources.join("actions.json")).ok().as_deref())?,
+            sql: read_optional_transform_document(&sources.join("schema.sql"))?.unwrap_or_default(),
+            program: read_actions(read_optional_transform_document(&sources.join("actions.json"))?.as_deref())?,
             schema_transforms: read_optional_transform_document(&sources.join("schema-transforms.json"))?,
             search: crate::app_data::search::Search::parse(
                 read_optional_transform_document(&sources.join(crate::app_data::search::FILE))?.as_deref(),
@@ -741,8 +741,8 @@ async fn restore_source_release(
         &serde_json::from_value(saved.get("encodings").cloned().unwrap_or(json!({})))?,
 ).map_err(anyhow::Error::msg)?;
     let directories = saved["directories"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    let recorded = Recorded::read(&state.data_root, &current.id).await?;
     let staged = sources::stage_release(&state.data_root, &current.id, &sources, directories).await?;
-    let recorded = Recorded::read(&state.data_root, &current.id).await;
     let result = async {
         let assets = crate::deployments::staged_assets(state, &current.id, &version);
         super::assets::restore(backup, assets).await?;

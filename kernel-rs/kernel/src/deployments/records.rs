@@ -17,7 +17,7 @@ pub async fn persist_deployment(state: &AppState, deployment: &Deployment) -> Re
 pub(crate) async fn persist_deployment_in_switch(state: &AppState, deployment: &Deployment, _switch: &crate::app_data::ReleaseSwitch) -> Result<()> {
     let id = &deployment.id;
     state.app_recovery.ensure_available(id)?;
-    let previous = Recorded::read(&state.data_root, id).await;
+    let previous = Recorded::read(&state.data_root, id).await?;
     let result = async {
         persist_applied(state, deployment, None, SchemaTransforms::Preserve).await?;
         let references = crate::installation::source_objects::capture_configuration(&state.data_root, id).await?;
@@ -254,24 +254,46 @@ pub(crate) async fn load_deployments_after_recovery(
 pub(crate) struct Recorded(Vec<(PathBuf, Option<Vec<u8>>)>);
 
 impl Recorded {
-    pub(crate) async fn read(root: &Path, id: &str) -> Self {
+    pub(crate) async fn read(root: &Path, id: &str) -> Result<Self> {
         let mut files = Vec::new();
         for path in [layout::settings(root, id), layout::record(root, id)] {
-            let bytes = tokio::fs::read(&path).await.ok();
+            let bytes = crate::optional_file(tokio::fs::read(&path).await)
+                .with_context(|| format!("Could not read {}", path.display()))?;
             files.push((path, bytes));
         }
-        Self(files)
+        Ok(Self(files))
     }
 
-    pub(crate) async fn put_back(&self) {
+    pub(crate) async fn put_back(&self) -> bool {
+        let mut complete = true;
         for (path, bytes) in &self.0 {
-            let restored = match bytes {
-                Some(bytes) => write_atomic(path, bytes).await,
-                None => tokio::fs::remove_file(path).await,
-            };
-            if let Err(error_value) = restored {
+            if let Err(error_value) = crate::write_optional(path, bytes.as_deref()).await {
                 eprintln!("Could not put back {} after a failed release: {error_value}", path.display());
+                complete = false;
             }
         }
+        complete
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_record_that_cannot_be_read_is_not_taken_for_a_missing_one() {
+        let root = crate::tests::TempRoot::new("konae-recorded");
+        let record = layout::record(&root, "app");
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        let missing = Recorded::read(&root, "app").await.unwrap();
+        std::fs::write(&record, "written by the failed release").unwrap();
+
+        assert!(missing.put_back().await);
+        assert!(!record.exists());
+        assert!(missing.put_back().await);
+
+        std::fs::create_dir(&record).unwrap();
+        let error = Recorded::read(&root, "app").await.err().unwrap();
+        assert!(error.to_string().contains("Could not read"), "{error:#}");
     }
 }

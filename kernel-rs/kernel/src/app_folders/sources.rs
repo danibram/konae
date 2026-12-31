@@ -167,7 +167,13 @@ pub async fn write_with_confirmation(
             return Err(error);
         }
     };
-    let installed = staged.swap().await?;
+    let installed = match staged.swap().await {
+        Ok(installed) => installed,
+        Err(error) => {
+            if layout::sources(root, id).exists() { operation.finish()?; }
+            return Err(error);
+        }
+    };
     let pending = PendingWrite { operation, installed, settings_path, settings_before, record_path, record_before };
     settings.name = name;
     settings.slug = slug;
@@ -359,10 +365,10 @@ impl StagedRelease {
 }
 
 impl InstalledSources {
-    pub(crate) async fn put_back(self) {
-        if let Err(error) = self.restore_previous().await {
-            eprintln!("Could not restore the sources after a failed release: {error:#}");
-        }
+    pub(crate) async fn put_back(self) -> bool {
+        self.restore_previous().await
+            .inspect_err(|error| eprintln!("Could not restore the sources after a failed release: {error:#}"))
+            .is_ok()
     }
 
     async fn restore_previous(self) -> Result<()> {

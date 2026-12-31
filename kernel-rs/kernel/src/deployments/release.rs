@@ -100,7 +100,40 @@ pub async fn keep_private(state: &AppState, input: &mut DeployInput) {
     if let Some(released) = &mut input.initial_released { released.visibility = "private".to_owned(); }
 }
 
-async fn deploy_input_in(state: &AppState, mut input: DeployInput, entry: ReleaseEntry<'_>) -> ReleaseResult {
+#[derive(Default)]
+struct ReleaseJournal {
+    pending: Option<copies::Pending>,
+    unrestored: bool,
+}
+
+impl ReleaseJournal {
+    fn begin(&mut self, root: &std::path::Path, subject: &str) -> Result<()> {
+        if self.pending.is_none() {
+            self.pending = Some(copies::Pending::begin(root, subject, copies::operation::PUBLISHING_APP)?);
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, id: &str) {
+        if let Some(pending) = self.pending.take()
+            && let Err(error) = pending.finish()
+        {
+            eprintln!("Could not retire publication record for {id}. {error:#}");
+        }
+    }
+}
+
+async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEntry<'_>) -> ReleaseResult {
+    let id = input.project.id.clone();
+    let mut journal = ReleaseJournal::default();
+    let outcome = Box::pin(release_in(state, input, entry, &mut journal)).await;
+    if outcome.is_err() && !journal.unrestored {
+        journal.finish(&id);
+    }
+    outcome
+}
+
+async fn release_in(state: &AppState, mut input: DeployInput, entry: ReleaseEntry<'_>, release_journal: &mut ReleaseJournal) -> ReleaseResult {
     let (validation, project, import) = match entry {
         ReleaseEntry::Publish(project) => (ReleaseValidation::Publish, project, None),
         ReleaseEntry::HeldImport => (ReleaseValidation::HeldImport, None, None),
@@ -171,16 +204,12 @@ async fn deploy_input_in(state: &AppState, mut input: DeployInput, entry: Releas
         return failed(FailureKind::Internal, &error_value.to_string());
     }
     let subject = format!("{id} revision {artifact_version}");
-    let journal_release = || copies::Pending::begin(&state.data_root, &subject, copies::operation::PUBLISHING_APP);
     let initializes_stores = input.initial_package.is_some()
         || (modules::is_on(&deployment.modules, "actions") && !layout::database(&state.data_root, &id).exists())
         || (modules::is_on(&deployment.modules, "auth") && !layout::identity(&state.data_root, &id).exists());
-    let preparing = if initializes_stores {
-        match journal_release() {
-            Ok(pending) => Some(pending),
-            Err(e) => return failed(FailureKind::Internal, &e.to_string()),
-        }
-    } else { None };
+    if initializes_stores && let Err(error) = release_journal.begin(&state.data_root, &subject) {
+        return failed(FailureKind::Internal, &error.to_string());
+    }
     let mut notices = Vec::new();
     if let Some(package) = input.initial_package.as_ref() {
         if let Err(error_value) = package::install(&state, package, &id)
@@ -269,15 +298,18 @@ async fn deploy_input_in(state: &AppState, mut input: DeployInput, entry: Releas
     }
 
 
-    let recorded = Recorded::read(&state.data_root, &id).await;
-    let replaced = layout::private(&state.data_root, &id).join(format!("release-{artifact_version}-replaced.sqlite"));
-    let pending = match preparing {
-        Some(pending) => pending,
-        None => match journal_release() {
-            Ok(pending) => pending,
-            Err(e) => return failed(FailureKind::Internal, &e.to_string()),
+    let recorded = match Recorded::read(&state.data_root, &id).await {
+        Ok(recorded) => recorded,
+        Err(error) => {
+            staged_sources.discard().await;
+            discard_staged_release().await;
+            return failed(FailureKind::Internal, &format!("The live settings of this app could not be read: {error:#}"));
         }
     };
+    let replaced = layout::private(&state.data_root, &id).join(format!("release-{artifact_version}-replaced.sqlite"));
+    if let Err(error) = release_journal.begin(&state.data_root, &subject) {
+        return failed(FailureKind::Internal, &error.to_string());
+    }
     let changes_database = actions_enabled && change.changes_database();
     let swapped = if !changes_database {
         remove_database_files(&staged_database);
@@ -291,16 +323,18 @@ async fn deploy_input_in(state: &AppState, mut input: DeployInput, entry: Releas
     } else {
         true };
     let undo_database = || {
-        if swapped {
-            if let Err(error_value) = restore_database(&db_path, &replaced) {
-                eprintln!("Could not put back the database of {id} after a failed release: {error_value}");
-            }
+        if swapped && let Err(error_value) = restore_database(&db_path, &replaced) {
+            eprintln!("Could not put back the database of {id} after a failed release: {error_value}");
+            return false;
         }
+        true
     };
+    let live_trees_present = || existing.is_none()
+        || (layout::sources(&state.data_root, &id).exists() && layout::dist(&state.data_root, &id).exists());
     if let Err(error_value) = async {
         candidate.record(&state.data_root).await?;
-        release_step(&id, "persist_deployment") }.await { recorded.put_back().await;
-        undo_database();
+        release_step(&id, "persist_deployment") }.await { release_journal.unrestored |= !recorded.put_back().await;
+        release_journal.unrestored |= !undo_database();
         staged_sources.discard().await;
         discard_staged_release().await;
         return failed(FailureKind::Internal, &error_value.to_string());
@@ -317,8 +351,9 @@ async fn deploy_input_in(state: &AppState, mut input: DeployInput, entry: Releas
     let installed_sources = match swapped_sources {
         Ok(installed) => installed,
         Err(error_value) => {
-            recorded.put_back().await;
-            undo_database();
+            release_journal.unrestored |= !recorded.put_back().await;
+            release_journal.unrestored |= !undo_database();
+            release_journal.unrestored |= !live_trees_present();
             discard_staged_release().await;
             return failed(FailureKind::Internal, &format!("The new sources could not take the place of app/: {error_value:#}"));
         }
@@ -326,9 +361,10 @@ async fn deploy_input_in(state: &AppState, mut input: DeployInput, entry: Releas
     let artifacts = match switch_release_artifacts(state, &id, artifact_version).await {
         Ok(artifacts) => artifacts,
         Err(error_value) => {
-            installed_sources.put_back().await;
-            recorded.put_back().await;
-            undo_database();
+            release_journal.unrestored |= !installed_sources.put_back().await;
+            release_journal.unrestored |= !recorded.put_back().await;
+            release_journal.unrestored |= !undo_database();
+            release_journal.unrestored |= !live_trees_present();
             discard_staged_release().await;
             return failed(FailureKind::Internal, &format!("The new files could not take the place of dist/: {error_value}"));
         }
@@ -405,10 +441,11 @@ async fn deploy_input_in(state: &AppState, mut input: DeployInput, entry: Releas
                 state.app_recovery.mark_unavailable(&id);
             }
             let rollback = artifacts.rollback().await;
-            installed_sources.put_back().await;
-            recorded.put_back().await;
+            release_journal.unrestored |= rollback.is_err();
+            release_journal.unrestored |= !installed_sources.put_back().await;
+            release_journal.unrestored |= !recorded.put_back().await;
             if !confirming_app_state || !state.app_recovery.protects(&id) {
-                undo_database();
+                release_journal.unrestored |= !undo_database();
             }
             remove_database_files(&staged_database);
             let message = if confirming_app_state && protected {
@@ -420,7 +457,6 @@ async fn deploy_input_in(state: &AppState, mut input: DeployInput, entry: Releas
             if let Err(rollback) = rollback {
                 return failed(FailureKind::Unavailable, &format!("{message}. The previous artifacts could not be restored: {rollback}"));
             }
-            let _ = pending.finish();
             return failed(FailureKind::Unavailable, &message);
         }
     };
@@ -432,9 +468,7 @@ async fn deploy_input_in(state: &AppState, mut input: DeployInput, entry: Releas
         remove_database_files(&replaced);
     }
     installed_sources.finish().await;
-    if let Err(error) = pending.finish() {
-        eprintln!("Could not retire publication record for {id}. {error:#}");
-    }
+    release_journal.finish(&id);
     http::routes_published(deployment);
     drop(serve_guard);
     state.functions.release_changed(&id, &deployment.artifact_version).await;
