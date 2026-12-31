@@ -1146,21 +1146,21 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn functions_export_import_preserves_published_bundles_accounts_rows_and_rules() {
-        functions_round_trip(None, false).await;
+        Box::pin(functions_round_trip(None, false)).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires KONAE_TEST_FUNCTION_WORKER pointing to the built external JavaScript worker"]
     async fn functions_export_import_executes_the_published_bundle_with_imported_identity() {
-        functions_round_trip(Some(
-            std::env::var_os("KONAE_TEST_FUNCTION_WORKER").expect("KONAE_TEST_FUNCTION_WORKER").into()), false).await;
+        Box::pin(functions_round_trip(Some(
+            std::env::var_os("KONAE_TEST_FUNCTION_WORKER").expect("KONAE_TEST_FUNCTION_WORKER").into()), false)).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires a Functions worker, Typst and the Poppler executables"]
     async fn functions_compose_documents_files_and_ocr_with_actions() {
         let worker = std::env::var_os("KONAE_TEST_FUNCTION_WORKER").expect("KONAE_TEST_FUNCTION_WORKER");
-        functions_round_trip(Some(worker.into()), true).await;
+        Box::pin(functions_round_trip(Some(worker.into()), true)).await;
     }
 
     async fn verify_module_awaits(
