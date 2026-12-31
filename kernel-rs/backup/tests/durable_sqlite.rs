@@ -1656,7 +1656,7 @@ async fn verify_external_commit_batch(fail_later_head: bool) -> Result<()> {
         let (config, _) = s3_config()?;
         Client::from_conf(config.interceptor(StopLaterHead::default()).build()) } else { client.clone() };
     let key = Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret"));
-    let lease = Duration::from_secs(8);
+    let lease = Duration::from_secs(30);
     let repository = Repository::new(writer_client, bucket.clone(), &id, key.clone(), lease)?;
     let seed_path = root.0.join("seed.sqlite");
     seed(&seed_path)?;
@@ -1688,9 +1688,8 @@ async fn verify_external_commit_batch(fail_later_head: bool) -> Result<()> {
     let listed = client.list_objects_v2().bucket(&bucket).prefix(format!("sqlite-wal/v1/{id}/segments/")).send().await?;
     assert_eq!(listed.contents().len(), 2);
 
-    tokio::time::sleep(lease + Duration::from_millis(100)).await;
     let recovery = Repository::new(client, bucket, &id, key, lease)?;
-    let recovered = Writer::recover(recovery, &root.0.join("restored/db.sqlite"), HeadClaim::WhenFree).await?;
+    let recovered = Writer::recover(recovery, &root.0.join("restored/db.sqlite"), HeadClaim::Startup).await?;
     assert_eq!(recovered.sequence(), expected_rows.len() as u64);
     assert_eq!(rows(&recovered)?, expected_rows);
     drop(guard);
