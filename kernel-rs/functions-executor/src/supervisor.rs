@@ -1103,8 +1103,7 @@ impl ResidentMemory {
         let mut text = [0u8; 128];
         let length = self.statm.read_at(&mut text, 0).ok()?;
         let pages = std::str::from_utf8(&text[..length]).ok()?.split(' ').nth(1)?.parse::<usize>().ok()?;
-        let exited_unreaped = pages == 0;
-        (!exited_unreaped).then(|| pages.saturating_mul(unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize))
+        Some(pages.saturating_mul(unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize))
     }
 }
 #[cfg(target_os = "macos")]
@@ -1118,7 +1117,11 @@ impl ResidentMemory {
         let read = unsafe {
             libc::proc_pidinfo(self.pid as i32, libc::PROC_PIDTASKINFO, 0, info.as_mut_ptr().cast(), size as i32)
         };
-        (read == size as i32).then(|| unsafe { info.assume_init().pti_resident_size as usize })
+        if read == size as i32 {
+            return Some(unsafe { info.assume_init().pti_resident_size as usize });
+        }
+        let exited = std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        exited.then_some(0)
     }
 }
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -1263,6 +1266,15 @@ mod tests {
         Until(Instant::now() + Duration::from_secs(1))
     }
 
+    fn wait_until_its_memory_is_counted(worker: &Worker) {
+        let resident = ResidentMemory::of(worker.pid().unwrap()).unwrap();
+        let began = Instant::now();
+        while resident.bytes().is_none_or(|bytes| bytes == 0) {
+            assert!(began.elapsed() < Duration::from_secs(1), "the worker still reads no resident memory");
+            thread::yield_now();
+        }
+    }
+
     #[test]
     fn a_worker_over_its_resident_limit_is_refused_when_it_replies() {
         let (mut worker, player) = played_worker(|mut requests, mut replies, _| {
@@ -1271,12 +1283,65 @@ mod tests {
                 replies.write_all(&frame).unwrap();
             }
         });
-        worker.require_rss = true;
         assert_eq!(order(&mut worker, &in_a_second()).unwrap().body, "ok");
+        wait_until_its_memory_is_counted(&worker);
         worker.limits.rss_bytes = 1;
         worker.memory_checked = Some(Instant::now() + Duration::from_secs(60));
         assert_eq!(error_code(&order(&mut worker, &in_a_second()).unwrap_err()), "worker_memory_limit");
         assert!(worker.pid().is_none());
+        player.join().unwrap();
+    }
+
+    fn swallowed(mut requests: PipeReader, _replies: PipeWriter, _pid: u32) {
+        std::io::copy(&mut requests, &mut std::io::sink()).unwrap();
+    }
+
+    #[test]
+    fn a_worker_over_its_resident_limit_is_refused_while_its_reply_is_awaited() {
+        let (mut worker, player) = played_worker(swallowed);
+        wait_until_its_memory_is_counted(&worker);
+        worker.limits.rss_bytes = 1;
+        let sent_unchecked = Duration::from_millis(50);
+        let began = Instant::now();
+        worker.memory_checked = Some(began + sent_unchecked);
+        let error = order(&mut worker, &Until(began + Duration::from_secs(5))).unwrap_err();
+        assert_eq!(error_code(&error), "worker_memory_limit");
+        assert!(began.elapsed() >= sent_unchecked, "refused after {:?}", began.elapsed());
+        assert!(began.elapsed() < Duration::from_secs(2), "refused after {:?}", began.elapsed());
+        assert!(worker.pid().is_none());
+        player.join().unwrap();
+    }
+
+    fn exit_without_being_reaped(pid: u32) {
+        unsafe {
+            assert_eq!(libc::kill(pid as i32, libc::SIGKILL), 0);
+            let mut exit = std::mem::zeroed::<libc::siginfo_t>();
+            assert_eq!(libc::waitid(libc::P_PID, pid as libc::id_t, &mut exit, libc::WEXITED | libc::WNOWAIT), 0);
+        }
+    }
+
+    #[test]
+    fn a_worker_that_died_has_failed_and_is_not_over_its_memory_limit() {
+        let (mut worker, player) = played_worker(|mut requests, replies, _| {
+            drop(replies);
+            std::io::copy(&mut requests, &mut std::io::sink()).unwrap();
+        });
+        worker.require_rss = true;
+        exit_without_being_reaped(worker.pid().unwrap());
+        assert_eq!(error_code(&order(&mut worker, &in_a_second()).unwrap_err()), "worker_failed");
+        assert!(worker.pid().is_none());
+        player.join().unwrap();
+    }
+
+    #[test]
+    fn the_reply_of_a_worker_that_has_died_is_still_delivered() {
+        let (mut worker, player) = played_worker(|mut requests, mut replies, pid| {
+            let frame = next_reply(&mut requests, "ok");
+            exit_without_being_reaped(pid);
+            replies.write_all(&frame).unwrap();
+        });
+        worker.require_rss = true;
+        assert_eq!(order(&mut worker, &in_a_second()).unwrap().body, "ok");
         player.join().unwrap();
     }
 
