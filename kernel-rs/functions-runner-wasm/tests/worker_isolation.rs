@@ -1,6 +1,6 @@
 use konae_functions_executor::{
     Budget, MemoryPolicy, Worker,
-    protocol::{Input, WorkerLimits},
+    protocol::{self, Capability, ChildMessage, Input, ParentMessage, WorkerLimits},
 };
 use serde_json::{Value, json};
 use std::{fs, path::Path, time::Duration};
@@ -1150,6 +1150,217 @@ fn reply_limit_and_cancel_are_independent_of_the_http_envelope() {
     let mut cancel_worker = worker_with_limits(&bundle, timeout, limits);
     let cancel = invoke(&mut cancel_worker, input("/cancel", ""), timeout).unwrap_err();
     assert_eq!(konae_functions_executor::error_code(&cancel), "response_too_large");
+}
+
+struct Arriving {
+    waiting: std::sync::Mutex<Vec<Result<(Vec<u8>, bool), String>>>,
+    arrived: std::sync::Mutex<Option<(Vec<u8>, bool)>>,
+}
+
+impl konae_functions_executor::RequestBody for Arriving {
+    fn read_chunk(&self, _: usize) -> Result<konae_functions_executor::RequestBodyChunk, String> {
+        std::thread::sleep(Duration::from_millis(20));
+        let (bytes, done) = self.waiting.lock().unwrap().pop().expect("a read the test did not plan")?;
+        Ok(konae_functions_executor::RequestBodyChunk::new(bytes, done))
+    }
+    fn arrived_chunk(&self, _: usize) -> Result<Option<konae_functions_executor::RequestBodyChunk>, String> {
+        let arrived = self.arrived.lock().unwrap().take();
+        Ok(arrived.map(|(bytes, done)| konae_functions_executor::RequestBodyChunk::new(bytes, done)))
+    }
+    fn complete(&self) -> bool {
+        self.waiting.lock().unwrap().is_empty()
+    }
+}
+
+fn post(
+    worker: &mut Worker,
+    path: &str,
+    arrived: Option<(Vec<u8>, bool)>,
+    mut waiting: Vec<Result<(Vec<u8>, bool), String>>,
+) -> anyhow::Result<konae_functions_executor::Output> {
+    waiting.reverse();
+    worker.invoke_with_body(
+        "orders",
+        Input { method: "POST".into(), ..input(path, "alice") },
+        std::sync::Arc::new(Arriving { waiting: waiting.into(), arrived: arrived.into() }),
+        &Budget::new(Duration::from_secs(5)),
+        &mut |_, _| Err("forbidden".into()),
+    )
+}
+
+#[test]
+fn a_body_that_arrived_with_its_request_is_whole_and_belongs_to_that_request_only() {
+    let bundle = Bundle::new(
+        "export async function handle(request) { if (new URL(request.url).pathname === '/ignore') return new Response('ignored'); return Response.json([...new Uint8Array(await request.arrayBuffer())]); }",
+    );
+    let mut worker = worker(&bundle, Duration::from_secs(5));
+    let bytes = |output: konae_functions_executor::Output| serde_json::from_str::<Vec<u8>>(&output.body).unwrap();
+    let raw = vec![0, b'\n', 0xff, 0xfe, b'"', 0x80];
+
+    let whole = post(&mut worker, "/", Some((raw.clone(), true)), Vec::new()).unwrap();
+    assert_eq!(bytes(whole), raw);
+
+    let split =
+        post(&mut worker, "/", Some((vec![1, 2], false)), vec![Ok((vec![3], false)), Ok((vec![4], true))]).unwrap();
+    assert_eq!(bytes(split), [1, 2, 3, 4]);
+
+    let ignored = post(&mut worker, "/ignore", Some((vec![9; 65536], true)), Vec::new()).unwrap();
+    assert_eq!(ignored.body, "ignored");
+
+    let late = post(&mut worker, "/", None, vec![Ok((vec![5], true))]).unwrap();
+    assert_eq!(bytes(late), [5]);
+}
+
+#[test]
+fn a_worker_waiting_for_a_body_is_cancelled_and_used_again() {
+    let bundle = Bundle::new("export async function handle(request) { return Response.json(await request.text()); }");
+    let mut worker = worker(&bundle, Duration::from_secs(5));
+    let pid = worker.pid();
+    for _ in 0..3 {
+        let error = post(&mut worker, "/", None, vec![Err("deadline_exceeded".into())]).unwrap_err();
+        assert_eq!(konae_functions_executor::error_code(&error), "deadline_exceeded");
+        assert_eq!(worker.pid(), pid);
+        let next = post(&mut worker, "/", None, vec![Ok((b"next".to_vec(), true))]).unwrap();
+        assert_eq!(next.body, "\"next\"");
+    }
+}
+
+struct PipedWorker {
+    process: std::process::Child,
+    requests: std::process::ChildStdin,
+    replies: std::process::ChildStdout,
+    interrupts: std::io::PipeWriter,
+}
+
+impl PipedWorker {
+    fn start(bundle: &Bundle) -> Self {
+        use std::os::{fd::AsRawFd, unix::process::CommandExt};
+
+        let source = bundle.sources().next().unwrap();
+        let native = source.with_extension("cwasm");
+        compile(&source, &native);
+        let component = fs::File::open(native).unwrap();
+        let (reader, interrupts) = std::io::pipe().unwrap();
+        let inherited = [component.as_raw_fd(), reader.as_raw_fd()];
+        let mut command = std::process::Command::new(RUNNER);
+        command
+            .arg("--function-worker")
+            .env("KONAE_INTERNAL_FUNCTIONS_SANDBOX", "disabled")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
+        unsafe {
+            command.pre_exec(move || match inherited.iter().all(|fd| libc::fcntl(*fd, libc::F_SETFD, 0) == 0) {
+                true => Ok(()),
+                false => Err(std::io::Error::last_os_error()),
+            });
+        }
+        let mut process = command.spawn().unwrap();
+        let (requests, replies) = (process.stdin.take().unwrap(), process.stdout.take().unwrap());
+        let mut worker = Self { process, requests, replies, interrupts };
+        worker.send(&ParentMessage::InitPrepared {
+            abi: protocol::ABI.into(),
+            generation: "piped".into(),
+            limits: WorkerLimits::default(),
+            components: [("orders".into(), inherited[0] as u32)].into(),
+            interrupts: inherited[1] as u32,
+        });
+        assert!(matches!(worker.receive(), ChildMessage::Ready { .. }));
+        worker
+    }
+
+    fn send(&mut self, message: &ParentMessage) {
+        use std::io::Write;
+        self.requests.write_all(&protocol::encode_parent(message).unwrap()).unwrap();
+    }
+
+    fn receive(&mut self) -> ChildMessage {
+        protocol::read_child(&mut self.replies).unwrap()
+    }
+
+    fn interrupt(&mut self, request: u64) {
+        use std::io::Write;
+        self.interrupts.write_all(&request.to_be_bytes()).unwrap();
+    }
+
+    fn invoke(&mut self, request: u64, path: &str) -> Capability {
+        let capability = Capability { generation: "piped".into(), request, token: format!("token-{request}") };
+        self.send(&ParentMessage::Invoke {
+            capability: capability.clone(),
+            function: "orders".into(),
+            input: input(path, "alice"),
+            arrived: None,
+        });
+        capability
+    }
+
+    fn answers(&mut self, request: u64) {
+        let expected = self.invoke(request, "/");
+        let ChildMessage::Reply { capability, output } = self.receive() else {
+            panic!("request {request} got no reply")
+        };
+        assert_eq!((capability, output.body.as_str()), (expected, "next"));
+    }
+}
+
+impl Drop for PipedWorker {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+const WAITS_FOR_AN_ACTION: &str = "export async function handle(request, context) { if (new URL(request.url).pathname === '/wait') await context.actions.call('wait', {}); return new Response('next'); }";
+
+#[test]
+fn a_reply_that_arrives_after_its_request_failed_leaves_the_worker_serving() {
+    let mut worker = PipedWorker::start(&Bundle::new(WAITS_FOR_AN_ACTION));
+    let late_replies = |capability: &Capability| {
+        [
+            ParentMessage::OperationResult {
+                capability: capability.clone(),
+                sequence: 1,
+                result: Err("deadline_exceeded".into()),
+            },
+            ParentMessage::BodyChunk {
+                capability: capability.clone(),
+                sequence: 1,
+                body_len: 1,
+                bytes: vec![1],
+                done: true,
+            },
+            ParentMessage::ResourceChunk {
+                capability: capability.clone(),
+                sequence: 1,
+                handle: 1,
+                body_len: 1,
+                bytes: vec![1],
+                done: true,
+            },
+        ]
+    };
+    let first = worker.invoke(1, "/wait");
+    assert!(matches!(worker.receive(), ChildMessage::Operation { .. }));
+    worker.interrupt(1);
+    worker.send(&ParentMessage::Cancel { capability: first.clone() });
+    assert!(matches!(worker.receive(), ChildMessage::Failure { capability: Some(failed), .. } if failed == first));
+    for late in late_replies(&first) {
+        worker.send(&late);
+    }
+    worker.answers(2);
+
+    let never_asked = Capability { generation: "piped".into(), request: 3, token: "token-3".into() };
+    worker.send(&late_replies(&never_asked)[0]);
+    assert!(protocol::read_child(&mut worker.replies).is_err());
+}
+
+#[test]
+fn an_interrupt_that_arrives_after_its_reply_leaves_later_requests_alone() {
+    let mut worker = PipedWorker::start(&Bundle::new(WAITS_FOR_AN_ACTION));
+    worker.answers(1);
+    for request in 2..20 {
+        worker.interrupt(request - 1);
+        worker.answers(request);
+    }
 }
 
 #[test]

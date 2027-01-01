@@ -1,6 +1,6 @@
 {
   "cases": [
-    { "case": "the runner speaks another protocol", "tool": "runner", "code": "function.worker-abi", "error": "Functions with operations require a compatible runner that reports konae-functions-ipc/7." },
-    { "case": "the preparer speaks another protocol", "tool": "preparer", "code": "function.worker-abi", "error": "Functions with operations require a compatible preparer that reports konae-functions-ipc/7." }
+    { "case": "the runner speaks another protocol", "tool": "runner", "code": "function.worker-abi", "error": "Functions with operations require a compatible runner that reports konae-functions-ipc/8." },
+    { "case": "the preparer speaks another protocol", "tool": "preparer", "code": "function.worker-abi", "error": "Functions with operations require a compatible preparer that reports konae-functions-ipc/8." }
   ]
 }

@@ -18,19 +18,22 @@ pub use supervisor::{
 pub struct RequestBodyChunk {
     pub bytes: Vec<u8>,
     pub done: bool,
-    _retained: Option<Box<dyn Send>>,
+    pub(crate) retained: Option<Box<dyn Send>>,
 }
 impl RequestBodyChunk {
     pub fn new(bytes: Vec<u8>, done: bool) -> Self {
-        Self { bytes, done, _retained: None }
+        Self { bytes, done, retained: None }
     }
     pub fn retaining(bytes: Vec<u8>, done: bool, retained: Box<dyn Send>) -> Self {
-        Self { bytes, done, _retained: Some(retained) }
+        Self { bytes, done, retained: Some(retained) }
     }
 }
 
 pub trait RequestBody: Send + Sync {
     fn read_chunk(&self, maximum: usize) -> Result<RequestBodyChunk, String>;
+    fn arrived_chunk(&self, _maximum: usize) -> Result<Option<RequestBodyChunk>, String> {
+        Ok(None)
+    }
     fn complete(&self) -> bool;
 }
 

@@ -1,5 +1,5 @@
 use crate::{
-    ExecutionBudget, Input, InvocationResources, MemoryPolicy, Output, WorkerLimits,
+    ExecutionBudget, Input, InvocationResources, MemoryPolicy, Output, RequestBodyChunk, WorkerLimits,
     budget::AbortRegistration,
     containment::Containment,
     protocol::{self, Capability, ChildMessage, ParentMessage},
@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    io::{Read, Write},
+    io::{PipeWriter, Read, Write},
     os::{
         fd::{AsRawFd, RawFd},
         unix::{fs::MetadataExt, process::CommandExt},
@@ -33,6 +33,12 @@ enum WorkerInit {
     Prepared(BTreeMap<String, std::fs::File>),
 }
 
+struct Opening {
+    message: ParentMessage,
+    capability: Capability,
+    retained: Option<Box<dyn Send>>,
+}
+
 struct BufferedBody {
     bytes: Vec<u8>,
     offset: usize,
@@ -48,6 +54,9 @@ impl crate::RequestBody for Mutex<BufferedBody> {
         let bytes = body.bytes[body.offset..end].to_vec();
         body.offset = end;
         Ok(crate::RequestBodyChunk::new(bytes, end == body.bytes.len()))
+    }
+    fn arrived_chunk(&self, maximum: usize) -> std::result::Result<Option<RequestBodyChunk>, String> {
+        (!self.complete()).then(|| self.read_chunk(maximum)).transpose()
     }
     fn complete(&self) -> bool {
         let body = self.lock().unwrap();
@@ -100,9 +109,15 @@ fn validate_bundles(bundles: &BTreeMap<String, String>) -> Result<()> {
     protocol::validate_bundles(bundles).map_err(fail)
 }
 fn nonce() -> Result<String> {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| fail("entropy_unavailable"))?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    let mut text = String::with_capacity(2 * bytes.len());
+    for byte in bytes {
+        text.push(DIGITS[usize::from(byte >> 4)] as char);
+        text.push(DIGITS[usize::from(byte & 15)] as char);
+    }
+    Ok(text)
 }
 fn remaining(budget: &impl ExecutionBudget) -> Result<Duration> {
     let left = budget.deadline().saturating_duration_since(Instant::now());
@@ -193,7 +208,9 @@ pub struct Worker {
     child: Option<Child>,
     input: Option<ChildStdin>,
     output: ChildStdout,
+    interrupts: Option<PipeWriter>,
     received: Vec<u8>,
+    resident: Option<ResidentMemory>,
     memory_checked: Option<Instant>,
     stderr_reader: Option<JoinHandle<()>>,
     stderr: Arc<Mutex<Vec<u8>>>,
@@ -302,6 +319,14 @@ impl Worker {
         let mut containment = Containment::prepare(policy, limits.rss_bytes, &generation)?;
         let oom_kills_at_spawn = containment.oom_kill_count();
         remaining(budget)?;
+        let (interrupt_reader, interrupts) = match &init {
+            WorkerInit::Sources(_) => (None, None),
+            WorkerInit::Prepared(_) => {
+                let (reader, writer) = std::io::pipe()?;
+                set_nonblocking(writer.as_raw_fd())?;
+                (Some(reader), Some(writer))
+            }
+        };
         let mut child_command = Command::new(executable);
         child_command
             .arg("--function-worker")
@@ -321,7 +346,11 @@ impl Worker {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if let WorkerInit::Prepared(components) = &init {
-            let mut inherited: Vec<RawFd> = components.values().map(AsRawFd::as_raw_fd).collect();
+            let mut inherited: Vec<RawFd> = components
+                .values()
+                .map(AsRawFd::as_raw_fd)
+                .chain(interrupt_reader.as_ref().map(AsRawFd::as_raw_fd))
+                .collect();
             inherited.sort_unstable();
             unsafe {
                 child_command.pre_exec(move || {
@@ -446,9 +475,11 @@ impl Worker {
             }
         });
         let mut worker = Self {
+            resident: None,
             child: Some(child),
             input: Some(input),
             output,
+            interrupts,
             received: Vec::new(),
             memory_checked: None,
             stderr_reader: Some(stderr_reader),
@@ -472,6 +503,7 @@ impl Worker {
                     abi: protocol::ABI.into(),
                     generation,
                     limits,
+                    interrupts: interrupt_reader.as_ref().map_or(0, |reader| reader.as_raw_fd() as u32),
                     components: components.iter().map(|(name, file)| (name.clone(), file.as_raw_fd() as u32)).collect(),
                 },
             };
@@ -517,7 +549,6 @@ impl Worker {
     pub fn is_synchronized(&self) -> bool {
         self.synchronized && self.child.is_some()
     }
-    /// Reading the resident size costs about as much as sending a small frame.
     fn memory_check_when_due(&mut self) -> Result<()> {
         if self.memory_checked.is_some_and(|last| last.elapsed() < MEMORY_CHECK_INTERVAL) {
             return Ok(());
@@ -526,8 +557,13 @@ impl Worker {
     }
     fn memory_check(&mut self) -> Result<()> {
         self.memory_checked = Some(Instant::now());
-        let pid = self.pid().ok_or_else(|| self.crash_error("worker_failed"))?;
-        if let Some(rss) = resident_bytes(pid) {
+        let Some(pid) = self.pid() else {
+            return Err(self.crash_error("worker_failed"));
+        };
+        if self.resident.is_none() {
+            self.resident = ResidentMemory::of(pid);
+        }
+        if let Some(rss) = self.resident.as_ref().and_then(ResidentMemory::bytes) {
             if rss > self.limits.rss_bytes {
                 return Err(self.crash_error("worker_memory_limit"));
             }
@@ -618,8 +654,10 @@ impl Worker {
         callback: &mut dyn FnMut(&str, Value) -> std::result::Result<Value, String>,
     ) -> Result<Output> {
         let body = std::mem::take(&mut input.body);
-        let (message, capability) = self.request(function, input, Some(body.len()))?;
-        self.execute(message, capability, buffered_request(body), None, budget, callback)
+        let length = body.len();
+        let body = buffered_request(body);
+        let opening = self.request(function, input, Some(length), body.as_ref())?;
+        self.execute(opening, body, None, budget, callback)
     }
     pub fn invoke_with_body(
         &mut self,
@@ -651,15 +689,16 @@ impl Worker {
         budget: &impl ExecutionBudget,
         callback: &mut dyn FnMut(&str, Value) -> std::result::Result<Value, String>,
     ) -> Result<Output> {
-        let (message, capability) = self.request(function, input, None)?;
-        self.execute(message, capability, body, resources, budget, callback)
+        let opening = self.request(function, input, None, body.as_ref())?;
+        self.execute(opening, body, resources, budget, callback)
     }
     fn request(
         &mut self,
         function: &str,
         input: Input,
         buffered_length: Option<usize>,
-    ) -> Result<(ParentMessage, Capability)> {
+        body: &dyn crate::RequestBody,
+    ) -> Result<Opening> {
         if !self.functions.contains(function) {
             return Err(fail("invalid_function_name"));
         }
@@ -673,14 +712,23 @@ impl Worker {
             return Err(fail("invalid_input"));
         }
         let capability = self.capability()?;
-        let message = ParentMessage::Invoke { capability: capability.clone(), function: function.to_owned(), input };
-        Ok((message, capability))
+        let arrived = if self.interrupts.is_some() && input.method == "POST" {
+            body.arrived_chunk(protocol::BODY_CHUNK_BYTES).map_err(|code| fail(&code))?
+        } else {
+            None
+        };
+        let (arrived, retained) = match arrived {
+            Some(RequestBodyChunk { bytes, done, retained }) => (Some(protocol::BodyChunk { bytes, done }), retained),
+            None => (None, None),
+        };
+        let message =
+            ParentMessage::Invoke { capability: capability.clone(), function: function.to_owned(), input, arrived };
+        Ok(Opening { message, capability, retained })
     }
     pub fn spin(&mut self, budget: &impl ExecutionBudget) -> Result<Output> {
         let capability = self.capability()?;
         self.execute(
-            ParentMessage::Spin { capability: capability.clone() },
-            capability,
+            Opening { message: ParentMessage::Spin { capability: capability.clone() }, capability, retained: None },
             buffered_request(Vec::new()),
             None,
             budget,
@@ -689,8 +737,7 @@ impl Worker {
     }
     fn execute(
         &mut self,
-        message: ParentMessage,
-        capability: Capability,
+        opening: Opening,
         body: Arc<dyn crate::RequestBody>,
         resources: Option<&dyn InvocationResources>,
         budget: &impl ExecutionBudget,
@@ -699,6 +746,7 @@ impl Worker {
         if self.busy {
             return Err(fail("worker_busy"));
         }
+        let Opening { message, capability, retained } = opening;
         let grants = |operation| {
             matches!(&message, ParentMessage::Invoke { input, .. }
             if input.operations.iter().any(|grant| grant == operation))
@@ -722,10 +770,12 @@ impl Worker {
         let mut can_resynchronize = false;
         let result = (|| {
             self.send_at_frame_boundary(&message, budget, &mut can_resynchronize)?;
+            drop((message, retained));
             let mut sequence = 0u64;
             let mut body_sequence = 0u64;
             let mut native_error: Option<String> = None;
             loop {
+                let mut unsent = None;
                 let response = match self.receive(budget)? {
                     ChildMessage::Operation { capability: received, sequence: seq, operation, args } => {
                         if received != capability || seq != sequence + 1 {
@@ -804,13 +854,15 @@ impl Worker {
                         }
                         body_sequence = seq;
                         remaining(budget)?;
-                        let chunk = body.read_chunk(maximum).map_err(|code| fail(&code))?;
+                        let RequestBodyChunk { bytes, done, retained } =
+                            body.read_chunk(maximum).map_err(|code| fail(&code))?;
+                        unsent = retained;
                         ParentMessage::BodyChunk {
                             capability: capability.clone(),
                             sequence: body_sequence,
-                            body_len: chunk.bytes.len(),
-                            done: chunk.done,
-                            bytes: chunk.bytes,
+                            body_len: bytes.len(),
+                            done,
+                            bytes,
                         }
                     }
                     ChildMessage::Resource { capability: received, sequence, handle, request, bytes } => {
@@ -860,6 +912,7 @@ impl Worker {
                     _ => return Err(fail("worker_protocol_error")),
                 };
                 self.send_at_frame_boundary(&response, budget, &mut can_resynchronize)?;
+                drop(unsent);
             }
         })();
         drop(streams);
@@ -894,6 +947,9 @@ impl Worker {
     }
     fn cancel_and_resynchronize(&mut self, capability: Capability) -> bool {
         let grace = Until(Instant::now() + CANCEL_GRACE);
+        if let Some(interrupts) = &mut self.interrupts {
+            let _ = interrupts.write_all(&capability.request.to_be_bytes());
+        }
         let message = ParentMessage::Cancel { capability: capability.clone() };
         if self.send(&message, &grace).is_err() {
             return false;
@@ -928,6 +984,8 @@ impl Worker {
             discard_child(&mut child);
         }
         self.input.take();
+        self.interrupts.take();
+        self.resident.take();
         if let Some(reader) = self.stderr_reader.take() {
             let _ = reader.join();
         }
@@ -1029,23 +1087,48 @@ fn validate_output(output: &Output, limits: &WorkerLimits) -> Result<()> {
     }
     Ok(())
 }
-#[cfg(target_os = "macos")]
-fn resident_bytes(pid: u32) -> Option<usize> {
-    let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::zeroed();
-    let size = std::mem::size_of::<libc::proc_taskinfo>();
-    let read =
-        unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDTASKINFO, 0, info.as_mut_ptr().cast(), size as i32) };
-    (read == size as i32).then(|| unsafe { info.assume_init().pti_resident_size as usize })
+struct ResidentMemory {
+    #[cfg(target_os = "linux")]
+    statm: std::fs::File,
+    #[cfg(target_os = "macos")]
+    pid: u32,
 }
 #[cfg(target_os = "linux")]
-fn resident_bytes(pid: u32) -> Option<usize> {
-    let pages = std::fs::read_to_string(format!("/proc/{pid}/statm")).ok()?.split(' ').nth(1)?.parse::<usize>().ok()?;
-    // A process that is gone but not yet reaped reports no pages.
-    (pages > 0).then(|| pages.saturating_mul(unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize))
+impl ResidentMemory {
+    fn of(pid: u32) -> Option<Self> {
+        Some(Self { statm: std::fs::File::open(format!("/proc/{pid}/statm")).ok()? })
+    }
+    fn bytes(&self) -> Option<usize> {
+        use std::os::unix::fs::FileExt;
+        let mut text = [0u8; 128];
+        let length = self.statm.read_at(&mut text, 0).ok()?;
+        let pages = std::str::from_utf8(&text[..length]).ok()?.split(' ').nth(1)?.parse::<usize>().ok()?;
+        let exited_unreaped = pages == 0;
+        (!exited_unreaped).then(|| pages.saturating_mul(unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize))
+    }
+}
+#[cfg(target_os = "macos")]
+impl ResidentMemory {
+    fn of(pid: u32) -> Option<Self> {
+        Some(Self { pid })
+    }
+    fn bytes(&self) -> Option<usize> {
+        let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::zeroed();
+        let size = std::mem::size_of::<libc::proc_taskinfo>();
+        let read = unsafe {
+            libc::proc_pidinfo(self.pid as i32, libc::PROC_PIDTASKINFO, 0, info.as_mut_ptr().cast(), size as i32)
+        };
+        (read == size as i32).then(|| unsafe { info.assume_init().pti_resident_size as usize })
+    }
 }
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn resident_bytes(_: u32) -> Option<usize> {
-    None
+impl ResidentMemory {
+    fn of(_: u32) -> Option<Self> {
+        None
+    }
+    fn bytes(&self) -> Option<usize> {
+        None
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -1133,7 +1216,9 @@ mod tests {
             child: Some(child),
             input: Some(input),
             output,
+            interrupts: None,
             received: Vec::new(),
+            resident: None,
             memory_checked: None,
             stderr_reader: None,
             stderr: Default::default(),
@@ -1150,8 +1235,8 @@ mod tests {
         (worker, thread::spawn(move || play(requests, replies, pid)))
     }
 
-    fn order(worker: &mut Worker, budget: &impl ExecutionBudget) -> Result<Output> {
-        let input = Input {
+    fn an_order() -> Input {
+        Input {
             url: "http://orders.localhost/".into(),
             method: "GET".into(),
             headers: Vec::new(),
@@ -1159,8 +1244,11 @@ mod tests {
             body_len: 0,
             actor: String::new(),
             operations: Vec::new(),
-        };
-        worker.invoke_with("orders", input, budget, &mut |_, _| Err("forbidden".into()))
+        }
+    }
+
+    fn order(worker: &mut Worker, budget: &impl ExecutionBudget) -> Result<Output> {
+        worker.invoke_with("orders", an_order(), budget, &mut |_, _| Err("forbidden".into()))
     }
 
     fn next_reply(requests: &mut PipeReader, body: &str) -> Vec<u8> {
@@ -1168,11 +1256,146 @@ mod tests {
             panic!("expected a request")
         };
         let output = Output { status: 200, headers: Vec::new(), body: body.into() };
-        protocol::encode(&ChildMessage::Reply { capability, output }).unwrap()
+        protocol::encode_child(&ChildMessage::Reply { capability, output }).unwrap()
     }
 
     fn in_a_second() -> Until {
         Until(Instant::now() + Duration::from_secs(1))
+    }
+
+    #[test]
+    fn a_worker_over_its_resident_limit_is_refused_when_it_replies() {
+        let (mut worker, player) = played_worker(|mut requests, mut replies, _| {
+            for _ in 0..2 {
+                let frame = next_reply(&mut requests, "ok");
+                replies.write_all(&frame).unwrap();
+            }
+        });
+        worker.require_rss = true;
+        assert_eq!(order(&mut worker, &in_a_second()).unwrap().body, "ok");
+        worker.limits.rss_bytes = 1;
+        worker.memory_checked = Some(Instant::now() + Duration::from_secs(60));
+        assert_eq!(error_code(&order(&mut worker, &in_a_second()).unwrap_err()), "worker_memory_limit");
+        assert!(worker.pid().is_none());
+        player.join().unwrap();
+    }
+
+    #[test]
+    fn a_worker_whose_interrupt_pipe_is_full_is_stopped_after_the_grace() {
+        let (interrupts, mut writer) = std::io::pipe().unwrap();
+        set_nonblocking(writer.as_raw_fd()).unwrap();
+        while writer.write(&[0; 8]).is_ok() {}
+        let (mut worker, player) = played_worker(move |mut requests, _replies, _| {
+            std::io::copy(&mut requests, &mut std::io::sink()).unwrap();
+            drop(interrupts);
+        });
+        worker.interrupts = Some(writer);
+        let began = Instant::now();
+        let error = order(&mut worker, &Until(began + Duration::from_millis(50))).unwrap_err();
+        assert_eq!(error_code(&error), "deadline_exceeded");
+        assert!(worker.pid().is_none());
+        assert!(began.elapsed() < Duration::from_secs(5), "stopped after {:?}", began.elapsed());
+        player.join().unwrap();
+    }
+
+    struct CountedBody(Arc<AtomicBool>, Mutex<Vec<RequestBodyChunk>>);
+
+    struct Counted(Arc<AtomicBool>);
+
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+
+    impl CountedBody {
+        fn next(&self) -> RequestBodyChunk {
+            self.0.store(true, Ordering::SeqCst);
+            self.1.lock().unwrap().pop().unwrap()
+        }
+    }
+
+    impl crate::RequestBody for CountedBody {
+        fn read_chunk(&self, _: usize) -> std::result::Result<RequestBodyChunk, String> {
+            Ok(self.next())
+        }
+        fn arrived_chunk(&self, _: usize) -> std::result::Result<Option<RequestBodyChunk>, String> {
+            Ok(Some(self.next()))
+        }
+        fn complete(&self) -> bool {
+            self.1.lock().unwrap().is_empty()
+        }
+    }
+
+    #[test]
+    fn body_bytes_stay_counted_until_the_worker_has_them() {
+        let counted = Arc::new(AtomicBool::new(false));
+        let chunk = |done| {
+            RequestBodyChunk::retaining(
+                vec![b'x'; protocol::BODY_CHUNK_BYTES],
+                done,
+                Box::new(Counted(counted.clone())),
+            )
+        };
+        let body = Arc::new(CountedBody(counted.clone(), vec![chunk(true), chunk(false)].into()));
+        let seen = counted.clone();
+        let (mut worker, player) = played_worker(move |mut requests, mut replies, _| {
+            let taken_while_counted = |requests: &mut PipeReader| {
+                let mut started = [0];
+                requests.read_exact(&mut started).unwrap();
+                thread::sleep(Duration::from_millis(20));
+                assert!(seen.load(Ordering::SeqCst));
+                let message = protocol::read_parent(&mut started.as_slice().chain(requests)).unwrap();
+                while seen.load(Ordering::SeqCst) {
+                    thread::yield_now();
+                }
+                message
+            };
+            let ParentMessage::Invoke { capability, arrived: Some(first), .. } = taken_while_counted(&mut requests)
+            else {
+                panic!("expected a body")
+            };
+            assert_eq!((first.bytes.len(), first.done), (protocol::BODY_CHUNK_BYTES, false));
+            let read = ChildMessage::BodyRead {
+                capability: capability.clone(),
+                sequence: 1,
+                maximum: protocol::BODY_CHUNK_BYTES,
+            };
+            protocol::write_child(&mut replies, &read).unwrap();
+            assert!(matches!(taken_while_counted(&mut requests), ParentMessage::BodyChunk { done: true, .. }));
+            let output = Output { status: 200, headers: Vec::new(), body: "ok".into() };
+            protocol::write_child(&mut replies, &ChildMessage::Reply { capability, output }).unwrap();
+        });
+        worker.interrupts = Some(std::io::pipe().unwrap().1);
+        let input = Input { method: "POST".into(), ..an_order() };
+        let output = worker
+            .invoke_with_body("orders", input, body, &in_a_second(), &mut |_, _| Err("forbidden".into()))
+            .unwrap();
+        assert_eq!(output.body, "ok");
+        player.join().unwrap();
+    }
+
+    #[test]
+    fn a_cancel_interrupts_by_request_number_before_it_reaches_the_request_pipe() {
+        let budget = Arc::new(CancellableBudget {
+            deadline: Instant::now() + Duration::from_secs(2),
+            cancelled: AtomicBool::new(false),
+        });
+        let cancelled = budget.clone();
+        let (mut interrupts, writer) = std::io::pipe().unwrap();
+        let (mut worker, player) = played_worker(move |mut requests, mut replies, _| {
+            let frame = next_reply(&mut requests, "first");
+            cancelled.cancelled.store(true, Ordering::SeqCst);
+            let mut request = [0; 8];
+            interrupts.read_exact(&mut request).unwrap();
+            assert_eq!(u64::from_be_bytes(request), 1);
+            assert!(matches!(protocol::read_parent(&mut requests).unwrap(), ParentMessage::Cancel { .. }));
+            replies.write_all(&frame).unwrap();
+        });
+        worker.interrupts = Some(writer);
+        assert_eq!(error_code(&order(&mut worker, budget.as_ref()).unwrap_err()), "cancelled");
+        assert!(worker.is_synchronized());
+        player.join().unwrap();
     }
 
     #[test]

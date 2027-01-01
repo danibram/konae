@@ -3,11 +3,12 @@ use konae_functions_executor::protocol::{self, BODY_CHUNK_BYTES, Capability, Chi
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    io,
+    fs::File,
+    io::{self, BufReader},
+    os::fd::{AsFd, AsRawFd},
     sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc::Receiver,
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -15,18 +16,74 @@ use wasmtime::{Result, StoreLimits, bail};
 
 pub(crate) const RUNNER_WATCHDOG: Duration = Duration::from_secs(300);
 
+#[derive(Default)]
+pub struct Cancellations {
+    newest: AtomicU64,
+}
+
+impl Cancellations {
+    pub fn cancel(&self, request: u64) {
+        self.newest.fetch_max(request, Ordering::Release);
+    }
+
+    fn covers(&self, request: u64) -> bool {
+        request <= self.newest.load(Ordering::Acquire)
+    }
+}
+
 pub struct Request {
     pub capability: Capability,
-    cancelled: AtomicBool,
+    pub cancellations: Arc<Cancellations>,
 }
 
 impl Request {
-    pub fn new(capability: Capability) -> Self {
-        Self { capability, cancelled: AtomicBool::new(false) }
+    fn cancelled(&self) -> bool {
+        self.cancellations.covers(self.capability.request)
+    }
+}
+
+pub struct Channel {
+    incoming: BufReader<File>,
+    outgoing: File,
+}
+
+impl Channel {
+    pub fn standard_streams() -> io::Result<Self> {
+        Ok(Self {
+            incoming: BufReader::with_capacity(16 * 1024, io::stdin().as_fd().try_clone_to_owned()?.into()),
+            outgoing: io::stdout().as_fd().try_clone_to_owned()?.into(),
+        })
     }
 
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
+    pub fn send(&mut self, message: &ChildMessage) -> io::Result<()> {
+        protocol::write_child(&mut self.outgoing, message)
+    }
+
+    pub fn receive(&mut self) -> io::Result<ParentMessage> {
+        protocol::read_parent(&mut self.incoming)
+    }
+
+    fn receive_before(&mut self, deadline: Instant) -> io::Result<ParentMessage> {
+        while self.incoming.buffer().is_empty() {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            if wait.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let mut descriptor =
+                libc::pollfd { fd: self.incoming.get_ref().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            let milliseconds = wait.as_millis().clamp(1, i32::MAX as u128) as i32;
+            match unsafe { libc::poll(&mut descriptor, 1, milliseconds) } {
+                0 => {}
+                ready if ready > 0 => break,
+                _ => {
+                    let error = io::Error::last_os_error();
+                    if error.kind() != io::ErrorKind::Interrupted {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        self.receive()
     }
 }
 
@@ -37,9 +94,10 @@ pub struct Bridge {
     wall_origin: SystemTime,
     next_pollable: u32,
     pollables: HashMap<u32, Instant>,
-    pub request: Option<Arc<Request>>,
+    pub request: Option<Request>,
     pub crypto: crate::crypto::Keys,
-    replies: Arc<Receiver<ParentMessage>>,
+    channel: Arc<Mutex<Channel>>,
+    arrived: Option<protocol::BodyChunk>,
     max_operations: usize,
     operations: u64,
     body_reads: u64,
@@ -53,8 +111,9 @@ pub struct Bridge {
 impl Bridge {
     pub fn new(
         limits: StoreLimits,
-        request: Option<Arc<Request>>,
-        replies: Arc<Receiver<ParentMessage>>,
+        request: Option<Request>,
+        channel: Arc<Mutex<Channel>>,
+        arrived: Option<protocol::BodyChunk>,
         max_operations: usize,
         response_limit: usize,
     ) -> Self {
@@ -68,7 +127,8 @@ impl Bridge {
             pollables: HashMap::new(),
             request,
             crypto: crate::crypto::Keys::default(),
-            replies,
+            channel,
+            arrived,
             max_operations,
             operations: 0,
             body_reads: 0,
@@ -81,7 +141,7 @@ impl Bridge {
     }
 
     pub fn check(&self) -> Result<()> {
-        if self.request.as_ref().is_some_and(|active| active.cancelled.load(Ordering::Acquire)) {
+        if self.request.as_ref().is_some_and(|active| active.cancelled()) {
             return Err(konae_functions_executor::WorkerError::new("cancelled").into());
         }
         if Instant::now() >= self.watchdog_deadline {
@@ -144,26 +204,34 @@ impl Bridge {
     }
 
     fn exchange(&self, message: ChildMessage, capability: &Capability) -> Result<ParentMessage> {
-        protocol::write_child(&mut io::stdout(), &message)?;
+        let mut channel = self.channel.lock().unwrap();
+        channel.send(&message)?;
         loop {
             self.check()?;
-            match self.replies.recv_timeout(Duration::from_millis(1)) {
-                Ok(message) => {
-                    let Some(received) = message.reply_capability() else {
-                        bail!("worker_protocol_error");
-                    };
-                    if received == capability {
-                        self.check()?;
-                        return Ok(message);
-                    }
-                    if received.generation != capability.generation || received.request >= capability.request {
-                        bail!("worker_protocol_error");
-                    }
+            let message = match channel.receive_before(self.watchdog_deadline) {
+                Ok(message) => message,
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
+                Err(_) => bail!("worker_protocol_error"),
+            };
+            let (received, interrupted) = match &message {
+                ParentMessage::Cancel { capability } => (capability, true),
+                ParentMessage::OperationResult { capability, result: Err(code), .. } => {
+                    (capability, code == "cancelled" || code == "deadline_exceeded")
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    bail!("worker_protocol_error")
+                message => match message.reply_capability() {
+                    Some(capability) => (capability, false),
+                    None => bail!("worker_protocol_error"),
+                },
+            };
+            if received == capability {
+                if interrupted && let Some(request) = &self.request {
+                    request.cancellations.cancel(capability.request);
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                self.check()?;
+                return Ok(message);
+            }
+            if received.generation != capability.generation || received.request >= capability.request {
+                bail!("worker_protocol_error");
             }
         }
     }
@@ -197,6 +265,9 @@ impl Bridge {
         let capability = self.capability()?;
         if maximum == 0 || maximum > protocol::BODY_CHUNK_BYTES {
             bail!("worker_protocol_error");
+        }
+        if let Some(chunk) = self.arrived.take() {
+            return Ok(chunk);
         }
         self.body_reads += 1;
         let sequence = self.body_reads;

@@ -260,6 +260,33 @@ async fn a_request_without_a_body_is_complete_and_starts_no_pump() {
 }
 
 #[tokio::test]
+async fn a_chunk_that_arrived_is_taken_whole_and_stays_counted() {
+    use konae_functions_executor::{RequestBody, protocol::BODY_CHUNK_BYTES};
+    let _serial = BODY_PUMP_TEST_LOCK.lock().await;
+    let arrived = async |bytes: usize| {
+        let (body, pump) = start_body_pump_with_length(
+            Body::from(vec![b'x'; bytes]),
+            Budget::new(Duration::from_secs(2)),
+            Some(bytes),
+        );
+        while !body.complete() {
+            tokio::task::yield_now().await;
+        }
+        (body, pump)
+    };
+    let (body, _pump) = arrived(BODY_CHUNK_BYTES).await;
+    let chunk = body.arrived_chunk(BODY_CHUNK_BYTES).unwrap().unwrap();
+    assert_eq!((chunk.bytes.len(), chunk.done), (BODY_CHUNK_BYTES, true));
+    assert!(body.arrived_chunk(BODY_CHUNK_BYTES).unwrap().is_none());
+    let free = function_body_budget().available_permits();
+    drop(chunk);
+    assert_eq!(function_body_budget().available_permits(), free + BODY_CHUNK_BYTES);
+
+    let (body, _pump) = arrived(2).await;
+    assert_eq!(body.arrived_chunk(1).err().unwrap(), "worker_protocol_error");
+}
+
+#[tokio::test]
 async fn content_length_post_ends_on_one_read() {
     let _serial = BODY_PUMP_TEST_LOCK.lock().await;
     let app = axum::Router::new()

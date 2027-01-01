@@ -354,7 +354,7 @@ pub fn worker_main() -> Result<()> {
 
     while let Ok(command) = command_rx.recv() {
         let (capability, invocation) = match command {
-            ParentMessage::Invoke { capability, function, input } => (capability, Some((function, input))),
+            ParentMessage::Invoke { capability, function, input, .. } => (capability, Some((function, input))),
             ParentMessage::Spin { capability } => (capability, None),
             _ => return Err(anyhow!("invalid_command")),
         };

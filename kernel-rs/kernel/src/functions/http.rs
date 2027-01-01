@@ -37,6 +37,15 @@ fn function_body_budget() -> Arc<tokio::sync::Semaphore> {
 enum BodyFrame {
     Data(Vec<u8>, bool, tokio::sync::OwnedSemaphorePermit),
 }
+impl BodyFrame {
+    fn chunk(self, maximum: usize) -> Result<konae_functions_executor::RequestBodyChunk, String> {
+        let Self::Data(bytes, last, permit) = self;
+        if bytes.len() > maximum {
+            return Err("worker_protocol_error".into());
+        }
+        Ok(konae_functions_executor::RequestBodyChunk::retaining(bytes, last, Box::new(permit)))
+    }
+}
 #[derive(Default)]
 struct BodyState {
     length: usize,
@@ -65,10 +74,7 @@ impl konae_functions_executor::RequestBody for IngressBody {
         #[cfg(test)]
         self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match self.receiver.lock().unwrap().blocking_recv() {
-            Some(BodyFrame::Data(bytes, last, permit)) if bytes.len() <= maximum => {
-                Ok(konae_functions_executor::RequestBodyChunk::retaining(bytes, last, Box::new(permit)))
-            }
-            Some(BodyFrame::Data(_, _, _)) => Err("worker_protocol_error".into()),
+            Some(frame) => frame.chunk(maximum),
             None => {
                 let state = self.state.lock().unwrap();
                 match state.error {
@@ -78,6 +84,10 @@ impl konae_functions_executor::RequestBody for IngressBody {
                 }
             }
         }
+    }
+    fn arrived_chunk(&self, maximum: usize) -> Result<Option<konae_functions_executor::RequestBodyChunk>, String> {
+        let frame = self.receiver.lock().unwrap().try_recv().ok();
+        frame.map(|frame| frame.chunk(maximum)).transpose()
     }
     fn complete(&self) -> bool {
         let state = self.state.lock().unwrap();
