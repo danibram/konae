@@ -82,16 +82,15 @@ impl<'a> FileReader<'a> {
         }
     }
 
-    pub(super) async fn readable(self, state: &AppState, deployment: &Deployment, file: &Value) -> bool {
+    pub(super) async fn readable(self, state: &AppState, deployment: &Deployment, file: &Value) -> anyhow::Result<bool> {
         match file.get(super::FILE_DESTINATION) {
-            None => self.can_read(deployment, file),
+            None => Ok(self.can_read(deployment, file)),
             Some(destination) => match self {
                 Self::AppUser(actor) => super::destinations::readable(state, deployment, actor, destination).await,
-                _ => false,
+                _ => Ok(false),
             },
         }
     }
-
 }
 
 pub fn file_readable(deployment: &Deployment, file: &Value, actor_id: Option<&str>) -> bool {

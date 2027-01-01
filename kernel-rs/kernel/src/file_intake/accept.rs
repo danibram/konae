@@ -255,7 +255,7 @@ pub async fn accept_staged(
         staged_bytes,
         relative_path,
         delivery_key,
-        || Ok(()),
+        async { Ok(()) },
     )
     .await
 }
@@ -267,7 +267,7 @@ pub(crate) async fn accept_declared_staged(
     staged_bytes: &Path,
     relative_path: &str,
     delivery_key: Option<&str>,
-    authorize: impl FnOnce() -> Result<()> + Send,
+    authorize: impl Future<Output = Result<()>> + Send,
 ) -> Result<AcceptOutcome> {
     let _app_handle = state.open_app(&deployment.id).await?;
     accept_declared_staged_held(
@@ -289,7 +289,7 @@ pub(crate) async fn accept_declared_staged_held(
     staged_bytes: &Path,
     relative_path: &str,
     delivery_key: Option<&str>,
-    authorize: impl FnOnce() -> Result<()> + Send,
+    authorize: impl Future<Output = Result<()>> + Send,
 ) -> Result<AcceptOutcome> {
     accept(
         state,
@@ -317,7 +317,7 @@ pub(crate) async fn accept_legacy_ftps_staged_held(
         staged_bytes,
         relative_path,
         None,
-        || Ok(()),
+        async { Ok(()) },
     )
     .await
 }
@@ -329,7 +329,7 @@ pub async fn accept_ftps_staged(
     staged_bytes: &Path,
     relative_path: &str,
     upload_id: &str,
-    authorize: impl FnOnce() -> Result<()> + Send,
+    authorize: impl Future<Output = Result<()>> + Send,
 ) -> Result<AcceptOutcome> {
     accept(
         state,
@@ -436,7 +436,7 @@ pub(super) async fn accept(
     staged_bytes: &Path,
     relative_path: &str,
     delivery_key: Option<&str>,
-    authorize: impl FnOnce() -> Result<()> + Send,
+    authorize: impl Future<Output = Result<()>> + Send,
 ) -> Result<AcceptOutcome> {
     state.app_recovery.ensure_available(&deployment.id)?;
     let path = normalize_relative_path(relative_path)?;
@@ -517,7 +517,7 @@ pub(super) async fn accept(
 ).optional()?;
         previous.filter(|(_, old_digest)| *old_digest == digest).map(|(version_id, _)| (version_id, true)) };
     if let Some((version_id, matches)) = replay {
-        authorize()?;
+        authorize.await?;
         ensure!(matches, "File intake delivery key was reused for different bytes or a different path.");
         drop(connection);
         state.app_recovery.verify_available(&deployment.id).await?;
@@ -571,7 +571,7 @@ pub(super) async fn accept(
             jobs.push((consumer.id, target));
         }
     }
-    authorize()?;
+    authorize.await?;
     let version_id = uuid::Uuid::new_v4().to_string();
     let store = &state.files.store;
     store.put(&deployment.id, &version_id, &frozen_path).await.context("The intake blob could not be staged.")?;

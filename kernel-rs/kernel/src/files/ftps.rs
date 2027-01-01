@@ -7,7 +7,7 @@ pub async fn accept_ftps_staged(
     owner_id: &str,
     relative_path: &str,
     staged_bytes: &Path,
-    authorize: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
+    authorize: impl Future<Output = anyhow::Result<()>> + Send + 'static,
 ) -> anyhow::Result<String> {
     let _app_handle = state.open_app(&deployment.id).await?;
     accept_ftps_staged_held(
@@ -29,7 +29,7 @@ pub(crate) async fn accept_ftps_staged_held(
     owner_id: &str,
     relative_path: &str,
     staged_bytes: &Path,
-    authorize: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
+    authorize: impl Future<Output = anyhow::Result<()>> + Send + 'static,
 ) -> anyhow::Result<String> {
     anyhow::ensure!(valid_file_id(upload_id), "Invalid FTPS upload ID.");
     anyhow::ensure!(modules::is_on(&deployment.modules, "files"), "Files module is off.");
@@ -71,7 +71,7 @@ pub(crate) async fn accept_ftps_staged_held(
             let mut index = read_file_index(&directory).await
                 .map_err(|_| anyhow::anyhow!("File index is invalid."))?;
             check_file_room(&state, &deployment.id, &index, size).await?;
-            authorize()?;
+            authorize.await?;
             state.files.store.put(&deployment.id, &id, &staged_bytes).await?;
             let row_id = id.clone();
             let encoded = serde_json::to_string(&metadata)?;
@@ -107,7 +107,7 @@ pub(crate) async fn accept_ftps_staged_held(
             return Ok(file_id);
         }
         reconcile_ftps_uploads(state, deployment).await?;
-        authorize()?;
+        authorize.await?;
         let directory = crate::layout::files(&state.data_root, &deployment.id);
         let mut files = read_file_index(&directory).await.map_err(|_| anyhow::anyhow!("File index is invalid."))?;
         check_file_room(state, &deployment.id, &files, size).await?;

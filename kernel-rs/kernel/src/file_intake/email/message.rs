@@ -103,7 +103,7 @@ impl StagedMessage {
             let file = self.stage.0.join(format!("1.{part}"));
             let path = format!("email/webhook/{}/{part}-{}", self.digest, attachment.name);
             let key = format!("email-webhook-v1:{}:{part}", self.digest);
-            results.push(accept(state, deployment, source, &file, &path, Some(&key), || { Ok(()) }).await?);
+            results.push(accept(state, deployment, source, &file, &path, Some(&key), async { Ok(()) }).await?);
         }
         Ok(results)
     }
@@ -131,7 +131,7 @@ impl PreparedEmail<'_> {
             &path,
             &format!("email/messages/{}", self.digest),
             Some(&format!("email-event-v1:{}", self.digest)),
-            || Ok(()),
+            async { Ok(()) },
         )
         .await
     }

@@ -571,8 +571,8 @@ async fn ftps_journal_recovery(s3: bool) {
     tokio::fs::create_dir_all(&root).await.unwrap();
     tokio::fs::write(&staged, b"journal bytes").await.unwrap();
     let (first, second) = tokio::join!(
-        accept_ftps_staged(&state, &deployment, &upload_id, &owner_id, "photos/a.bin", &staged, || anyhow::Ok(())),
-        accept_ftps_staged(&state, &deployment, &upload_id, &owner_id, "photos/a.bin", &staged, || anyhow::Ok(())),
+        accept_ftps_staged(&state, &deployment, &upload_id, &owner_id, "photos/a.bin", &staged, async { Ok(()) }),
+        accept_ftps_staged(&state, &deployment, &upload_id, &owner_id, "photos/a.bin", &staged, async { Ok(()) }),
     );
     let file_id = first.unwrap();
     assert_eq!(second.unwrap(), file_id);
@@ -585,11 +585,11 @@ async fn ftps_journal_recovery(s3: bool) {
     assert_eq!(db.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0)).unwrap().to_ascii_lowercase(), "wal");
 
     let before_rejections = state.files.store.list(&deployment.id).await.unwrap().len();
-    assert!(accept_ftps_staged(&state, &deployment, &Uuid::new_v4().to_string(), &owner_id, "photos/rejected.bin", &staged, || anyhow::bail!("suspended")).await.is_err());
+    assert!(accept_ftps_staged(&state, &deployment, &Uuid::new_v4().to_string(), &owner_id, "photos/rejected.bin", &staged, async { anyhow::bail!("suspended") }).await.is_err());
     assert_eq!(state.files.store.list(&deployment.id).await.unwrap().len(), before_rejections);
     let original_limits = state.files.limits;
     state.files.limits.quota_bytes = 0;
-    assert!(accept_ftps_staged(&state, &deployment, &Uuid::new_v4().to_string(), &owner_id, "photos/full.bin", &staged, || anyhow::Ok(())).await.is_err());
+    assert!(accept_ftps_staged(&state, &deployment, &Uuid::new_v4().to_string(), &owner_id, "photos/full.bin", &staged, async { Ok(()) }).await.is_err());
     state.files.limits = original_limits;
     assert_eq!(state.files.store.list(&deployment.id).await.unwrap().len(), before_rejections);
 
@@ -617,7 +617,7 @@ async fn ftps_journal_recovery(s3: bool) {
     assert_eq!(serve_file(State(state.clone()), AxumPath(file_id.clone()), bob).await.status(), StatusCode::NOT_FOUND);
     assert_eq!(delete_file(&state, &alice, &file_id).await.status(), StatusCode::OK);
     assert_eq!(ftps_upload_file_id(&root, &deployment.id, &owner_id, &upload_id).unwrap().as_deref(), Some(file_id.as_str()));
-    assert_eq!(accept_ftps_staged(&state, &deployment, &upload_id, &owner_id, "photos/a.bin", &staged, || anyhow::bail!("receipt already consumed")).await.unwrap(), file_id);
+    assert_eq!(accept_ftps_staged(&state, &deployment, &upload_id, &owner_id, "photos/a.bin", &staged, async { anyhow::bail!("receipt already consumed") }).await.unwrap(), file_id);
     {
         let _guard = database_lock(&state, &deployment.id).await;
         reconcile_ftps_uploads(&state, &deployment).await.unwrap();

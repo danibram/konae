@@ -114,8 +114,23 @@ pub fn send_to_directory(staging: &Path, directory: &Path, id: &str, manifest: &
             .with_context(|| format!("Could not verify {} in directory copy {id}", file.path))?;
         ensure!(size == file.size && digest == file.sha256, "File {} in directory copy {id} does not match its checksum.", file.path);
     }
-    std::fs::write(partial.join(MANIFEST), manifest_bytes)?;
+    let mut stored_manifest = std::fs::File::create_new(partial.join(MANIFEST))?;
+    stored_manifest.write_all(&manifest_bytes)?;
+    stored_manifest.sync_all()?;
+    sync_directories(&partial)?;
     std::fs::rename(&partial, directory.join(id))?;
+    std::fs::File::open(directory)?.sync_all()?;
+    Ok(())
+}
+
+fn sync_directories(directory: &Path) -> Result<()> {
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            sync_directories(&entry.path())?;
+        }
+    }
+    std::fs::File::open(directory)?.sync_all()?;
     Ok(())
 }
 
@@ -145,14 +160,16 @@ fn copy_tree_incremental(root: &Path, source: &Path, target: &Path, previous: Op
             Some(expected) => checksum_file(&from)? == (expected.size, expected.sha256.clone()),
             None => false,
         };
-        if let Some((directory, copy)) = previous.filter(|_| unchanged) {
-            let candidate = directory_file(directory, copy, &rel)
-                .with_context(|| format!("Could not reuse {rel} from directory copy {copy}"))?;
-            if std::fs::hard_link(&candidate, to).is_err() {
-                std::fs::copy(&candidate, to).with_context(|| format!("Could not copy unchanged file {rel}"))?;
+        let reused = match previous.filter(|_| unchanged) {
+            Some((directory, copy)) => {
+                let candidate = directory_file(directory, copy, &rel)
+                    .with_context(|| format!("Could not reuse {rel} from directory copy {copy}"))?;
+                std::fs::hard_link(&candidate, to).is_ok()
             }
-        } else {
-            std::fs::copy(&from, to)?;
+            None => false,
+        };
+        if !reused {
+            copy_file_with_checksum(&from, to)?;
         }
         Ok(false)
     })

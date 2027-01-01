@@ -100,18 +100,18 @@ pub struct Resolution {
     pub prefix: Option<String>,
 }
 
-pub async fn resolve(state: &AppState, headers: &HeaderMap, path: &str) -> Option<Resolution> {
+pub async fn resolve(state: &AppState, headers: &HeaderMap, path: &str) -> anyhow::Result<Option<Resolution>> {
     if !on_path_host(state, headers) {
-        return None;
+        return Ok(None);
     }
     let segment = path_segment(path);
     let name = segment.unwrap_or(HOME_NAME).to_ascii_lowercase();
     let deployment_id = if crate::installation::app_catalog::enabled(state) {
-        crate::installation::app_catalog::route(state, "path", &name).await.ok().flatten()
+        crate::installation::app_catalog::route(state, "path", &name).await?
     } else {
         deployment_for_segment(state, &name)
     };
-    Some(Resolution { deployment_id, prefix: segment.map(|segment| format!("/p/{segment}")) })
+    Ok(Some(Resolution { deployment_id, prefix: segment.map(|segment| format!("/p/{segment}")) }))
 }
 
 fn path_segment(path: &str) -> Option<&str> {
@@ -123,9 +123,11 @@ pub async fn route(State(state): State<AppState>, mut request: Request, next: Ne
     headers.remove(RESOLVED_HEADER);
     headers.remove(PREFIX_HEADER);
 
-    let Some(Resolution { deployment_id: Some(id), prefix }) =
-        resolve(&state, request.headers(), request.uri().path()).await else { return next.run(request).await;
+    let resolution = match resolve(&state, request.headers(), request.uri().path()).await {
+        Ok(resolution) => resolution,
+        Err(failure) => return crate::security::address_unavailable(&failure),
     };
+    let Some(Resolution { deployment_id: Some(id), prefix }) = resolution else { return next.run(request).await };
     if let Some(prefix) = prefix.as_deref() {
         let rest = &request.uri().path()[prefix.len()..];
         let query = request.uri().query().map(|query| format!("?{query}")).unwrap_or_default();

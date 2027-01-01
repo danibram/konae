@@ -998,6 +998,13 @@ mod bind_tests {
         assert!(crate::installation::app_catalog::timed_apps(&state, crate::now_ms()).await.unwrap().is_empty());
         assert!(catalog.iter().all(|app| state.app_recovery.protects(app)));
         assert_eq!(state.app_lifecycle.startup_observation(), (0, 0));
+        state.app_recovery.mark_dormant(crate::app_recovery::storage::INSTALLATION_ID);
+        let service = crate::stack(state.clone(), axum::Router::new());
+        let request = axum::http::Request::get("/").header(axum::http::header::HOST, "a.test").body(axum::body::Body::empty()).unwrap();
+        let failure = crate::routing::deployment_for_request(&state, request.headers(), "/").await.err().unwrap();
+        assert!(format!("{failure:#}").contains("installation_app_routes"), "{failure:#}");
+        let response = tower::ServiceExt::oneshot(service, request).await.unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

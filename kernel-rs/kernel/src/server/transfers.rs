@@ -20,6 +20,8 @@ pub const MAX_RUNTIME_PRINCIPAL_TRANSFERS: usize = 2;
 pub const ADMIN_TRANSFER_TTL_MS: u64 = 60 * 60 * 1000;
 pub const RUNTIME_TRANSFER_TTL_MS: u64 = 10 * 60 * 1000;
 
+const RECEIPT_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+
 pub const TRANSFERS_DATABASE: &str = crate::installation::database::FILE;
 
 pub fn store(state: &AppState) -> Result<crate::installation::database::ProtectedConnection> {
@@ -31,11 +33,12 @@ pub fn store(state: &AppState) -> Result<crate::installation::database::Protecte
 
 fn ensure_schema(db: &rusqlite::Connection) -> Result<()> {
     if crate::table_exists(db, "transfers")? && crate::table_exists(db, "file_receipts")? {
+        crate::ensure_table_columns(db, "file_receipts", &[("created", "INTEGER")])?;
         return Ok(());
     }
     db.execute_batch("
         CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, principal TEXT NOT NULL, body TEXT NOT NULL, expires INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS file_receipts(transfer_id TEXT PRIMARY KEY, principal TEXT NOT NULL, request_hash TEXT NOT NULL, body TEXT NOT NULL);")?;
+        CREATE TABLE IF NOT EXISTS file_receipts(transfer_id TEXT PRIMARY KEY, principal TEXT NOT NULL, request_hash TEXT NOT NULL, body TEXT NOT NULL, created INTEGER);")?;
     Ok(())
 }
 
@@ -117,8 +120,8 @@ pub(super) async fn confirm_direct(state: &AppState, principal: &str, id: &str, 
     database::transaction(state, move |tx| {
         ensure_schema(tx)?;
         tx.execute(
-            "INSERT INTO file_receipts(transfer_id,principal,request_hash,body) VALUES(?1,?2,'direct',?3)",
-            params![id, principal, body],
+            "INSERT INTO file_receipts(transfer_id,principal,request_hash,body,created) VALUES(?1,?2,'direct',?3,?4)",
+            params![id, principal, body, now_ms()],
         )?;
         tx.execute("DELETE FROM transfers WHERE id=?1 AND principal=?2", params![id, principal])?;
         Ok(())
@@ -140,12 +143,53 @@ pub(crate) fn start_cleanup(state: &AppState) -> tokio_util::sync::DropGuard {
                         if let Err(error) = cleanup_transfers(&state).await {
                             eprintln!("Expired transfer cleanup failed: {error:#}");
                         }
+                        if let Err(error) = cleanup_receipts(&state).await {
+                            eprintln!("Expired receipt cleanup failed: {error:#}");
+                        }
                     }
                 }
             }
         }
     });
     guard
+}
+
+async fn cleanup_receipts(state: &AppState) -> Result<()> {
+    if !database::path(&state.data_root).exists() {
+        return Ok(());
+    }
+    let oldest = now_ms().saturating_sub(RECEIPT_TTL_MS);
+    let seconds = now_ms() / 1000;
+    let stale = database::read(state, move |db| {
+        if crate::table_exists(db, "file_receipts")? {
+            let query = if crate::table_has_column(db, "file_receipts", "created")? {
+                "SELECT EXISTS(SELECT 1 FROM file_receipts WHERE created IS NULL OR created<=?1)"
+            } else {
+                "SELECT EXISTS(SELECT 1 FROM file_receipts WHERE ?1>=0)"
+            };
+            if db.query_row(query, [oldest], |row| row.get(0))? { return Ok(true); }
+        }
+        for table in super::app_oauth::EXPIRING_TABLES {
+            if crate::table_exists(db, table)?
+                && db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE expires_at<=?1)"), [seconds], |row| row.get(0))?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }).await?;
+    if !stale { return Ok(()); }
+    database::transaction(state, move |tx| {
+        ensure_schema(tx)?;
+        tx.execute("DELETE FROM file_receipts WHERE created<=?1", [oldest])?;
+        tx.execute("UPDATE file_receipts SET created=?1 WHERE created IS NULL", [now_ms()])?;
+        for table in super::app_oauth::EXPIRING_TABLES {
+            if crate::table_exists(tx, table)? {
+                tx.execute(&format!("DELETE FROM {table} WHERE expires_at<=?1"), [seconds])?;
+            }
+        }
+        Ok(())
+    }).await
 }
 
 async fn cleanup_transfers(state: &AppState) -> Result<()> {
@@ -728,6 +772,34 @@ mod tests {
         assert_eq!(tokio::fs::read(transfer_path(&state, id).unwrap()).await.unwrap(), bytes);
         assert_eq!(send(alice, bytes.clone()).await.unwrap_err().to_string(), "Transfer is immutable.");
         let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn expired_receipts_and_app_oauth_grants_are_deleted() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-receipts-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root)?;
+        let state = AppState::for_test(&root);
+        {
+            let old = rusqlite::Connection::open(root.join(TRANSFERS_DATABASE))?;
+            old.execute_batch(PREVIOUS_SCHEMA)?;
+            old.execute_batch(
+                "INSERT INTO file_receipts VALUES('previous','runtime:app:ana','direct','{}');
+                 CREATE TABLE app_oauth_codes(code_hash TEXT, expires_at INTEGER);
+                 CREATE TABLE app_oauth_tokens(token_hash TEXT, expires_at INTEGER);
+                 INSERT INTO app_oauth_codes VALUES('old',1),('live',9999999999);
+                 INSERT INTO app_oauth_tokens VALUES('old',1),('live',9999999999);",
+            )?;
+        }
+        cleanup_receipts(&state).await?;
+        confirm_direct(&state, "runtime:app:ana", "new", &json!({})).await?;
+        let names = |sql: &str| -> Result<Vec<String>> { Ok(crate::query_rows(&*store(&state)?, sql, [], |row| row.get(0))?) };
+        assert_eq!(names("SELECT code_hash FROM app_oauth_codes UNION ALL SELECT token_hash FROM app_oauth_tokens")?, ["live", "live"]);
+        assert_eq!(names("SELECT transfer_id FROM file_receipts ORDER BY transfer_id")?, ["new", "previous"]);
+        store(&state)?.execute("UPDATE file_receipts SET created=1 WHERE transfer_id='previous'", [])?;
+        cleanup_receipts(&state).await?;
+        assert_eq!(names("SELECT transfer_id FROM file_receipts")?, ["new"]);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[tokio::test]

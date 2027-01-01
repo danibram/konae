@@ -1661,7 +1661,7 @@ fn staged_or_retired(root: &Path, id: &str) -> Vec<String> {
         .collect()
 }
 
-fn release_body(
+pub(crate) fn release_body(
     id: &str,
     schema: &str,
     actions: Value,

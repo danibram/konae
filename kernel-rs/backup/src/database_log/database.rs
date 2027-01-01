@@ -594,13 +594,21 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
                     drop(writer);
                     // Restore can immediately close a second handle from the registry.
                     // It must see a stopped worker before the first caller wakes up.
-                    drop(requests);
+                    requests.close();
                     let _ = reply.send(result);
-                    return;
+                    return refuse_waiting(requests).await;
                 }
                 None => break,
             }
         }
+    }
+    refuse_waiting(requests).await;
+}
+
+async fn refuse_waiting(mut requests: mpsc::Receiver<Job>) {
+    requests.close();
+    while let Some(job) = requests.recv().await {
+        drop(job);
     }
 }
 
@@ -684,6 +692,21 @@ fn completed_responses(
 #[cfg(test)]
 mod refresh_tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_sent_while_the_worker_stops_is_refused() {
+        let (requests, queue) = mpsc::channel(1);
+        let admitted = requests.reserve().await.unwrap();
+        let (reply, waiting) = oneshot::channel();
+        let caller = async {
+            tokio::task::yield_now().await;
+            assert!(requests.is_closed());
+            admitted.send(Job::VerifyResponse(reply));
+            tokio::time::timeout(Duration::from_secs(1), waiting).await
+        };
+        let ((), answer) = tokio::join!(refuse_waiting(queue), caller);
+        assert!(answer.expect("the caller waits for a stopped worker").is_err());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_full_queue_skips_speculation_but_cannot_extend_a_read_window() {

@@ -87,7 +87,7 @@ async fn intake_function_keeps_its_version_and_pauses_work_after_interruption_or
     let input = root.join("input.txt");
     tokio::fs::write(&input, b"accepted bytes").await.unwrap();
     let accept = |key| {
-        super::accept_declared_staged(&state, &deployment, "mailbox", &input, "incoming/message.txt", Some(key), || Ok(())) };
+        super::accept_declared_staged(&state, &deployment, "mailbox", &input, "incoming/message.txt", Some(key), async { Ok(()) }) };
     let refused = super::accept_declared_staged(
         &state,
         &deployment,
@@ -95,7 +95,7 @@ async fn intake_function_keeps_its_version_and_pauses_work_after_interruption_or
         &input,
         "incoming/message.txt",
         Some("denied"),
-        || anyhow::bail!("The binding was revoked."),
+        async { anyhow::bail!("The binding was revoked.") },
 ).await.unwrap_err();
     assert_eq!(refused.to_string(), "The binding was revoked.");
 
@@ -231,7 +231,7 @@ async fn ftps_intake_ocr(use_sidecar: bool) {
         pdf.path(),
         "incoming/archive.pdf",
         "archive-upload-1",
-        || Ok(()),
+        async { Ok(()) },
 ).await.unwrap();
     let path = format!("incoming/{}/fixture.pdf", foreign.version_id);
     let accepted = super::accept_ftps_staged(
@@ -241,7 +241,7 @@ async fn ftps_intake_ocr(use_sidecar: bool) {
         pdf.path(),
         &path,
         "device-upload-1",
-        || Ok(()),
+        async { Ok(()) },
 ).await.unwrap();
     let replay = super::accept_ftps_staged(
         &state,
@@ -250,7 +250,7 @@ async fn ftps_intake_ocr(use_sidecar: bool) {
         pdf.path(),
         &path,
         "device-upload-1",
-        || Ok(()),
+        async { Ok(()) },
 ).await.unwrap();
     assert_eq!(replay.version_id, accepted.version_id);
     assert!(!replay.created);
@@ -305,7 +305,7 @@ async fn a_device_destination_accepts_distinct_deliveries_without_actions_or_int
             &staged,
             "incoming/test.csv",
             upload_id,
-            move || { anyhow::ensure!(authorized, "The credential was revoked."); Ok(()) },
+            async move { anyhow::ensure!(authorized, "The credential was revoked."); Ok(()) },
 ) };
     let denied = accept("revoked", false).await.unwrap_err();
     assert!(format!("{denied:#}").contains("The credential was revoked."));
@@ -614,7 +614,7 @@ async fn a_function_job_that_could_not_start_waits_and_then_fails() {
     let deployment = crate::functions::tests::publish(&state, &payload).await;
     let input = root.join("input.txt");
     tokio::fs::write(&input, b"accepted bytes").await.unwrap();
-    let accepted = super::accept_declared_staged(&state, &deployment, "mailbox", &input, "incoming/message.txt", None, || Ok(())).await.unwrap();
+    let accepted = super::accept_declared_staged(&state, &deployment, "mailbox", &input, "incoming/message.txt", None, async { Ok(()) }).await.unwrap();
     state.files.store.delete(&deployment.id, &accepted.version_id).await.unwrap();
     let database = Connection::open(database_path(&state, &deployment.id)).unwrap();
     let job = || database.query_row(

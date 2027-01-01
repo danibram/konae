@@ -346,12 +346,20 @@ pub fn sitemap_response(
                 }
             }
         }
-        let dist = crate::layout::dist(&root, &id);
+        let installed = match crate::app_recovery::build::InstalledDist::open(state, deployment).await {
+            Ok(installed) => installed,
+            Err(failure) => {
+                eprintln!("The sitemap of {id} could not read the published build: {failure:#}");
+                return Some(crate::error(axum::http::StatusCode::SERVICE_UNAVAILABLE, "Published asset unavailable."));
+            }
+        };
+        let dist = installed.path();
         let routing = crate::artifact::routing(&deployment.manifest);
         let base = address.url.clone();
         let built = tokio::task::spawn_blocking(move || {
             render_sitemap(&dist, routing, &base, program.as_ref(), lists)
         }).await.ok()?;
+        drop(installed);
         if cacheable { sitemap_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, (key, built.clone())); }
         built };
     let digest = sha2::Sha256::digest([body.as_slice(), address.url.as_bytes()].concat());

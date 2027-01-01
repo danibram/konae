@@ -21,6 +21,7 @@ use super::oauth_protocol::{self, valid_redirect, valid_verifier};
 use crate::{AppState, Deployment, auth::{AuthUser, now_seconds as now}, deployment_for, error, modules, own_page::escape};
 
 const STORE: &str = crate::installation::database::FILE;
+pub(super) const EXPIRING_TABLES: [&str; 2] = ["app_oauth_codes", "app_oauth_tokens"];
 const CLIENTS: &str = "mcp-app-clients.json";
 const CODE_TTL: i64 = 600;
 const TOKEN_TTL: i64 = 3600;

@@ -328,15 +328,13 @@ fn deliver(
     let creator = crate::accounts::project_creator(state, &deployment.project_id)
         .unwrap_or_else(|| "operator".into());
     let scope = crate::auth::deployment_scope(&deployment.id);
-    let record_refusal = |recipient: &str, reason: &str| -> anyhow::Result<()> {
-        record_delivery_result(
-            &state.data_root,
-            &scope,
-            id,
-            recipient,
-            &format!("refused:{reason}"),
-)?.context("The app database is unavailable for the notice receipt.")?;
-        Ok(()) };
+    let record_refusals = |recipients: &[&str], reason: &str| -> anyhow::Result<()> {
+        if recipients.is_empty() { return Ok(()); }
+        record_delivery_results(&state.data_root, &scope, id, recipients, &format!("refused:{reason}"))?
+            .context("The app database is unavailable for the notice receipt.")?;
+        Ok(())
+    };
+    let record_refusal = |recipient: &str, reason: &str| record_refusals(&[recipient], reason);
     let send = |account: Option<&str>,
                 recipient: &str,
                 rows: &[&Map<String, Value>],
@@ -398,16 +396,15 @@ fn deliver(
         },
         Recipient::Column(column) => {
             let mut first_failure = None;
-            for (index, (account, rows)) in
-                recipients(column, &payload.rows).into_iter().enumerate()
-            {
-                let result = if index < MAX_RECIPIENTS_PER_RUN {
-                    send_to_account(account, &rows, rows.len() as u64, "not-a-verified-account")
-                } else {
-                    record_refusal(account, "recipient-cap") };
-                if let Err(failure) = result {
+            let mut named = recipients(column, &payload.rows).into_iter();
+            for (account, rows) in named.by_ref().take(MAX_RECIPIENTS_PER_RUN) {
+                if let Err(failure) = send_to_account(account, &rows, rows.len() as u64, "not-a-verified-account") {
                     first_failure.get_or_insert(failure);
                 }
+            }
+            let over_the_cap = named.map(|(account, _)| account).collect::<Vec<_>>();
+            if let Err(failure) = record_refusals(&over_the_cap, "recipient-cap") {
+                first_failure.get_or_insert(failure);
             }
             first_failure.map_or(Ok(()), Err)
         }
@@ -547,6 +544,16 @@ pub(crate) fn record_delivery_result(
     recipient: &str,
     result: &str,
 ) -> anyhow::Result<Option<bool>> {
+    record_delivery_results(data_root, scope, intent_id, &[recipient], result)
+}
+
+fn record_delivery_results(
+    data_root: &std::path::Path,
+    scope: &str,
+    intent_id: &str,
+    recipients: &[&str],
+    result: &str,
+) -> anyhow::Result<Option<bool>> {
     let Some(app) = scope.strip_prefix("deployment:") else {
         return Ok(None);
     };
@@ -566,17 +573,24 @@ pub(crate) fn record_delivery_result(
         "SELECT payload_json FROM __konae_notify_intents WHERE id=?1", [intent_id], |row| row.get::<_, String>(0),
     ).optional()?.with_context(|| format!("Mail receipt for notice intent {intent_id} cannot be copied because its app intent is missing."))?;
     let mut payload: Value = serde_json::from_str(&payload)?;
-    let previous = payload["results"].get(recipient);
-    if previous
-        .and_then(Value::as_str)
-.is_some_and(|prior| delivery_progress(prior) >= delivery_progress(result)) { transaction.commit()?;
-        return Ok(Some(false));
-    }
-    let first_receipt = previous.is_none();
     if !payload["results"].is_object() {
         payload["results"] = Value::Object(Map::new());
     }
-    payload["results"][recipient] = Value::String(result.to_owned());
+    let mut advanced = false;
+    let mut first_receipts = 0;
+    for recipient in recipients {
+        let previous = payload["results"].get(*recipient);
+        if previous.and_then(Value::as_str).is_some_and(|prior| delivery_progress(prior) >= delivery_progress(result)) {
+            continue;
+        }
+        first_receipts += u64::from(previous.is_none());
+        payload["results"][*recipient] = Value::String(result.to_owned());
+        advanced = true;
+    }
+    if !advanced {
+        transaction.commit()?;
+        return Ok(Some(false));
+    }
     let json = serde_json::to_string(&payload)?;
     let changed = transaction.execute(
         "UPDATE __konae_notify_intents SET payload_json=?1 WHERE id=?2",
@@ -584,9 +598,11 @@ pub(crate) fn record_delivery_result(
     )?;
     anyhow::ensure!(changed == 1, "Mail receipt for notice intent {intent_id} did not reach the app database.");
     transaction.commit()?;
-    if first_receipt && let Some(action) = payload["action"].as_str() {
+    if let Some(action) = payload["action"].as_str() {
         let outcome = result.strip_prefix("refused:").unwrap_or("queued");
-        crate::usage::count(data_root, app, crate::usage::Operation::Notify(format!("{action}: {outcome}")));
+        for _ in 0..first_receipts {
+            crate::usage::count(data_root, app, crate::usage::Operation::Notify(format!("{action}: {outcome}")));
+        }
     }
     Ok(Some(true))
 }
@@ -596,5 +612,35 @@ fn delivery_progress(result: &str) -> u8 {
         "queued" => 0,
         "accepted" => 1,
         _ => 2,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refused_recipients_share_one_commit() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-notice-receipts-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(crate::layout::data(&root, "app"))?;
+        let database = rusqlite::Connection::open(crate::layout::database(&root, "app"))?;
+        database.execute_batch(
+            r#"CREATE TABLE __konae_notify_intents(id TEXT PRIMARY KEY, payload_json TEXT NOT NULL);
+               CREATE TABLE writes(id TEXT);
+               CREATE TRIGGER count_writes AFTER UPDATE ON __konae_notify_intents BEGIN INSERT INTO writes VALUES(new.id); END;
+               INSERT INTO __konae_notify_intents VALUES('intent','{"results":{"account-1":"accepted"}}');"#,
+        )?;
+        let accounts = (0..200).map(|index| format!("account-{index}")).collect::<Vec<_>>();
+        let accounts = accounts.iter().map(String::as_str).collect::<Vec<_>>();
+        let record = || record_delivery_results(&root, "deployment:app", "intent", &accounts, "refused:recipient-cap");
+        assert_eq!(record()?, Some(true));
+        assert_eq!(record()?, Some(false));
+        assert_eq!(database.query_row("SELECT count(*) FROM writes", [], |row| row.get::<_, u32>(0))?, 1);
+        let payload: String = database.query_row("SELECT payload_json FROM __konae_notify_intents", [], |row| row.get(0))?;
+        let payload: Value = serde_json::from_str(&payload)?;
+        assert_eq!(payload["results"].as_object().unwrap().len(), 200);
+        assert_eq!(payload["results"]["account-7"], "refused:recipient-cap");
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 }

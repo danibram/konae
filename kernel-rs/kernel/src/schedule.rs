@@ -250,11 +250,10 @@ async fn tick(
         if batch.work.is_empty() || super::maintenance::pause(&state.data_root, &id).is_some() {
             continue;
         }
-        if !running.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id.clone()) {
-            continue;
-        }
-        let (state, running) = (state.clone(), running.clone());
+        let Some(turn) = AppTurn::claim(running, &id) else { continue };
+        let state = state.clone();
         tokio::spawn(async move {
+            let _turn = turn;
             match run_due(&state, clock, &batch, &super::now_ms).await {
                 Ok(Some(at)) => {
                     if catalogued && let Err(error) = app_catalog::set_schedule_deadline(&state, id.clone(), cut, at).await
@@ -265,8 +264,25 @@ async fn tick(
                 Ok(None) => {}
                 Err(error) => eprintln!("Scheduled work for deployment {id} could not be read or recorded: {error:#}"),
             }
-            running.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
         });
+    }
+}
+
+pub(crate) struct AppTurn {
+    running: Arc<Mutex<HashSet<String>>>,
+    app: String,
+}
+
+impl AppTurn {
+    pub(crate) fn claim(running: &Arc<Mutex<HashSet<String>>>, app: &str) -> Option<Self> {
+        running.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(app.to_owned())
+            .then(|| Self { running: running.clone(), app: app.to_owned() })
+    }
+}
+
+impl Drop for AppTurn {
+    fn drop(&mut self) {
+        self.running.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&self.app);
     }
 }
 
@@ -498,6 +514,19 @@ async fn blocking<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_app_can_run_again_after_its_scheduled_work_panics() {
+        let running = Arc::default();
+        let turn = AppTurn::claim(&running, "app").unwrap();
+        assert!(AppTurn::claim(&running, "app").is_none());
+        let work = tokio::spawn(async move {
+            let _turn = turn;
+            panic!("scheduled work failed");
+        });
+        assert!(work.await.is_err());
+        assert!(AppTurn::claim(&running, "app").is_some());
+    }
 
     fn program(actions: &Value) -> ActionProgram {
         serde_json::from_value(json!({"version": 1, "actions": actions})).unwrap()

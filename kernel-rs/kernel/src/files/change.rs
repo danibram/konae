@@ -31,7 +31,8 @@ async fn change(state: &AppState, headers: &HeaderMap, id: &str, change: Change<
     let files = &mut index.files;
     let actor_id = actor.user_id.as_str();
     let position = files.iter().position(|file| file["id"].as_str() == Some(id)).ok_or_else(not_found)?;
-    if !super::FileReader::AppUser(actor_id).readable(state, &deployment, &files[position]).await {
+    if !super::FileReader::AppUser(actor_id).readable(state, &deployment, &files[position]).await
+        .map_err(|failure| super::permissions_unavailable(&failure))? {
         return Err(not_found());
     }
     if file_owner(&files[position]) != Some(actor_id) {

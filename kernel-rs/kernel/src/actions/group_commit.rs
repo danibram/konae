@@ -271,7 +271,13 @@ fn execute_batch(state: &AppState, app: &str, batch: &mut Batch) -> Result<Vec<O
         if connection.is_none() {
             let external = runtime.block_on(database.begin_external_commit())?;
             let path = crate::layout::database(&state.data_root, app);
-            let sqlite = BatchConnection::open(&path)?;
+            let sqlite = match BatchConnection::open(&path) {
+                Ok(sqlite) => sqlite,
+                Err(error) => {
+                    external.finish();
+                    return Err(error);
+                }
+            };
             let reader = if crate::installation::app_catalog::enabled(state) {
                 super::confirmed::pin(&path).ok()
             } else {

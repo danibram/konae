@@ -730,7 +730,7 @@ mod tests {
         assert!(!crate::layout::database(&root, "static_app").exists());
         assert_eq!(crate::http::api_keys_call(&state, &deployment, "api_keys_list", &json!({})).await.unwrap()["keys"], json!([]));
         assert!(!crate::layout::identity(&root, "static_app").exists());
-        assert!(!crate::google::client_set(&state, &deployment).id);
+        assert!(!crate::google::client_set(&state, &deployment).unwrap().id);
         let secrets = crate::http::read_secrets(&root, "static_app").unwrap();
         let list = crate::http::secrets_call(&secrets, "static_app", Some(&deployment), "secrets_list", &json!({})).unwrap();
         assert_eq!(list["secrets"], json!([]));

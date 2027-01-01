@@ -359,32 +359,47 @@ pub async fn import_publication(
         let identity = identity.as_ref().expect("local import holds the identity lock");
         let target = package.map(|_| Target::release(&release.input, &deployment.modules)).transpose()?;
         let journal = preparation.record(state, deployment, &backup)?;
-        let result = crate::copies::Pending::during_local_import(journal.id(), Box::pin(async {
-            let activation = async {
-                if let Some(target) = &target {
-                    let confirmation = release.input.schema_confirmation.as_deref();
-                    Box::pin(replace_held_with_access(state, deployment, incoming, Some((target, confirmation)), RestorePurpose::Requested, Some(identity))).await?;
-                }
-                Box::pin(crate::deployments::deploy_import_in_switch(state, release, &switch, &journal)).await }.await;
-            if let Err(failure) = activation {
-                if let Err(restore) = journal.rollback(state, &backup, identity).await {
-                    state.app_recovery.mark_unavailable(&deployment.id);
-                    state.deployments.write().await.retain(|_, live| live.id != deployment.id);
-                    anyhow::bail!("Import failed: {failure:#}. Restoring its backup failed: {restore:#}");
-                }
-                return Ok(Some(failure));
+        let activation = Box::pin(async {
+            if let Some(target) = &target {
+                let confirmation = release.input.schema_confirmation.as_deref();
+                Box::pin(replace_held_with_access(state, deployment, incoming, Some((target, confirmation)), RestorePurpose::Requested, Some(identity))).await?;
             }
-            Ok(None) })).await?;
-        if let Err(error) = journal.retire(&state.data_root) {
-            eprintln!("Could not retire the local import for {}. {error:#}", deployment.id);
+            Box::pin(crate::deployments::deploy_import_in_switch(state, release, &switch, &journal)).await?;
+            Ok(())
+        });
+        if let Some(failure) = activate_or_roll_back(state, &journal, &backup, identity, activation).await? {
+            return Ok(ImportPublication::RestoredAfterRefusal(failure));
         }
-        if let Some(failure) = result { return Ok(ImportPublication::RestoredAfterRefusal(failure)); }
     } else {
         durable::replace(state, deployment, incoming, durable::Replacement::Publication(release), hold.as_ref()).await?;
     }
     let published = crate::deployment_by_id(state, &deployment.id).await.context("Imported deployment is missing.")?;
     crate::modules::wake_durable_work(state, &deployment.id);
     Ok(ImportPublication::Imported { backup: backup.view(), deployment: published })
+}
+
+/// Returns the failure that made it put the app back as `backup` holds it.
+async fn activate_or_roll_back(
+    state: &AppState,
+    journal: &LocalImport,
+    backup: &DatabaseBackup,
+    identity: &local::Identity,
+    activation: impl Future<Output = Result<()>>,
+) -> Result<Option<anyhow::Error>> {
+    let app = journal.app();
+    let failure = crate::copies::Pending::during_local_import(journal.id(), Box::pin(async {
+        let Err(failure) = activation.await else { return Ok(None) };
+        if let Err(restore) = journal.rollback(state, backup, identity).await {
+            state.app_recovery.mark_unavailable(app);
+            state.deployments.write().await.retain(|_, live| live.id != app);
+            anyhow::bail!("The app data or sources could not be replaced: {failure:#}. Restoring backup {} failed: {restore:#}", backup.id);
+        }
+        Ok(Some(failure))
+    })).await?;
+    if let Err(error) = journal.retire(&state.data_root) {
+        eprintln!("Could not retire the local import for {app}. {error:#}");
+    }
+    Ok(failure)
 }
 
 pub async fn import_folder(
@@ -401,17 +416,16 @@ pub async fn import_folder(
         database.is_file() || !crate::modules::is_on(&deployment.modules, "actions"),
         "{} holds no database.sqlite to import while actions is on.",
         data.display());
-    let stage = state.data_root.join("transfers").join(format!(".import-folder-{}", Uuid::new_v4()));
-    tokio::fs::create_dir_all(&stage).await?;
+    let stage = crate::temporary::TemporaryDirectory::create_with_parents(&state.data_root.join("transfers"), ".import-folder-")?;
     let result = async {
         let present = |name: &str| Some(data.join(name)).filter(|path| path.is_file());
         let references = crate::modules::blob_references_in_data_dir(&data)?;
         let files = if data.join("files").is_dir() || !references.is_empty() {
-            let archive = stage.join("files.tar");
+            let archive = stage.0.join("files.tar");
             package::folder_files_tar_with_references(&data.join("files"), &archive, &references)?;
             Some(archive) } else { None };
         let database = if let Some(source) = present("database.sqlite") {
-            let database = stage.join("database.sqlite");
+            let database = stage.0.join("database.sqlite");
             copies::vacuum_into(&source, &database)?;
             if crate::app_data::search::has_indexes(&Connection::open(&database)?)? {
                 let declaration = read_optional_transform_document(&folder.join("app").join(crate::app_data::search::FILE))?;
@@ -432,7 +446,7 @@ pub async fn import_folder(
         tokio::task::spawn_blocking(move || {
             package::check_components_for_modules(&components, &limits, actions_on) }).await??;
         import_incoming(state, deployment, incoming, target, confirmation, &[HOLDS_DATA]).await }.await;
-    let _ = tokio::fs::remove_dir_all(&stage).await;
+    drop(stage);
     let outcome = result?;
     if matches!(outcome, Outcome::Imported { .. }) && !state.app_recovery.protects(&deployment.id) {
         if let Some(modules) = crate::folder::decide_app_modules(
@@ -571,8 +585,15 @@ async fn capture_backup(
         key: id.clone(),
         holds: holds.iter().map(|part| (*part).to_owned()).collect(),
     };
-    durable::save_backup(state, &deployment.id, &folder, &record).await?;
-    write_atomic(&backups.join(format!("{id}.json")), &serde_json::to_vec(&record)?).await?;
+    let listed = async {
+        durable::save_backup(state, &deployment.id, &folder, &record).await?;
+        write_atomic(&backups.join(format!("{id}.json")), &serde_json::to_vec(&record)?).await?;
+        Ok::<_, anyhow::Error>(())
+    }.await;
+    if let Err(error) = listed {
+        let _ = tokio::fs::remove_dir_all(&folder).await;
+        return Err(error.context("The backup could not be listed, so nothing changed"));
+    }
     Ok(record)
 }
 
@@ -669,19 +690,69 @@ async fn restore_backup_held(
             crate::path::check_shared_sessions(state, deployment, &app)?;
             Ok::<_, anyhow::Error>(app)
         }).transpose()? } else { None };
-    let before = if purpose == RestorePurpose::Requested {
-        backup_held(state, deployment, "Before restore", &holds).await? } else { Value::Null };
-    if let Some(incoming) = incoming {
-        replace_held_with_access(state, restore_rules.as_ref().unwrap_or(deployment), incoming, None, purpose, local_identity).await?;
-    }
-    if let Some(saved) = saved.filter(|value| !value.is_null() || purpose == RestorePurpose::Rollback) {
-        if let Some(publication) = publication {
-            restore_source_release(state, deployment, publication, &saved, &folder, purpose).await?;
+    let replaces_both = incoming.is_some() && saved.is_some();
+    let contents = BackupContents { incoming, restore_rules, saved, publication, folder };
+    let before = match purpose {
+        RestorePurpose::Rollback => {
+            contents.install(state, deployment, purpose, local_identity).await?;
+            Value::Null
+        }
+        RestorePurpose::Requested if replaces_both => {
+            let preparation = local::Preparation::begin(&state.data_root, &deployment.id)?;
+            let identity = local::Identity::acquire(state, &deployment.id).await;
+            let before = capture_backup(state, deployment, BEFORE_RESTORE, &holds, Some(&identity)).await?;
+            let journal = preparation.record(state, deployment, &before)?;
+            let activation = Box::pin(async {
+                contents.install(state, deployment, purpose, Some(&identity)).await?;
+                journal.sync_installed(&state.data_root)?;
+                journal.confirm_installed(&state.data_root)
+            });
+            if let Some(failure) = activate_or_roll_back(state, &journal, &before, &identity, activation).await? {
+                return Err(failure.context("The restore stopped, and the app is as it was before it"));
+            }
+            before.view()
+        }
+        RestorePurpose::Requested => {
+            let before = backup_held(state, deployment, BEFORE_RESTORE, &holds).await?;
+            contents.install(state, deployment, purpose, local_identity).await?;
+            before
+        }
+    };
+    Ok(json!({"id": record.id, "holds": record.holds, "before": before}))
+}
+
+const BEFORE_RESTORE: &str = "Before restore";
+
+struct BackupContents {
+    incoming: Option<Incoming>,
+    restore_rules: Option<Deployment>,
+    saved: Option<Value>,
+    publication: Option<PreparedSourceRestore>,
+    folder: PathBuf,
+}
+
+impl BackupContents {
+    async fn install(
+        self,
+        state: &AppState,
+        deployment: &Deployment,
+        purpose: RestorePurpose,
+        local_identity: Option<&local::Identity>,
+    ) -> Result<()> {
+        if let Some(incoming) = self.incoming {
+            let rules = self.restore_rules.as_ref().unwrap_or(deployment);
+            replace_held_with_access(state, rules, incoming, None, purpose, local_identity).await?;
+        }
+        let Some(saved) = self.saved.filter(|value| !value.is_null() || purpose == RestorePurpose::Rollback) else {
+            return Ok(());
+        };
+        if let Some(publication) = self.publication {
+            restore_source_release(state, deployment, publication, &saved, &self.folder, purpose).await?;
         } else if !saved.is_null() {
             sources::write(&state.data_root, &deployment.id, &saved).await?;
         }
+        Ok(())
     }
-    Ok(json!({"id": record.id, "holds": record.holds, "before": before}))
 }
 
 async fn restore_source_release(
@@ -814,7 +885,8 @@ async fn replace_held_with_access(
     local_identity: Option<&local::Identity>,
 ) -> Result<Change> {
     if state.app_recovery.protects(&deployment.id) {
-        return durable::replace(state, deployment, incoming, durable::Replacement::Data(schema), None).await;
+        let hold = crate::notify::TransferHold::begin(&state.data_root, &deployment.id)?;
+        return durable::replace(state, deployment, incoming, durable::Replacement::Data(schema), Some(&hold)).await;
     }
     let _generation = state.copies.generations.read().await;
     let stage = state.data_root.join("transfers").join(format!(".import-{}", Uuid::new_v4()));
@@ -1062,6 +1134,62 @@ mod tests {
         let row: String = Connection::open(&db_path)?.query_row("SELECT value FROM rows", [], |row| row.get(0))?;
         assert_eq!(row, "before");
         assert_eq!(std::fs::read(&record_path)?, original_record);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_restore_whose_sources_fail_leaves_the_data_as_it_was() -> Result<()> {
+        let root = temp_root("restore-both");
+        std::fs::create_dir_all(&root)?;
+        let state = AppState::for_test(&root);
+        let schema = "CREATE TABLE IF NOT EXISTS rows(value TEXT NOT NULL);";
+        let publish = async |page: &str| {
+            let mut body = crate::tests::release_body("restore_both", schema, json!({}), page, None);
+            body["initialModules"] = json!({"actions":{"on":true},"auth":{"on":true}});
+            if page != "<p>saved</p>" { body.as_object_mut().unwrap().remove("initialModules"); }
+            let response = crate::deployments::deploy(&state, body.to_string().as_bytes()).await;
+            assert_eq!(response.status(), axum::http::StatusCode::OK, "{:?}", response.into_body());
+        };
+        publish("<p>saved</p>").await;
+        let id = state.deployments.read().await.values().next().unwrap().id.clone();
+        let deployed = crate::deployment_by_id(&state, &id).await.unwrap();
+        let database = layout::database(&root, &id);
+        let value = || Connection::open(&database)?.query_row("SELECT value FROM rows", [], |row| row.get::<_, String>(0));
+        let page = || std::fs::read_to_string(layout::dist(&root, &id).join("index.html"));
+        Connection::open(&database)?.execute("INSERT INTO rows VALUES ('saved')", [])?;
+        let backup = capture_backup(&state, &deployed, "Saved", &[HOLDS_DATA, HOLDS_SOURCES], None).await?;
+        Connection::open(&database)?.execute("UPDATE rows SET value='live'", [])?;
+        publish("<p>live</p>").await;
+        let live_page = page()?;
+
+        let release = layout::backups(&root, &id).join(&backup.key).join(RELEASE_FILE);
+        let good = std::fs::read(&release)?;
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let damaged = std::str::from_utf8(&good)?
+            .replace(&STANDARD.encode("<p>saved</p>"), &STANDARD.encode("<p>sAved</p>"));
+        assert!(damaged.as_bytes() != good);
+        std::fs::write(&release, damaged)?;
+        let failure = crate::app_data::restore_backup(&state, &id, &backup.id).await.unwrap_err();
+        assert!(format!("{failure:#}").contains("does not match its snapshot"), "{failure:#}");
+        assert_eq!(value()?, "live");
+        assert_eq!(page()?, live_page);
+        assert!(!local::in_progress(&root, &id));
+        crate::copies::operation::check(&root)?;
+
+        std::fs::write(&release, good)?;
+        let request = json!({"operation":"restore-backup","backupId":backup.id}).to_string();
+        let refused = crate::admin_database_with(&state, &id, request.as_bytes(), || {
+            assert_eq!(page()?, live_page);
+            anyhow::bail!("The source revision could not move.")
+        }).await;
+        assert_eq!(refused.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(value()?, "live");
+        assert_eq!(page()?, live_page);
+        crate::app_data::restore_backup(&state, &id, &backup.id).await?;
+        assert_eq!(value()?, "saved");
+        assert!(page()?.contains("saved"));
+        assert!(!local::in_progress(&root, &id));
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

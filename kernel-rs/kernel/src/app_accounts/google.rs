@@ -67,20 +67,23 @@ impl ClientSet {
 
 fn client(state: &AppState, deployment: &Deployment) -> Option<Client> {
     match stored_client(&state.data_root, &deployment.id) {
-        StoredClient { id: Some(id), secret: Some(secret) } => Some(Client { id, secret }),
-        _ => None,
+        Ok(StoredClient { id: Some(id), secret: Some(secret) }) => Some(Client { id, secret }),
+        Ok(_) => None,
+        Err(error) => {
+            eprintln!("The Google client of {} could not be read: {error:#}", deployment.id);
+            None
+        }
     }
 }
 
-fn stored_client(root: &std::path::Path, app: &str) -> StoredClient {
-    http::read_secrets(root, app)
-        .and_then(|db| http::google_client(&db))
-        .unwrap_or_default()
+fn stored_client(root: &std::path::Path, app: &str) -> Result<StoredClient> {
+    let db = http::read_secrets(root, app)?;
+    http::google_client(&db)
 }
 
-pub fn client_set(state: &AppState, deployment: &Deployment) -> ClientSet {
-    let stored = stored_client(&state.data_root, &deployment.id);
-    ClientSet { id: stored.id.is_some(), secret: stored.secret.is_some() }
+pub fn client_set(state: &AppState, deployment: &Deployment) -> Result<ClientSet> {
+    let stored = stored_client(&state.data_root, &deployment.id)?;
+    Ok(ClientSet { id: stored.id.is_some(), secret: stored.secret.is_some() })
 }
 
 pub fn requested_sign_in_methods(
@@ -95,7 +98,10 @@ pub fn requested_sign_in_methods(
     let methods = crate::sign_in_methods_from_input(&requested)
         .map_err(|message| refuse("signin.password-required", message))?;
     if methods.contains(&SignInMethod::Google) {
-        let stored = stored_client(root, app);
+        let stored = stored_client(root, app).map_err(|error| {
+            eprintln!("The Google client of {app} could not be read: {error:#}");
+            refuse("signin.google-client-unset", "The app's Google client could not be read. Try again.")
+        })?;
         if stored.id.is_none() || stored.secret.is_none() {
             return Err(refuse("signin.google-client-unset", NEEDS_CLIENT));
         }
@@ -1110,8 +1116,11 @@ mod tests {
         let app = fixture.deployment(APP).await;
         http::secrets_store(&fixture.state.data_root, &app.id).unwrap().execute("DELETE FROM secrets WHERE name = ?1", [CLIENT_SECRET]).unwrap();
         assert!(!offered(&fixture.state, &app));
-        assert_eq!(client_set(&fixture.state, &app), ClientSet { id: true, secret: false });
+        assert_eq!(client_set(&fixture.state, &app).unwrap(), ClientSet { id: true, secret: false });
         assert!(text(start(fixture.state.clone()).await).await.contains(&escape(NOT_ON)));
+        std::fs::write(crate::layout::secrets(&fixture.state.data_root, &app.id), [b'x'; 8192]).unwrap();
+        assert!(client_set(&fixture.state, &app).is_err());
+        assert!(!offered(&fixture.state, &app));
     }
 
     #[tokio::test]

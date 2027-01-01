@@ -3,7 +3,7 @@ mod failure;
 mod invoke;
 mod confirmed;
 pub(crate) use invoke::ActionReply;
-pub(crate) use failure::ActionFailure;
+pub(crate) use failure::{ActionFailure, database_unavailable};
 pub(crate) use http::action_failure_response;
 pub(crate) mod group_commit;
 mod binding;

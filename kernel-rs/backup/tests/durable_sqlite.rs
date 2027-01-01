@@ -233,6 +233,70 @@ impl Intercept for AfterPublish {
 }
 
 #[derive(Debug, Default)]
+struct LoseImmutableResponse {
+    group: std::sync::Mutex<Option<&'static str>>,
+    pending: AtomicBool,
+}
+
+#[derive(Debug)]
+struct AfterImmutableWrite(Arc<LoseImmutableResponse>);
+
+impl Intercept for AfterImmutableWrite {
+    fn name(&self) -> &'static str {
+        "durable SQLite lost immutable response"
+    }
+
+    fn read_before_transmit(
+        &self,
+        context: &BeforeTransmitInterceptorContextRef<'_>,
+        _: &RuntimeComponents,
+        _: &mut ConfigBag,
+    ) -> std::result::Result<(), BoxError> {
+        let request = context.request();
+        let mut group = self.0.group.lock().unwrap();
+        if request.method() == "PUT" && group.is_some_and(|group| request.uri().contains(group)) {
+            *group = None;
+            self.0.pending.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    fn read_before_deserialization(
+        &self,
+        context: &BeforeDeserializationInterceptorContextRef<'_>,
+        _: &RuntimeComponents,
+        _: &mut ConfigBag,
+    ) -> std::result::Result<(), BoxError> {
+        if self.0.pending.swap(false, Ordering::Relaxed) && context.response().status().is_success() {
+            return Err(std::io::Error::other("Lost the successful immutable response.").into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct FailRivalWrites(AtomicU32);
+
+impl Intercept for FailRivalWrites {
+    fn name(&self) -> &'static str {
+        "conditional write probe without rival answers"
+    }
+
+    fn read_before_transmit(
+        &self,
+        context: &BeforeTransmitInterceptorContextRef<'_>,
+        _: &RuntimeComponents,
+        _: &mut ConfigBag,
+    ) -> std::result::Result<(), BoxError> {
+        const SEQUENTIAL_WRITES: u32 = 4;
+        if context.request().method() == "PUT" && self.0.fetch_add(1, Ordering::Relaxed) >= SEQUENTIAL_WRITES {
+            return Err(std::io::Error::other("The store did not answer a rival.").into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
 struct StopLaterHead(AtomicU32);
 
 impl Intercept for StopLaterHead {
@@ -538,6 +602,63 @@ async fn a_successful_head_with_a_lost_response_is_confirmed_by_readback() -> Re
     assert!(fault.lost.load(Ordering::Relaxed));
     assert_eq!(writer.sequence(), 1);
     assert_eq!(rows(&writer)?, [8]);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
+async fn an_immutable_object_with_a_lost_response_is_confirmed_by_readback() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let fault = Arc::new(LoseImmutableResponse::default());
+    let (config, bucket) = s3_config()?;
+    let repository = Repository::new(
+        Client::from_conf(config.interceptor(AfterImmutableWrite(fault.clone())).build()),
+        bucket,
+        &Uuid::new_v4().simple().to_string(),
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
+        LEASE,
+    )?;
+    let staging = root.0.join("staging");
+    std::fs::create_dir_all(&staging)?;
+    std::fs::write(staging.join("konae.json"), "{}")?;
+    let lose = |group| *fault.group.lock().unwrap() = Some(group);
+    let lost = || fault.group.lock().unwrap().is_none();
+    let mut writer = Writer::create(repository.clone(), &seed_path, &root.0.join("db.sqlite")).await?;
+    lose("/segments/");
+    writer.write(|tx| {
+        tx.execute("INSERT INTO writes VALUES (8)", [])?;
+        Ok(())
+    }).await?;
+    assert!(lost());
+    lose("/app-cuts/");
+    let permissions = "0".repeat(64);
+    let metadata = serde_json::json!({ "publishedRevision": 1, "permissionsSha256": permissions });
+    repository.prepare_app_cut(&staging, metadata, 1, &permissions).await?;
+    assert!(lost());
+    lose("/snapshots/");
+    writer.snapshot().await?;
+    assert!(lost());
+    drop(writer);
+    tokio::time::sleep(LEASE).await;
+    let recovered = Writer::recover(repository, &root.0.join("next.sqlite"), HeadClaim::WhenFree).await?;
+    assert_eq!(rows(&recovered)?, [8]);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
+async fn a_store_that_answers_no_rival_write_does_not_pass_the_condition_check() -> Result<()> {
+    let (config, bucket) = s3_config()?;
+    let open = |client| Repository::new(
+        client, bucket.clone(), &Uuid::new_v4().simple().to_string(),
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")), LEASE,
+    );
+    open(store()?.0)?.require_enforced_conditions().await?;
+    let silent = Client::from_conf(config.interceptor(FailRivalWrites(AtomicU32::new(0))).build());
+    let failure = open(silent)?.require_enforced_conditions().await.expect_err("Accepted a store without rival answers.");
+    assert!(format!("{failure:#}").contains("answered no rival write"), "{failure:#}");
     Ok(())
 }
 
@@ -1535,7 +1656,7 @@ async fn verify_external_commit_batch(fail_later_head: bool) -> Result<()> {
         let (config, _) = s3_config()?;
         Client::from_conf(config.interceptor(StopLaterHead::default()).build()) } else { client.clone() };
     let key = Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret"));
-    let lease = Duration::from_secs(8);
+    let lease = Duration::from_secs(30);
     let repository = Repository::new(writer_client, bucket.clone(), &id, key.clone(), lease)?;
     let seed_path = root.0.join("seed.sqlite");
     seed(&seed_path)?;
@@ -1567,9 +1688,8 @@ async fn verify_external_commit_batch(fail_later_head: bool) -> Result<()> {
     let listed = client.list_objects_v2().bucket(&bucket).prefix(format!("sqlite-wal/v1/{id}/segments/")).send().await?;
     assert_eq!(listed.contents().len(), 2);
 
-    tokio::time::sleep(lease + Duration::from_millis(100)).await;
     let recovery = Repository::new(client, bucket, &id, key, lease)?;
-    let recovered = Writer::recover(recovery, &root.0.join("restored/db.sqlite"), HeadClaim::WhenFree).await?;
+    let recovered = Writer::recover(recovery, &root.0.join("restored/db.sqlite"), HeadClaim::Startup).await?;
     assert_eq!(recovered.sequence(), expected_rows.len() as u64);
     assert_eq!(rows(&recovered)?, expected_rows);
     drop(guard);

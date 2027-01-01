@@ -137,6 +137,19 @@ impl LocalImport {
         &self.backup
     }
 
+    pub(super) fn app(&self) -> &str {
+        &self.previous.id
+    }
+
+    pub(super) fn confirm_installed(&self, root: &Path) -> Result<()> {
+        let mut db = database::open(root)?;
+        db.pragma_update(None, "synchronous", "FULL")?;
+        let tx = db.transaction()?;
+        self.confirm(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn confirm(&self, tx: &Transaction<'_>) -> Result<()> {
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS installation_local_imports (

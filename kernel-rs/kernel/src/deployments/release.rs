@@ -370,6 +370,7 @@ async fn release_in(state: &AppState, mut input: DeployInput, entry: ReleaseEntr
         }
     };
     let mut confirming_app_state = false;
+    let mut wrote_pending_publication = false;
     let confirmation = Box::pin(async {
         let mut receipt = serde_json::to_value(deployment)?;
         if !notices.is_empty() {
@@ -379,7 +380,9 @@ async fn release_in(state: &AppState, mut input: DeployInput, entry: ReleaseEntr
         let publication = if storage || project.is_some() {
             let reference = crate::installation::source_objects::capture(&state.data_root, &id)
 .await?.map(crate::installation::source_objects::CapturedSource::into_reference);
-            Some(Publication::prepare(&state.data_root, &id, reference.clone(), reference, project, receipt.clone())?)
+            let publication = Publication::prepare(&state.data_root, &id, reference.clone(), reference, project, receipt.clone())?;
+            wrote_pending_publication = true;
+            Some(publication)
         } else {
             None };
         if copies::disk::selected() {
@@ -439,6 +442,11 @@ async fn release_in(state: &AppState, mut input: DeployInput, entry: ReleaseEntr
                 }
             } else if confirming_app_state && storage && !enrollment_cancelled {
                 state.app_recovery.mark_unavailable(&id);
+            } else if wrote_pending_publication
+                && !confirming_app_state
+                && let Err(error) = super::publication::retire_without_cut(&state.data_root, &id)
+            {
+                eprintln!("Could not retire the pending publication of {id}: {error:#}");
             }
             let rollback = artifacts.rollback().await;
             release_journal.unrestored |= rollback.is_err();

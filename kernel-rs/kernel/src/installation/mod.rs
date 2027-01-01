@@ -58,6 +58,7 @@ pub async fn was_deleted(state: &crate::AppState, id: &str) -> anyhow::Result<bo
 }
 
 pub fn delete_app_records(tx: &rusqlite::Transaction<'_>, app: &str) -> anyhow::Result<()> {
+    crate::functions::forget_release(app);
     source_objects::delete_app(tx, app)?;
     app_catalog::delete_app(tx, app)?;
     app_wakes::delete_app(tx, app)?;

@@ -19,7 +19,8 @@ use catalog::check_restored_catalog;
 
 #[path = "function_candidate.rs"]
 mod function_candidate;
-use crate::conversations::AgentExecution;
+use anyhow::Context;
+use crate::conversations::{AgentExecution, NothingWritten};
 use crate::database::store;
 use crate::projects::sources::{ensure_no_component, validate_sources};
 #[cfg(test)]
@@ -141,7 +142,9 @@ pub(super) struct Owner {
 
 impl Owner {
     fn require_scope(&self, scope: &str) -> Result<()> {
-        anyhow::ensure!(self.scopes.iter().any(|s| s == scope), "Permission denied for {scope}.");
+        if !self.scopes.iter().any(|s| s == scope) {
+            return Err(NothingWritten::mark(anyhow::anyhow!("Permission denied for {scope}.")));
+        }
         Ok(())
     }
 
@@ -174,19 +177,20 @@ pub(super) fn authenticate_owner(state: &Konae, headers: &HeaderMap) -> Result<O
                     })
             })
             .map(|r| {
-                if let Some(config) = &clerk {
+                let allowed = if let Some(config) = &clerk {
                     let db = kernel::installation::database::open_path(state.data_root.join("konae.sqlite"))?;
-                    anyhow::ensure!(super::owners::clerk::owner_allowed(&db, config, &r.0)?, "Owner is not admitted.");
+                    super::owners::clerk::owner_allowed(&db, config, &r.0)?
                 } else {
-                    anyhow::ensure!(super::owners::creator_store(state)?.is_active(&r.0)?, "Owner is not active.");
-                }
-                Ok(Owner {
+                    super::owners::creator_store(state)?.is_active(&r.0)?
+                };
+                if !allowed { return Ok(None); }
+                Ok(Some(Owner {
                     id: r.0,
                     display: None,
                     scopes: serde_json::from_str(&r.1)?,
                     projects: serde_json::from_str(&r.2)?,
                     session: false,
-                }) }).transpose();
+                })) }).transpose().map(Option::flatten);
     }
     let cookie = cookie_value(headers, owner_cookie_name(state));
     let user = if let Some(config) = &clerk {
@@ -215,6 +219,11 @@ pub(super) fn authenticate_owner(state: &Konae, headers: &HeaderMap) -> Result<O
 
 
 
+
+fn owner_unavailable(failure: &anyhow::Error) -> Response {
+    eprintln!("The owner of a request could not be read: {failure:#}");
+    error(StatusCode::SERVICE_UNAVAILABLE, "Owner identity is not available.")
+}
 
 fn owner_unauthorized(state: &Konae, headers: &HeaderMap) -> Response {
     let refused = unauthorized(state, headers);
@@ -766,7 +775,7 @@ async fn admin(State(state): State<Konae>, request: Request) -> Result<Response,
     let owner = match authenticate_owner(&state, &headers) {
         Ok(Some(owner)) => owner,
         Ok(None) => return Err(owner_unauthorized(&state, &headers)),
-        Err(_) => return Err(unauthorized(&state, &headers)),
+        Err(failure) => return Err(owner_unavailable(&failure)),
     };
     if headers.get("x-konae-owner-id").is_some_and(|expected| expected.as_bytes() != owner.id.as_bytes()) {
         return Err(error(StatusCode::CONFLICT, "The signed-in owner changed. Reload before continuing."));
@@ -832,15 +841,19 @@ async fn admin(State(state): State<Konae>, request: Request) -> Result<Response,
     } else {
         let result = admin_call(&state, &owner, &principal, name, arguments.clone()).await;
         (result, None) };
+    let mut nothing_written = false;
+    result = result.map_err(|error| {
+        let (error, marked) = NothingWritten::unmark(error);
+        nothing_written = marked;
+        error
+    });
     if let Some(admitted) = execution {
-        let definitive_refusal = result.as_ref().err().is_some_and(|error| {
-            if matches!(name, "project_build" | "project_dependencies_edit" | "project_build_cancel") {
-                // These operations return success directly from their single catalog transaction.
-                // Leave a storage error pending so the client can reconcile it by job or request ID.
-                return !error.is::<rusqlite::Error>();
-            }
-            let message = format!("{error:#}");
-            message.contains("Permission denied") || message.contains("Sources changed since revision") });
+        let definitive_refusal = nothing_written || result.as_ref().err().is_some_and(|error| {
+            // These operations return success directly from their single catalog transaction.
+            // Leave a storage error pending so the client can reconcile it by job or request ID.
+            matches!(name, "project_build" | "project_dependencies_edit" | "project_build_cancel")
+                && !error.is::<rusqlite::Error>()
+        });
         let observed = result.as_ref().is_ok_and(|value| name != "release_read" || value["receipt"].is_object());
         if let Err(message) = admitted.finish(&state, observed, definitive_refusal) {
             result = Err(anyhow::anyhow!(message));
@@ -1004,25 +1017,24 @@ async fn dispatch_admin_call(
     name: &str,
     a: Value,
 ) -> Result<Value> {
-    let target = admin_app(state, owner, principal, name, &a).await?;
-    admin_guard(state, name, &a, target.as_deref())?;
-    let _app_handle = match target.as_deref() {
-        Some(app) if name != "project_delete" => {
-            let handle = state.kernel.open_app(app).await?;
-            let recovery = &state.kernel.app_recovery;
-            if recovery.protects(app) {
-                admin_guard(state, name, &a, Some(app))?;
-                match protected_write(name, &a) {
-                    Some(ProtectedWrite::Available) => recovery.ensure_available(app)?,
-                    Some(ProtectedWrite::Store) => recovery.allow_store_change(app, "change app state")?,
-                    Some(ProtectedWrite::Cut) => recovery.reject_cut_change(app, "change app state")?,
-                    None => {}
-                }
+    let admitted = async {
+        let target = admin_app(state, owner, principal, name, &a).await?;
+        admin_guard(state, name, &a, target.as_deref())?;
+        let Some(app) = target.as_deref().filter(|_| name != "project_delete") else { return Ok(None) };
+        let handle = state.kernel.open_app(app).await?;
+        let recovery = &state.kernel.app_recovery;
+        if recovery.protects(app) {
+            admin_guard(state, name, &a, Some(app))?;
+            match protected_write(name, &a) {
+                Some(ProtectedWrite::Available) => recovery.ensure_available(app)?,
+                Some(ProtectedWrite::Store) => recovery.allow_store_change(app, "change app state")?,
+                Some(ProtectedWrite::Cut) => recovery.reject_cut_change(app, "change app state")?,
+                None => {}
             }
-            handle
         }
-        _ => None,
+        anyhow::Ok(handle)
     };
+    let _app_handle = admitted.await.map_err(NothingWritten::mark)?;
     match name {
         "platform_guide" => super::guide::topic(a["topic"].as_str().unwrap()),
         "platform_describe" => Ok(
@@ -1308,7 +1320,7 @@ async fn dispatch_admin_call(
         "modules_read" => {
             let deployment = owned_deployment(state, owner, a["projectId"].as_str().unwrap_or_default(), "read").await?;
             let mut value = kernel::modules::read(state, &deployment);
-            value["modules"]["auth"]["current"] = sign_in_methods_value(state, &deployment);
+            value["modules"]["auth"]["current"] = sign_in_methods_value(state, &deployment)?;
             Ok(value) } "module_set" => { let id = a["projectId"].as_str().unwrap_or_default();
             let module = a["module"].as_str().unwrap_or_default();
             let scope = kernel::modules::configuration_permission(module).ok_or_else(|| anyhow::Error::new(kernel::refusal::refuse("module.unknown", format!("Unknown module {module}."))))?;
@@ -1345,13 +1357,11 @@ async fn dispatch_admin_call(
             let mut input = a.get("input").cloned().unwrap_or(json!({}));
             anyhow::ensure!(input.is_object(), "Input must be an object.");
             input["operation"] = json!(op);
-            let answer = response_value(admin_database(state, id, input.to_string().as_bytes()).await).await?;
-
-
-            if op == "restore-backup" && answer["holds"].as_array().is_some_and(|holds| holds.iter().any(|part| part == "sources")) {
+            let before_sources_change = || {
                 store(state)?.execute("UPDATE projects SET sources=sources+1 WHERE id=?1", [&deployment.project_id])?;
-            }
-            Ok(answer)
+                Ok(())
+            };
+            response_value(admin_database_with(state, id, input.to_string().as_bytes(), before_sources_change).await).await
         }
         "project_export" => crate::projects::release::export(state, owner, principal, &a).await,
         "function_candidate_check" => function_candidate::check(state, owner, principal, &a).await,
@@ -1435,7 +1445,7 @@ async fn admin_app(
                 "SELECT project, receipt IS NOT NULL FROM plans WHERE id=?1 AND owner=?2",
                 params![a["planId"].as_str().unwrap_or_default(), owner.id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
+            ).optional()?.context("Release plan not found or access denied.")?;
             owned_project(state, owner, &project, scope)?;
             if applied { return Ok(None); }
             project
@@ -1518,8 +1528,8 @@ pub(super) fn inviter_email(state: &Konae, owner_id: &str) -> Option<String> {
     db.query_row("SELECT email FROM app_users WHERE id = ?1", [owner_id], |row| row.get(0)).optional().ok().flatten()
 }
 
-fn sign_in_methods_value(state: &Konae, deployment: &Deployment) -> Value {
-    let client = super::google::client_set(state, deployment);
+fn sign_in_methods_value(state: &Konae, deployment: &Deployment) -> Result<Value> {
+    let client = super::google::client_set(state, deployment)?;
     let mut offered = deployment.sign_in_methods.clone();
     if !super::google::offered(state, deployment) {
         offered.retain(|method| *method != SignInMethod::Google);
@@ -1536,7 +1546,7 @@ fn sign_in_methods_value(state: &Konae, deployment: &Deployment) -> Value {
     if deployment.sign_in_methods.contains(&SignInMethod::Google) && !client.complete() {
         value["notice"] = json!(GOOGLE_CLIENT_MISSING);
     }
-    value
+    Ok(value)
 }
 
 const GOOGLE_CLIENT_MISSING: &str = "This app asks for Google sign-in, but its Google client ID and client secret are not set on this installation, so its sign-in page omits Google. Set both, and add this app's redirect URIs to the Google client. Until then, people who signed in with Google sign in with a password, or set one with Forgot your password.";
@@ -1570,7 +1580,7 @@ pub(super) async fn owner_session(State(state): State<Konae>, headers: HeaderMap
     if !super::owners::oauth::valid_owner_host(&state, &headers).await { return StatusCode::FORBIDDEN.into_response(); }
     let owner = match authenticate_owner(&state, &headers) {
         Ok(owner) => owner,
-        Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "Owner identity is not available."),
+        Err(failure) => return owner_unavailable(&failure),
     };
     let body = match owner {
         Some(owner) => json!({"signedIn": true, "ownerId": owner.id, "displayName": owner.display}),
@@ -1598,7 +1608,10 @@ async fn owner_clerk(State(state): State<Konae>, request: Request) -> Result<Res
     let mut db = kernel::installation::database::open_path(state.data_root.join("konae.sqlite"))
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
     let session = super::owners::clerk::exchange(&mut db, &config, token, origin, (now_ms() / 1000) as i64)
-        .map_err(|_| error(StatusCode::UNAUTHORIZED, "Sign-in failed or this account has not been admitted to the beta."))?;
+        .map_err(|failure| {
+            if failure.is::<rusqlite::Error>() { return owner_unavailable(&failure); }
+            error(StatusCode::UNAUTHORIZED, "Sign-in failed or this account has not been admitted to the beta.")
+        })?;
     Ok(owner_cookie_response(&state, session, 3600))
 }
 
@@ -1752,14 +1765,23 @@ async fn owner_auth(state: Konae, request: Request, signup: bool) -> Result<Resp
 
 
 async fn claim_for_first_owner(state: &Konae, user_id: &str) {
-    if let Ok(db) = store(state) {
-        let owners: u64 = db.query_row("SELECT COUNT(*) FROM app_users", [], |r| r.get(0)).unwrap_or(0);
+    if let Err(failure) = claim_deployments(state, user_id).await {
+        eprintln!("The first owner did not receive the apps already on this installation: {failure:#}");
+    }
+}
+
+async fn claim_deployments(state: &Konae, user_id: &str) -> Result<()> {
+    let deployments = state.deployments.read().await.values().cloned().collect::<Vec<_>>();
+    let user_id = user_id.to_owned();
+    kernel::installation::database::transaction(state, move |tx| {
+        let owners: u64 = tx.query_row("SELECT COUNT(*) FROM app_users", [], |r| r.get(0))?;
         if owners == 1 {
-            for d in state.deployments.read().await.values() {
-                let _=db.execute("INSERT OR IGNORE INTO projects(id,owner,body) VALUES(?1,?2,?3)",params![d.project_id,user_id,json!({"id":d.project_id,"name":d.project_name,"manifest":d.manifest}).to_string()]);
+            for d in &deployments {
+                tx.execute("INSERT OR IGNORE INTO projects(id,owner,body) VALUES(?1,?2,?3)",params![d.project_id,user_id,json!({"id":d.project_id,"name":d.project_name,"manifest":d.manifest}).to_string()])?;
             }
         }
-    }
+        Ok(())
+    }).await
 }
 
 
@@ -1772,6 +1794,14 @@ fn owner_cookie_response(state: &Konae, session: auth::AuthSession, max_age: i64
     kernel::accounts::session_response(session, cookie)
 }
 
+fn revoke_owner_session(state: &Konae, token: Option<&str>) -> Result<()> {
+    if super::owners::clerk::ClerkConfig::from_env()?.is_some() {
+        let db = kernel::installation::database::open_path(state.data_root.join("konae.sqlite"))?;
+        super::owners::clerk::revoke(&db, token)?;
+    }
+    Ok(super::owners::creator_store(state)?.logout(token)?)
+}
+
 async fn owner_logout(State(state): State<Konae>, headers: HeaderMap) -> Response {
     if !same_origin(&headers)
         || !super::owners::oauth::valid_owner_host(&state, &headers).await
@@ -1779,15 +1809,13 @@ async fn owner_logout(State(state): State<Konae>, headers: HeaderMap) -> Respons
         return error(StatusCode::FORBIDDEN, "Cross-origin logout rejected.");
     }
     let cookie_name = owner_cookie_name(&state);
-    if super::owners::clerk::ClerkConfig::from_env().ok().flatten().is_some() {
-        if let Ok(db) = kernel::installation::database::open_path(state.data_root.join("konae.sqlite")) {
-            let _ = super::owners::clerk::revoke(&db, cookie_value(&headers, cookie_name).as_deref());
+    let mut response = match revoke_owner_session(&state, cookie_value(&headers, cookie_name).as_deref()) {
+        Ok(()) => Json(json!({"result":{"ok":true}})).into_response(),
+        Err(failure) => {
+            eprintln!("An owner session could not be revoked: {failure:#}");
+            error(StatusCode::SERVICE_UNAVAILABLE, "This browser signed out, but the session could not be revoked. Sign in and sign out again.")
         }
-    }
-    if let Ok(auth) = super::owners::creator_store(&state) {
-        let _ = auth.logout(cookie_value(&headers, cookie_name).as_deref());
-    }
-    let mut response = Json(json!({"result":{"ok":true}})).into_response();
+    };
     response.headers_mut().insert(header::SET_COOKIE, http_only_cookie(cookie_name, "", 0, CookieSameSite::Strict).unwrap());
     kernel::security::no_store(response)
 }
@@ -3036,12 +3064,12 @@ mod tests {
             vec![SignInMethod::Password, SignInMethod::Google]);
 
         deployment.sign_in_methods = vec![SignInMethod::Password, SignInMethod::Google];
-        let value = sign_in_methods_value(&state, &deployment);
+        let value = sign_in_methods_value(&state, &deployment).unwrap();
         assert_eq!(value["googleClient"], json!({"clientIdSet": true, "clientSecretSet": true}));
         assert_eq!(value["offered"], json!(["password", "google"]));
         let mut mixed = deployment.clone();
         mixed.sign_in_methods = requested_sign_in_methods(&state, &deployment, &json!(["password","google","passkey"])).unwrap();
-        assert_eq!(sign_in_methods_value(&state, &mixed)["offered"], json!(["password","google","passkey"]));
+        assert_eq!(sign_in_methods_value(&state, &mixed).unwrap()["offered"], json!(["password","google","passkey"]));
         assert_eq!(value["redirectUris"], json!(["http://practice.localhost:8790/_konae/auth/google/callback"]));
         assert!(!value.to_string().contains("GOCSPX"));
 
@@ -3049,10 +3077,10 @@ mod tests {
         assert_eq!(deleted.unwrap_err().to_string(), "Google sign-in is on for this app and needs google_client_secret. Turn Google off before deleting it.");
 
         db.execute("DELETE FROM secrets", []).unwrap();
-        let value = sign_in_methods_value(&state, &deployment);
+        let value = sign_in_methods_value(&state, &deployment).unwrap();
         assert_eq!((value["methods"].clone(), value["offered"].clone()), (json!(["password", "google"]), json!(["password"])));
         assert_eq!(value["notice"], GOOGLE_CLIENT_MISSING);
-        assert_eq!(sign_in_methods_value(&state, &mixed)["offered"], json!(["password","passkey"]));
+        assert_eq!(sign_in_methods_value(&state, &mixed).unwrap()["offered"], json!(["password","passkey"]));
         let _ = std::fs::remove_dir_all(root);
     }
 

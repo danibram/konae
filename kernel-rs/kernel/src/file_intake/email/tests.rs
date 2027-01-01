@@ -94,3 +94,30 @@ async fn retries_after_a_partial_message_and_a_failed_checkpoint_without_duplica
     drop(staging);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[tokio::test]
+async fn a_message_the_mailbox_cannot_deliver_does_not_stop_the_next_one() {
+    let root = std::env::temp_dir().join(format!("konae-email-refused-{}", Uuid::new_v4()));
+    let (state, _) = crate::tests::login_test_state(&root, "public").await;
+    let mut deployment = state.deployments.read().await.values().next().unwrap().clone();
+    deployment.modules.insert("file-intake".into(), json!({"on": true}));
+    deployment.manifest["fileIntake"] = json!({"version": 1, "sources": [{"id": "inbox", "version": 1}], "consumers": []});
+    state.deployments.write().await.insert(deployment.hostname.clone(), deployment.clone());
+    let binding = Binding { deployment: &deployment, source_id: "inbox", mailbox_key: "test-mailbox".into() };
+    let staging = Stage::create(&root).unwrap();
+    let batch = |kind: &str, uid: Option<u32>| serde_json::from_value::<Batch>(
+        json!({"epoch": 101, "messages": [], "failure": {"kind": kind, "uid": uid}}),
+    ).unwrap();
+    let mut cursor = None;
+    for (uid, kind) in [(7, "messageLimit"), (8, "mime"), (9, "attachmentLimit")] {
+        accept_batch(&state, &binding, &staging.0, cursor, batch(kind, Some(uid))).await.unwrap();
+        cursor = checkpoint::read(&state, &binding).await.unwrap();
+        assert_eq!(cursor, Some(Cursor { epoch: 101, uid }));
+    }
+    for (uid, kind) in [(Some(10), "transport"), (None, "transport"), (Some(10), "missing"), (Some(9), "mime")] {
+        assert!(accept_batch(&state, &binding, &staging.0, cursor, batch(kind, uid)).await.is_err(), "{kind} {uid:?}");
+        assert_eq!(checkpoint::read(&state, &binding).await.unwrap(), cursor);
+    }
+    drop(staging);
+    std::fs::remove_dir_all(root).unwrap();
+}

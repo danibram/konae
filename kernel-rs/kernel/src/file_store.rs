@@ -257,6 +257,8 @@ pub fn env_var(name: &str) -> Option<String> {
     std::env::var(name).ok().map(|value| value.trim().to_owned()).filter(|value| !value.is_empty())
 }
 
+pub(crate) const MAX_ARCHIVED_FILE_BYTES: u64 = 8 * 1024 * MIB - 1;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileLimits {
     pub quota_bytes: u64,
@@ -296,6 +298,11 @@ impl FileLimits {
             "KONAE_FILE_MAX_BYTES ({}) is larger than KONAE_FILES_QUOTA_BYTES ({}), so no file that size could be stored.",
             human_bytes(limits.max_file_bytes),
             human_bytes(limits.quota_bytes));
+        ensure!(
+            limits.max_file_bytes <= MAX_ARCHIVED_FILE_BYTES,
+            "KONAE_FILE_MAX_BYTES ({}) is larger than {}, the largest file an app export or backup can hold.",
+            human_bytes(limits.max_file_bytes),
+            human_bytes(MAX_ARCHIVED_FILE_BYTES));
         Ok(limits)
     }
 

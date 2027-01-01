@@ -19,6 +19,15 @@ use crate::{
 use super::{backups::{BackupRestore, create_backup_held}, locks::lock_admin_database};
 
 pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response {
+    admin_database_with(state, id, body, || Ok(())).await
+}
+
+pub async fn admin_database_with(
+    state: &AppState,
+    id: &str,
+    body: &[u8],
+    before_sources_change: impl FnOnce() -> anyhow::Result<()> + Send,
+) -> Response {
     let Some(deployment) = crate::deployment_by_id(state, id).await
     else {
         return error(StatusCode::NOT_FOUND, "Deployment not found.");
@@ -54,29 +63,39 @@ pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response
                 None => error(StatusCode::BAD_REQUEST, &failure.to_string()),
             },
         };
-        return database_result(prepared.restore().await, StatusCode::BAD_REQUEST);
+        return database_result(prepared.restore(before_sources_change).await, StatusCode::BAD_REQUEST);
     }
-    let _locks = lock_admin_database(state, &deployment.id, &deployment.project_id).await;
-    let path = database_path(state, &deployment.id);
+    let locks = lock_admin_database(state, &deployment.id, &deployment.project_id).await;
     match operation {
-        "inspect" => database_result(inspect_database(&path), StatusCode::BAD_REQUEST),
-        "browse" => database_result(browse_table(&path, &body), StatusCode::BAD_REQUEST),
+        "list-backups" => return database_result(list_backups(state, &deployment.id).await, StatusCode::INTERNAL_SERVER_ERROR),
+        "create-backup" => {
+            let label = body.get("label").and_then(Value::as_str).unwrap_or("Manual backup");
+            return database_result(create_backup_held(state, &deployment.id, label).await, StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        _ => {}
+    }
+    let path = database_path(state, &deployment.id);
+    tokio::task::spawn_blocking(move || {
+        let _locks = locks;
+        run_operation(&path, &body)
+    }).await.unwrap_or_else(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))
+}
+
+fn run_operation(path: &Path, body: &Value) -> Response {
+    match body["operation"].as_str().unwrap_or("") {
+        "inspect" => database_result(inspect_database(path), StatusCode::BAD_REQUEST),
+        "browse" => database_result(browse_table(path, body), StatusCode::BAD_REQUEST),
         "query" => database_result(
-            run_admin_query(&path, body["sql"].as_str().unwrap_or("")),
+            run_admin_query(path, body["sql"].as_str().unwrap_or("")),
             StatusCode::BAD_REQUEST,
         ),
         "sql" => database_result(
-            run_admin_sql(&path, body.get("sql").and_then(Value::as_str).unwrap_or("")),
+            run_admin_sql(path, body.get("sql").and_then(Value::as_str).unwrap_or("")),
             StatusCode::BAD_REQUEST,
         ),
-        "update-cell" => admin_update_cell(&path, &body),
-        "insert-row" => admin_insert_row(&path, &body),
-        "delete-row" => admin_delete_row(&path, &body),
-        "list-backups" => database_result(list_backups(state, &deployment.id).await, StatusCode::INTERNAL_SERVER_ERROR),
-        "create-backup" => {
-            let label = body.get("label").and_then(Value::as_str).unwrap_or("Manual backup");
-            database_result(create_backup_held(state, &deployment.id, label).await, StatusCode::INTERNAL_SERVER_ERROR)
-        }
+        "update-cell" => admin_update_cell(path, body),
+        "insert-row" => admin_insert_row(path, body),
+        "delete-row" => admin_delete_row(path, body),
         _ => error(StatusCode::BAD_REQUEST, "Unknown database operation."),
     }
 }
@@ -89,7 +108,7 @@ fn database_result(result: Result<impl serde::Serialize>, failure: StatusCode) -
 }
 
 pub fn inspect_database(path: &Path) -> Result<Vec<Value>> {
-    let db = crate::app_recovery::open_read_write(path)?;
+    let db = crate::app_recovery::open_read_only(path)?;
     let sql = format!("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' AND lower(name) NOT IN ({}) AND lower(name) NOT GLOB '__konae_fts_*' ORDER BY name", crate::modules::reserved_sql_names());
     let names = crate::query_rows(&db, &sql, [], |row| row.get::<_, String>(0))?;
     names.into_iter().map(|name| {
@@ -456,6 +475,29 @@ pub fn value_to_sql(value: Option<&Value>) -> Result<SqlValue> {
 #[cfg(test)]
 mod inspect_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_owner_query_leaves_the_server_free_for_other_requests() {
+        let root = std::env::temp_dir().join(format!("konae-owner-query-{}", uuid::Uuid::new_v4()));
+        let (state, _) = crate::tests::login_test_state(&root, "private").await;
+        let id = state.deployments.read().await.values().next().unwrap().id.clone();
+        crate::initialize_database(&database_path(&state, &id)).unwrap();
+        let sql = "SELECT count(*) AS n FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000000) SELECT i FROM n) LIMIT 1";
+        let request = json!({"operation":"query","sql":sql}).to_string();
+        let query = async {
+            let answer = admin_database(&state, &id, request.as_bytes()).await;
+            (answer.status(), std::time::Instant::now())
+        };
+        let other = async {
+            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            std::time::Instant::now()
+        };
+        let ((status, answered), served) = tokio::join!(query, other);
+        assert_eq!(status, StatusCode::OK);
+        assert!(served < answered);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn inspect_database_preserves_column_order_counts_and_reserved_names() -> Result<()> {

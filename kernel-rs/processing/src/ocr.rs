@@ -123,7 +123,7 @@ impl LocalOcr {
 
     async fn scan(&self, input: ScanInput, deadline: Instant) -> Result<String, Error> {
         let extension = input.extension()?;
-        let _slot = self.slots.try_acquire().map_err(|_| Error::Limit)?;
+        let _slot = self.slots.acquire().await.map_err(|_| Error::Unavailable)?;
         let scratch = Scratch::create(&self.root).await.map_err(|_| Error::Unavailable)?;
         let source = scratch.path().join(format!("source.{extension}"));
         let mut output = tokio::fs::File::create(&source).await.map_err(|_| Error::Unavailable)?;
@@ -156,7 +156,7 @@ async fn pdf_text(
 ) -> Result<String, Error> {
     let mut info = command(PDF_INFO, directory);
     info.arg(input);
-    let info = text(info, deadline).await?;
+    let info = read_document(info, deadline).await?;
     let pages: u32 = info
         .lines()
 .find_map(|line| line.strip_prefix("Pages:")).and_then(|value| value.trim().parse().ok()).ok_or(Error::Invalid)?;
@@ -171,11 +171,11 @@ async fn pdf_text(
         let range = ["-f", &page, "-l", &page];
         let mut extract = command(PDF_TEXT, directory);
         extract.args(range).args(["-layout", "-nopgbrk"]).arg(input).arg("-");
-        let extracted = text(extract, deadline).await?;
+        let extracted = read_document(extract, deadline).await?;
         let page_text = if extracted.trim().is_empty() {
             let mut render = command(PDF_IMAGE, directory);
             render.args(range).args(["-scale-to", "2048", "-png", "-singlefile"]).arg(input).arg(&raster);
-            text(render, deadline).await?;
+            read_document(render, deadline).await?;
             let recognized = image_text(directory, &image, language, deadline).await?;
             tokio::fs::remove_file(&image).await.map_err(|_| Error::Unavailable)?;
             recognized } else { extracted };
@@ -198,7 +198,7 @@ async fn image_text(
 ) -> Result<String, Error> {
     let mut recognize = command(TESSERACT, directory);
     recognize.arg(input).args(["stdout", "-l", language]);
-    text(recognize, deadline)
+    read_document(recognize, deadline)
         .await
         .map(|result| result.trim().to_owned())
 }
@@ -232,7 +232,15 @@ fn command((variable, executable): (&str, &str), directory: &Path) -> Command {
     command
 }
 
-async fn text(mut command: Command, deadline: Instant) -> Result<String, Error> {
+async fn text(command: Command, deadline: Instant) -> Result<String, Error> {
+    output(command, deadline).await?.ok_or(Error::Unavailable)
+}
+
+async fn read_document(command: Command, deadline: Instant) -> Result<String, Error> {
+    output(command, deadline).await?.ok_or(Error::Invalid)
+}
+
+async fn output(mut command: Command, deadline: Instant) -> Result<Option<String>, Error> {
     let result = tokio::time::timeout_at(deadline, async {
         let mut child = Child::spawn(&mut command).map_err(|_| Error::Unavailable)?;
         let stdout = child.take_stdout().ok_or(Error::Unavailable)?;
@@ -241,9 +249,53 @@ async fn text(mut command: Command, deadline: Instant) -> Result<String, Error> 
         if bytes.len() > MAX_TEXT_BYTES {
             return Err(Error::Limit);
         }
-        if !child
-.wait().await.map_err(|_| Error::Unavailable)?.success() { return Err(Error::Unavailable);
+        let status = child.wait().await.map_err(|_| Error::Unavailable)?;
+        match status.code() {
+            Some(0) => String::from_utf8(bytes).map(Some).map_err(|_| Error::Unavailable),
+            Some(_) => Ok(None),
+            None => Err(Error::Unavailable),
         }
-        String::from_utf8(bytes).map_err(|_| Error::Unavailable) }).await;
+    }).await;
     result.map_err(|_| Error::Deadline)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shell(script: &str) -> Command {
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        shell
+    }
+
+    fn deadline() -> Instant {
+        Instant::now() + Duration::from_secs(5)
+    }
+
+    #[tokio::test]
+    async fn a_document_the_tool_refuses_is_invalid_and_a_killed_tool_is_unavailable() {
+        assert_eq!(read_document(shell("printf text"), deadline()).await.as_deref(), Ok("text"));
+        assert_eq!(read_document(shell("exit 1"), deadline()).await, Err(Error::Invalid));
+        assert_eq!(read_document(shell("kill -9 $$"), deadline()).await, Err(Error::Unavailable));
+        assert_eq!(read_document(Command::new("/nonexistent"), deadline()).await, Err(Error::Unavailable));
+        assert_eq!(text(shell("exit 1"), deadline()).await, Err(Error::Unavailable));
+    }
+
+    #[tokio::test]
+    async fn a_scan_waits_for_a_slot_until_its_deadline() {
+        let root = std::env::temp_dir().join(format!("konae-ocr-slots-{}", uuid::Uuid::new_v4()));
+        let ocr = LocalOcr::new(root.clone());
+        let scan = || ScanInput {
+            body: Box::pin(tokio::io::empty()), size: 1, content_type: "image/png".into(), language: "eng".into(),
+        };
+        let held = ocr.slots.acquire_many(2).await.unwrap();
+        assert_eq!(ocr.execute(scan(), Instant::now() + Duration::from_millis(50)).await, Err(Error::Deadline));
+        let (waited, ()) = tokio::join!(ocr.execute(scan(), deadline()), async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            drop(held);
+        });
+        assert_eq!(waited, Err(Error::Invalid));
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
 }

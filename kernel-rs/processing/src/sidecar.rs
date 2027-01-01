@@ -102,7 +102,7 @@ impl UnixOcr {
 
     async fn scan(&self, input: ScanInput, deadline: Instant) -> Result<String, Error> {
         input.extension()?;
-        let _slot = self.slots.try_acquire().map_err(|_| Error::Limit)?;
+        let _slot = self.slots.acquire().await.map_err(|_| Error::Unavailable)?;
         let provisioned_ms = deadline
 .saturating_duration_since(Instant::now()).as_millis().clamp(1, MAX_BUDGET_MS.into());
         let request = Request::post(SCAN_PATH)

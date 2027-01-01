@@ -1349,7 +1349,7 @@ fn ensure_empty(destination: &Path) -> Result<()> {
 
 fn sqlite_files(root: &Path, installation: &Installation) -> Result<Vec<PathBuf>> {
     let mut paths = installation.databases.iter().map(|database| root.join(database.file)).filter(|path| path.is_file()).collect::<Vec<_>>();
-    if let Ok(entries) = std::fs::read_dir(crate::layout::apps(root)) {
+    if let Some(entries) = crate::optional_file(std::fs::read_dir(crate::layout::apps(root)))? {
         for entry in entries {
             let data = entry?.path().join("data");
             for name in crate::layout::DEPLOYMENT_DATABASES {
@@ -1384,7 +1384,7 @@ fn invalidate_sessions(root: &Path, installation: &Installation) -> Result<usize
             clear(&root.join(file), names)?;
         }
     }
-    if let Ok(entries) = std::fs::read_dir(crate::layout::apps(root)) {
+    if let Some(entries) = crate::optional_file(std::fs::read_dir(crate::layout::apps(root)))? {
         for entry in entries {
             let identity = entry?.path().join("data").join("identity.sqlite");
             if identity.is_file() {

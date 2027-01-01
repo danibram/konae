@@ -437,28 +437,28 @@ async fn token(
         let get = |key: &str| a.get(key).map(String::as_str).unwrap_or("");
         anyhow::ensure!(
             get("grant_type") == "authorization_code",
-            "Only authorization_code grants are supported.");
+            InvalidGrant("Only authorization_code grants are supported."));
         let body: String = tx.query_row(
             "SELECT body FROM oauth_codes WHERE hash=?1 AND expires>?2",
             params![crate::digest(get("code").as_bytes()), now_ms()],
             |r| r.get(0),
-        )?;
+        ).optional()?.ok_or(InvalidGrant("The authorization code is unknown or expired."))?;
         let code: Value = serde_json::from_str(&body)?;
         if let Some(config) = super::clerk::ClerkConfig::from_env()? {
-            anyhow::ensure!(super::clerk::owner_allowed(tx, &config, code["owner"].as_str().unwrap_or(""))?, "Owner is not admitted.");
+            anyhow::ensure!(super::clerk::owner_allowed(tx, &config, code["owner"].as_str().unwrap_or(""))?, InvalidGrant("Owner is not admitted."));
         } else {
-            anyhow::ensure!(AuthService::is_active_in(tx, code["owner"].as_str().unwrap_or(""))?, "Owner is not active.");
+            anyhow::ensure!(AuthService::is_active_in(tx, code["owner"].as_str().unwrap_or(""))?, InvalidGrant("Owner is not active."));
         }
         anyhow::ensure!(
             code["client_id"] == get("client_id")
                 && code["redirect_uri"] == get("redirect_uri")
                 && code["resource"] == get("resource")
                 && get("resource") == resource,
-            "Code binding does not match the request.");
+            InvalidGrant("Code binding does not match the request."));
         let verifier = get("code_verifier");
-        anyhow::ensure!(oauth_protocol::valid_verifier(verifier), "Invalid PKCE verifier.");
+        anyhow::ensure!(oauth_protocol::valid_verifier(verifier), InvalidGrant("Invalid PKCE verifier."));
         let challenge = oauth_protocol::challenge(verifier);
-        anyhow::ensure!(code["code_challenge"] == challenge, "PKCE verification failed.");
+        anyhow::ensure!(code["code_challenge"] == challenge, InvalidGrant("PKCE verification failed."));
         let token = format!("lb_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let scopes = code["scope"].as_str().unwrap().split_whitespace().collect::<Vec<_>>();
         let lifetime = token_lifetime_ms(get("redirect_uri"))?;
@@ -470,10 +470,27 @@ async fn token(
 ) }).await;
     let response = match result {
         Ok(v) => Json(v).into_response(),
-        Err(e) => oauth_error("invalid_grant", &e.to_string()),
+        Err(e) if e.is::<InvalidGrant>() => oauth_error("invalid_grant", &e.to_string()),
+        Err(failure) => {
+            eprintln!("An authorization code could not be exchanged: {failure:#}");
+            let mut response = oauth_error("server_error", "The authorization code could not be exchanged. Try again.");
+            *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+            response
+        }
     };
     kernel::security::no_store(response)
 }
+
+#[derive(Debug)]
+struct InvalidGrant(&'static str);
+
+impl std::fmt::Display for InvalidGrant {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+impl std::error::Error for InvalidGrant {}
 
 fn oauth_error(kind: &str, description: &str) -> Response {
     (

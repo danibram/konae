@@ -271,6 +271,27 @@ pub(crate) async fn portable_build(
     Ok(Some(scratch))
 }
 
+pub(crate) enum InstalledDist {
+    Local(std::path::PathBuf),
+    Fetched(crate::temporary::TemporaryDirectory),
+}
+
+impl InstalledDist {
+    pub(crate) async fn open(state: &AppState, app: &Deployment) -> Result<Self> {
+        Ok(match portable_build(state, app).await? {
+            Some(fetched) => Self::Fetched(fetched),
+            None => Self::Local(layout::dist(&state.data_root, &app.id)),
+        })
+    }
+
+    pub(crate) fn path(&self) -> std::path::PathBuf {
+        match self {
+            Self::Local(path) => path.clone(),
+            Self::Fetched(directory) => directory.0.join("dist"),
+        }
+    }
+}
+
 pub(crate) async fn public_file(
     state: &AppState,
     app: &Deployment,

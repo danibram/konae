@@ -33,7 +33,13 @@ impl Repository {
             return Ok(false);
         }
         let rivals = join_all((0..RIVAL_WRITERS).map(|_| self.accepts(key, "raced", Some(&current)))).await;
-        Ok(rivals.into_iter().filter(|accepted| matches!(accepted, Ok(true))).count() <= 1)
+        let accepted = rivals.iter().filter(|answer| matches!(answer, Ok(true))).count();
+        if rivals.iter().all(Result::is_err)
+            && let Some(Err(failure)) = rivals.into_iter().next()
+        {
+            return Err(failure).context("The S3 store answered no rival write.");
+        }
+        Ok(accepted <= 1)
     }
 
     async fn probe_etag(&self, key: &str) -> Result<String> {

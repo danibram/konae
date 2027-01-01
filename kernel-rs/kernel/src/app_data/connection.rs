@@ -142,8 +142,8 @@ impl Drop for AppConnection {
 pub fn open(path: &Path) -> anyhow::Result<AppConnection> {
     let (connection, kernel_effects, durability, file) = if crate::app_recovery::protects_path(path) {
         let protected = crate::app_recovery::open_read_write(path)?;
+        let token = configure_connection(&protected)?;
         let (connection, durability) = protected.into_parts();
-        let token = configure_connection(&connection)?;
         (connection, token, durability, None) } else { let before = file_id(path);
         match before.and_then(|file| take(path, file, Profile::App)) {
             Some(kept) => (kept.connection, kept.kernel_effects, None, Some(kept.file)),
