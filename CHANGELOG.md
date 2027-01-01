@@ -6,6 +6,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.36.0] - 2027-01-01
+
 ### Fixed
 
 - A release that fails before its last step no longer blocks later copies and publishes once the previous version is back in place. If a settings or source file cannot be read, the Kernel stops instead of treating it as missing.
