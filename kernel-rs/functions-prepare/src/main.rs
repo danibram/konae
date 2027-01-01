@@ -152,13 +152,14 @@ fn prepare_bundle(input: &Path, output: &Path) -> Result<Reply> {
     write_scratch!(
         dir,
         &entry,
-        b"import { hostRuntime, initializationFailed } from './adapter.mjs';\nimport { bufferedResponse, requestFromHost } from './web.mjs';\nimport * as app from './app.mjs';\nif (typeof app.handle !== 'function') throw new Error('KONAE_BUNDLE_CONTRACT');\nif (initializationFailed()) throw new Error('KONAE_INIT_EFFECT');\nexport const { handle, spin } = hostRuntime(app, bufferedResponse, requestFromHost);\n"
+        b"import { hostRuntime, initializationFailed } from './adapter.mjs';\nimport { host } from './web.mjs';\nimport * as app from './app.mjs';\nif (typeof app.handle !== 'function') throw new Error('KONAE_BUNDLE_CONTRACT');\nif (initializationFailed()) throw new Error('KONAE_INIT_EFFECT');\nexport const { handle, spin } = hostRuntime(app, host);\n"
     );
 
     let spliced = splice_bindings(ENGINE.to_vec(), vec![], Some(WIT.to_owned()), None, None, false)
         .map_err(|error| anyhow::anyhow!("splicing failed: {error}"))?;
     write_scratch!(dir, &module, &spliced.wasm);
-    write_scratch!(dir, &initializer, spliced.js_bindings.as_bytes());
+    let bindings = spliced.js_bindings + include_str!("exports.js");
+    write_scratch!(dir, &initializer, bindings.as_bytes());
     let wizer_path = dir.join("wizer");
     write_scratch!(dir, &wizer_path, WIZER);
     if scratch_exceeds(dir, SCRATCH_LIMIT)? {

@@ -640,6 +640,143 @@ fn buffered_responses_preserve_bytes_and_body_overrides() {
 }
 
 #[test]
+fn host_requests_and_string_bodies_follow_the_web_contract() {
+    let bundle = Bundle::new(
+        r#"
+        export async function handle(request) {
+          const url = new URL(new Proxy(request, {}).url);
+          const units = Number(url.searchParams.get('units') ?? 0);
+          if (url.pathname === '/text') return new Response(url.searchParams.get('text'));
+          if (url.pathname === '/lone') return new Response('a\ud800b');
+          if (url.pathname === '/mark') return new Response('\ufeff\ufeffmarked');
+          if (url.pathname === '/long') return new Response('é'.repeat(units));
+          if (url.pathname === '/empty') return Response.json(undefined);
+          if (url.pathname === '/patched') {
+            const append = Headers.prototype.append;
+            Headers.prototype.append = function(name, value) { return append.call(this, name, `${value}; patched`); };
+            return Response.json({ patched: true });
+          }
+          if (url.pathname === '/cookies') {
+            const headers = new Headers([['X-Second', ' 2 '], ['Set-Cookie', 'b=2']]);
+            headers.append('set-cookie', 'a=1');
+            headers.append('Accept', 'one');
+            headers.append('ACCEPT', 'two');
+            headers.set('x-first', '1');
+            headers.delete('X-Missing');
+            return Response.json({ all: [...headers], cookies: headers.getSetCookie(), accept: headers.get('aCCept'), required: Headers.length }, { status: 201, headers });
+          }
+          if (url.pathname === '/wrapped') {
+            const lazy = { proxy: new Proxy(request, {}), derived: Object.create(request) };
+            const proxied = [lazy.proxy.url, lazy.proxy.headers.get('x-host')];
+            const inherited = [lazy.derived.url, lazy.derived.headers.get('x-host')];
+            return Response.json({ proxied, inherited, shared: lazy.derived.headers === request.headers });
+          }
+          if (url.pathname === '/frozen') {
+            Object.freeze(request);
+            const refusals = ['headers', 'url'].map(name => {
+              try { request[name] = 'replaced'; return null; }
+              catch (error) { return error.name; }
+            });
+            request.headers.set('x-added', 'yes');
+            return Response.json({ refusals, headers: [...request.headers], url: request.url, method: request.method });
+          }
+          if (url.pathname === '/sealed') {
+            Object.seal(request);
+            request.headers = new Headers({ 'x-assigned': 'yes' });
+            request.url = 'https://example.test/assigned';
+            return Response.json({ headers: [...request.headers], url: request.url });
+          }
+          const untouched = Object.keys(request);
+          const own = ['url', 'headers', 'method'].map(name => Object.hasOwn(request, name));
+          const copy = { ...request };
+          const same = request.headers === request.headers && copy.headers instanceof Headers;
+          request.headers.set('x-added', 'yes');
+          const derived = new Request(request, { headers: { 'x-derived': 'yes' } });
+          const renamed = new Request('https://example.test/other', request);
+          request.url = 'https://example.test/assigned';
+          request.headers = new Headers({ 'x-assigned': 'yes' });
+          const cloned = request.clone();
+          return Response.json({
+            untouched, own, same, copied: copy.url, method: copy.method,
+            derived: [derived.url, [...derived.headers]], renamed: [renamed.url, [...renamed.headers]],
+            cloned: [cloned.url, [...cloned.headers]], signal: request.signal.aborted, body: request.body,
+            names: Object.keys(request), json: JSON.stringify(cloned),
+          });
+        }
+    "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let long = |units: usize| "é".repeat(units);
+    for (path, expected) in [
+        ("/text?text=", String::new()),
+        ("/text?text=%22%5C%0A%F0%9F%8C%8E", "\"\\\n🌎".into()),
+        ("/lone", "a\u{fffd}b".into()),
+        ("/mark", "\u{feff}marked".into()),
+        ("/long?units=65536", long(65536)),
+        ("/long?units=65537", long(65537)),
+        ("/empty", String::new()),
+    ] {
+        let output = invoke(&mut worker, input(path, "alice"), timeout).unwrap();
+        assert!(output.body == expected, "{path} returned {} bytes", output.body.len());
+    }
+
+    let patched = invoke(&mut worker, input("/patched", "alice"), timeout).unwrap();
+    assert_eq!(patched.headers, vec![("content-type".to_owned(), "application/json; patched; patched".to_owned())]);
+
+    let cookies = invoke(&mut worker, input("/cookies", "alice"), timeout).unwrap();
+    let expected = [
+        ("accept", "one, two"),
+        ("content-type", "application/json"),
+        ("set-cookie", "b=2"),
+        ("set-cookie", "a=1"),
+        ("x-first", "1"),
+        ("x-second", "2"),
+    ];
+    assert_eq!(cookies.status, 201);
+    assert_eq!(cookies.headers, expected.map(|(name, value)| (name.to_owned(), value.to_owned())));
+    assert_eq!(
+        serde_json::from_str::<Value>(&cookies.body).unwrap(),
+        json!({
+            "all": [["accept", "one, two"], ["set-cookie", "b=2"], ["set-cookie", "a=1"], ["x-first", "1"], ["x-second", "2"]],
+            "cookies": ["b=2", "a=1"], "accept": "one, two", "required": 0 })
+    );
+
+    let mut hosted = |path: &str| {
+        let mut request = input(path, "alice");
+        request.headers = vec![("x-host".into(), "yes".into())];
+        invoke(&mut worker, request, timeout).unwrap()
+    };
+    let address = "http://example.test/wrapped";
+    assert_eq!(
+        serde_json::from_str::<Value>(&hosted("/wrapped").body).unwrap(),
+        json!({"proxied": [address, "yes"], "inherited": [address, "yes"], "shared": true})
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&hosted("/frozen").body).unwrap(),
+        json!({
+            "refusals": ["TypeError", "TypeError"], "headers": [["x-added", "yes"], ["x-host", "yes"]],
+            "url": "http://example.test/frozen", "method": "GET" })
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&hosted("/sealed").body).unwrap(),
+        json!({"headers": [["x-assigned", "yes"]], "url": "https://example.test/assigned"})
+    );
+    let observed = hosted("/request");
+    assert_eq!(
+        serde_json::from_str::<Value>(&observed.body).unwrap(),
+        json!({
+            "untouched": ["headers", "url", "method"], "own": [true, true, true], "same": true,
+            "copied": "http://example.test/request", "method": "GET",
+            "derived": ["http://example.test/request", [["x-derived", "yes"]]],
+            "renamed": ["https://example.test/other", [["x-added", "yes"], ["x-host", "yes"]]],
+            "cloned": ["https://example.test/assigned", [["x-assigned", "yes"]]],
+            "signal": false, "body": null, "names": ["headers", "url", "method"],
+            "json": r#"{"headers":{},"url":"https://example.test/assigned","method":"GET"}"# })
+    );
+}
+
+#[test]
 fn request_web_apis_use_fresh_clock_entropy_and_cancelled_timers() {
     let bundle = Bundle::new(
         r#"
