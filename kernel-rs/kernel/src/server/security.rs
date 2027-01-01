@@ -177,7 +177,7 @@ pub async fn from_app_origin(state: &AppState, headers: &HeaderMap) -> bool {
     !suffix.is_empty() && host.ends_with(&format!(".{suffix}"))
 }
 
-pub async fn headers(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
+pub async fn headers(State(state): State<Arc<AppState>>, mut request: Request, next: Next) -> Response {
     let deployment = match crate::routing::deployment_for_request(&state, request.headers(), request.uri().path()).await
     {
         Ok(deployment) => deployment,
@@ -264,7 +264,7 @@ mod tests {
                     ([(header::CONTENT_TYPE, "text/html")], Body::from(vec![b'x'; MAX_HASHED_HTML + 1]))
                 }),
             )
-            .layer(axum::middleware::from_fn_with_state(state.clone(), headers))
+            .layer(axum::middleware::from_fn_with_state(Arc::new(state.clone()), headers))
             .with_state(state);
         use tower::ServiceExt;
         let request =
@@ -296,7 +296,7 @@ mod tests {
                 axum::routing::get(|| async { ([(header::CONTENT_TYPE, "text/html")], "<script>window.a=1</script>") }),
             )
             .route("/same", axum::routing::get(|| async { StatusCode::NOT_MODIFIED }))
-            .layer(axum::middleware::from_fn_with_state(state.clone(), headers))
+            .layer(axum::middleware::from_fn_with_state(Arc::new(state.clone()), headers))
             .with_state(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -331,7 +331,7 @@ mod tests {
                     }
                 }),
             )
-            .layer(axum::middleware::from_fn_with_state(state.clone(), headers))
+            .layer(axum::middleware::from_fn_with_state(Arc::new(state.clone()), headers))
             .with_state(state);
         use tower::ServiceExt;
         let request = Request::builder()

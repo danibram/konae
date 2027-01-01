@@ -213,9 +213,10 @@ pub(crate) async fn run(
         .body(Body::empty())?;
     let operation = Operation(Arc::new(state.copies.operations.clone().read_owned().await));
     request.extensions_mut().insert(operation.clone());
-    let response = invoke(state, deployment, cron.function.clone(), request, Trigger::Cron { id, at, manual })
-        .await
-        .map_err(|_| anyhow::anyhow!("Cron {id} could not select a Function."))?;
+    let response =
+        invoke(&Arc::new(state.clone()), deployment, cron.function.clone(), request, Trigger::Cron { id, at, manual })
+            .await
+            .map_err(|_| anyhow::anyhow!("Cron {id} could not select a Function."))?;
     if response.extensions().get::<CronSkipped>().is_some() {
         anyhow::ensure!(!manual, "Cron {id} could not run while the Deployment changed or was paused.");
         return Ok(json!({"ran": false}));

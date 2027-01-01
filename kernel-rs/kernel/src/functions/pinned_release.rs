@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
@@ -21,11 +21,25 @@ struct ManifestStamp {
 }
 
 struct PinnedRelease {
+    deployment: Weak<Deployment>,
     version: String,
     published: Published,
     digest: Arc<str>,
     stamp: Option<ManifestStamp>,
     bundles: Option<Arc<BTreeMap<String, String>>>,
+}
+
+impl PinnedRelease {
+    fn is_for(&mut self, deployment: &Arc<Deployment>, published: &Published) -> bool {
+        if std::ptr::eq(self.deployment.as_ptr(), Arc::as_ptr(deployment)) {
+            return true;
+        }
+        let same = self.version == deployment.artifact_version && self.published == *published;
+        if same {
+            self.deployment = Arc::downgrade(deployment);
+        }
+        same
+    }
 }
 
 static PINNED: OnceLock<Mutex<HashMap<String, PinnedRelease>>> = OnceLock::new();
@@ -42,28 +56,27 @@ fn digest_of(published: &Published) -> String {
     format!("{:x}", Sha256::digest(serde_json::to_vec(published).expect("published metadata serializes")))
 }
 
-pub(super) fn release_digest(deployment: &Deployment) -> Arc<str> {
+pub(super) fn release_digest(deployment: &Arc<Deployment>) -> Arc<str> {
     let published = deployment.server.as_ref().unwrap();
     {
-        let map = pinned();
-        if let Some(entry) = map.get(&deployment.id)
-            && entry.version == deployment.artifact_version
-            && entry.published == *published
+        let mut map = pinned();
+        if let Some(entry) = map.get_mut(&deployment.id)
+            && entry.is_for(deployment, published)
         {
             return entry.digest.clone();
         }
     }
     let digest: Arc<str> = digest_of(published).into();
     let mut map = pinned();
-    if let Some(entry) = map.get(&deployment.id)
-        && entry.version == deployment.artifact_version
-        && entry.published == *published
+    if let Some(entry) = map.get_mut(&deployment.id)
+        && entry.is_for(deployment, published)
     {
         return entry.digest.clone();
     }
     map.insert(
         deployment.id.clone(),
         PinnedRelease {
+            deployment: Arc::downgrade(deployment),
             version: deployment.artifact_version.clone(),
             published: published.clone(),
             digest: digest.clone(),
@@ -76,7 +89,7 @@ pub(super) fn release_digest(deployment: &Deployment) -> Arc<str> {
 
 pub(super) fn pinned_bundle(
     state: &AppState,
-    deployment: &Deployment,
+    deployment: &Arc<Deployment>,
     name: &str,
 ) -> anyhow::Result<Arc<BTreeMap<String, String>>> {
     let published = deployment.server.as_ref().ok_or_else(|| anyhow::anyhow!("Missing published metadata"))?;
@@ -116,6 +129,7 @@ pub(super) fn pinned_bundle(
     pinned().insert(
         deployment.id.clone(),
         PinnedRelease {
+            deployment: Arc::downgrade(deployment),
             version: deployment.artifact_version.clone(),
             published: published.clone(),
             digest,
@@ -127,38 +141,32 @@ pub(super) fn pinned_bundle(
 }
 
 fn cached_bundles(
-    deployment: &Deployment,
+    deployment: &Arc<Deployment>,
     published: &Published,
     before: Option<ManifestStamp>,
 ) -> Option<Arc<BTreeMap<String, String>>> {
-    let map = pinned();
-    let entry = map.get(&deployment.id)?;
-    if entry.version == deployment.artifact_version
-        && entry.published == *published
-        && entry.stamp.is_some()
-        && entry.stamp == before
-    {
+    let mut map = pinned();
+    let entry = map.get_mut(&deployment.id)?;
+    if entry.is_for(deployment, published) && entry.stamp.is_some() && entry.stamp == before {
         entry.bundles.clone()
     } else {
         None
     }
 }
 
-fn cached_bundles_for_release(deployment: &Deployment, published: &Published) -> Option<Arc<BTreeMap<String, String>>> {
-    let map = pinned();
-    let entry = map.get(&deployment.id)?;
-    if entry.version == deployment.artifact_version && entry.published == *published {
-        entry.bundles.clone()
-    } else {
-        None
-    }
+fn cached_bundles_for_release(
+    deployment: &Arc<Deployment>,
+    published: &Published,
+) -> Option<Arc<BTreeMap<String, String>>> {
+    let mut map = pinned();
+    let entry = map.get_mut(&deployment.id)?;
+    if entry.is_for(deployment, published) { entry.bundles.clone() } else { None }
 }
 
-fn entry_digest(deployment: &Deployment, published: &Published) -> Arc<str> {
-    let map = pinned();
-    if let Some(entry) = map.get(&deployment.id)
-        && entry.version == deployment.artifact_version
-        && entry.published == *published
+fn entry_digest(deployment: &Arc<Deployment>, published: &Published) -> Arc<str> {
+    let mut map = pinned();
+    if let Some(entry) = map.get_mut(&deployment.id)
+        && entry.is_for(deployment, published)
     {
         return entry.digest.clone();
     }

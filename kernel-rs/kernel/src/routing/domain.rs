@@ -40,10 +40,7 @@ pub struct Rules {
 
 impl Rules {
     pub fn of(state: &AppState) -> Self {
-        let host =
-            |value: &str| url::Url::parse(value).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase));
-        let mut installation_hosts: Vec<String> = host(&state.public_origin).into_iter().collect();
-        installation_hosts.extend(state.own_origins.iter().filter_map(|origin| host(origin)));
+        let installation_hosts = installation_hosts(state).map(|host| host.to_string()).collect();
         Self {
             suffix: state.host_suffix.trim_start_matches('.').to_ascii_lowercase(),
             installation_hosts,
@@ -56,6 +53,26 @@ impl Rules {
         self.installation_hosts.contains(&host)
             || self.reserved_namespace.as_ref().is_some_and(|suffix| in_namespace(suffix, &host))
     }
+}
+
+pub(super) fn origin_host(origin: &str) -> Option<Arc<str>> {
+    static HOSTS: std::sync::RwLock<std::collections::BTreeMap<String, Option<Arc<str>>>> =
+        std::sync::RwLock::new(std::collections::BTreeMap::new());
+    if let Some(host) = HOSTS.read().unwrap_or_else(|poisoned| poisoned.into_inner()).get(origin) {
+        return host.clone();
+    }
+    let host = url::Url::parse(origin).ok().and_then(|url| url.host_str().map(|host| host.to_ascii_lowercase().into()));
+    HOSTS.write().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(origin.to_owned(), host.clone());
+    host
+}
+
+fn installation_hosts(state: &AppState) -> impl Iterator<Item = Arc<str>> {
+    std::iter::once(&state.public_origin).chain(&state.own_origins).filter_map(|origin| origin_host(origin))
+}
+
+pub(super) fn belongs_to_installation(state: &AppState, host: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    installation_hosts(state).any(|own| own.eq_ignore_ascii_case(host))
 }
 
 pub fn in_namespace(suffix: &str, host: &str) -> bool {
@@ -531,6 +548,25 @@ pub async fn arrive(state: &AppState, id: &str, hostname: Option<&str>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_host_belongs_to_the_installation_that_configured_its_origin() {
+        let root = std::env::temp_dir().join(format!("konae-own-hosts-{}", Uuid::new_v4()));
+        let mut state = AppState {
+            public_origin: "https://Editor.example:8443".into(),
+            own_origins: vec!["not an origin".into(), "https://ops.example".into()],
+            ..AppState::for_test(&root)
+        };
+        for host in ["editor.example", "EDITOR.example.", "ops.example"] {
+            assert!(belongs_to_installation(&state, host), "{host}");
+        }
+        assert!(!belongs_to_installation(&state, "notes.example"));
+        assert_eq!(Rules::of(&state).installation_hosts, ["editor.example", "ops.example"]);
+        state.public_origin = "https://notes.example".into();
+        assert!(belongs_to_installation(&state, "notes.example"));
+        assert!(!belongs_to_installation(&state, "editor.example"));
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn hostnames_are_refused_with_the_words_the_cli_uses() {

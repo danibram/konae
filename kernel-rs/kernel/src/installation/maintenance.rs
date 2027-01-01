@@ -148,7 +148,7 @@ pub(crate) fn refusal(message: &str) -> Response {
     response
 }
 
-pub async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
+pub async fn guard(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
     if path == "/_konae/health" {
         return next.run(request).await;
