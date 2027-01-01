@@ -39,7 +39,7 @@
   "function.bundle-size": { "fix": "capsule", "remedy": "Check functions.json and rebuild the Server Artifact." },
   "function.bundle-contract": { "fix": "capsule", "remedy": "Rebuild the Server Artifact so each bundle exports handle and has no module imports." },
   "function.artifact-digest": { "fix": "capsule", "remedy": "Restore each server bundle from the published Server Artifact, then check its hashes again." },
-  "function.worker-abi": { "fix": "operator", "remedy": "Use the Kernel, runner and preparer from the same Konae release, then restart the service." },
+  "function.worker-abi": { "fix": "operator", "remedy": "Use the Kernel, runner and preparer from the same Konae release, then restart the service. If they already match, publish again." },
   "function.wasm-abi": { "fix": "operator", "remedy": "Install a preparer and runner that support konae-functions-wasm/1." },
   "function.wasm-digest": { "fix": "operator", "remedy": "Check the preparer output and its manifest, then prepare the function again." },
   "function.wasm-import": { "fix": "operator", "remedy": "Install a preparer that emits only the host imports in the runner WIT." },
