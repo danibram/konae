@@ -260,7 +260,7 @@ async fn set_expected(
     Ok(view(state, &updated, true))
 }
 
-pub async fn redirect(State(state): State<AppState>, request: Request, next: Next) -> Response {
+pub async fn redirect(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
     let Some(host) = super::address::request_dns_host(request.headers()) else { return next.run(request).await };
     if state.deployments.read().await.contains_key(&host) {
         return next.run(request).await;

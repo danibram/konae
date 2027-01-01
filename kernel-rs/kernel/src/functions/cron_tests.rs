@@ -127,7 +127,7 @@ async fn cron_release_keeps_published_rules_when_reopening_with_an_edited_draft(
         .header("host", &deployment.hostname)
         .body(Body::empty())
         .unwrap();
-    assert!(super::super::http::dispatch(&state, &deployment, request).await.is_err());
+    assert!(super::super::http::dispatch(&std::sync::Arc::new(state.clone()), &deployment, request).await.is_err());
     std::fs::remove_dir_all(root).unwrap();
 }
 

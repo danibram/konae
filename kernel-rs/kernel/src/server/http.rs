@@ -140,6 +140,9 @@ pub fn stack(
     state: AppState,
     extra: Router<AppState>,
 ) -> tower::util::BoxCloneSyncService<Request, axum::response::Response, std::convert::Infallible> {
+    let shared = Arc::new(state.clone());
+    let read = shared.clone();
+    let write = shared.clone();
     let routes = Router::new()
         .route("/_konae/health", get(health))
         .route("/_konae/auth/signup", post(signup))
@@ -161,16 +164,22 @@ pub fn stack(
             "/_konae/{*path}",
             axum::routing::any(|| async { error(StatusCode::GONE, "Use authenticated MCP for platform operations.") }),
         )
-        .route("/{*path}", get(http::get_route).post(http::post_route))
+        .route(
+            "/{*path}",
+            get(move |path: axum::extract::Path<String>, request: Request| {
+                http::get_route(State(AppState::clone(&read)), path, request)
+            })
+            .post(move |request: Request| http::post_route(State(AppState::clone(&write)), request)),
+        )
         .route("/", get(serve_root))
-        .layer(axum::middleware::from_fn_with_state(state.clone(), logical_route))
-        .layer(axum::middleware::from_fn_with_state(state.clone(), maintenance::guard))
-        .with_state(state.clone());
+        .layer(axum::middleware::from_fn_with_state(shared.clone(), logical_route))
+        .layer(axum::middleware::from_fn_with_state(shared.clone(), maintenance::guard))
+        .with_state(state);
     let service = ServiceBuilder::new()
-        .layer(axum::middleware::from_fn_with_state(state.clone(), logical_request))
-        .layer(axum::middleware::from_fn_with_state(state.clone(), security::headers))
-        .layer(axum::middleware::from_fn_with_state(state.clone(), hostname::redirect))
-        .layer(axum::middleware::from_fn_with_state(state, path::route))
+        .layer(axum::middleware::from_fn_with_state(shared.clone(), logical_request))
+        .layer(axum::middleware::from_fn_with_state(shared.clone(), security::headers))
+        .layer(axum::middleware::from_fn_with_state(shared.clone(), hostname::redirect))
+        .layer(axum::middleware::from_fn_with_state(shared, path::route))
         .service(routes);
     tower::util::BoxCloneSyncService::new(service)
 }
@@ -314,7 +323,7 @@ impl AppRoute {
 }
 
 async fn logical_request(
-    State(state): State<AppState>,
+    State(state): State<Arc<AppState>>,
     mut request: Request,
     next: axum::middleware::Next,
 ) -> Response {
@@ -365,7 +374,7 @@ async fn logical_request(
     }
 }
 
-async fn logical_route(State(state): State<AppState>, request: Request, next: axum::middleware::Next) -> Response {
+async fn logical_route(State(state): State<Arc<AppState>>, request: Request, next: axum::middleware::Next) -> Response {
     let failed = FailedRequest::from_request(&request);
     let deployment = crate::routing::shared_deployment_for(&state, request.headers()).await;
     let app_id = deployment.as_ref().map(|app| app.id.as_str()).filter(|id| state.app_recovery.protects(id));

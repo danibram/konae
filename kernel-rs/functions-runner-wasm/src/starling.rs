@@ -318,8 +318,11 @@ impl Invocation {
         self.store.data().check()?;
         ensure!(output.len() <= limit * 6 + 128 * 1024, "Oversized component output");
         let mut response: Output = serde_json::from_str(&output).map_err(|_| WorkerError::new("invalid_response"))?;
-        let mut body = String::from_utf8(self.store.data_mut().take_response())
-            .map_err(|_| WorkerError::new("invalid_response"))?;
+        let mut body = response.body;
+        if body.is_empty() {
+            body = String::from_utf8(self.store.data_mut().take_response())
+                .map_err(|_| WorkerError::new("invalid_response"))?;
+        }
         if body.starts_with('\u{feff}') {
             body.remove(0);
         }

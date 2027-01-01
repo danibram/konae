@@ -77,7 +77,7 @@ pub fn deployment_for_segment(state: &AppState, segment: &str) -> Option<String>
 pub const HOME_NAME: &str = "konae-home";
 
 pub fn path_host(state: &AppState) -> Option<String> {
-    url::Url::parse(state.path_origin.as_deref()?).ok()?.host_str().map(str::to_ascii_lowercase)
+    crate::domain::origin_host(state.path_origin.as_deref()?).map(|host| host.to_string())
 }
 
 fn request_host(headers: &HeaderMap) -> Option<String> {
@@ -86,10 +86,8 @@ fn request_host(headers: &HeaderMap) -> Option<String> {
 }
 
 pub fn on_path_host(state: &AppState, headers: &HeaderMap) -> bool {
-    match (request_host(headers), path_host(state)) {
-        (Some(requested), Some(path)) => requested == path,
-        _ => false,
-    }
+    let Some(path) = path_host(state) else { return false };
+    request_host(headers) == Some(path)
 }
 
 pub struct Resolution {
@@ -115,7 +113,7 @@ fn path_segment(path: &str) -> Option<&str> {
     path.strip_prefix("/p/")?.split('/').next()
 }
 
-pub async fn route(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
+pub async fn route(State(state): State<Arc<AppState>>, mut request: Request, next: Next) -> Response {
     let headers = request.headers_mut();
     headers.remove(RESOLVED_HEADER);
     headers.remove(PREFIX_HEADER);

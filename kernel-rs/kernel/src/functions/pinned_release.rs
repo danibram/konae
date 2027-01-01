@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
@@ -12,7 +12,7 @@ use super::Published;
 const STAMP_SETTLE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct ManifestStamp {
+pub(super) struct FileStamp {
     dev: u64,
     ino: u64,
     len: u64,
@@ -21,11 +21,25 @@ struct ManifestStamp {
 }
 
 struct PinnedRelease {
+    deployment: Weak<Deployment>,
     version: String,
     published: Published,
     digest: Arc<str>,
-    stamp: Option<ManifestStamp>,
+    stamp: Option<FileStamp>,
     bundles: Option<Arc<BTreeMap<String, String>>>,
+}
+
+impl PinnedRelease {
+    fn is_for(&mut self, deployment: &Arc<Deployment>, published: &Published) -> bool {
+        if std::ptr::eq(self.deployment.as_ptr(), Arc::as_ptr(deployment)) {
+            return true;
+        }
+        let same = self.version == deployment.artifact_version && self.published == *published;
+        if same {
+            self.deployment = Arc::downgrade(deployment);
+        }
+        same
+    }
 }
 
 static PINNED: OnceLock<Mutex<HashMap<String, PinnedRelease>>> = OnceLock::new();
@@ -42,28 +56,27 @@ fn digest_of(published: &Published) -> String {
     format!("{:x}", Sha256::digest(serde_json::to_vec(published).expect("published metadata serializes")))
 }
 
-pub(super) fn release_digest(deployment: &Deployment) -> Arc<str> {
+pub(super) fn release_digest(deployment: &Arc<Deployment>) -> Arc<str> {
     let published = deployment.server.as_ref().unwrap();
     {
-        let map = pinned();
-        if let Some(entry) = map.get(&deployment.id)
-            && entry.version == deployment.artifact_version
-            && entry.published == *published
+        let mut map = pinned();
+        if let Some(entry) = map.get_mut(&deployment.id)
+            && entry.is_for(deployment, published)
         {
             return entry.digest.clone();
         }
     }
     let digest: Arc<str> = digest_of(published).into();
     let mut map = pinned();
-    if let Some(entry) = map.get(&deployment.id)
-        && entry.version == deployment.artifact_version
-        && entry.published == *published
+    if let Some(entry) = map.get_mut(&deployment.id)
+        && entry.is_for(deployment, published)
     {
         return entry.digest.clone();
     }
     map.insert(
         deployment.id.clone(),
         PinnedRelease {
+            deployment: Arc::downgrade(deployment),
             version: deployment.artifact_version.clone(),
             published: published.clone(),
             digest: digest.clone(),
@@ -76,7 +89,7 @@ pub(super) fn release_digest(deployment: &Deployment) -> Arc<str> {
 
 pub(super) fn pinned_bundle(
     state: &AppState,
-    deployment: &Deployment,
+    deployment: &Arc<Deployment>,
     name: &str,
 ) -> anyhow::Result<Arc<BTreeMap<String, String>>> {
     let published = deployment.server.as_ref().ok_or_else(|| anyhow::anyhow!("Missing published metadata"))?;
@@ -116,6 +129,7 @@ pub(super) fn pinned_bundle(
     pinned().insert(
         deployment.id.clone(),
         PinnedRelease {
+            deployment: Arc::downgrade(deployment),
             version: deployment.artifact_version.clone(),
             published: published.clone(),
             digest,
@@ -127,45 +141,53 @@ pub(super) fn pinned_bundle(
 }
 
 fn cached_bundles(
-    deployment: &Deployment,
+    deployment: &Arc<Deployment>,
     published: &Published,
-    before: Option<ManifestStamp>,
+    before: Option<FileStamp>,
 ) -> Option<Arc<BTreeMap<String, String>>> {
-    let map = pinned();
-    let entry = map.get(&deployment.id)?;
-    if entry.version == deployment.artifact_version
-        && entry.published == *published
-        && entry.stamp.is_some()
-        && entry.stamp == before
-    {
+    let mut map = pinned();
+    let entry = map.get_mut(&deployment.id)?;
+    if entry.is_for(deployment, published) && entry.stamp.is_some() && entry.stamp == before {
         entry.bundles.clone()
     } else {
         None
     }
 }
 
-fn cached_bundles_for_release(deployment: &Deployment, published: &Published) -> Option<Arc<BTreeMap<String, String>>> {
-    let map = pinned();
-    let entry = map.get(&deployment.id)?;
-    if entry.version == deployment.artifact_version && entry.published == *published {
-        entry.bundles.clone()
-    } else {
-        None
-    }
+fn cached_bundles_for_release(
+    deployment: &Arc<Deployment>,
+    published: &Published,
+) -> Option<Arc<BTreeMap<String, String>>> {
+    let mut map = pinned();
+    let entry = map.get_mut(&deployment.id)?;
+    if entry.is_for(deployment, published) { entry.bundles.clone() } else { None }
 }
 
-fn entry_digest(deployment: &Deployment, published: &Published) -> Arc<str> {
-    let map = pinned();
-    if let Some(entry) = map.get(&deployment.id)
-        && entry.version == deployment.artifact_version
-        && entry.published == *published
+fn entry_digest(deployment: &Arc<Deployment>, published: &Published) -> Arc<str> {
+    let mut map = pinned();
+    if let Some(entry) = map.get_mut(&deployment.id)
+        && entry.is_for(deployment, published)
     {
         return entry.digest.clone();
     }
     digest_of(published).into()
 }
 
-fn settled(stamp: ManifestStamp, started: SystemTime) -> bool {
+#[cfg(unix)]
+impl FileStamp {
+    pub(super) fn of(metadata: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+            len: metadata.len(),
+            mtime_ns: unix_ns(metadata.mtime(), metadata.mtime_nsec()),
+            ctime_ns: unix_ns(metadata.ctime(), metadata.ctime_nsec()),
+        }
+    }
+}
+
+pub(super) fn settled(stamp: FileStamp, started: SystemTime) -> bool {
     let Some(limit) = started.checked_sub(STAMP_SETTLE) else {
         return false;
     };
@@ -180,18 +202,10 @@ fn system_time_ns(time: SystemTime) -> i128 {
     }
 }
 
-fn stamp(path: &Path) -> anyhow::Result<Option<ManifestStamp>> {
+fn stamp(path: &Path) -> anyhow::Result<Option<FileStamp>> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = std::fs::symlink_metadata(path)?;
-        Ok(Some(ManifestStamp {
-            dev: metadata.dev(),
-            ino: metadata.ino(),
-            len: metadata.len(),
-            mtime_ns: unix_ns(metadata.mtime(), metadata.mtime_nsec()),
-            ctime_ns: unix_ns(metadata.ctime(), metadata.ctime_nsec()),
-        }))
+        Ok(Some(FileStamp::of(&std::fs::symlink_metadata(path)?)))
     }
     #[cfg(not(unix))]
     {

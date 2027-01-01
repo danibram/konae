@@ -497,6 +497,8 @@ pub(crate) fn version_of_digests(files: &std::collections::BTreeMap<String, Stri
     crate::digest(&all)
 }
 
+const SETTINGS_POLL: Duration = Duration::from_secs(2);
+
 pub fn follow_settings(state: AppState) {
     if state.app_recovery.protects("installation") {
         return;
@@ -506,7 +508,7 @@ pub fn follow_settings(state: AppState) {
         loop {
             let served = crate::deployments::deployment_ids(&state).await;
             poll_settings(&state, served, &mut seen).await;
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            tokio::time::sleep(SETTINGS_POLL).await;
         }
     });
 }

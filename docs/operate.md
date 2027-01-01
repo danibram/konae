@@ -1052,7 +1052,7 @@ The product images package both runners and the matching Wasm preparer. Starling
 
 `scripts/build-functions-runner.sh <amd64|arm64> <output-directory>` builds all three executables. Image builds check each SHA-256 before they install them. The release workflow stores them in one architecture-specific artifact, then uses that artifact to build both images.
 
-The Kernel and runner speak `konae-functions-ipc/7`. The Kernel and preparer use the `konae-functions-wasm/1` preparation ABI. Keep all three binaries from the same image build. The runner handshake rejects an engine or protocol mismatch before Invoke. The Kernel latches a mismatch as `worker_protocol_mismatch`. Restart the service after upgrading, to retire hot workers and load the matching binaries.
+The Kernel and runner speak `konae-functions-ipc/8`. The Kernel and preparer use the `konae-functions-wasm/1` preparation ABI. Keep all three binaries from the same image build. The runner handshake rejects an engine or protocol mismatch before Invoke. The Kernel latches a mismatch as `worker_protocol_mismatch`. Restart the service after upgrading, to retire hot workers and load the matching binaries.
 
 The images set the preparer path and put the Wasm cache at `$KONAE_DATA_DIR/.konae/wasm-cache`. The entrypoint creates the cache before it drops to the Kernel UID. The cache holds validated native components outside the portable app files.
 
@@ -1146,7 +1146,7 @@ With local storage, `kernel` serves every eligible folder under `<KONAE_DATA_DIR
 - A schema change that loses data needs `KONAE_CONFIRM_SCHEMA` set to the confirmation it prints.
 - A folder that has no `.konae/` record yet answers at `<slug>.<KONAE_HOST_SUFFIX>`, or at `<slug>-<six characters>.<KONAE_HOST_SUFFIX>` when another app holds that address.
 
-While it serves, the Kernel reads an app's `konae.json` again when the file changes.
+While it serves, the Kernel reads an app's `konae.json` again within two seconds of a change to the file.
 
 ### App commands
 
@@ -1233,7 +1233,7 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_FUNCTIONS_RUNNER_KIND` | `wasm` | Selects StarlingMonkey. Set to `deno` for deno_core. An installed preparer checks function initialization for both runners. |
 | `KONAE_FUNCTIONS_DEPLOYMENT_ADMISSION` | `8` | Maximum admitted function requests per Deployment. The installation-wide cap remains `KONAE_FUNCTIONS_ADMISSION`. |
 | `KONAE_FUNCTIONS_PREPARER` | `/usr/local/lib/konae/functions-prepare` when installed | Absolute path to the matching Rust preparer. Required to serve function apps with Wasm. |
-| `KONAE_FUNCTIONS_WASM_CACHE` | `$KONAE_DATA_DIR/.konae/wasm-cache` in the images | Absolute path to the operator-owned native component cache. |
+| `KONAE_FUNCTIONS_WASM_CACHE` | `$KONAE_DATA_DIR/.konae/wasm-cache` in the images | Absolute path to the operator-owned native component cache. A Kernel process checks the SHA-256 of a component when it first uses the file and again when the file's identity, size or times change. |
 | `KONAE_FUNCTIONS_WASM_CACHE_BYTES` | `4294967296` | Maximum native cache size and in-flight reservation budget. |
 | `KONAE_FUNCTIONS_CGROUP` | unset | Writable cgroup v2 subtree for strict deno_core workers. |
 | `KONAE_FUNCTIONS_UID` / `KONAE_FUNCTIONS_GID` | `10002` in both images | Separate worker identity. The Kernel refuses to start the configured runner if either value matches its own identity or the required capabilities are missing. |

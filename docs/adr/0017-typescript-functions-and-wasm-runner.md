@@ -20,7 +20,7 @@ Declarative Server Actions cover most queries and mutations, but some apps need 
 
 ### Bounded streaming IPC and worker limits
 
-- The private Kernel–runner protocol is `konae-functions-ipc/7` (and `konae-functions-wasm/1` for the preparer); Kernel, runner, and preparer upgrade together and reject mismatches at handshake.
+- The private Kernel–runner protocol is `konae-functions-ipc/8` (and `konae-functions-wasm/1` for the preparer); Kernel, runner, and preparer upgrade together and reject mismatches at handshake.
 - HTTP request bodies stream in 64 KiB binary frames up to 100,000,000 bytes (100 MB decimal, enforced on actual bytes, returning 413 above the limit), with an 8 MiB installation-wide pending-chunk budget. `Content-Length` POSTs signal EOF on the final data chunk. Each serialized Action call is capped at 1 MiB, 64 operations per request, 16 KiB response headers, and 1 MiB response body.
 - Admission defaults to 64 requests per installation (`KONAE_FUNCTIONS_ADMISSION`) and 8 per Deployment (`KONAE_FUNCTIONS_DEPLOYMENT_ADMISSION`), returning `503 queue_full` when full. Workers default to 8 per installation (`KONAE_FUNCTIONS_INSTANCES`) and 2 per Deployment (`KONAE_FUNCTIONS_APP_SLOTS`), with 64 MiB heap / 256 MiB RSS limits.
 - Worker reservations queue in FIFO arrival order per Deployment. Mutating Functions with declared Actions are capped at `(app_slots / 2).clamp(1, 4)` concurrent worker slots per Deployment before reserving a worker, keeping worker headroom for concurrent reads while pipelining writes ahead of `write:{app}`.

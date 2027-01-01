@@ -203,7 +203,7 @@ impl ProtectedConnection {
             "Invalid attached database name."
         );
         ensure!(self.is_autocommit(), "Attach a protected database before beginning a transaction.");
-        let app = protected_databases().get(&normalized_path(path)?).and_then(Weak::upgrade);
+        let app = registered_database(path)?;
         let attached = if let Some(app) = app {
             ensure!(path.is_file(), "Protected attached database is missing; recover its S3 head before opening it.");
             if let Some(guard) = self.guard.as_ref() {
@@ -748,9 +748,7 @@ impl AppRecovery {
     }
 
     pub(crate) fn database_for_path(&self, path: &Path) -> Result<Option<Database>> {
-        let path = normalized_path(path)?;
-        let app = protected_databases().get(&path).and_then(Weak::upgrade);
-        let Some(app) = app else {
+        let Some(app) = registered_database(path)? else {
             return Ok(None);
         };
         self.ensure_available(&app.id)?;
@@ -896,8 +894,7 @@ pub(crate) fn open_read_for_response(path: &Path) -> Result<ProtectedConnection>
 }
 
 fn registered_database(path: &Path) -> Result<Option<Arc<ProtectedApp>>> {
-    let path = normalized_path(path)?;
-    Ok(protected_databases().get(&path).and_then(Weak::upgrade))
+    registered_at(protected_databases, path)
 }
 
 fn copy_read_guard(path: &Path) -> Result<Option<(CopyReadFence, OwnedRwLockReadGuard<()>)>> {
@@ -1051,15 +1048,29 @@ pub(crate) fn open_read_only(path: &Path) -> Result<ProtectedConnection> {
     open_database(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
 }
 
+fn registered_at<T: 'static>(
+    databases: impl Fn() -> MutexGuard<'static, HashMap<PathBuf, Weak<T>>>,
+    path: &Path,
+) -> Result<Option<Arc<T>>> {
+    {
+        let databases = databases();
+        if databases.is_empty() {
+            return Ok(None);
+        }
+        if let Some(app) = databases.get(path).and_then(Weak::upgrade) {
+            return Ok(Some(app));
+        }
+    }
+    let canonical = normalized_path(path)?;
+    Ok(databases().get(&canonical).and_then(Weak::upgrade))
+}
+
 pub(crate) fn database_generation(path: &Path) -> Option<uuid::Uuid> {
-    let key = normalized_path(path).ok()?;
-    protected_databases().get(&key)?.upgrade().map(|app| app.reader_generation)
+    registered_database(path).ok()?.map(|app| app.reader_generation)
 }
 
 pub(crate) fn protects_path(path: &Path) -> bool {
-    protected_databases()
-        .get(&normalized_path(path).unwrap_or_else(|_| path.to_path_buf()))
-        .is_some_and(|app| app.strong_count() > 0)
+    registered_database(path).is_ok_and(|app| app.is_some())
 }
 
 pub fn allow_path_store_change(path: &Path, operation: &str) -> Result<()> {
@@ -1140,6 +1151,40 @@ mod tests {
                 .query_row("SELECT count(*) FROM sqlite_schema WHERE name='fixture'", [], |row| row.get::<_, i64>(0))?,
             0
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_registered_database_is_found_by_its_path_or_an_alias_until_it_closes() -> anyhow::Result<()> {
+        use std::{
+            collections::HashMap,
+            path::PathBuf,
+            sync::{Arc, LazyLock, Mutex, MutexGuard, Weak},
+        };
+        static DATABASES: LazyLock<Mutex<HashMap<PathBuf, Weak<&str>>>> = LazyLock::new(Default::default);
+        fn databases() -> MutexGuard<'static, HashMap<PathBuf, Weak<&'static str>>> {
+            DATABASES.lock().unwrap()
+        }
+
+        let root = std::env::temp_dir().join(format!("konae-registered-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("data"))?;
+        let real = root.canonicalize()?.join("data/usage.sqlite");
+        assert!(super::registered_at(databases, &real)?.is_none());
+
+        let app = Arc::new("open");
+        databases().insert(real.clone(), Arc::downgrade(&app));
+        assert_eq!(super::registered_at(databases, &real)?.as_deref(), Some(&"open"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("data"), root.join("alias"))?;
+            assert_eq!(super::registered_at(databases, &root.join("alias/usage.sqlite"))?.as_deref(), Some(&"open"));
+        }
+        assert!(super::registered_at(databases, &root.join("data/other.sqlite"))?.is_none());
+        assert!(super::registered_at(databases, &root.join("missing/usage.sqlite")).is_err());
+
+        drop(app);
+        assert!(super::registered_at(databases, &real)?.is_none());
+        std::fs::remove_dir_all(root)?;
         Ok(())
     }
 

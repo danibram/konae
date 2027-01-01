@@ -122,7 +122,14 @@ pub(crate) async fn run_intake(state: &AppState, app: &str, operation: Operation
         Err(outcome) => return outcome,
     };
     request.extensions_mut().insert(operation);
-    let Ok(response) = invoke(state, &deployment, event.function.clone(), request, Trigger::Intake(&event)).await
+    let Ok(response) = invoke(
+        &std::sync::Arc::new(state.clone()),
+        &deployment,
+        event.function.clone(),
+        request,
+        Trigger::Intake(&event),
+    )
+    .await
     else {
         return IntakeResult::Blocked("The accepted release could not select the Intake Function.".into());
     };

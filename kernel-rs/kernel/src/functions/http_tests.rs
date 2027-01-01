@@ -241,6 +241,52 @@ async fn request_body_pump_keeps_a_small_queue_and_enforces_real_byte_eof() {
 }
 
 #[tokio::test]
+async fn a_request_without_a_body_is_complete_and_starts_no_pump() {
+    let _serial = BODY_PUMP_TEST_LOCK.lock().await;
+    let budget = Budget::new(Duration::from_secs(2));
+    let (ingress, pump) = open_ingress(Body::empty(), &budget, None);
+    assert!(pump.is_none());
+    assert!(ingress.complete());
+    assert_eq!(ingress.summary().unwrap(), (0, Sha256::digest([]).into()));
+    let reader = ingress.clone();
+    let chunk = tokio::task::spawn_blocking(move || reader.read_chunk(1024)).await.unwrap().unwrap();
+    assert!(chunk.done && chunk.bytes.is_empty());
+
+    let (ingress, pump) = open_ingress(Body::from("small"), &budget, Some(5));
+    assert!(pump.is_some());
+    let reader = ingress.clone();
+    tokio::task::spawn_blocking(move || reader.drain()).await.unwrap().unwrap();
+    assert_eq!(ingress.summary().unwrap().0, 5);
+}
+
+#[tokio::test]
+async fn a_chunk_that_arrived_is_taken_whole_and_stays_counted() {
+    use konae_functions_executor::{RequestBody, protocol::BODY_CHUNK_BYTES};
+    let _serial = BODY_PUMP_TEST_LOCK.lock().await;
+    let arrived = async |bytes: usize| {
+        let (body, pump) = start_body_pump_with_length(
+            Body::from(vec![b'x'; bytes]),
+            Budget::new(Duration::from_secs(2)),
+            Some(bytes),
+        );
+        while !body.complete() {
+            tokio::task::yield_now().await;
+        }
+        (body, pump)
+    };
+    let (body, _pump) = arrived(BODY_CHUNK_BYTES).await;
+    let chunk = body.arrived_chunk(BODY_CHUNK_BYTES).unwrap().unwrap();
+    assert_eq!((chunk.bytes.len(), chunk.done), (BODY_CHUNK_BYTES, true));
+    assert!(body.arrived_chunk(BODY_CHUNK_BYTES).unwrap().is_none());
+    let free = function_body_budget().available_permits();
+    drop(chunk);
+    assert_eq!(function_body_budget().available_permits(), free + BODY_CHUNK_BYTES);
+
+    let (body, _pump) = arrived(2).await;
+    assert_eq!(body.arrived_chunk(1).err().unwrap(), "worker_protocol_error");
+}
+
+#[tokio::test]
 async fn content_length_post_ends_on_one_read() {
     let _serial = BODY_PUMP_TEST_LOCK.lock().await;
     let app = axum::Router::new()
@@ -726,7 +772,7 @@ async fn validated_bundle_text_is_cached_by_deployment_version_and_digest() {
     payload["project"]["files"]["functions.json"] = json!(manifest.to_string());
     payload["project"]["files"]["functions/other.ts"] =
         json!("export function handle() { return new Response('other'); }");
-    let deployed = publish(&state, &payload).await;
+    let deployed = Arc::new(publish(&state, &payload).await);
     let first = pinned_bundle(&state, &deployed, "orders").unwrap();
     let path = crate::layout::server(&root, id).join("orders.mjs");
     std::fs::write(&path, "export function handle() { return new Response('changed'); }").unwrap();
@@ -735,9 +781,9 @@ async fn validated_bundle_text_is_cached_by_deployment_version_and_digest() {
     assert!(first["other"].contains("other"));
     assert!(Arc::ptr_eq(&first, &second));
 
-    let mut next_version = deployed.clone();
-    next_version.artifact_version.push_str("-next");
-    assert!(pinned_bundle(&state, &next_version, "orders").is_err());
+    let mut changed_in_place = deployed;
+    Arc::make_mut(&mut changed_in_place).artifact_version.push_str("-next");
+    assert!(pinned_bundle(&state, &changed_in_place, "orders").is_err());
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -747,7 +793,8 @@ async fn published_manifest_edits_are_refused_until_restored() {
     std::fs::create_dir_all(&root).unwrap();
     let state = AppState::for_test(&root);
     let id = "function_manifest_guard";
-    let deployed = publish(&state, &release(id, "export function handle() { return new Response('cached'); }")).await;
+    let deployed =
+        Arc::new(publish(&state, &release(id, "export function handle() { return new Response('cached'); }")).await);
     let first = pinned_bundle(&state, &deployed, "orders").unwrap();
     let manifest_path = crate::layout::server(&root, id).join("manifest.json");
     let raw = std::fs::read(&manifest_path).unwrap();
@@ -785,7 +832,8 @@ async fn a_manifest_written_in_place_with_the_same_size_is_rechecked() {
     std::fs::create_dir_all(&root).unwrap();
     let state = AppState::for_test(&root);
     let id = "function_manifest_inplace";
-    let deployed = publish(&state, &release(id, "export function handle() { return new Response('cached'); }")).await;
+    let deployed =
+        Arc::new(publish(&state, &release(id, "export function handle() { return new Response('cached'); }")).await);
     let first = pinned_bundle(&state, &deployed, "orders").unwrap();
     let manifest_path = crate::layout::server(&root, id).join("manifest.json");
     let raw = std::fs::read(&manifest_path).unwrap();

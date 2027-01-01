@@ -143,7 +143,26 @@ enum Event {
     },
 }
 
-static QUEUE_SENDER: OnceLock<SyncSender<Message>> = OnceLock::new();
+struct Writer {
+    queue: SyncSender<Message>,
+    thread: std::thread::Thread,
+}
+
+impl Writer {
+    fn try_send(&self, message: Message) -> Result<(), TrySendError<Message>> {
+        let urgent = match &message {
+            Message::Flush(_) => true,
+            Message::Record { event, .. } => matches!(**event, Event::Signal { committed: Some(_), .. }),
+        };
+        self.queue.try_send(message)?;
+        if urgent {
+            self.thread.unpark();
+        }
+        Ok(())
+    }
+}
+
+static WRITER: OnceLock<Writer> = OnceLock::new();
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static WRITE_ERRORS: AtomicU64 = AtomicU64::new(0);
 
@@ -166,15 +185,27 @@ pub(crate) fn confirmed_signals<T>(work: impl Future<Output = T>) -> impl Future
     })
 }
 
-fn sender() -> &'static SyncSender<Message> {
-    QUEUE_SENDER.get_or_init(|| {
-        let (sender, receiver) = sync_channel(QUEUE);
-        std::thread::Builder::new()
+fn sender() -> &'static Writer {
+    WRITER.get_or_init(|| {
+        let (queue, receiver) = sync_channel(QUEUE);
+        let writer = std::thread::Builder::new()
             .name("konae-usage".into())
             .spawn(move || writer(receiver))
             .expect("start the usage writer");
-        sender
+        Writer { queue, thread: writer.thread().clone() }
     })
+}
+
+fn next_message(receiver: &Receiver<Message>, opened: Instant) -> Option<Message> {
+    let now = Instant::now();
+    let until = now + next_wait(now, opened)?;
+    loop {
+        if let Ok(message) = receiver.try_recv() {
+            return Some(message);
+        }
+        let left = until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())?;
+        std::thread::park_timeout(left);
+    }
 }
 
 fn enqueue(data_root: &Path, deployment_id: &str, at: u64, event: Event) {
@@ -391,7 +422,7 @@ pub fn flush() {
 }
 
 pub fn drain() -> bool {
-    QUEUE_SENDER.get().is_none() || flush_status()
+    WRITER.get().is_none() || flush_status()
 }
 
 pub fn flush_status() -> bool {
@@ -550,7 +581,7 @@ fn writer(receiver: Receiver<Message>) {
             } else if receipt_waiting {
                 receiver.try_recv().ok()
             } else {
-                next_wait(Instant::now(), opened).and_then(|wait| receiver.recv_timeout(wait).ok())
+                next_message(&receiver, opened)
             };
         }
         let mut still_pending = Vec::with_capacity(pending_traces.len());
@@ -681,6 +712,30 @@ fn signal_count(path: &Path) -> i64 {
 mod tests {
     use super::*;
     use crate::ActionProgram;
+
+    #[test]
+    fn only_a_flush_or_a_confirmed_signal_wakes_the_parked_writer() {
+        let wakes = |message: Message| {
+            let (queue, receiver) = sync_channel(1);
+            let parked = std::thread::spawn(|| {
+                let started = Instant::now();
+                std::thread::park_timeout(Duration::from_secs(2));
+                started.elapsed() < Duration::from_secs(1)
+            });
+            Writer { queue, thread: parked.thread().clone() }.try_send(message).unwrap();
+            assert!(receiver.try_recv().is_ok());
+            parked.join().unwrap()
+        };
+        let signal = |committed| Message::Record {
+            folder: PathBuf::new(),
+            generation: None,
+            at: 0,
+            event: Box::new(Event::Signal { name: "order.paid".into(), properties: "{}".into(), committed }),
+        };
+        assert!(wakes(Message::Flush(sync_channel(1).0)));
+        assert!(wakes(signal(Some(tokio::sync::oneshot::channel().0))));
+        assert!(!wakes(signal(None)));
+    }
 
     #[test]
     fn a_confirmed_signal_depends_on_sqlite_even_if_the_local_trace_write_fails() -> Result<()> {

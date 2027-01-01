@@ -41,11 +41,7 @@ async fn shared_for_host(state: &AppState, headers: &HeaderMap) -> anyhow::Resul
     let Some(host) = headers.get(header::HOST).and_then(|host| host.to_str().ok()?.split(':').next()) else {
         return Ok(None);
     };
-    if domain::Rules::of(state)
-        .installation_hosts
-        .iter()
-        .any(|own| own.eq_ignore_ascii_case(host.trim_end_matches('.')))
-    {
+    if domain::belongs_to_installation(state, host) {
         return Ok(None);
     }
     if let Some(deployment) = state.deployments.read().await.shared_by_host(host) {

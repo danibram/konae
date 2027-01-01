@@ -1,6 +1,6 @@
 use konae_functions_executor::{
     Budget, MemoryPolicy, Worker,
-    protocol::{Input, WorkerLimits},
+    protocol::{self, Capability, ChildMessage, Input, ParentMessage, WorkerLimits},
 };
 use serde_json::{Value, json};
 use std::{fs, path::Path, time::Duration};
@@ -640,6 +640,143 @@ fn buffered_responses_preserve_bytes_and_body_overrides() {
 }
 
 #[test]
+fn host_requests_and_string_bodies_follow_the_web_contract() {
+    let bundle = Bundle::new(
+        r#"
+        export async function handle(request) {
+          const url = new URL(new Proxy(request, {}).url);
+          const units = Number(url.searchParams.get('units') ?? 0);
+          if (url.pathname === '/text') return new Response(url.searchParams.get('text'));
+          if (url.pathname === '/lone') return new Response('a\ud800b');
+          if (url.pathname === '/mark') return new Response('\ufeff\ufeffmarked');
+          if (url.pathname === '/long') return new Response('é'.repeat(units));
+          if (url.pathname === '/empty') return Response.json(undefined);
+          if (url.pathname === '/patched') {
+            const append = Headers.prototype.append;
+            Headers.prototype.append = function(name, value) { return append.call(this, name, `${value}; patched`); };
+            return Response.json({ patched: true });
+          }
+          if (url.pathname === '/cookies') {
+            const headers = new Headers([['X-Second', ' 2 '], ['Set-Cookie', 'b=2']]);
+            headers.append('set-cookie', 'a=1');
+            headers.append('Accept', 'one');
+            headers.append('ACCEPT', 'two');
+            headers.set('x-first', '1');
+            headers.delete('X-Missing');
+            return Response.json({ all: [...headers], cookies: headers.getSetCookie(), accept: headers.get('aCCept'), required: Headers.length }, { status: 201, headers });
+          }
+          if (url.pathname === '/wrapped') {
+            const lazy = { proxy: new Proxy(request, {}), derived: Object.create(request) };
+            const proxied = [lazy.proxy.url, lazy.proxy.headers.get('x-host')];
+            const inherited = [lazy.derived.url, lazy.derived.headers.get('x-host')];
+            return Response.json({ proxied, inherited, shared: lazy.derived.headers === request.headers });
+          }
+          if (url.pathname === '/frozen') {
+            Object.freeze(request);
+            const refusals = ['headers', 'url'].map(name => {
+              try { request[name] = 'replaced'; return null; }
+              catch (error) { return error.name; }
+            });
+            request.headers.set('x-added', 'yes');
+            return Response.json({ refusals, headers: [...request.headers], url: request.url, method: request.method });
+          }
+          if (url.pathname === '/sealed') {
+            Object.seal(request);
+            request.headers = new Headers({ 'x-assigned': 'yes' });
+            request.url = 'https://example.test/assigned';
+            return Response.json({ headers: [...request.headers], url: request.url });
+          }
+          const untouched = Object.keys(request);
+          const own = ['url', 'headers', 'method'].map(name => Object.hasOwn(request, name));
+          const copy = { ...request };
+          const same = request.headers === request.headers && copy.headers instanceof Headers;
+          request.headers.set('x-added', 'yes');
+          const derived = new Request(request, { headers: { 'x-derived': 'yes' } });
+          const renamed = new Request('https://example.test/other', request);
+          request.url = 'https://example.test/assigned';
+          request.headers = new Headers({ 'x-assigned': 'yes' });
+          const cloned = request.clone();
+          return Response.json({
+            untouched, own, same, copied: copy.url, method: copy.method,
+            derived: [derived.url, [...derived.headers]], renamed: [renamed.url, [...renamed.headers]],
+            cloned: [cloned.url, [...cloned.headers]], signal: request.signal.aborted, body: request.body,
+            names: Object.keys(request), json: JSON.stringify(cloned),
+          });
+        }
+    "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let long = |units: usize| "é".repeat(units);
+    for (path, expected) in [
+        ("/text?text=", String::new()),
+        ("/text?text=%22%5C%0A%F0%9F%8C%8E", "\"\\\n🌎".into()),
+        ("/lone", "a\u{fffd}b".into()),
+        ("/mark", "\u{feff}marked".into()),
+        ("/long?units=65536", long(65536)),
+        ("/long?units=65537", long(65537)),
+        ("/empty", String::new()),
+    ] {
+        let output = invoke(&mut worker, input(path, "alice"), timeout).unwrap();
+        assert!(output.body == expected, "{path} returned {} bytes", output.body.len());
+    }
+
+    let patched = invoke(&mut worker, input("/patched", "alice"), timeout).unwrap();
+    assert_eq!(patched.headers, vec![("content-type".to_owned(), "application/json; patched; patched".to_owned())]);
+
+    let cookies = invoke(&mut worker, input("/cookies", "alice"), timeout).unwrap();
+    let expected = [
+        ("accept", "one, two"),
+        ("content-type", "application/json"),
+        ("set-cookie", "b=2"),
+        ("set-cookie", "a=1"),
+        ("x-first", "1"),
+        ("x-second", "2"),
+    ];
+    assert_eq!(cookies.status, 201);
+    assert_eq!(cookies.headers, expected.map(|(name, value)| (name.to_owned(), value.to_owned())));
+    assert_eq!(
+        serde_json::from_str::<Value>(&cookies.body).unwrap(),
+        json!({
+            "all": [["accept", "one, two"], ["set-cookie", "b=2"], ["set-cookie", "a=1"], ["x-first", "1"], ["x-second", "2"]],
+            "cookies": ["b=2", "a=1"], "accept": "one, two", "required": 0 })
+    );
+
+    let mut hosted = |path: &str| {
+        let mut request = input(path, "alice");
+        request.headers = vec![("x-host".into(), "yes".into())];
+        invoke(&mut worker, request, timeout).unwrap()
+    };
+    let address = "http://example.test/wrapped";
+    assert_eq!(
+        serde_json::from_str::<Value>(&hosted("/wrapped").body).unwrap(),
+        json!({"proxied": [address, "yes"], "inherited": [address, "yes"], "shared": true})
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&hosted("/frozen").body).unwrap(),
+        json!({
+            "refusals": ["TypeError", "TypeError"], "headers": [["x-added", "yes"], ["x-host", "yes"]],
+            "url": "http://example.test/frozen", "method": "GET" })
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&hosted("/sealed").body).unwrap(),
+        json!({"headers": [["x-assigned", "yes"]], "url": "https://example.test/assigned"})
+    );
+    let observed = hosted("/request");
+    assert_eq!(
+        serde_json::from_str::<Value>(&observed.body).unwrap(),
+        json!({
+            "untouched": ["headers", "url", "method"], "own": [true, true, true], "same": true,
+            "copied": "http://example.test/request", "method": "GET",
+            "derived": ["http://example.test/request", [["x-derived", "yes"]]],
+            "renamed": ["https://example.test/other", [["x-added", "yes"], ["x-host", "yes"]]],
+            "cloned": ["https://example.test/assigned", [["x-assigned", "yes"]]],
+            "signal": false, "body": null, "names": ["headers", "url", "method"],
+            "json": r#"{"headers":{},"url":"https://example.test/assigned","method":"GET"}"# })
+    );
+}
+
+#[test]
 fn request_web_apis_use_fresh_clock_entropy_and_cancelled_timers() {
     let bundle = Bundle::new(
         r#"
@@ -1013,6 +1150,217 @@ fn reply_limit_and_cancel_are_independent_of_the_http_envelope() {
     let mut cancel_worker = worker_with_limits(&bundle, timeout, limits);
     let cancel = invoke(&mut cancel_worker, input("/cancel", ""), timeout).unwrap_err();
     assert_eq!(konae_functions_executor::error_code(&cancel), "response_too_large");
+}
+
+struct Arriving {
+    waiting: std::sync::Mutex<Vec<Result<(Vec<u8>, bool), String>>>,
+    arrived: std::sync::Mutex<Option<(Vec<u8>, bool)>>,
+}
+
+impl konae_functions_executor::RequestBody for Arriving {
+    fn read_chunk(&self, _: usize) -> Result<konae_functions_executor::RequestBodyChunk, String> {
+        std::thread::sleep(Duration::from_millis(20));
+        let (bytes, done) = self.waiting.lock().unwrap().pop().expect("a read the test did not plan")?;
+        Ok(konae_functions_executor::RequestBodyChunk::new(bytes, done))
+    }
+    fn arrived_chunk(&self, _: usize) -> Result<Option<konae_functions_executor::RequestBodyChunk>, String> {
+        let arrived = self.arrived.lock().unwrap().take();
+        Ok(arrived.map(|(bytes, done)| konae_functions_executor::RequestBodyChunk::new(bytes, done)))
+    }
+    fn complete(&self) -> bool {
+        self.waiting.lock().unwrap().is_empty()
+    }
+}
+
+fn post(
+    worker: &mut Worker,
+    path: &str,
+    arrived: Option<(Vec<u8>, bool)>,
+    mut waiting: Vec<Result<(Vec<u8>, bool), String>>,
+) -> anyhow::Result<konae_functions_executor::Output> {
+    waiting.reverse();
+    worker.invoke_with_body(
+        "orders",
+        Input { method: "POST".into(), ..input(path, "alice") },
+        std::sync::Arc::new(Arriving { waiting: waiting.into(), arrived: arrived.into() }),
+        &Budget::new(Duration::from_secs(5)),
+        &mut |_, _| Err("forbidden".into()),
+    )
+}
+
+#[test]
+fn a_body_that_arrived_with_its_request_is_whole_and_belongs_to_that_request_only() {
+    let bundle = Bundle::new(
+        "export async function handle(request) { if (new URL(request.url).pathname === '/ignore') return new Response('ignored'); return Response.json([...new Uint8Array(await request.arrayBuffer())]); }",
+    );
+    let mut worker = worker(&bundle, Duration::from_secs(5));
+    let bytes = |output: konae_functions_executor::Output| serde_json::from_str::<Vec<u8>>(&output.body).unwrap();
+    let raw = vec![0, b'\n', 0xff, 0xfe, b'"', 0x80];
+
+    let whole = post(&mut worker, "/", Some((raw.clone(), true)), Vec::new()).unwrap();
+    assert_eq!(bytes(whole), raw);
+
+    let split =
+        post(&mut worker, "/", Some((vec![1, 2], false)), vec![Ok((vec![3], false)), Ok((vec![4], true))]).unwrap();
+    assert_eq!(bytes(split), [1, 2, 3, 4]);
+
+    let ignored = post(&mut worker, "/ignore", Some((vec![9; 65536], true)), Vec::new()).unwrap();
+    assert_eq!(ignored.body, "ignored");
+
+    let late = post(&mut worker, "/", None, vec![Ok((vec![5], true))]).unwrap();
+    assert_eq!(bytes(late), [5]);
+}
+
+#[test]
+fn a_worker_waiting_for_a_body_is_cancelled_and_used_again() {
+    let bundle = Bundle::new("export async function handle(request) { return Response.json(await request.text()); }");
+    let mut worker = worker(&bundle, Duration::from_secs(5));
+    let pid = worker.pid();
+    for _ in 0..3 {
+        let error = post(&mut worker, "/", None, vec![Err("deadline_exceeded".into())]).unwrap_err();
+        assert_eq!(konae_functions_executor::error_code(&error), "deadline_exceeded");
+        assert_eq!(worker.pid(), pid);
+        let next = post(&mut worker, "/", None, vec![Ok((b"next".to_vec(), true))]).unwrap();
+        assert_eq!(next.body, "\"next\"");
+    }
+}
+
+struct PipedWorker {
+    process: std::process::Child,
+    requests: std::process::ChildStdin,
+    replies: std::process::ChildStdout,
+    interrupts: std::io::PipeWriter,
+}
+
+impl PipedWorker {
+    fn start(bundle: &Bundle) -> Self {
+        use std::os::{fd::AsRawFd, unix::process::CommandExt};
+
+        let source = bundle.sources().next().unwrap();
+        let native = source.with_extension("cwasm");
+        compile(&source, &native);
+        let component = fs::File::open(native).unwrap();
+        let (reader, interrupts) = std::io::pipe().unwrap();
+        let inherited = [component.as_raw_fd(), reader.as_raw_fd()];
+        let mut command = std::process::Command::new(RUNNER);
+        command
+            .arg("--function-worker")
+            .env("KONAE_INTERNAL_FUNCTIONS_SANDBOX", "disabled")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
+        unsafe {
+            command.pre_exec(move || match inherited.iter().all(|fd| libc::fcntl(*fd, libc::F_SETFD, 0) == 0) {
+                true => Ok(()),
+                false => Err(std::io::Error::last_os_error()),
+            });
+        }
+        let mut process = command.spawn().unwrap();
+        let (requests, replies) = (process.stdin.take().unwrap(), process.stdout.take().unwrap());
+        let mut worker = Self { process, requests, replies, interrupts };
+        worker.send(&ParentMessage::InitPrepared {
+            abi: protocol::ABI.into(),
+            generation: "piped".into(),
+            limits: WorkerLimits::default(),
+            components: [("orders".into(), inherited[0] as u32)].into(),
+            interrupts: inherited[1] as u32,
+        });
+        assert!(matches!(worker.receive(), ChildMessage::Ready { .. }));
+        worker
+    }
+
+    fn send(&mut self, message: &ParentMessage) {
+        use std::io::Write;
+        self.requests.write_all(&protocol::encode_parent(message).unwrap()).unwrap();
+    }
+
+    fn receive(&mut self) -> ChildMessage {
+        protocol::read_child(&mut self.replies).unwrap()
+    }
+
+    fn interrupt(&mut self, request: u64) {
+        use std::io::Write;
+        self.interrupts.write_all(&request.to_be_bytes()).unwrap();
+    }
+
+    fn invoke(&mut self, request: u64, path: &str) -> Capability {
+        let capability = Capability { generation: "piped".into(), request, token: format!("token-{request}") };
+        self.send(&ParentMessage::Invoke {
+            capability: capability.clone(),
+            function: "orders".into(),
+            input: input(path, "alice"),
+            arrived: None,
+        });
+        capability
+    }
+
+    fn answers(&mut self, request: u64) {
+        let expected = self.invoke(request, "/");
+        let ChildMessage::Reply { capability, output } = self.receive() else {
+            panic!("request {request} got no reply")
+        };
+        assert_eq!((capability, output.body.as_str()), (expected, "next"));
+    }
+}
+
+impl Drop for PipedWorker {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+const WAITS_FOR_AN_ACTION: &str = "export async function handle(request, context) { if (new URL(request.url).pathname === '/wait') await context.actions.call('wait', {}); return new Response('next'); }";
+
+#[test]
+fn a_reply_that_arrives_after_its_request_failed_leaves_the_worker_serving() {
+    let mut worker = PipedWorker::start(&Bundle::new(WAITS_FOR_AN_ACTION));
+    let late_replies = |capability: &Capability| {
+        [
+            ParentMessage::OperationResult {
+                capability: capability.clone(),
+                sequence: 1,
+                result: Err("deadline_exceeded".into()),
+            },
+            ParentMessage::BodyChunk {
+                capability: capability.clone(),
+                sequence: 1,
+                body_len: 1,
+                bytes: vec![1],
+                done: true,
+            },
+            ParentMessage::ResourceChunk {
+                capability: capability.clone(),
+                sequence: 1,
+                handle: 1,
+                body_len: 1,
+                bytes: vec![1],
+                done: true,
+            },
+        ]
+    };
+    let first = worker.invoke(1, "/wait");
+    assert!(matches!(worker.receive(), ChildMessage::Operation { .. }));
+    worker.interrupt(1);
+    worker.send(&ParentMessage::Cancel { capability: first.clone() });
+    assert!(matches!(worker.receive(), ChildMessage::Failure { capability: Some(failed), .. } if failed == first));
+    for late in late_replies(&first) {
+        worker.send(&late);
+    }
+    worker.answers(2);
+
+    let never_asked = Capability { generation: "piped".into(), request: 3, token: "token-3".into() };
+    worker.send(&late_replies(&never_asked)[0]);
+    assert!(protocol::read_child(&mut worker.replies).is_err());
+}
+
+#[test]
+fn an_interrupt_that_arrives_after_its_reply_leaves_later_requests_alone() {
+    let mut worker = PipedWorker::start(&Bundle::new(WAITS_FOR_AN_ACTION));
+    worker.answers(1);
+    for request in 2..20 {
+        worker.interrupt(request - 1);
+        worker.answers(request);
+    }
 }
 
 #[test]

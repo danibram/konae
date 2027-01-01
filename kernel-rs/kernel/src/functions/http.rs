@@ -37,6 +37,15 @@ fn function_body_budget() -> Arc<tokio::sync::Semaphore> {
 enum BodyFrame {
     Data(Vec<u8>, bool, tokio::sync::OwnedSemaphorePermit),
 }
+impl BodyFrame {
+    fn chunk(self, maximum: usize) -> Result<konae_functions_executor::RequestBodyChunk, String> {
+        let Self::Data(bytes, last, permit) = self;
+        if bytes.len() > maximum {
+            return Err("worker_protocol_error".into());
+        }
+        Ok(konae_functions_executor::RequestBodyChunk::retaining(bytes, last, Box::new(permit)))
+    }
+}
 #[derive(Default)]
 struct BodyState {
     length: usize,
@@ -65,10 +74,7 @@ impl konae_functions_executor::RequestBody for IngressBody {
         #[cfg(test)]
         self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match self.receiver.lock().unwrap().blocking_recv() {
-            Some(BodyFrame::Data(bytes, last, permit)) if bytes.len() <= maximum => {
-                Ok(konae_functions_executor::RequestBodyChunk::retaining(bytes, last, Box::new(permit)))
-            }
-            Some(BodyFrame::Data(_, _, _)) => Err("worker_protocol_error".into()),
+            Some(frame) => frame.chunk(maximum),
             None => {
                 let state = self.state.lock().unwrap();
                 match state.error {
@@ -78,6 +84,10 @@ impl konae_functions_executor::RequestBody for IngressBody {
                 }
             }
         }
+    }
+    fn arrived_chunk(&self, maximum: usize) -> Result<Option<konae_functions_executor::RequestBodyChunk>, String> {
+        let frame = self.receiver.lock().unwrap().try_recv().ok();
+        frame.map(|frame| frame.chunk(maximum)).transpose()
     }
     fn complete(&self) -> bool {
         let state = self.state.lock().unwrap();
@@ -214,6 +224,14 @@ fn start_body_pump_with_length(body: Body, budget: Budget, declared: Option<usiz
         }
     });
     (ingress, BodyPump(task))
+}
+
+fn open_ingress(body: Body, budget: &Budget, declared: Option<usize>) -> (Arc<IngressBody>, Option<BodyPump>) {
+    if axum::body::HttpBody::is_end_stream(&body) {
+        return (IngressBody::channel(true).1, None);
+    }
+    let (ingress, pump) = start_body_pump_with_length(body, budget.clone(), declared);
+    (ingress, Some(pump))
 }
 
 struct Cancel(Budget);
@@ -574,7 +592,7 @@ fn record(
     trace::attach_response(&mut response, trace);
     response
 }
-fn declaration(deployment: &Deployment, path: &str) -> Option<(String, Function)> {
+fn declaration<'a>(deployment: &'a Deployment, path: &str) -> Option<(&'a str, &'a Function)> {
     deployment
         .server
         .as_ref()?
@@ -585,7 +603,7 @@ fn declaration(deployment: &Deployment, path: &str) -> Option<(String, Function)
             f.access != "scheduled"
                 && (path == f.mount || path.strip_prefix(&f.mount).is_some_and(|rest| rest.starts_with('/')))
         })
-        .map(|(name, function)| (name.clone(), function.clone()))
+        .map(|(name, function)| (name.as_str(), function))
 }
 
 async fn http_actor(
@@ -634,7 +652,7 @@ pub(super) enum Trigger<'a> {
 pub(super) struct CronSkipped;
 
 pub(crate) async fn dispatch(
-    state: &AppState,
+    state: &Arc<AppState>,
     observed: &Deployment,
     mut request: Request,
 ) -> Result<Response, Request> {
@@ -649,7 +667,7 @@ pub(crate) async fn dispatch(
     } else if !fenced_post && let Err(failure) = state.app_recovery.verify_available(&observed.id).await {
         return Ok(crate::error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()));
     }
-    let mut response = invoke(state, observed, observed_name, request, Trigger::Http).await?;
+    let mut response = invoke(state, observed, observed_name.to_owned(), request, Trigger::Http).await?;
     if verify_read_response {
         response.extensions_mut().insert(crate::server::DatabaseReadResponse);
     }
@@ -657,7 +675,7 @@ pub(crate) async fn dispatch(
 }
 
 pub(super) async fn invoke(
-    state: &AppState,
+    state: &Arc<AppState>,
     observed: &Deployment,
     observed_name: String,
     request: Request,
@@ -728,7 +746,7 @@ pub(super) async fn invoke(
     };
     let (name, function) = match trigger {
         Trigger::Http => match declaration(&deployment, request.uri().path()) {
-            Some(function) => function,
+            Some((name, function)) => (name.to_owned(), function.clone()),
             None => return Err(request),
         },
         Trigger::Cron { id, at, manual } => {
@@ -882,10 +900,7 @@ pub(super) async fn invoke(
                 .map_err(|code| executor_failure(&code))?
         };
         let (body, body_pump) = match trigger {
-            Trigger::Http | Trigger::Intake(_) => {
-                let (body, pump) = start_body_pump_with_length(request_body.unwrap(), budget.clone(), declared_length);
-                (body, Some(pump))
-            }
+            Trigger::Http | Trigger::Intake(_) => open_ingress(request_body.unwrap(), &budget, declared_length),
             Trigger::Cron { .. } => (IngressBody::channel(true).1, None),
         };
         let program = crate::actions::checked_program(&state.data_root, &deployment)
@@ -1245,7 +1260,7 @@ pub(super) async fn invoke(
 
 fn pinned_bundle(
     state: &AppState,
-    deployment: &Deployment,
+    deployment: &Arc<Deployment>,
     name: &str,
 ) -> anyhow::Result<Arc<std::collections::BTreeMap<String, String>>> {
     super::pinned_release::pinned_bundle(state, deployment, name)
