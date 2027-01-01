@@ -1280,7 +1280,7 @@ mod tests {
     }
 
     fn test_state(root: &std::path::Path) -> AppState {
-        AppState::for_test(&root)
+        AppState::for_test(root)
     }
 
     #[tokio::test]
@@ -1336,7 +1336,7 @@ mod tests {
             "visibility": "public",
             "artifact": {"version": 1, "entrypoint": "index.html", "files": {"index.html": "<p>shell</p>", "app.js": "app"}}
         });
-        assert_eq!(deploy(&state, body.to_string().as_bytes()).await.status(), StatusCode::OK);
+        assert_eq!(deploy(state, body.to_string().as_bytes()).await.status(), StatusCode::OK);
         state
             .deployments
             .read()

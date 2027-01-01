@@ -224,7 +224,7 @@ async fn stage(
 .await.map_err(|error| FsError::Local(format!("Could not open FTPS staging file: {error}")))?.map_err(file_error)?;
     let mut file = tokio::fs::File::from_std(file);
     let mut total = 0u64;
-    let mut buffer = [0u8; 64 * 1024];
+    let mut buffer = vec![0u8; 64 * 1024];
     loop {
         let count = input.read(&mut buffer).await.map_err(|error| {
             FsError::Local(format!("FTPS data stream ended before completion: {error}")) })?;
@@ -403,7 +403,7 @@ impl Backend for BackendState {
         let declaration = crate::ftps_declaration::published_destination(
             &user.deployment,
             &credential.destination,
-).ok_or_else(|| FsError::PermissionDenied)?;
+).ok_or(FsError::PermissionDenied)?;
         if credential.kind != declaration.kind.as_str() {
             return Err(FsError::PermissionDenied);
         }
@@ -696,7 +696,10 @@ pub async fn start(state: &AppState) -> Result<Option<Runtime>> {
                             }
                         });
                     }
-                    Err(error) => eprintln!("FTPS listener accept failed: {error}"),
+                    Err(error) => {
+                        eprintln!("FTPS listener accept failed: {error}");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
                 },
                 Some(result) = sessions.join_next(), if !sessions.is_empty() => {
                     if let Err(error) = result {

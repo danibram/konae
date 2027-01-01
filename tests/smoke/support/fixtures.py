@@ -17,7 +17,7 @@ def storage(root, endpoint):
     env.update(KONAE_DOMAIN="localhost", KONAE_PUBLIC_ORIGIN="http://app.localhost",
                KONAE_STORAGE_SECRET="synthetic durable startup fixture key",
                KONAE_SETUP_KEY=app.SETUP_KEY, KONAE_STORAGE_LEASE_SECONDS="15",
-               KONAE_STORAGE_S3_ENDPOINT=endpoint, RUST_MIN_STACK="16777216")
+               KONAE_STORAGE_S3_ENDPOINT=endpoint)
     for key in ("BUCKET", "ACCESS_KEY", "SECRET_KEY"):
         env["KONAE_STORAGE_S3_" + key] = os.environ["KONAE_TEST_S3_" + key]
     return env

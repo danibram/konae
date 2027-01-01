@@ -1106,7 +1106,7 @@ async fn dispatch_admin_call(
                         let confirm = crate::projects::catalog::confirm_draft(state, &id, |tx| {
                             tx.execute("UPDATE projects SET sources=1 WHERE id=?1", [&id])?;
                             Ok(()) });
-                        super::sources::write_with_confirmation(&state.data_root, &id, &source, confirm).await?;
+                        super::sources::write_with_confirmation(&state.data_root, &id, &source, Box::pin(confirm)).await?;
                         1 };
                     project["sourcesRevision"] = json!(revision);
                 }
@@ -1307,7 +1307,7 @@ async fn dispatch_admin_call(
         }
         "modules_read" => {
             let deployment = owned_deployment(state, owner, a["projectId"].as_str().unwrap_or_default(), "read").await?;
-            let mut value = kernel::modules::read(&state, &deployment);
+            let mut value = kernel::modules::read(state, &deployment);
             value["modules"]["auth"]["current"] = sign_in_methods_value(state, &deployment);
             Ok(value) } "module_set" => { let id = a["projectId"].as_str().unwrap_or_default();
             let module = a["module"].as_str().unwrap_or_default();
@@ -1962,9 +1962,9 @@ mod tests {
         let backup = record.view();
         state.deployments.write().await.insert(deployment.hostname.clone(), deployment.clone());
         let locks = kernel::import::ProjectImport::lock(&state.kernel, &deployment).await.unwrap();
-        let result = crate::copies::Pending::through_catalogue(restore_import_after_release_failure(
+        let result = crate::copies::Pending::through_catalogue(Box::pin(restore_import_after_release_failure(
             &locks, true, &backup, anyhow::anyhow!("Injected release failure"),
-        )).await.unwrap();
+        ))).await.unwrap();
         let error = result.into_answer().unwrap_err();
         assert_eq!(std::fs::read_dir(root.join(".copy-operations")).unwrap().count(), 0);
         assert!(error.to_string().contains("Injected release failure"));
@@ -1975,9 +1975,9 @@ mod tests {
 
         rusqlite::Connection::open(&database).unwrap().execute("UPDATE notes SET body='new row'", []).unwrap();
         tokio::fs::write(backup_folder.join("release.json"), "{}").await.unwrap();
-        let failed = crate::copies::Pending::through_catalogue(restore_import_after_release_failure(
+        let failed = crate::copies::Pending::through_catalogue(Box::pin(restore_import_after_release_failure(
             &locks, true, &backup, anyhow::anyhow!("Injected release failure"),
-        )).await;
+        ))).await;
         let error = match failed {
             Err(error) => error.to_string(),
             Ok(_) => panic!("The damaged publication should stop the restore."),

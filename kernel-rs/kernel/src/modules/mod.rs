@@ -908,7 +908,7 @@ pub fn uses_documents(root: &std::path::Path, id: &str) -> bool {
 fn database_has_tables(path: &std::path::Path) -> bool {
     if !path.is_file() { return false; }
     let Ok(connection) = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return true; };
-    match connection.query_row("SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1", [], |_| Ok(())) {
+    match connection.query_row("SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' LIMIT 1", [], |_| Ok(())) {
         Ok(()) => true,
         Err(rusqlite::Error::QueryReturnedNoRows) => false,
         Err(_) => true,

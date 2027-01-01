@@ -7,6 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use futures_util::FutureExt;
 use aws_sdk_s3::Client;
 use konae_backup::database_log::BucketLayout;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -181,7 +182,7 @@ impl Claim {
             "The bucket already holds objects under installation/ or apps/, and no unfinished to-s3 wrote them. Use another bucket or remove them yourself.");
         let previous = if interrupted { claim.read().await?.map(|(etag, _)| etag) } else { None };
         let request = claim.client.put_object().bucket(&claim.bucket).key(CLAIM).body(claim.attempt.clone().into_bytes().into());
-        konae_backup::put_if_current(request, previous.as_deref()).send().await
+        konae_backup::put_if_current(request, previous.as_deref()).send().boxed().await
             .context("The bucket could not be reserved for this conversion. Check that no other to-s3 is running.")?;
         ensure!(!config.repository(Store::Installation)?.has_head().await?,
             "Another to-s3 finished in this bucket. Start Konae on an empty volume to recover it.");
@@ -196,7 +197,7 @@ impl Claim {
     }
 
     async fn read(&self) -> Result<Option<(String, String)>> {
-        let object = match self.client.get_object().bucket(&self.bucket).key(CLAIM).send().await {
+        let object = match self.client.get_object().bucket(&self.bucket).key(CLAIM).send().boxed().await {
             Ok(object) => object,
             Err(error) if konae_backup::s3_status(&error) == Some(404) => return Ok(None),
             Err(error) => return Err(anyhow::Error::new(error).context("The conversion claim could not be read.")),
@@ -226,7 +227,7 @@ pub(super) async fn delete_objects(
     use futures_util::{StreamExt, TryStreamExt};
     futures_util::stream::iter(keys)
         .map(|key| async move {
-            match client.delete_object().bucket(bucket).key(&key).send().await {
+            match client.delete_object().bucket(bucket).key(&key).send().boxed().await {
                 Ok(_) => Ok(()),
                 Err(error) if konae_backup::s3_status(&error) == Some(404) => Ok(()),
                 Err(error) => Err(anyhow::Error::new(error).context(format!("Could not delete {key}."))),

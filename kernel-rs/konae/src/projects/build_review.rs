@@ -264,7 +264,7 @@ async fn open_review(state: &Konae, owner: &Owner, args: &Value) -> Result<Value
                 kernel::auth::Verification::Local => "local",
                 kernel::auth::Verification::Required => "required",
             },
-).env("KONAE_HOST_SUFFIX", &suffix).arg(&host).arg(expires.to_string()).spawn()?;
+).env("KONAE_HOST_SUFFIX", suffix).arg(&host).arg(expires.to_string()).spawn()?;
     let mut stdout = BufReader::new(child.stdout.take().context("Missing build review stdout.")?);
     let mut ready = String::new();
     tokio::time::timeout(
@@ -372,7 +372,7 @@ async fn install(root: &Path, host: &str) -> Result<(kernel::AppState, Option<St
         Vec::new(),
         None,
 ).await?;
-    let password = install_candidate(&state, input, host).await?;
+    let password = Box::pin(install_candidate(&state, input, host)).await?;
     Ok((state, password))
 }
 

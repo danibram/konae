@@ -712,7 +712,7 @@ def main():
                    KONAE_FUNCTIONS_RUNNER_KIND="wasm" if preparer else "deno",
                    KONAE_FUNCTIONS_DEVELOPMENT="1",
                    KONAE_FUNCTIONS_TIMEOUT_MS="15000", KONAE_SCHEDULE_MIN_SECONDS="1",
-                   TOKIO_WORKER_THREADS="4", RUST_MIN_STACK="16777216")
+                   TOKIO_WORKER_THREADS="4")
         if preparer:
             cache = directory / "wasm-cache"
             cache.mkdir(mode=0o700)

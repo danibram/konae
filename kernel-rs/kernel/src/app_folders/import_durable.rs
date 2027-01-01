@@ -222,7 +222,7 @@ pub(super) async fn replace(
     hold: Option<&crate::notify::TransferHold>,
 ) -> Result<Change> {
     let config = StorageConfig::from_env()?.context("Durable import requires installation storage.")?;
-    replace_configured(state, deployment, incoming, replacement, hold, &config).await
+    Box::pin(replace_configured(state, deployment, incoming, replacement, hold, &config)).await
 }
 
 async fn replace_configured(
@@ -251,7 +251,7 @@ async fn replace_configured(
     let workspace = TemporaryDirectory::create_with_parents(&state.data_root.join("transfers"), ".durable-import-")?;
     let stage = workspace.0.join("package");
     let build = workspace.0.join("build");
-    let prepared=async {
+    let prepared = Box::pin(async {
         stage_current(state,id,&stage).await?;
         let live_assets = layout::assets(&state.data_root, id);
         let assets = layout::assets(&stage, id);
@@ -327,7 +327,7 @@ async fn replace_configured(
             serde_json::Map::from_iter([("appId".into(), json!(id))]),
         ).await?;
         Ok::<_,anyhow::Error>((change,Pending {version:1,operation:Uuid::new_v4().to_string(),app:id.clone(),package,cut,maintenance:previous.clone(),release}, prepared_functions))
-    }.await;
+    }).await;
     let (change, pending, prepared_functions) = match prepared {
         Ok(value) => value,
         Err(error) => {
@@ -336,7 +336,7 @@ async fn replace_configured(
         }
     };
     let confirmed = ConfirmedImport::register(state, &stage, pending)?;
-    apply(state, &config, &confirmed).await?;
+    apply(state, config, &confirmed).await?;
     if let Some(prepared) = prepared_functions {
         let activated = async {
             ensure!(
@@ -773,7 +773,7 @@ mod tests {
         state.app_recovery.install_database(id.into(), layout::database(&original, id), repository, database)?;
         let identity = root.join("incoming-identity.sqlite");
         let usage = root.join("incoming-usage.sqlite");
-        AuthService::open(&layout::identity(&original, id))?;
+        AuthService::open(layout::identity(&original, id))?;
         AuthService::open(&identity)?;
         for (path, value) in [
             (layout::identity(&original, id), "before"),

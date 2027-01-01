@@ -167,7 +167,13 @@ pub async fn write_with_confirmation(
             return Err(error);
         }
     };
-    let installed = staged.swap().await?;
+    let installed = match staged.swap().await {
+        Ok(installed) => installed,
+        Err(error) => {
+            if layout::sources(root, id).exists() { operation.finish()?; }
+            return Err(error);
+        }
+    };
     let pending = PendingWrite { operation, installed, settings_path, settings_before, record_path, record_before };
     settings.name = name;
     settings.slug = slug;
@@ -234,7 +240,7 @@ pub(crate) fn database_schema(root: &Path, id: &str) -> Result<String> {
     let path = layout::database(root, id);
     if !path.is_file() { return Ok(String::new()); }
     let connection = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut statement = connection.prepare(&format!("SELECT type, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND lower(name) NOT IN ({}) AND lower(name) NOT GLOB '__konae_fts_*' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 WHEN 'trigger' THEN 3 ELSE 4 END, name", crate::modules::reserved_sql_names()))?;
+    let mut statement = connection.prepare(&format!("SELECT type, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' AND lower(name) NOT IN ({}) AND lower(name) NOT GLOB '__konae_fts_*' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 WHEN 'trigger' THEN 3 ELSE 4 END, name", crate::modules::reserved_sql_names()))?;
     let statements = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?.into_iter()
         .map(|(kind, sql)| idempotent_schema_statement(&kind, &sql)).collect::<Result<Vec<_>>>()?;
@@ -315,7 +321,7 @@ pub(crate) async fn stage_release<'a>(
     let staged = private.join(format!("app-{}", Uuid::new_v4().simple()));
     if let Err(error_value) = stage(&staged, files, directories).await {
         let _ = tokio::fs::remove_dir_all(&staged).await;
-        return Err(error_value.into());
+        return Err(error_value);
     }
     let nonce = Uuid::new_v4().simple().to_string();
     let retired = private.join(format!("app-retired-{nonce}"));
@@ -359,10 +365,10 @@ impl StagedRelease {
 }
 
 impl InstalledSources {
-    pub(crate) async fn put_back(self) {
-        if let Err(error) = self.restore_previous().await {
-            eprintln!("Could not restore the sources after a failed release: {error:#}");
-        }
+    pub(crate) async fn put_back(self) -> bool {
+        self.restore_previous().await
+            .inspect_err(|error| eprintln!("Could not restore the sources after a failed release: {error:#}"))
+            .is_ok()
     }
 
     async fn restore_previous(self) -> Result<()> {

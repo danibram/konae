@@ -432,9 +432,14 @@ async fn a_server_action_renders_a_pdf_and_the_named_rule_separates_accounts() {
     assert_eq!(axum::body::to_bytes(refused.into_body(), 1000).await.unwrap(), "Document access rule is unavailable.");
 
     db.execute("UPDATE __konae_documents SET read_rule_json=?1, pdf_size=pdf_size+1 WHERE issue_key='invoice-17'", [rule_json]).unwrap();
-    let refused = get(alice).await;
+    let refused = get(alice.clone()).await;
     assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(axum::body::to_bytes(refused.into_body(), 1000).await.unwrap(), "Stored document size does not match its record.");
+
+    db.execute_batch("ALTER TABLE invoices RENAME TO moved_invoices").unwrap();
+    let unreadable = get(alice).await;
+    assert_eq!(unreadable.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(axum::body::to_bytes(unreadable.into_body(), 1000).await.unwrap(), "The document could not be read. Try again.");
 }
 
 #[tokio::test]
@@ -2201,6 +2206,7 @@ async fn a_release_that_fails_at_any_step_leaves_the_old_actions_on_the_old_rows
         FAILING_RELEASE_STEPS.lock().unwrap().push((id.clone(), step));
         assert_ne!(deploy(&state, second.to_string().as_bytes()).await.status(), StatusCode::OK, "{step}");
         FAILING_RELEASE_STEPS.lock().unwrap().retain(|(app, _)| app != &id);
+        copies::operation::check(&root).unwrap_or_else(|error| panic!("{step}: {error:#}"));
 
         let call = |name: &'static str| {
             let state = state.clone();

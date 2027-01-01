@@ -3,7 +3,7 @@ mod layout;
 mod object_read;
 mod own_connection;
 
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
 use layout::{FILE_ID, Layout};
 use object_read::{ObjectRead, http_range};
 use own_connection::OwnConnectionPerRequest;
@@ -157,7 +157,7 @@ impl S3Store {
         deployment: &str,
         file: &str,
     ) -> Result<Option<aws_sdk_s3::operation::head_object::HeadObjectOutput>> {
-        let result = self.head_request(deployment, file).send().await;
+        let result = self.head_request(deployment, file).send().boxed().await;
         match result {
             Ok(object) => {
                 ensure!(file_id_matches(object.metadata(), file), "The object at the configured S3 path belongs to a different file.");
@@ -243,7 +243,7 @@ impl S3Store {
             }
         }
         let request = self.file_reads.get_object().bucket(&self.settings.bucket).key(self.key(deployment, file));
-        let object = match request.clone().set_range(range.as_ref().map(http_range)).send().await {
+        let object = match request.clone().set_range(range.as_ref().map(http_range)).send().boxed().await {
             Ok(object) => object,
             Err(error) if not_found(&error) => return Ok(None),
             Err(error) => {
@@ -279,7 +279,7 @@ impl S3Store {
                 .prefix(prefix)
                 .delimiter("/")
                 .set_continuation_token(continuation.take())
-                .send()
+                .send().boxed()
                 .await
                 .with_context(|| {
                     format!("Listing s3://{}/{prefix} failed", self.settings.bucket)
@@ -415,7 +415,7 @@ impl FileStore for S3Store {
             } else if self.keeps_uploads_for_cuts() {
                 request = request.if_none_match("*");
             }
-            match request.send().await {
+            match request.send().boxed().await {
                 Ok(_) => Ok(()),
                 Err(error) if self.keeps_uploads_for_cuts() && konae_backup::s3_status(&error) == Some(412) => {
                     self.keep_same_upload(deployment, file, source).await
@@ -448,7 +448,7 @@ impl FileStore for S3Store {
                 return false;
             }
             self.head_request(deployment, file)
-                .send()
+                .send().boxed()
                 .await
                 .is_ok_and(|object| {
                     self.matches_path_binding(deployment, file, object.metadata())
@@ -473,13 +473,13 @@ impl FileStore for S3Store {
                     .delete_object()
                     .bucket(&self.settings.bucket)
                     .key(format!("{}{file}", self.deployment_prefix(deployment)))
-.send().await.context("Removing the original S3 file key failed.")?;
+.send().boxed().await.context("Removing the original S3 file key failed.")?;
                 let Some(head) = head else {
                     return Ok(());
                 };
                 request = request.if_match(head.e_tag().context("Mapped S3 object lacks an ETag.")?);
             }
-            match request.send().await {
+            match request.send().boxed().await {
                 Ok(_) => Ok(()),
                 Err(error) if not_found(&error) => Ok(()),
                 Err(error) => Err(anyhow::Error::new(error).context(format!(
@@ -548,7 +548,7 @@ impl FileStore for S3Store {
         ) -> Result<bool> {
             self.load_layout().await?;
             let head = match self.head_request(deployment, file)
-                .send()
+                .send().boxed()
                 .await
             {
                 Ok(head) => head,

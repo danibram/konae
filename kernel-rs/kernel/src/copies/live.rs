@@ -75,7 +75,14 @@ pub(crate) fn listen(state: &AppState) -> Result<Option<tokio_util::sync::DropGu
                 _ = shutdown.cancelled() => break,
                 result = listener.accept() => result,
             };
-            let Ok((mut stream, _)) = accepted else { break };
+            let mut stream = match accepted {
+                Ok((stream, _)) => stream,
+                Err(error) => {
+                    eprintln!("Live app restore could not accept a connection: {error}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            };
             let result = handle(&state, &mut stream).await;
             if let Err(error) = &result {
                 eprintln!("Live app restore failed: {error:#}");
@@ -128,7 +135,7 @@ async fn handle(state: &AppState, stream: &mut UnixStream) -> Result<serde_json:
             _ => None,
         })
         .context("Use the configured split v3 copy target.")?;
-    activate(state, target, &source, &request.app, &request.point).await
+    Box::pin(activate(state, target, &source, &request.app, &request.point)).await
 }
 
 async fn activate(

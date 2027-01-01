@@ -414,7 +414,7 @@ async fn start_configured_installation(
     };
     recovery.verify_lease().await?;
     let generation = recovery.resumed_generation();
-    enroll(root, &config)?;
+    enroll(root, config)?;
     let unchanged = generation.is_some() && same_image(&destination, &restored);
     if unchanged {
         if let Err(failure) = stores.retain_installation_base(&destination, &restored) {

@@ -753,6 +753,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
           errors: [
             noFileId,
             { ...unreadable, when: "reading the path, when the file does not exist, was deleted, or the caller may not read it (404)", status: 404 },
+            { message: "The file could not be read. Try again.", when: "reading the path, when the Kernel cannot read the file index or the stored bytes (503)", source: "kernel", status: 503, preview: null },
             { message: "authentication-required", when: "reading the path on a private Deployment without a session (401)", source: "kernel", status: 401, preview: null },
           ],
           limits: [

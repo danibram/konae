@@ -318,9 +318,9 @@ impl FileLimits {
 
 pub fn human_bytes(bytes: u64) -> String {
     const GIB: u64 = 1024 * MIB;
-    if bytes >= GIB && bytes % GIB == 0 {
+    if bytes >= GIB && bytes.is_multiple_of(GIB) {
         format!("{} GiB", bytes / GIB)
-    } else if bytes >= MIB && bytes % MIB == 0 {
+    } else if bytes >= MIB && bytes.is_multiple_of(MIB) {
         format!("{} MiB", bytes / MIB)
     } else if bytes >= 1024 && bytes % 1024 == 0 {
         format!("{} KiB", bytes / 1024)
@@ -547,7 +547,7 @@ fn root_marker_matches(recorded: &serde_json::Value, wanted: &serde_json::Value)
 }
 
 pub async fn indexed_files(data_root: &Path, deployment: &str) -> Result<Option<Vec<(String, u64)>>> {
-    let path = crate::layout::files(&data_root, &deployment).join("index.json");
+    let path = crate::layout::files(data_root, deployment).join("index.json");
     let references = crate::modules::blob_references(data_root, deployment)?;
     let exists = tokio::fs::try_exists(path).await?;
     Ok((exists || !references.is_empty()).then(|| {

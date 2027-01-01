@@ -153,9 +153,10 @@ pub fn validate_arguments(value: &Value, schema: &Value) -> Result<()> {
         }
         Some("string") => {
             let s = value.as_str().ok_or_else(|| anyhow::anyhow!("Expected a string."))?;
+            let length = s.encode_utf16().count();
             anyhow::ensure!(
-                s.len() >= schema["minLength"].as_u64().unwrap_or(0) as usize
-                    && s.len() <= schema["maxLength"].as_u64().unwrap_or(120_000) as usize,
+                length >= schema["minLength"].as_u64().unwrap_or(0) as usize
+                    && length <= schema["maxLength"].as_u64().unwrap_or(120_000) as usize,
                 "String length is outside the allowed range.");
         }
         Some("integer") => {
@@ -189,5 +190,18 @@ pub fn tool_error(error: &anyhow::Error) -> Value {
             json!({"content": text, "structuredContent": {"error": refused.to_json()}, "isError": true})
         }
         None => json!({"content": text, "isError": true}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn string_limits_count_characters_as_the_browser_does() {
+        let schema = json!({"type":"object","properties":{"title":{"type":"string","maxLength":4}},"required":["title"]});
+        validate_arguments(&json!({"title":"ñañá"}), &schema).unwrap();
+        assert!(validate_arguments(&json!({"title":"ñañáñ"}), &schema).is_err());
+        assert!(validate_arguments(&json!({"title":"😀😀😀"}), &schema).is_err());
     }
 }

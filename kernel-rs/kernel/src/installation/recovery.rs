@@ -3,6 +3,7 @@ use crate::installation::{Installation, RevocationStore};
 use std::sync::{LazyLock, RwLock as SyncRwLock};
 
 use anyhow::{Context, bail, ensure};
+use futures_util::FutureExt;
 use aws_sdk_s3::primitives::ByteStream;
 
 use crate::copies::{CopyKey, Target};
@@ -111,7 +112,7 @@ pub async fn write(targets: &[Target], s3: Option<&S3Client>, bucket: &str, entr
                         serde_json::to_vec(&value)? } None => bytes.clone(), };
                 s3.put_object()
                     .bucket(bucket)
-.key(format!("{prefix}{LEDGER_DIR}/{}", entry.file_name())).body(ByteStream::from(bytes)).send().await?;
+.key(format!("{prefix}{LEDGER_DIR}/{}", entry.file_name())).body(ByteStream::from(bytes)).send().boxed().await?;
             }
         }
     }
@@ -201,7 +202,7 @@ pub(crate) async fn start_with_key(target: &Target, s3: Option<&S3Client>, bucke
             let prefix = ledger_prefix(target);
             s3.context("S3 is not configured.")?
                 .put_object()
-.bucket(bucket).key(format!("{prefix}{LEDGER_DIR}/{LEDGER_START}")).body(ByteStream::from(bytes)).send().await?;
+.bucket(bucket).key(format!("{prefix}{LEDGER_DIR}/{LEDGER_START}")).body(ByteStream::from(bytes)).send().boxed().await?;
             Ok(())
         }
     }
@@ -447,7 +448,7 @@ mod tests {
         let config = copies::CopyConfig { targets: vec![Target::Directory(target.to_owned())], interval: std::time::Duration::from_secs(3600) };
         AppState {
             copies: Arc::new(copies::CopyStatus::new(Some(&config))),
-            ..AppState::for_test(&root)
+            ..AppState::for_test(root)
         }
     }
 

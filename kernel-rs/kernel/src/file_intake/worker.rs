@@ -10,6 +10,14 @@ use crate::{
 };
 
 const LEASE_MS: i64 = 60_000;
+const FIRST_RETRY_MS: i64 = 5_000;
+const LAST_RETRY_MS: i64 = 60 * 60_000;
+const MAX_UNSTARTED_ATTEMPTS: i64 = 20;
+
+fn retry_after(attempts: i64) -> i64 {
+    let doublings = (attempts - 1).clamp(0, 10);
+    (FIRST_RETRY_MS << doublings).min(LAST_RETRY_MS)
+}
 
 pub(crate) fn spawn_worker(state: AppState) {
     tokio::spawn(async move {
@@ -57,7 +65,9 @@ pub(crate) fn spawn_worker(state: AppState) {
                 },
                 Err(error) => {
                     eprintln!("File intake consumer pass failed for {app}: {error:#}");
-                    defer_retry(state, app).await;
+                    if let Err(error) = defer_retry(state, app).await {
+                        eprintln!("Could not schedule the next File intake attempt for {app}: {error:#}");
+                    }
                     NextTurn::RetryAt(std::time::Instant::now() + std::time::Duration::from_secs(5)) } } }).await;
     });
 }
@@ -202,9 +212,9 @@ fn claim_in_transaction(transaction: &rusqlite::Transaction<'_>) -> Result<Optio
          FROM __konae_intake_jobs j JOIN __konae_intake_function_jobs f ON f.job_id=j.id JOIN __konae_intake_versions v ON v.id=j.version_id
          WHERE j.id=(
            SELECT id FROM __konae_intake_jobs
-           WHERE state IN ('pending','leased') AND next_attempt_at<=?1
+           WHERE action='' AND state IN ('pending','leased') AND next_attempt_at<=?1
              AND (leased_until IS NULL OR leased_until<?1)
-           ORDER BY created_at,id LIMIT 1
+           ORDER BY next_attempt_at,created_at,id LIMIT 1
          )",
         [now],
         |row| Ok(IntakeEvent {
@@ -241,6 +251,25 @@ fn claim_in_transaction(transaction: &rusqlite::Transaction<'_>) -> Result<Optio
     Ok(job)
 }
 
+fn requeue_unstarted(transaction: &rusqlite::Transaction<'_>, job: &str, reason: &str) -> Result<bool> {
+    let attempts: i64 = transaction.query_row(
+        "SELECT attempts FROM __konae_intake_jobs WHERE id=?1 AND action='' AND state='leased'",
+        [job], |row| row.get(0),
+    ).optional()?.context("The file intake Function attempt is no longer active.")?;
+    if attempts >= MAX_UNSTARTED_ATTEMPTS {
+        return Ok(false);
+    }
+    transaction.execute(
+        "UPDATE __konae_intake_jobs SET state='pending',leased_until=NULL,next_attempt_at=?1 WHERE id=?2",
+        params![crate::now_ms() as i64 + retry_after(attempts), job],
+    )?;
+    transaction.execute(
+        "UPDATE __konae_intake_function_jobs SET started_at=NULL,reason=?1 WHERE job_id=?2",
+        params![reason, job],
+    )?;
+    Ok(true)
+}
+
 async fn finish_function(
     state: &AppState,
     app: &str,
@@ -250,6 +279,8 @@ async fn finish_function(
     let _write = crate::database_lock(state, app).await;
     write_intake(state, app, (), move |transaction| {
         let (job_state, outcome, status, reason) = match result {
+            IntakeResult::NotStarted(reason) if requeue_unstarted(transaction, &job, &reason)? => return Ok(()),
+            IntakeResult::NotStarted(reason) => ("failed", "failed", None, Some(reason)),
             IntakeResult::Done(status) => ("done", "done", Some(status), None),
             IntakeResult::Blocked(reason) => ("failed", "blocked", None, Some(reason)),
             IntakeResult::Uncertain(status, reason) => ("failed", "uncertain", status, Some(reason)),
@@ -307,7 +338,7 @@ fn run_one_blocking(state: &AppState, app: &str) -> Result<bool> {
             &internal,
             || -> rusqlite::Result<Option<(String, String, String, String, String, String)>> {
                 transaction.query_row(
-            "SELECT j.id,j.version_id,j.consumer_id,j.action,j.input,j.action_json FROM __konae_intake_jobs j WHERE j.action<>'' AND j.state IN ('pending','leased') AND j.next_attempt_at<=?1 AND (j.leased_until IS NULL OR j.leased_until<?1) ORDER BY j.created_at,j.id LIMIT 1",
+            "SELECT j.id,j.version_id,j.consumer_id,j.action,j.input,j.action_json FROM __konae_intake_jobs j WHERE j.action<>'' AND j.state IN ('pending','leased') AND j.next_attempt_at<=?1 AND (j.leased_until IS NULL OR j.leased_until<?1) ORDER BY j.next_attempt_at,j.created_at,j.id LIMIT 1",
             [now], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?)),
 ).optional() })?;
     let Some((job_id, version_id, consumer_id, action_name, saved_input, saved_action)) = job
@@ -355,14 +386,21 @@ fn run_one_blocking(state: &AppState, app: &str) -> Result<bool> {
     Ok(true)
 }
 
-async fn defer_retry(state: &AppState, app: &str) {
+pub(super) async fn defer_retry(state: &AppState, app: &str) -> Result<()> {
     let _operation = state.copies.operations.read().await;
     let _write = crate::database_lock(state, app).await;
-    let path = crate::layout::database(&state.data_root, app);
-    let now = crate::now_ms() as i64;
-    if let Ok(connection) = crate::app_recovery::open_read_write(&path) {
-        let _ = connection.execute("UPDATE __konae_intake_jobs SET state='pending',leased_until=NULL,next_attempt_at=?1 WHERE action<>'' AND state='leased'", [now + 5_000]);
-    }
+    write_intake(state, app, (), |transaction| {
+        let leased = crate::query_rows(transaction,
+            "SELECT id,attempts FROM __konae_intake_jobs WHERE action<>'' AND state='leased'", [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?;
+        for (job, attempts) in leased {
+            transaction.execute(
+                "UPDATE __konae_intake_jobs SET state='pending',leased_until=NULL,next_attempt_at=?1 WHERE id=?2",
+                params![crate::now_ms() as i64 + retry_after(attempts), job],
+            )?;
+        }
+        Ok(())
+    }).await
 }
 
 pub(crate) fn check_pending(connection: &Connection) -> Result<()> {

@@ -15,7 +15,6 @@ function storageEnv(): Record<string, string> {
   if (!endpoint) return {};
   assert.equal(new URL(endpoint).hostname, "127.0.0.1");
   const env: Record<string, string> = {
-    RUST_MIN_STACK: "16777216",
     KONAE_STORAGE_BOOTSTRAP: "1",
     KONAE_STORAGE_SECRET: "disposable owner passkey test storage secret",
     KONAE_S3_PATH_STYLE: "1",

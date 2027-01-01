@@ -14,7 +14,7 @@ use crate::CopyKey;
 use anyhow::{Context, Result, bail, ensure};
 use aws_sdk_s3::Client;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use futures_util::{StreamExt, TryStreamExt, future::{join_all, try_join_all}, stream::{self, FuturesUnordered}};
+use futures_util::{FutureExt, StreamExt, TryStreamExt, future::{join_all, try_join_all}, stream::{self, FuturesUnordered}};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -1539,18 +1539,20 @@ impl Repository {
     }
 
     /// A renewal changes only the revision and expiry, and `advance` sets both again.
-    async fn renew_during<T>(
+    fn renew_during<T>(
         &self,
         lease: &mut Lease,
-        transfer: impl std::future::Future<Output = Result<T>>,
-    ) -> Result<T> {
-        let mut transfer = std::pin::pin!(transfer);
-        loop {
-            let due = lease.remaining().saturating_sub(self.duration / 2);
-            tokio::select! {
-                biased;
-                result = &mut transfer => return result,
-                _ = tokio::time::sleep(due) => self.renew_if_due(lease).await?,
+        transfer: impl Future<Output = Result<T>>,
+    ) -> impl Future<Output = Result<T>> {
+        let mut transfer = Box::pin(transfer);
+        async move {
+            loop {
+                let due = lease.remaining().saturating_sub(self.duration / 2);
+                tokio::select! {
+                    biased;
+                    result = &mut transfer => return result,
+                    _ = tokio::time::sleep(due) => self.renew_if_due(lease).await?,
+                }
             }
         }
     }
@@ -2191,7 +2193,7 @@ impl Repository {
         let sha256 = hex::encode(Sha256::digest(bytes));
         let key = format!("sources/{sha256}");
         let _writing = self.rewrite(&key).await;
-        let result = self.prepare_conditional_put(&key, bytes.to_vec(), None)?.send().await;
+        let result = self.prepare_conditional_put(&key, bytes.to_vec(), None)?.send().boxed().await;
         let observed = self.read_source_object(&sha256).await;
         match observed {
             Ok(observed) if observed == bytes => Ok(sha256),
@@ -2227,7 +2229,7 @@ impl Repository {
     }
 
     async fn put_app_data(&self, key: String, sha256: String, bytes: Vec<u8>) -> Result<()> {
-        let result = self.prepare_conditional_put(&key, bytes, None)?.send().await;
+        let result = self.prepare_conditional_put(&key, bytes, None)?.send().boxed().await;
         match result {
             Ok(_) => Ok(()),
             Err(failure) if crate::s3_status(&failure) == Some(412) => {
@@ -2388,7 +2390,7 @@ impl Repository {
         let listed = self.client.list_objects_v2().bucket(&self.bucket)
             .prefix(format!("{prefix}segments/"))
             .start_after(format!("{prefix}segments/{:020}", start.saturating_add(1)))
-            .send().await;
+            .send().boxed().await;
         let Ok(page) = listed else { return Ok(segments) };
         let end = match (&head.inline, &head.tail) {
             (Some(_), Some(tail)) => tail.first,
@@ -2482,7 +2484,7 @@ impl Repository {
 
     async fn stores(&self, key: &str) -> Result<bool> {
         let request = self.client.head_object().bucket(&self.bucket).key(format!("{}/{key}", self.scope));
-        match request.send().await {
+        match request.send().boxed().await {
             Ok(_) => Ok(true),
             Err(failure) if crate::s3_status(&failure) == Some(404) => Ok(false),
             Err(failure) => Err(failure).context("Could not check a durable database object."),
@@ -2664,7 +2666,7 @@ impl Repository {
     async fn put_head(&self, proposed: &Head, etag: Option<&str>) -> Result<VersionedHead> {
         let request = self.prepare_conditional_put("head", serde_json::to_vec(proposed)?, etag)?;
         let trace = HeadTrace::new();
-        let write = request.customize().interceptor(trace.clone()).send();
+        let write = request.customize().interceptor(trace.clone()).send().boxed();
         let response = trace.observe("PUT", self.head_call_timeout(), write)
             .await
             .map_err(|_| HeadTimeout("Timed out updating durable database head."))?
@@ -2723,7 +2725,7 @@ impl Repository {
 
     async fn put_immutable(&self, key: &str, bytes: Vec<u8>) -> Result<()> {
         self.prepare_conditional_put(key, bytes, None)?
-            .send().await.context("Could not write immutable durable database object.")?;
+            .send().boxed().await.context("Could not write immutable durable database object.")?;
         Ok(())
     }
 
@@ -2836,8 +2838,8 @@ impl Repository {
             None => request.key(format!("{}/{key}", self.scope)),
         };
         let response = match trace {
-            Some(trace) => request.customize().interceptor(trace).send().await,
-            None => request.send().await,
+            Some(trace) => request.customize().interceptor(trace).send().boxed().await,
+            None => request.send().boxed().await,
         };
         let response = match response {
             Ok(response) => response,

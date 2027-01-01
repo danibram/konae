@@ -29,6 +29,9 @@ tower = { version = "0.5", features = ["timeout", "util"] }
 uuid = { version = "1", features = ["v4"] }
 url = "2"
 
+[workspace.lints.clippy]
+large_futures = "warn"
+
 [profile.dev]
 debug = false
 

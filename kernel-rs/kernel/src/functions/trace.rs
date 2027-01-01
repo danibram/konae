@@ -665,14 +665,14 @@ mod function_trace_tests {
                 name: "konae.action",
                 start_us: sequence as u64,
                 duration_us: 5,
-                action_name: Some("<unknown>".into()),
+                action_name: Some("<unknown>"),
                 origin: Some("function"),
                 sequence: Some(sequence as u16),
                 rows_read: None,
                 rows_written: None,
                 reply_bytes: None,
                 sqlite_us: None,
-                error_code: Some("function.action-refused".into()),
+                error_code: Some("function.action-refused"),
             });
         }
         let trace_id = trace.0.context.trace_id;
@@ -783,7 +783,7 @@ mod function_trace_tests {
             name: "konae.transaction",
             start_us: 20,
             duration_us: 5,
-            action_name: Some("committed".into()),
+            action_name: Some("committed"),
             origin: None,
             sequence: None,
             rows_read: None,

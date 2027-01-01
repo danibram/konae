@@ -91,7 +91,7 @@ def main():
         KONAE_DOMAIN="localhost", KONAE_PUBLIC_ORIGIN="http://app.localhost",
         KONAE_STORAGE_SECRET="synthetic durable startup fixture key",
         KONAE_SETUP_KEY=smoke.SETUP_KEY, KONAE_STORAGE_REVALIDATE_SECONDS="1",
-        KONAE_STORAGE_LEASE_SECONDS="15", TOKIO_WORKER_THREADS="4", RUST_MIN_STACK="16777216",
+        KONAE_STORAGE_LEASE_SECONDS="15", TOKIO_WORKER_THREADS="4",
     )
     env["KONAE_STORAGE_S3_ENDPOINT"] = os.environ["KONAE_TEST_S3_ENDPOINT"]
     for key in ("BUCKET", "ACCESS_KEY", "SECRET_KEY"):

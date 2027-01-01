@@ -1,4 +1,5 @@
 use super::*;
+use futures_util::FutureExt;
 
 pub(super) const PROBES: &str = "condition-probes/";
 const RIVAL_WRITERS: usize = 8;
@@ -8,7 +9,7 @@ impl Repository {
         let key = format!("{PROBES}{}", id());
         let enforced = self.enforces_conditions(&key).await;
         let name = format!("{}/{key}", self.scope);
-        if let Err(failure) = self.client.delete_object().bucket(&self.bucket).key(&name).send().await {
+        if let Err(failure) = self.client.delete_object().bucket(&self.bucket).key(&name).send().boxed().await {
             eprintln!("Could not remove {name} from bucket {}: {:#}", self.bucket, anyhow::Error::from(failure));
         }
         ensure!(
@@ -36,12 +37,12 @@ impl Repository {
     }
 
     async fn probe_etag(&self, key: &str) -> Result<String> {
-        let stored = self.client.head_object().bucket(&self.bucket).key(format!("{}/{key}", self.scope)).send().await?;
+        let stored = self.client.head_object().bucket(&self.bucket).key(format!("{}/{key}", self.scope)).send().boxed().await?;
         Ok(stored.e_tag().context("The S3 store returned no ETag.")?.to_owned())
     }
 
     async fn accepts(&self, key: &str, body: &str, etag: Option<&str>) -> Result<bool> {
-        match self.prepare_conditional_put(key, body.into(), etag)?.send().await {
+        match self.prepare_conditional_put(key, body.into(), etag)?.send().boxed().await {
             Ok(_) => Ok(true),
             Err(failure) if matches!(crate::s3_status(&failure), Some(409 | 412)) => Ok(false),
             Err(failure) => Err(failure.into()),

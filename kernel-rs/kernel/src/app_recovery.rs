@@ -229,8 +229,7 @@ impl ProtectedConnection {
         if let Some(attached) = attached {
             self.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
             let app = attached.app.clone();
-            let guard = if self.guard.is_some() {
-                let guard = self.guard.as_mut().expect("existing guard");
+            let guard = if let Some(guard) = self.guard.as_mut() {
                 guard.attached.push(attached);
                 guard } else { self.guard.insert(attached) };
             let connection = self.connection.as_ref().expect("connection is open");

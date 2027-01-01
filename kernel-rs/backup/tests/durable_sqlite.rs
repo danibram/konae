@@ -27,7 +27,9 @@ const LEASE: Duration = Duration::from_secs(2);
 /// A paused Tokio clock auto-advances to the next timer when the runtime is
 /// idle. An S3 call's operation timeout is that timer, so the call fails
 /// before the socket answers. A live `spawn_blocking` task inhibits the jump.
-async fn hold_clock<T>(future: impl std::future::Future<Output = T>) -> T {
+fn hold_clock<T>(future: impl Future<Output = T>) -> impl Future<Output = T> {
+    let future = Box::pin(future);
+    async move {
     let running = Arc::new(AtomicBool::new(true));
     let (flag, started) = (Arc::clone(&running), Arc::new(AtomicBool::new(false)));
     let entered = Arc::clone(&started);
@@ -43,7 +45,8 @@ async fn hold_clock<T>(future: impl std::future::Future<Output = T>) -> T {
     let result = future.await;
     running.store(false, Ordering::Relaxed);
     blocker.await.expect("clock hold");
-    result } static HALT_ID: AtomicI64 = AtomicI64::new(0);
+    result } }
+static HALT_ID: AtomicI64 = AtomicI64::new(0);
 static UPLOADING_SEGMENT: AtomicBool = AtomicBool::new(false);
 thread_local! {
     static EXTERNAL_COMMIT_FRAMES: Cell<u32> = const { Cell::new(0) };
@@ -821,8 +824,8 @@ async fn recovery_reads_the_app_files_and_external_commit_named_by_one_head() ->
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn confirmed_history_pins_one_authenticated_head_without_renewing_it() -> Result<()> {
     for inline in [false, true] {
-        pin_confirmed_history(Repository::new, "sqlite-wal/v1/", inline).await?;
-        pin_confirmed_history(Repository::in_folder, "", inline).await?;
+        Box::pin(pin_confirmed_history(Repository::new, "sqlite-wal/v1/", inline)).await?;
+        Box::pin(pin_confirmed_history(Repository::in_folder, "", inline)).await?;
     }
     Ok(())
 }

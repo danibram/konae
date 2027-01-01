@@ -1,11 +1,12 @@
 use std::{
     collections::HashSet,
+    net::SocketAddr,
     path::Path,
 };
 
 use axum::{
     Extension, Form, Json, Router,
-    extract::{Path as AxumPath, Query, Request, State},
+    extract::{ConnectInfo, Path as AxumPath, Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -343,6 +344,7 @@ async fn authorize(
 
 async fn sign_in(
     State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Form(form): Form<SignInForm>,
 ) -> Result<Response, Response> {
@@ -355,7 +357,7 @@ async fn sign_in(
         .map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
     let host = headers.get(header::HOST).cloned().unwrap_or_else(|| HeaderValue::from_static("localhost"));
     let origin = super::http::host_origin(&state, &headers);
-    let request = Request::builder()
+    let mut request = Request::builder()
         .method("POST")
         .uri("/_konae/auth/login")
         .header(header::HOST, host)
@@ -364,6 +366,9 @@ async fn sign_in(
         .body(axum::body::Body::from(
             json!({"email":form.email,"password":form.password}).to_string(),
         )).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+    if let Some(Extension(peer)) = peer {
+        request.extensions_mut().insert(peer);
+    }
     let response = crate::login(State(state.clone()), headers.clone(), request).await;
     if !response.status().is_success() {
         return Err(response);

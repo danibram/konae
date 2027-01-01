@@ -225,7 +225,7 @@ async fn concurrent_streams_check_quota_again_before_publishing() {
     let first_id = Uuid::new_v4().to_string();
     let second_id = Uuid::new_v4().to_string();
     let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        tokio::join!(send(&first_id), send(&second_id)) }).await.unwrap();
+        tokio::join!(Box::pin(send(&first_id)), Box::pin(send(&second_id))) }).await.unwrap();
     let (accepted, refused) = match (first, second) {
         (Ok(accepted), Err(refused)) | (Err(refused), Ok(accepted)) => (accepted, refused),
         pair => panic!("Expected one accepted file and one quota refusal, got {pair:?}"),
@@ -347,6 +347,25 @@ async fn a_deleted_file_frees_its_quota_and_reads_as_missing(s3: bool) {
     let again = upload_file(State(state.clone()), alice.clone(), upload_body(2 * 1024 * 1024, None)).await;
     assert_eq!(again.status(), StatusCode::OK);
     let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
+async fn a_file_the_store_cannot_read_is_not_reported_as_missing() {
+    let root = crate::tests::TempRoot::new("konae-file-unreadable");
+    let (state, visitor) = login_on(&root, "public", false).await;
+    let deployment = state.deployments.read().await.values().next().cloned().unwrap();
+    let (alice, _) = signed_in(&state, &deployment.id, &visitor, "alice@example.test");
+    let id = upload(&state, &alice, 2, Some("public")).await;
+    let folder = crate::layout::files(&root, &deployment.id);
+    let set_aside = root.join("files-set-aside");
+    let read = || serve_file(State(state.clone()), AxumPath(id.clone()), visitor.clone());
+
+    std::fs::rename(&folder, &set_aside).unwrap();
+    std::fs::write(&folder, b"not a folder").unwrap();
+    assert_eq!(read().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    std::fs::remove_file(&folder).unwrap();
+    std::fs::rename(&set_aside, &folder).unwrap();
+    assert_eq!(read().await.status(), StatusCode::OK);
 }
 
 #[tokio::test]
@@ -534,8 +553,8 @@ async fn a_visitor_is_asked_to_sign_in_on_a_private_app_and_told_not_found_on_a_
 
 #[tokio::test]
 async fn ftps_journal_recovers_pending_and_keeps_consumption_after_delete() {
-    ftps_journal_recovery(false).await;
-    ftps_journal_recovery(true).await;
+    Box::pin(ftps_journal_recovery(false)).await;
+    Box::pin(ftps_journal_recovery(true)).await;
 }
 
 async fn ftps_journal_recovery(s3: bool) {

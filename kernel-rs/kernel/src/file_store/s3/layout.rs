@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
+use futures_util::FutureExt;
 use konae_backup::database_log::BucketLayout;
 use serde::Deserialize;
 #[cfg(test)]
@@ -43,7 +44,7 @@ impl Layout {
             .bucket(&store.settings.bucket)
             .key(format!(
                 "{}.konae/files/layouts/{digest}.json",
-                store.key_prefix)).send().await.context("Reading the installation's S3 file layout failed.")?;
+                store.key_prefix)).send().boxed().await.context("Reading the installation's S3 file layout failed.")?;
         let mut bytes = Vec::new();
         object.body.into_async_read().take(MAX_LAYOUT_BYTES + 1).read_to_end(&mut bytes).await?;
         ensure!(bytes.len() as u64 <= MAX_LAYOUT_BYTES, "S3 file layout is too large.");
@@ -134,7 +135,7 @@ impl S3Store {
             .get_object()
             .bucket(&self.settings.bucket)
             .key(format!("{}{ACTIVE}", self.key_prefix))
-            .send()
+            .send().boxed()
             .await
         {
             Ok(object) => object,
@@ -179,7 +180,7 @@ impl S3Store {
             .put_object()
 .bucket(&self.settings.bucket).key(format!("{}{ACTIVE}", self.key_prefix)).body(digest.as_bytes().to_vec().into());
         konae_backup::put_if_current(request, previous.map(|(_, etag)| etag.as_str()))
-        .send()
+        .send().boxed()
         .await
         .context(
             "The S3 file layout could not be activated. Read the active layout before retrying.",
@@ -207,7 +208,7 @@ impl S3Store {
             .head_object()
             .bucket(&self.settings.bucket)
             .key(key)
-            .send()
+            .send().boxed()
             .await
         {
             Ok(object) => Ok(Some(
@@ -233,7 +234,7 @@ impl S3Store {
             .delete_object()
             .bucket(&self.settings.bucket)
             .key(format!("{}{id}", self.deployment_prefix(app)))
-.if_match(etag).send().await.context("Removing the verified original key failed.")?;
+.if_match(etag).send().boxed().await.context("Removing the verified original key failed.")?;
         ensure!(self.original_etag(app, id).await?.is_none(), "The original S3 key is still present.");
         Ok(())
     }
@@ -248,7 +249,7 @@ impl S3Store {
             .get_object()
             .bucket(&self.settings.bucket)
             .key(format!("{}{id}", self.deployment_prefix(app)))
-.send().await.context("Reading an original S3 object failed.")?;
+.send().boxed().await.context("Reading an original S3 object failed.")?;
         let length = source.content_length().context("Original S3 object lacks a length.")?;
         ensure!(length >= 0, "Invalid S3 object length.");
         self.client
@@ -262,7 +263,7 @@ impl S3Store {
             .set_content_type(source.content_type().map(str::to_owned))
             .set_server_side_encryption(source.server_side_encryption().cloned())
             .set_ssekms_key_id(source.ssekms_key_id().map(str::to_owned))
-.body(source.body).send().await.context("Creating a private object at its configured S3 path failed.")?;
+.body(source.body).send().boxed().await.context("Creating a private object at its configured S3 path failed.")?;
         Ok(())
     }
 }

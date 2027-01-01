@@ -354,6 +354,7 @@ pub async fn signup_app(
     email: &str,
     client: std::net::IpAddr,
 ) -> Result<(), AuthError> {
+    if super::policy::passkeys_only(deployment) { return Err(AuthError::SignupClosed); }
     let email = auth::normalize_email(email)?;
     let mail = mail(state)?;
     if !deployment.signup_policy.allows(&email) {
@@ -495,6 +496,7 @@ pub async fn runtime_tool(
     arguments: &Value,
 ) -> Result<(Value, Option<HeaderValue>)> {
     let deployment = deployment_for(state, headers).await.ok_or_else(|| anyhow::anyhow!("Deployment not found."))?;
+    crate::modules::require_on(&deployment.modules, "auth")?;
     state.app_recovery.allow_store_change(&deployment.id, "change app identity or challenges")?;
     let text = |key: &str| arguments[key].as_str().unwrap_or("").to_owned();
     let limit_key = if name == "auth_signup" || name == "auth_recover" { text("email") } else { "account-link".into() };
@@ -530,6 +532,7 @@ async fn signup_app_unverified(
     email: &str,
     password: &str,
 ) -> Result<AuthSession, AuthError> {
+    if super::policy::passkeys_only(deployment) { return Err(AuthError::SignupClosed); }
     let (email, password) = (email.to_owned(), password.to_owned());
     let account = blocking(move || auth::NewAccount::prepare(&email, &password)).await?;
     let requested = account.email().to_owned();

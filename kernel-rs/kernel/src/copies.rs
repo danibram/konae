@@ -517,7 +517,7 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
     let mut rest = args[1..].iter();
     while let Some(flag) = rest.next() {
         match flag.as_str() {
-            "--from" => from = rest.next().cloned(),
+            "--from" => from = Some(rest.next().with_context(restore_usage)?.clone()),
             "--copy" => copy = Some(as_copy_id(rest.next().with_context(restore_usage)?)),
             "--verify-only" => verify_only = true,
             "--list" => list = true,
@@ -545,7 +545,7 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
             None => PointAction::Restore { witness, discard_current },
         };
         ensure!(!discard_current || matches!(action, PointAction::Restore { .. }), "{}", restore_usage());
-        restore_point(installation, action, copy.as_deref(), app.as_deref()).await?;
+        Box::pin(restore_point(installation, action, copy.as_deref(), app.as_deref())).await?;
         return Ok(true);
     };
     ensure!(!list && export.is_none() && !(discard_current && (verify_only || app.is_some())), "{}", restore_usage());
@@ -761,7 +761,7 @@ async fn stage_app_restore(
 ) -> Result<StagedApp> {
     let at = copy.context("Name the restore point of the app with --copy. Use --list to see them.")?;
     ensure!(parse_copy_id(at).is_some(), "Invalid restore point {at}.");
-    crate::private_dir_builder().recursive(true).create(&layout::apps(staging))?;
+    crate::private_dir_builder().recursive(true).create(layout::apps(staging))?;
     let (point, sources) = points::stage_app(storage, at, app, staging).await?;
     check_staged_app(RestoreSource::Point(storage), staging, app, installation, &sources.draft, &sources.released).await
         .with_context(|| format!("Point {point} of app {app} is not complete."))?;
@@ -1349,7 +1349,7 @@ fn ensure_empty(destination: &Path) -> Result<()> {
 
 fn sqlite_files(root: &Path, installation: &Installation) -> Result<Vec<PathBuf>> {
     let mut paths = installation.databases.iter().map(|database| root.join(database.file)).filter(|path| path.is_file()).collect::<Vec<_>>();
-    if let Ok(entries) = std::fs::read_dir(crate::layout::apps(&root)) {
+    if let Ok(entries) = std::fs::read_dir(crate::layout::apps(root)) {
         for entry in entries {
             let data = entry?.path().join("data");
             for name in crate::layout::DEPLOYMENT_DATABASES {
@@ -1384,7 +1384,7 @@ fn invalidate_sessions(root: &Path, installation: &Installation) -> Result<usize
             clear(&root.join(file), names)?;
         }
     }
-    if let Ok(entries) = std::fs::read_dir(crate::layout::apps(&root)) {
+    if let Ok(entries) = std::fs::read_dir(crate::layout::apps(root)) {
         for entry in entries {
             let identity = entry?.path().join("data").join("identity.sqlite");
             if identity.is_file() {
@@ -1672,7 +1672,7 @@ mod tests {
     }
 
     fn state(root: &Path) -> AppState {
-        AppState::for_test(&root)
+        AppState::for_test(root)
     }
 
     struct CountingStore {
@@ -1767,7 +1767,7 @@ mod tests {
             modules: crate::modules::auth_enabled_defaults(),
             released_schema: String::new(), server: None,
         };
-        let folder = crate::layout::folder(&root, &deployment.id);
+        let folder = crate::layout::folder(root, &deployment.id);
         std::fs::create_dir_all(folder.join("dist")).unwrap();
         std::fs::write(folder.join("dist/index.html"), "<main>copied app</main>").unwrap();
         crate::write_record_for_test(root, &deployment);
@@ -2216,6 +2216,7 @@ mod tests {
         let now = now_ms();
         let home = copy_id(now - 40 * DAY_MS);
         let expired = copy_id(now - 41 * DAY_MS);
+        let unfinished = copy_id(now - 3_600_000);
         let retained = copy_id(now);
         let path = "apps/app/data/files/one.blob";
         let content = b"retained bytes";
@@ -2226,6 +2227,7 @@ mod tests {
             (format!("copies/{home}/{path}"), content.to_vec()),
             (format!("copies/{home}/unused.bin"), b"unused".to_vec()),
             (format!("copies/{expired}/old.bin"), b"old".to_vec()),
+            (format!("copies/{unfinished}/apps/app/app/{MANIFEST}"), b"{}".to_vec()),
         ] {
             client.put_object().bucket("data").key(key).body(ByteStream::from(bytes)).send().await.unwrap();
         }

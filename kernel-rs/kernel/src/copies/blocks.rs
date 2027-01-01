@@ -444,7 +444,7 @@ async fn retained_app_points(
     };
     for install_id in &retained.installation_points {
         let point = repository
-            .open(&install_id, &InstallationScope(installation))
+            .open(install_id, &InstallationScope(installation))
             .await?;
         if point
             .inventory()
@@ -469,7 +469,7 @@ async fn retained_app_points(
                             "Invalid app references in retained installation point {install_id}."
                         )
                     })?;
-            let install_at = konae_backup::parse_copy_id(&install_id)
+            let install_at = konae_backup::parse_copy_id(install_id)
                 .context("Invalid retained installation point ID.")?;
             ensure!(
                 points.version == 1 && points.installation_copy == *install_id,

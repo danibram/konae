@@ -557,3 +557,79 @@ async fn accept_replays_replacements_and_commits_one_action_effect_per_version()
     assert_eq!(moved_connection.query_row("SELECT count(*) FROM __konae_intake_effects", [], |row| row.get::<_, i64>(0)).unwrap(), 5);
     let _ = tokio::fs::remove_dir_all(root).await;
 }
+
+#[tokio::test]
+async fn a_failing_action_job_waits_longer_each_time_and_lets_the_next_job_run() {
+    use rusqlite::Connection;
+
+    let root = crate::tests::TempRoot::new("konae-intake-retry");
+    let (mut state, _) = crate::tests::login_test_state(&root, "public").await;
+    state.execution_mode = crate::execution::ExecutionMode::Test;
+    let mut deployment = state.deployments.read().await.values().next().unwrap().clone();
+    deployment.modules.insert("file-intake".into(), serde_json::json!({"on": true}));
+    deployment.actions = serde_json::json!({"version":1,"actions":{"records.accept":{"kind":"mutation","access":"anonymous","statement":"INSERT INTO received(path) VALUES(?1)","bindings":[{"source":"input","key":"path","type":"string"}]}}}).to_string();
+    deployment.manifest["fileIntake"] = serde_json::json!({
+        "version":1,
+        "sources":[{"id":"camera","version":1,"replay":"delivery-key-or-current-path-sha256"}],
+        "consumers":[{"id":"record","source":"camera","action":"records.accept","input":{}}] });
+    state.deployments.write().await.insert(deployment.hostname.clone(), deployment.clone());
+    let database = Connection::open(database_path(&state, &deployment.id)).unwrap();
+    database.execute_batch("CREATE TABLE received(path TEXT NOT NULL CHECK(path <> 'bad.jpg'));").unwrap();
+    let staged = root.join("staged");
+    for path in ["bad.jpg", "good.jpg"] {
+        std::fs::write(&staged, path).unwrap();
+        super::accept_staged(&state, &deployment, "camera", &staged, path, Some(path)).await.unwrap();
+    }
+    database.execute("UPDATE __konae_intake_jobs SET created_at=CASE WHEN version_id=(SELECT id FROM __konae_intake_versions WHERE path='bad.jpg') THEN 1 ELSE 2 END, next_attempt_at=0", []).unwrap();
+    let bad_job = || database.query_row(
+        "SELECT j.state,j.attempts,j.next_attempt_at FROM __konae_intake_jobs j JOIN __konae_intake_versions v ON v.id=j.version_id WHERE v.path='bad.jpg'",
+        [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
+    ).unwrap();
+
+    let mut waits = Vec::new();
+    for attempt in 1..=3 {
+        let before = crate::now_ms() as i64;
+        assert!(super::worker::run_one(&state, &deployment.id).await.is_err());
+        super::worker::defer_retry(&state, &deployment.id).await.unwrap();
+        let (job, attempts, next) = bad_job();
+        assert_eq!((job.as_str(), attempts), ("pending", attempt));
+        waits.push(next - before);
+        if attempt == 1 {
+            assert!(super::worker::run_one(&state, &deployment.id).await.unwrap());
+        }
+        database.execute("UPDATE __konae_intake_jobs SET next_attempt_at=0 WHERE state='pending'", []).unwrap();
+    }
+
+    assert!(waits[0] >= 5_000 && waits[1] >= 10_000 && waits[2] >= 20_000, "{waits:?}");
+    assert_eq!(database.query_row("SELECT group_concat(path) FROM received", [], |row| row.get::<_, String>(0)).unwrap(), "good.jpg");
+}
+
+#[tokio::test]
+async fn a_function_job_that_could_not_start_waits_and_then_fails() {
+    use rusqlite::Connection;
+
+    let root = crate::tests::TempRoot::new("konae-intake-unstarted");
+    let state = crate::AppState::for_test(&root);
+    let payload = function_release("intake-unstarted", "export const handle = () => new Response();", false);
+    let deployment = crate::functions::tests::publish(&state, &payload).await;
+    let input = root.join("input.txt");
+    tokio::fs::write(&input, b"accepted bytes").await.unwrap();
+    let accepted = super::accept_declared_staged(&state, &deployment, "mailbox", &input, "incoming/message.txt", None, || Ok(())).await.unwrap();
+    state.files.store.delete(&deployment.id, &accepted.version_id).await.unwrap();
+    let database = Connection::open(database_path(&state, &deployment.id)).unwrap();
+    let job = || database.query_row(
+        "SELECT j.state,j.attempts,j.next_attempt_at,f.outcome FROM __konae_intake_jobs j JOIN __konae_intake_function_jobs f ON f.job_id=j.id",
+        [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, Option<String>>(3)?)),
+    ).unwrap();
+
+    assert!(super::worker::run_one(&state, &deployment.id).await.unwrap());
+    let (waiting, attempts, next, _) = job();
+    assert_eq!((waiting.as_str(), attempts), ("pending", 1));
+    assert!(next > crate::now_ms() as i64);
+    assert!(!super::worker::run_one(&state, &deployment.id).await.unwrap());
+    database.execute("UPDATE __konae_intake_jobs SET attempts=19,next_attempt_at=0", []).unwrap();
+    assert!(super::worker::run_one(&state, &deployment.id).await.unwrap());
+
+    let (finished, attempts, _, outcome) = job();
+    assert_eq!((finished.as_str(), attempts, outcome.as_deref()), ("failed", 20, Some("failed")));
+}

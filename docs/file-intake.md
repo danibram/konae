@@ -2,7 +2,7 @@
 
 File intake stores each new version of a file that arrives from a declared source. A consumer can record the version with a mutation or process it with a TypeScript Function.
 
-Pick File intake when a source sends new versions of a path. Choose a direct Action for a SQL mutation that must commit exactly once per version and consumer. A Function gets one automatic attempt. If that attempt is interrupted after it starts, inspect its outcome before reprocessing. Retrying the same delivery recovers the version without enqueuing a second attempt. A person on the app's page uses Files, and a device that only speaks FTP uses an [FTP destination that allows unencrypted transfers](./ftps.md#declare-destinations). [What Konae offers](./what-konae-offers.md#get-files-into-the-app) compares the three.
+Pick File intake when a source sends new versions of a path. Choose a direct Action for a SQL mutation that must commit exactly once per version and consumer. A Function runs once automatically. If that run is interrupted after it starts, inspect its outcome before reprocessing. Retrying the same delivery recovers the version without enqueuing a second attempt. A person on the app's page uses Files, and a device that only speaks FTP uses an [FTP destination that allows unencrypted transfers](./ftps.md#declare-destinations). [What Konae offers](./what-konae-offers.md#get-files-into-the-app) compares the three.
 
 The Kernel stores each accepted version in the app's shared blob store. File intake works with the Files, Functions and Calls modules turned off. It adds no `miniapp.files` SDK method, and it defines no transport or network listener. This page describes version 1 of the declaration.
 
@@ -113,7 +113,9 @@ Each version is a durable intake event. For a direct Action consumer, the dispat
 
 For a Function consumer, the Kernel saves the accepted release ID with the job. The dispatcher records the start, releases the app database lock and invokes the Function. The Kernel blocks the job if it cannot load that release as the active Deployment. The dispatcher records the outcome and HTTP status when it receives them.
 
-The dispatcher starts pending jobs after a restart. Each Function job gets one automatic attempt. If the Kernel stops after the start has been recorded, it records the outcome as uncertain on recovery. A timeout can also leave an uncertain outcome. Check the app rows and any external effects before sending another delivery. Reusing the same delivery key returns the original version and job.
+The dispatcher retries a failed Action job after 5 seconds and doubles the wait each time, up to one hour. Other jobs of the app run in the meantime.
+
+The dispatcher starts pending jobs after a restart. Each Function job runs once automatically. If the Function could not start because its queue was full or the accepted file could not be opened, the job waits and tries again, up to 20 times. If the Kernel stops after the start has been recorded, it records the outcome as uncertain on recovery. A timeout can also leave an uncertain outcome. Check the app rows and any external effects before sending another delivery. Reusing the same delivery key returns the original version and job.
 
 ## Move and recover
 

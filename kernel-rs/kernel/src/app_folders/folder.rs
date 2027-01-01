@@ -90,14 +90,14 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
     };
     let actions = match published_actions {
         Some(actions) => actions.clone(),
-        None => tokio::fs::read_to_string(sources.join("actions.json")).await.unwrap_or_else(|_| r#"{"version":1,"actions":{}}"#.to_owned()),
+        None => optional_text(&sources.join("actions.json")).await?.unwrap_or_else(|| r#"{"version":1,"actions":{}}"#.to_owned()),
     };
     let program = crate::action_shape::read(&actions)?;
     crate::artifact::check_page_files(&program, &dist).map_err(|refusal| anyhow::Error::msg(refusal.message))?;
     let schema = if !actions_enabled {
         String::new()
     } else if read_candidate_sources {
-        tokio::fs::read_to_string(sources.join("schema.sql")).await.unwrap_or_default()
+        optional_text(&sources.join("schema.sql")).await?.unwrap_or_default()
     } else if let Some(snapshot) = released.as_ref() {
         snapshot.schema_sql.clone() } else { crate::sources::database_schema(root, id)? };
     let schema_transforms = if read_candidate_sources {
@@ -298,7 +298,8 @@ pub async fn decide_app_modules(root: &Path, id: &str, source: ModuleSource) -> 
 }
 
 async fn optional_text(path: &Path) -> Result<Option<String>> {
-    Ok(crate::optional_file(tokio::fs::read_to_string(path).await)?)
+    crate::optional_file(tokio::fs::read_to_string(path).await)
+        .with_context(|| format!("Could not read {}", path.display()))
 }
 
 #[cfg(test)]
@@ -413,6 +414,26 @@ mod tests {
     }
 
     const ACTIONS: &str = r#"{"version":1,"actions":{"notes.list":{"kind":"query","access":"anonymous","statement":"SELECT body FROM notes ORDER BY id LIMIT 50","bindings":[]}}}"#;
+
+    #[tokio::test]
+    async fn a_folder_with_an_unreadable_source_does_not_open_as_an_empty_app() {
+        for file in ["actions.json", "schema.sql"] {
+            let root = crate::tests::TempRoot::new("konae-folder-unreadable");
+            let id = "unreadable";
+            std::fs::create_dir_all(layout::sources(&root, id)).unwrap();
+            std::fs::create_dir_all(layout::dist(&root, id)).unwrap();
+            std::fs::write(layout::dist(&root, id).join("index.html"), "<!doctype html><title>App</title>").unwrap();
+            std::fs::write(layout::sources(&root, id).join("actions.json"), ACTIONS).unwrap();
+            std::fs::write(layout::sources(&root, id).join(file), b"\xff\xfe").unwrap();
+            let mut settings = Settings::new(id, "Unreadable", id, &json!({"visibility":"public"}));
+            settings.modules.insert("actions".into(), json!({"on":true}));
+            settings.write(&root).await.unwrap();
+
+            let message = refused(open(&AppState::for_test(&root), id, None).await);
+
+            assert!(message.contains("Could not read") && message.contains(file), "{message}");
+        }
+    }
 
     #[tokio::test]
     async fn legacy_module_decisions_read_installed_actions_and_persist_them() {

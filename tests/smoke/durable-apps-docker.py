@@ -28,7 +28,7 @@ CASES = [
 def main():
     access, secret = secrets.token_hex(16), secrets.token_hex(24)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("KONAE_", "MC_", "RUSTFS_", "MINIO_", "AWS_"))}
-    env.update(RUST_MIN_STACK="16777216", AWS_EC2_METADATA_DISABLED="true")
+    env.update(AWS_EC2_METADATA_DISABLED="true")
     container = subprocess.check_output([
         "docker", "run", "--rm", "-d", "-p", "127.0.0.1::9000",
         "-e", "RUSTFS_ACCESS_KEY", "-e", "RUSTFS_SECRET_KEY", RUSTFS,

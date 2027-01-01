@@ -239,10 +239,7 @@ async fn render(input: RenderInput, output: &Path, scratch: &Path) -> Result<u64
 }
 
 fn typst_string(value: &str) -> String {
-    format!(
-        "{}",
-        serde_json::to_string(value).unwrap_or_else(|_| "\"{}\"".into())
-    )
+    serde_json::to_string(value).unwrap_or_else(|_| "\"{}\"".into())
 }
 
 async fn require_renderer() -> Result<()> {

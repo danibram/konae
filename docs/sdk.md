@@ -691,6 +691,7 @@ Returns a Promise of the path "&lt;base&gt;/_konae/files/&lt;id&gt;", where &lt;
 | --- | --- | --- | --- |
 | `A file ID is required.` | fileId is not a non-empty string | SDK | Same |
 | `File not found.` | reading the path, when the file does not exist, was deleted, or the caller may not read it (404) | Kernel | Same |
+| `The file could not be read. Try again.` | reading the path, when the Kernel cannot read the file index or the stored bytes (503) | Kernel | Never refuses |
 | `authentication-required` | reading the path on a private Deployment without a session (401) | Kernel | Never refuses |
 
 Limits:

@@ -36,6 +36,14 @@ pub(super) fn predicate(
     Ok((format!(" WHERE {condition}"), params))
 }
 
+pub(super) fn require_implicit_rowid(columns: &[Value]) -> Result<()> {
+    ensure!(
+        !columns.iter().any(|c| c["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case("rowid"))),
+        "The table has a column named rowid. Use SQL to edit it."
+    );
+    Ok(())
+}
+
 pub(super) fn update(
     db: &Connection,
     table: &str,
@@ -46,10 +54,7 @@ pub(super) fn update(
         .as_array()
         .filter(|list| (1..=500).contains(&list.len()))
         .ok_or_else(|| anyhow::anyhow!("Save between 1 and 500 cells at once."))?;
-    ensure!(
-        !columns.iter().any(|c| c["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case("rowid"))),
-        "The table has a column named rowid. Use SQL to edit it."
-    );
+    require_implicit_rowid(columns)?;
     let tx = db.unchecked_transaction()?;
     let mut statements = std::collections::BTreeMap::new();
     for edit in edits {
@@ -124,6 +129,57 @@ mod tests {
         let result = query("SELECT title FROM notes ORDER BY rowid LIMIT 1 OFFSET 1;").unwrap();
         assert_eq!(result["columns"], json!(["title"]));
         assert_eq!(result["rows"], json!([{"title":"two"}]));
+    }
+
+    #[test]
+    fn a_mutation_that_starts_with_a_cte_reports_its_changes_and_ignores_the_row_limit() -> Result<()> {
+        let root = TempRoot::new("konae-admin-cte");
+        std::fs::create_dir_all(&root)?;
+        let path = root.join("database.sqlite");
+        Connection::open(&path)?.execute_batch("CREATE TABLE notes(title TEXT); INSERT INTO notes VALUES ('keep');
+            WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1500) INSERT INTO notes SELECT 'drop' FROM n;")?;
+
+        let read = crate::run_admin_sql(&path, "WITH kept AS (SELECT title FROM notes WHERE title='keep') SELECT title FROM kept")?;
+        let deleted = crate::run_admin_sql(&path, "WITH old AS (SELECT 'drop' AS title) DELETE FROM notes WHERE title IN (SELECT title FROM old) RETURNING *")?;
+
+        assert_eq!(read["rows"], json!([{"title":"keep"}]));
+        assert_eq!(deleted["changes"], 1500);
+        assert_eq!(crate::run_admin_sql(&path, "SELECT title FROM notes")?["rows"], json!([{"title":"keep"}]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_row_edit_that_changes_nothing_or_names_another_row_is_refused() -> Result<()> {
+        let root = TempRoot::new("konae-admin-row");
+        std::fs::create_dir_all(&root)?;
+        let path = root.join("database.sqlite");
+        Connection::open(&path)?.execute_batch(
+            "CREATE TABLE notes(title TEXT); INSERT INTO notes VALUES ('one');
+             CREATE TABLE shadowed(rowid TEXT, title TEXT); INSERT INTO shadowed VALUES ('7','kept');",
+        )?;
+        let delete = |table: &str, id: i64| crate::admin_delete_row(&path, &json!({"tableName":table,"rowId":id})).status();
+        let update = |table: &str, id: i64| {
+            crate::admin_update_cell(&path, &json!({"tableName":table,"rowId":id,"columnName":"title","value":"changed"})).status()
+        };
+
+        assert_eq!(delete("notes", 9), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(update("notes", 9), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(delete("shadowed", 7), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(update("shadowed", 7), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(update("notes", 1), axum::http::StatusCode::OK);
+        assert_eq!(crate::run_admin_sql(&path, "SELECT title FROM shadowed")?["rows"], json!([{"title":"kept"}]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_table_whose_name_starts_with_sqlite_is_listed() -> Result<()> {
+        let root = TempRoot::new("konae-admin-sqlite-name");
+        std::fs::create_dir_all(&root)?;
+        let path = root.join("database.sqlite");
+        Connection::open(&path)?.execute_batch("CREATE TABLE sqlitedata(title TEXT)")?;
+
+        assert_eq!(crate::inspect_database(&path)?[0]["name"], "sqlitedata");
+        Ok(())
     }
 
     #[test]

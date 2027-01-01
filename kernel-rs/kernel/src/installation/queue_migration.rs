@@ -89,7 +89,7 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
         let db = Connection::open_with_flags(&mail_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let (user_tables, has_jobs): (usize, bool) = db.query_row(
             "SELECT count(*), count(*) FILTER (WHERE name='jobs')
-             FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+             FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;

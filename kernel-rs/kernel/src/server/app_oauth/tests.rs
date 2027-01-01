@@ -55,6 +55,51 @@ async fn app_oauth_revocation_waits_for_the_installation_write() -> anyhow::Resu
     Ok(())
 }
 
+#[tokio::test]
+async fn one_client_that_uses_up_its_sign_in_attempts_does_not_block_another() -> anyhow::Result<()> {
+    let root = crate::tests::TempRoot::new("konae-oauth-peers");
+    let (state, mut headers) = crate::tests::login_test_state(&root, "public").await;
+    for app in state.deployments.write().await.values_mut() {
+        app.modules.get_mut("mcp").unwrap()["on"] = json!(true);
+        app.actions = json!({"version":1,"actions":{"notes.mine":{
+            "kind":"query","access":"authenticated","statement":"SELECT 1 AS n LIMIT 1","bindings":[],"mcp":{"description":"List my notes."}
+        }}}).to_string();
+    }
+    let deployment = deployment_for(&state, &headers).await.unwrap();
+    let redirect = "http://127.0.0.1:8765/callback";
+    let registration = ClientRegistration {
+        client_id: "notes-client".into(),
+        app_id: deployment.id.clone(),
+        name: "Notes client".into(),
+        redirect_uris: vec![redirect.into()],
+    };
+    std::fs::write(root.join(CLIENTS), serde_json::to_vec(&json!({"version":1,"clients":[registration]}))?)?;
+    headers.insert(header::ORIGIN, HeaderValue::from_str(&crate::server::http::host_origin(&state, &headers))?);
+    let attempt = |address: [u8; 4], email: String| {
+        let form = SignInForm {
+            request: AuthorizeRequest {
+                response_type: "code".into(), client_id: "notes-client".into(), redirect_uri: redirect.into(),
+                state: "state-0123456789".into(), code_challenge: "a".repeat(43), code_challenge_method: "S256".into(),
+                resource: resource_url(&state, &headers), scope: "notes.mine".into(),
+            },
+            email, password: "a wrong password".into(),
+        };
+        let peer = Extension(ConnectInfo(SocketAddr::from((address, 4000))));
+        let (state, headers) = (state.clone(), headers.clone());
+        async move { sign_in(State(state), Some(peer), headers, Form(form)).await.unwrap_err().status() }
+    };
+
+    let mut last = StatusCode::OK;
+    for n in 0..200 {
+        last = attempt([192, 0, 2, 1], format!("person{n}@example.test")).await;
+        if last == StatusCode::TOO_MANY_REQUESTS { break; }
+    }
+
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(attempt([198, 51, 100, 1], "person@example.test".into()).await, StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
 #[test]
 fn registration_requires_exact_safe_redirect_uris() {
     let valid = ClientRegistration {

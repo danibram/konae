@@ -210,7 +210,6 @@ async fn disk_worker_publishes_and_restores_the_acknowledged_row() -> Result<()>
         let mut child = tokio::process::Command::new(std::env::current_exe()?);
         child.kill_on_drop(true).arg("--exact").arg(std::thread::current().name().unwrap())
             .env_clear().env(CHILD, "1")
-            .env("RUST_MIN_STACK", "16777216")
             .env("KONAE_STORAGE_MODE", "disk-async")
             .env("KONAE_STORAGE_AUTHORITY_DIR", authority.canonicalize()?)
             .env(SELECTOR, "orders/orders.save")

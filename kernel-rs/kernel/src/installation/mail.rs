@@ -24,7 +24,7 @@ const FIRST_BACKOFF_MS: i64 = 30_000;
 const MAX_BACKOFF_MS: i64 = 60 * 60 * 1000;
 const COMMIT_GRACE_MS: i64 = 60_000;
 const PAUSED_APP_RETRY_MS: i64 = 60_000;
-const BATCH: i64 = 20;
+const BATCH: usize = 20;
 const NOTICE_SYNC_BATCH: i64 = 50;
 const NOTICE_SYNC_RETRY_MS: i64 = 60_000;
 const WEBHOOK_TOLERANCE_SECONDS: i64 = crate::provider::SVIX_WINDOW_SECONDS as i64;
@@ -575,9 +575,9 @@ impl MailQueue {
         if self.preflight().state != "ready" {
             return Ok(0);
         }
-        let claimed = self.claim(&protected_scopes)?;
         let mut sent = 0;
-        for job in claimed {
+        for _ in 0..BATCH {
+            let Some(job) = self.claim(&protected_scopes)? else { break };
             if self.process(job).await? {
                 sent += 1;
             }
@@ -607,10 +607,10 @@ impl MailQueue {
         )?)
     }
 
-    fn claim(&self, protected_scopes: &str) -> Result<Vec<Claimed>> {
+    fn claim(&self, protected_scopes: &str) -> Result<Option<Claimed>> {
         let at = now();
         if !self.has_due_jobs(at, protected_scopes)? {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         if self.transport.name() == "smtp" {
             let uncertain = {
@@ -626,16 +626,16 @@ impl MailQueue {
             for id in uncertain { self.sync_notice_result(&id, "uncertain")?; }
         }
         let connection = self.connection()?;
-        Ok(crate::query_rows(&connection,
+        Ok(connection.query_row(
             "UPDATE jobs SET leased_until = ?1, attempts = attempts + 1, updated_at = ?2
              WHERE id IN (
                  SELECT id FROM jobs WHERE state = 'pending' AND next_attempt_at <= ?2
-                   AND scope NOT IN (SELECT value FROM json_each(?4))
+                   AND scope NOT IN (SELECT value FROM json_each(?3))
                  AND (leased_until IS NULL OR leased_until < ?2)
-               ORDER BY next_attempt_at LIMIT ?3)
+               ORDER BY next_attempt_at LIMIT 1)
              RETURNING id, purpose, recipient, scope, app_name, token_hash, link_nonce, link_sealed,
                        link_expires_at, attempts, created_at, inviter, action",
-            params![at + LEASE_MS, at, BATCH, protected_scopes], |row| {
+            params![at + LEASE_MS, at, protected_scopes], |row| {
                 Ok(Claimed {
                     id: row.get(0)?,
                     purpose: row.get(1)?,
@@ -652,7 +652,7 @@ impl MailQueue {
                     action: row.get(12)?,
                 })
             },
-        )?)
+        ).optional()?)
     }
 
     fn identity_path(&self, scope: &str) -> Option<PathBuf> {
@@ -660,7 +660,7 @@ impl MailQueue {
             return Some(self.data_root.join(account.file));
         }
         let id = scope.strip_prefix("deployment:")?;
-        (!id.is_empty() && !id.contains(['/', '\\', '.'])).then(|| crate::layout::identity(&self.data_root, &id))
+        (!id.is_empty() && !id.contains(['/', '\\', '.'])).then(|| crate::layout::identity(&self.data_root, id))
     }
 
     fn read_identity(&self, scope: &str) -> Result<Option<crate::app_recovery::ProtectedConnection>> {
@@ -1909,14 +1909,13 @@ mod tests {
         assert_eq!(transport.sent().len(), 1, "an accepted job is never sent again");
 
         fixture.signup(&fixture.other, "second@example.test").await.unwrap();
-        let claimed = again.claim("[]").unwrap();
-        assert_eq!(claimed.len(), 1);
+        let claimed = again.claim("[]").unwrap().unwrap();
         assert_eq!(again.run_once().await.unwrap(), 0, "a leased job is not claimed twice");
         fixture.db().execute("UPDATE jobs SET leased_until = 1 WHERE state = 'pending'", []).unwrap();
         assert_eq!(again.run_once().await.unwrap(), 1);
         let sent = transport.sent();
         assert_eq!(sent.len(), 2);
-        assert_eq!(sent[1].id, claimed[0].id, "the retry carries the same idempotency key");
+        assert_eq!(sent[1].id, claimed.id, "the retry carries the same idempotency key");
     }
 
     #[tokio::test]
@@ -2752,6 +2751,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_smtp_sender_refusal_leaves_the_other_due_notices_pending() -> Result<()> {
+        let transport = Scripted::new();
+        let fixture = fixture(scripted_as(transport.clone(), "smtp")).await;
+        for intent in ["first", "second"] {
+            fixture.queue().record_notice_intent(&Notice {
+                recipient: "owner@example.test", scope: &format!("deployment:{}", fixture.app.id), creator: "creator-a", app_name: "Tasks", action: "tasks.changed",
+                subject: "Changed", text: "A row changed", html: "<p>A row changed</p>", account_id: None, intent_id: Some(intent),
+            })?;
+        }
+        transport.then(SendOutcome::SenderRefused("the sender is not verified".into()));
+
+        fixture.queue().run_once().await?;
+        fixture.queue().run_preflight().await;
+        fixture.db().execute("UPDATE jobs SET leased_until=1 WHERE leased_until IS NOT NULL", [])?;
+        fixture.due_now();
+        fixture.queue().run_once().await?;
+
+        let states: Vec<_> = fixture.jobs().into_iter().map(|job| (job.1, job.4)).collect();
+        assert_eq!(transport.sent().len(), 2, "{states:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_smtp_server_that_repeats_its_reply_accepts_every_message() {
+        let (received, port) = fake_smtp().await;
+        let fixture = fixture(Arc::new(SmtpTransport::new("127.0.0.1", port, SmtpTls::None, None).unwrap())).await;
+        for email in ["first@example.test", "second@example.test"] {
+            fixture.signup(&fixture.app, email).await.unwrap();
+        }
+
+        assert_eq!(fixture.queue().run_once().await.unwrap(), 2);
+
+        assert!(fixture.jobs().iter().all(|job| job.1 == "accepted"), "{:?}", fixture.jobs());
+        assert_eq!(received.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
     #[ignore = "measures mail queue polling and lease writes"]
     async fn bench_round5_maildue() -> Result<()> {
         let protected = r#"["deployment:other"]"#;
@@ -2784,14 +2820,15 @@ mod tests {
 
         let fixture = fixture(Scripted::new()).await;
         let queue = fixture.queue();
-        pending_notices(&fixture.db(), BATCH as usize, 0)?;
+        pending_notices(&fixture.db(), BATCH, 0)?;
         let mut samples = Vec::new();
         for run in 0..36 {
             fixture.db().execute("UPDATE jobs SET leased_until=NULL, attempts=0", [])?;
             let start = std::time::Instant::now();
-            let claimed = queue.claim(protected)?;
+            for _ in 0..BATCH {
+                assert!(queue.claim(protected)?.is_some());
+            }
             let elapsed = start.elapsed().as_nanos();
-            assert_eq!(claimed.len(), BATCH as usize);
             if run >= 5 {
                 samples.push(elapsed);
             }
@@ -2809,7 +2846,7 @@ mod tests {
         let notice = Notice { recipient: "owner@example.test", scope: &scope, creator: "creator-a", app_name: "Tasks", action: "tasks.changed",
             subject: "Changed", text: "A row changed", html: "<p>A row changed</p>", account_id: None, intent_id: Some("intent-crashed-send") };
         fixture.queue().record_notice_intent(&notice).unwrap();
-        assert_eq!(fixture.queue().claim("[]").unwrap().len(), 1, "the first worker acquired the job before stopping");
+        assert!(fixture.queue().claim("[]").unwrap().is_some(), "the first worker acquired the job before stopping");
         fixture.db().execute("UPDATE jobs SET leased_until=1 WHERE purpose='notify'", []).unwrap();
         assert_eq!(fixture.queue().run_once().await.unwrap(), 0);
         assert!(transport.sent().is_empty(), "the restarted SMTP worker must not resend an unacknowledged message");
