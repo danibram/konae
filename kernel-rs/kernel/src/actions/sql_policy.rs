@@ -24,10 +24,10 @@ pub fn check_statement(name: &str, kind: &str, source: &str) -> Result<(), (&'st
     if !starts_right {
         return Err(first_word_refusal(name, kind, &first));
     }
-    if let Some(end) = tokens.iter().position(|token| token.is_symbol(";")) {
-        if end + 1 < tokens.len() {
-            return Err(("statement.several", format!("Action {name} must contain one statement.")));
-        }
+    if let Some(end) = tokens.iter().position(|token| token.is_symbol(";"))
+        && end + 1 < tokens.len()
+    {
+        return Err(("statement.several", format!("Action {name} must contain one statement.")));
     }
     if kind == "mutation" && returns_rows(&tokens) {
         return Err((
@@ -122,12 +122,11 @@ fn refused_create(tokens: &[SqlTok], words: &[String]) -> Option<String> {
     let name = |token: Option<&SqlTok>| {
         token.filter(|token| matches!(token.kind, SqlTokKind::Word | SqlTokKind::Ident)).map(|token| token.text.clone())
     };
-    if tokens.get(index + 1).is_some_and(|token| token.is_symbol(".")) {
-        if let Some(schema) = name(tokens.get(index))
+    if tokens.get(index + 1).is_some_and(|token| token.is_symbol("."))
+        && let Some(schema) = name(tokens.get(index))
             .filter(|schema| ["temp", "temporary"].contains(&schema.to_ascii_lowercase().as_str()))
-        {
-            return Some(format!("CREATE {object} {schema}.*"));
-        }
+    {
+        return Some(format!("CREATE {object} {schema}.*"));
     }
     if object == "INDEX" {
         return None;

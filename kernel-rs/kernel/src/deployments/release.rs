@@ -257,11 +257,12 @@ async fn release_in(
     let db_path = layout::database(&state.data_root, &id);
     let schema = &deployment.released_schema;
     let actions_enabled = modules::is_on(&deployment.modules, "actions");
-    if (actions_enabled || storage) && !db_path.exists() {
-        if let Err(error_value) = initialize_database(&db_path) {
-            remove_staged_dist(state, &id, artifact_version).await;
-            return failed(FailureKind::Invalid, &format!("Database initialization failed: {error_value}"));
-        }
+    if (actions_enabled || storage)
+        && !db_path.exists()
+        && let Err(error_value) = initialize_database(&db_path)
+    {
+        remove_staged_dist(state, &id, artifact_version).await;
+        return failed(FailureKind::Invalid, &format!("Database initialization failed: {error_value}"));
     }
     let identity_path = layout::identity(&state.data_root, &id);
     let identity = if !modules::is_on(&deployment.modules, "auth") || identity_path.exists() {

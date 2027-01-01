@@ -1789,12 +1789,11 @@ mod tests {
         assert_eq!(reconcile_app_revocations(&root, &Installation::for_test(), "selected_app", &entries,).unwrap(), 1,);
 
         let selected = Connection::open(layout::identity(&root, "selected_app")).unwrap();
-        assert_eq!(
+        assert!(
             selected
                 .query_row("SELECT revoked_at IS NULL FROM api_keys WHERE id='current'", [], |row| row
                     .get::<_, bool>(0))
-                .unwrap(),
-            true
+                .unwrap()
         );
         assert_eq!(
             selected
@@ -1803,22 +1802,20 @@ mod tests {
                 .unwrap(),
             2
         );
-        assert_eq!(
+        assert!(
             selected
                 .query_row("SELECT revoked_at IS NOT NULL FROM api_keys WHERE id='revoked_after_cut'", [], |row| row
                     .get::<_, bool>(
                     0
                 ))
-                .unwrap(),
-            true
+                .unwrap()
         );
         let sibling = Connection::open(layout::identity(&root, "sibling_app")).unwrap();
-        assert_eq!(
+        assert!(
             sibling
                 .query_row("SELECT revoked_at IS NULL FROM api_keys WHERE id='current'", [], |row| row
                     .get::<_, bool>(0))
-                .unwrap(),
-            true
+                .unwrap()
         );
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -3265,7 +3262,7 @@ mod tests {
         recovery::start(&s3_target(), Some(&client), "data").await.unwrap();
         let (installed, outcome) =
             restored_notes(&s3_source(&client), None, "planted-only-restored", &deployment, &key).await;
-        let refused = outcome.err().expect("no copy can be authenticated").to_string();
+        let refused = outcome.expect_err("no copy can be authenticated").to_string();
         assert!(refused.contains("2 skipped") && refused.contains("Nothing was installed"), "{refused}");
         assert_eq!(installed, "0");
         for path in [source, copies] {
@@ -3282,7 +3279,7 @@ mod tests {
         upload_plain(&client, &copies.join(&id), LATER_ID).await;
         let (installed, outcome) =
             restored_notes(&s3_source(&client), Some(LATER_ID), "planted-named-restored", &deployment, &key).await;
-        let refused = outcome.err().expect("a planted copy is refused when named").to_string();
+        let refused = outcome.expect_err("a planted copy is refused when named").to_string();
         assert!(
             refused.contains("is not encrypted")
                 && refused.contains("KONAE_COPY_SECRET")
@@ -3474,7 +3471,7 @@ mod tests {
         put_manifest(&client, LATER_ID, &manifest).await;
         let (installed, outcome) =
             restored_notes(&s3_source(&client), Some(LATER_ID), "big-manifest-restored", &deployment, &key).await;
-        let refused = outcome.err().expect("an oversized manifest is refused").to_string();
+        let refused = outcome.expect_err("an oversized manifest is refused").to_string();
         assert!(refused.contains("4 MiB") && refused.contains("Nothing was installed"), "{refused}");
         assert_eq!(installed, "0");
         for path in [source, copies] {
@@ -3494,7 +3491,7 @@ mod tests {
             put_manifest(&client, &format!("2099-01-01T00-00-{second:02}.000Z"), &manifest).await;
         }
         let (installed, outcome) = restored_notes(&s3_source(&client), None, "fifty-restored", &deployment, &key).await;
-        let refused = outcome.err().expect("the genuine copy is out of reach").to_string();
+        let refused = outcome.expect_err("the genuine copy is out of reach").to_string();
         assert!(refused.contains("50 skipped") && refused.contains("Nothing was installed"), "{refused}");
         assert_eq!(installed, "0");
         for path in [source, copies] {

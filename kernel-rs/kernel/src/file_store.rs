@@ -55,6 +55,8 @@ impl<G> UntilOpened<G> {
     }
 }
 
+pub type VersionedBlob = (Blob, Option<String>);
+
 pub trait FileStore: Send + Sync {
     fn kind(&self) -> &'static str;
     fn put<'a>(&'a self, deployment: &'a str, file: &'a str, source: &'a Path) -> BoxFuture<'a, Result<()>>;
@@ -76,11 +78,7 @@ pub trait FileStore: Send + Sync {
         file: &'a str,
         range: Option<Range<u64>>,
     ) -> BoxFuture<'a, Result<Option<Blob>>>;
-    fn get_for_copy<'a>(
-        &'a self,
-        deployment: &'a str,
-        file: &'a str,
-    ) -> BoxFuture<'a, Result<Option<(Blob, Option<String>)>>> {
+    fn get_for_copy<'a>(&'a self, deployment: &'a str, file: &'a str) -> BoxFuture<'a, Result<Option<VersionedBlob>>> {
         Box::pin(async move { Ok(self.get(deployment, file, None).await?.map(|blob| (blob, None))) })
     }
     fn confirms_version<'a>(
@@ -237,15 +235,14 @@ impl FileStore for LocalFolder {
                     return Ok(objects);
                 };
                 while let Some(entry) = entries.next_entry().await? {
-                    if let Some(id) = entry.file_name().to_str().and_then(|name| name.strip_suffix(".blob")) {
-                        if crate::files::valid_file_id(id) {
+                    if let Some(id) = entry.file_name().to_str().and_then(|name| name.strip_suffix(".blob"))
+                        && crate::files::valid_file_id(id) {
                             let metadata = entry.metadata().await?;
                             let modified_ms = metadata
                                 .modified()
     .ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|elapsed| elapsed.as_millis() as u64);
                             objects.push(StoredObject { id: id.to_owned(), size: metadata.len(), modified_ms });
                         }
-                    }
                 }
                 objects.sort_by(|a, b| a.id.cmp(&b.id));
                 Ok(objects)
@@ -257,11 +254,10 @@ impl FileStore for LocalFolder {
                     return Ok(ids);
                 };
                 while let Some(entry) = entries.next_entry().await? {
-                    if entry.file_type().await?.is_dir() {
-                        if let Some(name) = entry.file_name().to_str() {
+                    if entry.file_type().await?.is_dir()
+                        && let Some(name) = entry.file_name().to_str() {
                             ids.push(name.to_owned());
                         }
-                    }
                 }
                 ids.sort();
                 Ok(ids)
@@ -349,7 +345,7 @@ pub fn human_bytes(bytes: u64) -> String {
         format!("{} GiB", bytes / GIB)
     } else if bytes >= MIB && bytes.is_multiple_of(MIB) {
         format!("{} MiB", bytes / MIB)
-    } else if bytes >= 1024 && bytes % 1024 == 0 {
+    } else if bytes >= 1024 && bytes.is_multiple_of(1024) {
         format!("{} KiB", bytes / 1024)
     } else if bytes == 1 {
         "1 byte".into()
@@ -626,36 +622,36 @@ pub(crate) fn file_references_from_view(
     connection: Option<&rusqlite::Connection>,
 ) -> Result<Vec<(String, u64)>> {
     let mut references = file_index_references_in(directory)?;
-    if let Some(connection) = connection {
-        if crate::exact_table_exists(connection, "__konae_ftps_uploads")? {
-            let pending = crate::query_rows(
-                connection,
-                "SELECT file_id,metadata_json FROM __konae_ftps_uploads WHERE state='pending'",
-                [],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )?;
-            // Small batches avoid hashing the whole file index. Larger batches
-            // track only pending IDs and consume them in receipt order.
-            let index_pending_at = if references.len() < 256 { 128 } else { 32 };
-            let mut unseen = (pending.len() >= index_pending_at).then(|| {
-                let mut ids = pending.iter().map(|(id, _)| id.clone()).collect::<std::collections::HashSet<_>>();
-                for (id, _) in &references {
-                    ids.remove(id);
-                }
-                ids
-            });
-            for (id, metadata) in pending {
-                let is_new = match &mut unseen {
-                    Some(ids) => ids.remove(&id),
-                    None => !references.iter().any(|(existing, _)| existing == &id),
-                };
-                if !is_new {
-                    continue;
-                }
-                let metadata: serde_json::Value = serde_json::from_str(&metadata)?;
-                let size = metadata["size"].as_u64().context("Pending FTPS receipt has no size.")?;
-                references.push((id, size));
+    if let Some(connection) = connection
+        && crate::exact_table_exists(connection, "__konae_ftps_uploads")?
+    {
+        let pending = crate::query_rows(
+            connection,
+            "SELECT file_id,metadata_json FROM __konae_ftps_uploads WHERE state='pending'",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )?;
+        // Small batches avoid hashing the whole file index. Larger batches
+        // track only pending IDs and consume them in receipt order.
+        let index_pending_at = if references.len() < 256 { 128 } else { 32 };
+        let mut unseen = (pending.len() >= index_pending_at).then(|| {
+            let mut ids = pending.iter().map(|(id, _)| id.clone()).collect::<std::collections::HashSet<_>>();
+            for (id, _) in &references {
+                ids.remove(id);
             }
+            ids
+        });
+        for (id, metadata) in pending {
+            let is_new = match &mut unseen {
+                Some(ids) => ids.remove(&id),
+                None => !references.iter().any(|(existing, _)| existing == &id),
+            };
+            if !is_new {
+                continue;
+            }
+            let metadata: serde_json::Value = serde_json::from_str(&metadata)?;
+            let size = metadata["size"].as_u64().context("Pending FTPS receipt has no size.")?;
+            references.push((id, size));
         }
     }
     Ok(references)

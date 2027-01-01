@@ -99,10 +99,10 @@ impl ExternalState {
 
     /// A head check proves the S3 history, so it cannot end a pending restore of the local image.
     fn extend_cached(&self, verified_until: tokio::time::Instant) {
-        if let Ok(mut current) = self.availability.lock() {
-            if let Availability::Cached { .. } = *current {
-                *current = Availability::Cached { verified_until, scheduled: false };
-            }
+        if let Ok(mut current) = self.availability.lock()
+            && let Availability::Cached { .. } = *current
+        {
+            *current = Availability::Cached { verified_until, scheduled: false };
         }
     }
 
@@ -765,10 +765,11 @@ impl Writer {
 
     pub async fn maintain(&mut self) -> Result<()> {
         self.maintain_lease().await?;
-        if !self.external.active.load(Ordering::Acquire) && self.snapshot_due() {
-            if let Ok(_access) = self.external.access.clone().try_write_owned() {
-                self.snapshot_locked(None).await?;
-            }
+        if !self.external.active.load(Ordering::Acquire)
+            && self.snapshot_due()
+            && let Ok(_access) = self.external.access.clone().try_write_owned()
+        {
+            self.snapshot_locked(None).await?;
         }
         Ok(())
     }

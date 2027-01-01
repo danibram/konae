@@ -115,7 +115,7 @@ struct BoundUser {
 #[derive(Clone)]
 enum UserBinding {
     Legacy(Arc<Credential>),
-    Managed(credentials::Credential),
+    Managed(Box<credentials::Credential>),
 }
 
 pub(crate) struct LegacyIntakeBinding<'a> {
@@ -316,7 +316,7 @@ impl Backend for BackendState {
                 return Err(LoginError::Incorrect);
             }
         }
-        Ok(BoundUser { binding: UserBinding::Managed(managed), deployment: Arc::new(deployment) })
+        Ok(BoundUser { binding: UserBinding::Managed(Box::new(managed)), deployment: Arc::new(deployment) })
     }
 
     async fn metadata(&self, _user: &Self::User, path: &FtpPath) -> std::result::Result<Entry, FsError> {

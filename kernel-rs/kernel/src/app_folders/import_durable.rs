@@ -121,10 +121,10 @@ fn restore_maintenance(root: &Path, id: &str, previous: Option<&[u8]>) -> Result
     if let Some(bytes) = previous {
         fs::write(&path, bytes)?;
         fs::File::open(&path)?.sync_all()?;
-    } else if let Err(error) = fs::remove_file(&path) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            return Err(error.into());
-        }
+    } else if let Err(error) = fs::remove_file(&path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(error.into());
     }
     fs::File::open(path.parent().context("Maintenance path has no parent.")?)?.sync_all()?;
     Ok(())
@@ -207,7 +207,7 @@ async fn fill_missing_blobs(state: &AppState, id: &str, root: &Path) -> Result<(
 
 pub(super) enum Replacement<'a> {
     Data(Option<(&'a Target, Option<&'a str>)>),
-    Publication(super::ImportRelease),
+    Publication(Box<super::ImportRelease>),
 }
 
 pub(super) async fn replace(

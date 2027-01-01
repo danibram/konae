@@ -334,22 +334,20 @@ impl AdmittedCall {
             .map_err(|error| error.to_string())?;
             drop(running);
         }
-        if success {
-            if let Some(original) = observes {
-                let db = crate::database::store(state).map_err(|error| error.to_string())?;
-                if !readback_matches(&db, &owner, &project, &original, &tool)? {
-                    return Err("This read is not the documented read-back for the pending effect.".into());
-                }
-                let changed = db
-                    .execute(
-                        "UPDATE conversation_effects SET state='observed',observation_call_id=?5,updated_at=?6
+        if success && let Some(original) = observes {
+            let db = crate::database::store(state).map_err(|error| error.to_string())?;
+            if !readback_matches(&db, &owner, &project, &original, &tool)? {
+                return Err("This read is not the documented read-back for the pending effect.".into());
+            }
+            let changed = db
+                .execute(
+                    "UPDATE conversation_effects SET state='observed',observation_call_id=?5,updated_at=?6
                      WHERE owner=?1 AND project=?2 AND conversation=?3 AND call_id=?4 AND state='unknown'",
-                        params![owner, project, conversation, original, call_id, now],
-                    )
-                    .map_err(|error| error.to_string())?;
-                if changed != 1 {
-                    return Err("The original write is not awaiting read-back.".into());
-                }
+                    params![owner, project, conversation, original, call_id, now],
+                )
+                .map_err(|error| error.to_string())?;
+            if changed != 1 {
+                return Err("The original write is not awaiting read-back.".into());
             }
         }
         Ok(())

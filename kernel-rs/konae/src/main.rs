@@ -23,6 +23,7 @@ use kernel::auth::{AuthError, AuthService};
 use kernel::limits::Guards;
 pub use kernel::*;
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 mod builds;
 mod conversations;
 mod database;

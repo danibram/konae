@@ -112,7 +112,7 @@ pub fn migrate(root: &Path) -> Result<()> {
     let integrity = konae_backup::sqlite_files::integrity_check(&transaction)?;
     ensure!(integrity == "ok", "Consolidated installation failed integrity_check: {integrity}");
     ensure!(
-        !transaction.prepare("PRAGMA foreign_key_check")?.query([])?.next()?.is_some(),
+        transaction.prepare("PRAGMA foreign_key_check")?.query([])?.next()?.is_none(),
         "Consolidated installation has foreign key violations."
     );
     transaction.execute_batch("CREATE TABLE __konae_installation_migration(version INTEGER PRIMARY KEY); INSERT INTO __konae_installation_migration VALUES(1)")?;
@@ -202,6 +202,54 @@ fn copy_source(target: &Connection, path: &Path) -> Result<()> {
     }
     source.execute_batch("ROLLBACK")?;
     Ok(())
+}
+
+pub struct OfflineStore {
+    _lock: crate::file_store::KernelLock,
+    _recovery: crate::app_recovery::AppRecovery,
+}
+
+pub async fn offline(root: &Path) -> Result<OfflineStore> {
+    let lock = crate::file_store::hold_kernel_lock(root)?;
+    let config = crate::app_recovery::StorageConfig::settled(root).await?;
+    crate::app_recovery::storage::validate_admission(root, config.as_ref())?;
+    if let Some(config) = &config {
+        config.require_enforced_conditions().await?;
+    }
+    if config.as_ref().is_none_or(|config| config.bootstrap) {
+        migrate(root)?;
+        drop(open(root)?);
+        super::source_objects::bootstrap_all(root).await?;
+        if let Some(config) = config.as_ref() {
+            super::configuration::preserve(root, config).await?;
+        }
+    }
+    let recovery = crate::app_recovery::AppRecovery::default();
+    crate::app_recovery::start_installation(root, &recovery, konae_backup::database_log::HeadClaim::WhenFree).await?;
+    if let Some(config) = config.as_ref()
+        && crate::installation::historical_restore::resume(root, &recovery, config).await?
+    {
+        anyhow::bail!("Historical restore completed. Repeat the command with the recovered installation.");
+    }
+    if let Some(config) = config.as_ref() {
+        super::configuration::restore(root, config).await?;
+    }
+    Ok(OfflineStore { _lock: lock, _recovery: recovery })
+}
+
+pub(crate) fn retire_recovered_work(
+    root: &Path,
+    installation: &super::Installation,
+    views: &crate::usage::PendingViews,
+) -> Result<()> {
+    let mut db = open(root)?;
+    let tx = db.transaction()?;
+    crate::app_data::clear_existing_tables(&tx, &["transfers", "app_oauth_codes", "app_oauth_tokens"])?;
+    (installation.retire_work)(&tx)?;
+    super::mail::retire_inflight_after_recovery(&tx)?;
+    views.resume(&tx)?;
+    tx.commit()?;
+    db.verify_read()
 }
 #[cfg(test)]
 mod tests {
@@ -303,52 +351,4 @@ mod tests {
         assert_eq!(tokio::time::timeout(Duration::from_secs(5), owner_read).await??, "protected");
         Ok(())
     }
-}
-
-pub struct OfflineStore {
-    _lock: crate::file_store::KernelLock,
-    _recovery: crate::app_recovery::AppRecovery,
-}
-
-pub async fn offline(root: &Path) -> Result<OfflineStore> {
-    let lock = crate::file_store::hold_kernel_lock(root)?;
-    let config = crate::app_recovery::StorageConfig::settled(root).await?;
-    crate::app_recovery::storage::validate_admission(root, config.as_ref())?;
-    if let Some(config) = &config {
-        config.require_enforced_conditions().await?;
-    }
-    if config.as_ref().is_none_or(|config| config.bootstrap) {
-        migrate(root)?;
-        drop(open(root)?);
-        super::source_objects::bootstrap_all(root).await?;
-        if let Some(config) = config.as_ref() {
-            super::configuration::preserve(root, config).await?;
-        }
-    }
-    let recovery = crate::app_recovery::AppRecovery::default();
-    crate::app_recovery::start_installation(root, &recovery, konae_backup::database_log::HeadClaim::WhenFree).await?;
-    if let Some(config) = config.as_ref() {
-        if crate::installation::historical_restore::resume(root, &recovery, config).await? {
-            anyhow::bail!("Historical restore completed. Repeat the command with the recovered installation.");
-        }
-    }
-    if let Some(config) = config.as_ref() {
-        super::configuration::restore(root, config).await?;
-    }
-    Ok(OfflineStore { _lock: lock, _recovery: recovery })
-}
-
-pub(crate) fn retire_recovered_work(
-    root: &Path,
-    installation: &super::Installation,
-    views: &crate::usage::PendingViews,
-) -> Result<()> {
-    let mut db = open(root)?;
-    let tx = db.transaction()?;
-    crate::app_data::clear_existing_tables(&tx, &["transfers", "app_oauth_codes", "app_oauth_tokens"])?;
-    (installation.retire_work)(&tx)?;
-    super::mail::retire_inflight_after_recovery(&tx)?;
-    views.resume(&tx)?;
-    tx.commit()?;
-    db.verify_read()
 }

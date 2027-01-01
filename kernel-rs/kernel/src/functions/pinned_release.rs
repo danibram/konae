@@ -46,18 +46,20 @@ pub(super) fn release_digest(deployment: &Deployment) -> Arc<str> {
     let published = deployment.server.as_ref().unwrap();
     {
         let map = pinned();
-        if let Some(entry) = map.get(&deployment.id) {
-            if entry.version == deployment.artifact_version && entry.published == *published {
-                return entry.digest.clone();
-            }
+        if let Some(entry) = map.get(&deployment.id)
+            && entry.version == deployment.artifact_version
+            && entry.published == *published
+        {
+            return entry.digest.clone();
         }
     }
     let digest: Arc<str> = digest_of(published).into();
     let mut map = pinned();
-    if let Some(entry) = map.get(&deployment.id) {
-        if entry.version == deployment.artifact_version && entry.published == *published {
-            return entry.digest.clone();
-        }
+    if let Some(entry) = map.get(&deployment.id)
+        && entry.version == deployment.artifact_version
+        && entry.published == *published
+    {
+        return entry.digest.clone();
     }
     map.insert(
         deployment.id.clone(),
@@ -154,10 +156,11 @@ fn cached_bundles_for_release(deployment: &Deployment, published: &Published) ->
 
 fn entry_digest(deployment: &Deployment, published: &Published) -> Arc<str> {
     let map = pinned();
-    if let Some(entry) = map.get(&deployment.id) {
-        if entry.version == deployment.artifact_version && entry.published == *published {
-            return entry.digest.clone();
-        }
+    if let Some(entry) = map.get(&deployment.id)
+        && entry.version == deployment.artifact_version
+        && entry.published == *published
+    {
+        return entry.digest.clone();
     }
     digest_of(published).into()
 }
@@ -182,13 +185,13 @@ fn stamp(path: &Path) -> anyhow::Result<Option<ManifestStamp>> {
     {
         use std::os::unix::fs::MetadataExt;
         let metadata = std::fs::symlink_metadata(path)?;
-        return Ok(Some(ManifestStamp {
+        Ok(Some(ManifestStamp {
             dev: metadata.dev(),
             ino: metadata.ino(),
             len: metadata.len(),
             mtime_ns: unix_ns(metadata.mtime(), metadata.mtime_nsec()),
             ctime_ns: unix_ns(metadata.ctime(), metadata.ctime_nsec()),
-        }));
+        }))
     }
     #[cfg(not(unix))]
     {

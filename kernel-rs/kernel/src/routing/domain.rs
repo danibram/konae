@@ -160,10 +160,10 @@ pub fn read_record(state: &AppState, id: &str) -> Option<Record> {
 }
 
 fn update_index(index: &mut Index, id: &str, previous: Option<Record>, record: Option<&Record>) {
-    if let Some(previous) = previous {
-        if index.get(&previous.hostname).is_some_and(|(holder, _)| holder == id) {
-            index.remove(&previous.hostname);
-        }
+    if let Some(previous) = previous
+        && index.get(&previous.hostname).is_some_and(|(holder, _)| holder == id)
+    {
+        index.remove(&previous.hostname);
     }
     if let Some(record) = record {
         index.insert(record.hostname.clone(), (id.to_owned(), record.verified));
@@ -216,12 +216,12 @@ async fn ensure_free(state: &AppState, id: &str, hostname: &str) -> Result<()> {
     let holder = RECORDS.with_index(state, |index| {
         index.get(hostname).filter(|(holder, verified)| *verified && holder != id).map(|(holder, _)| holder.clone())
     });
-    if let Some(holder) = holder {
-        if crate::deployments::deployment_exists(state, &holder).await {
-            bail!(
-                "{hostname} already serves another Deployment on this installation. Clear it there with domain_clear first."
-            );
-        }
+    if let Some(holder) = holder
+        && crate::deployments::deployment_exists(state, &holder).await
+    {
+        bail!(
+            "{hostname} already serves another Deployment on this installation. Clear it there with domain_clear first."
+        );
     }
     Ok(())
 }
@@ -790,7 +790,7 @@ mod tests {
         let original = "notes.example.org";
         set(&state, &deployment, original, Ok(server)).await.unwrap();
         let claim = read_record(&state, &deployment.id).unwrap();
-        let proof = TxtProof::from_answer(&deployment.id, &claim, &[claim.token.clone()]).unwrap();
+        let proof = TxtProof::from_answer(&deployment.id, &claim, std::slice::from_ref(&claim.token)).unwrap();
 
         let changed = "shop.example.org";
         set(&state, &deployment, changed, Ok(server)).await.unwrap();

@@ -43,11 +43,11 @@ pub(crate) async fn persist_deployment_in_switch(
         if protected {
             state.app_recovery.publish_app_cut(state, id).await?;
         }
-        if let Some(publication) = publication {
-            if let Err(failure) = publication.confirm(state) {
-                state.app_recovery.reopen_from_history(id);
-                return Err(failure);
-            }
+        if let Some(publication) = publication
+            && let Err(failure) = publication.confirm(state)
+        {
+            state.app_recovery.reopen_from_history(id);
+            return Err(failure);
         }
         Ok(())
     }

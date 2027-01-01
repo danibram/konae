@@ -872,29 +872,28 @@ async fn commit(
     let final_seq = *accepted.last().unwrap_or(&last_seq);
     let mut checkpoint_stored = false;
     let mut checkpoint_bytes_added = 0_i64;
-    if refusal.is_none() {
-        if let Some(checkpoint) = input.checkpoint {
-            if checkpoint.id.is_empty() || checkpoint.id.len() > 128 {
-                return Err(fail(StatusCode::BAD_REQUEST, "Atomic checkpoint ID is invalid."));
-            }
-            let checkpoint_payload = checkpoint.payload.get().to_owned();
-            if checkpoint_payload.len() > 256 * 1024 {
-                return Err(fail(StatusCode::PAYLOAD_TOO_LARGE, "Atomic checkpoint metadata exceeds 256 KiB."));
-            }
-            if total.saturating_add(total_added).saturating_add(checkpoint_payload.len() as i64) > OWNER_METADATA_LIMIT
-            {
-                return Err(fail(
-                    StatusCode::INSUFFICIENT_STORAGE,
-                    "Owner conversation metadata quota is 16 MiB. Delete or download conversations before writing more.",
-                ));
-            }
-            let refs = checkpoint_blob_refs(&checkpoint.payload)?;
-            require_checkpoint_blobs(&tx, &owner, &project, &conversation, &refs)?;
-            if let Err(e)=tx.execute("INSERT INTO conversation_checkpoints(conversation,checkpoint_id,seq,payload,byte_size,created_at) VALUES(?1,?2,?3,?4,?5,?6)",params![conversation,checkpoint.id,final_seq,checkpoint_payload,checkpoint_payload.len() as i64,now]){return Err(fail(StatusCode::CONFLICT,&format!("Atomic checkpoint already exists or could not be stored: {e}")))}
-            checkpoint_bytes_added = checkpoint_payload.len() as i64;
-            record_checkpoint_blobs(&tx, &conversation, &refs).map_err(internal)?;
-            checkpoint_stored = true;
+    if refusal.is_none()
+        && let Some(checkpoint) = input.checkpoint
+    {
+        if checkpoint.id.is_empty() || checkpoint.id.len() > 128 {
+            return Err(fail(StatusCode::BAD_REQUEST, "Atomic checkpoint ID is invalid."));
         }
+        let checkpoint_payload = checkpoint.payload.get().to_owned();
+        if checkpoint_payload.len() > 256 * 1024 {
+            return Err(fail(StatusCode::PAYLOAD_TOO_LARGE, "Atomic checkpoint metadata exceeds 256 KiB."));
+        }
+        if total.saturating_add(total_added).saturating_add(checkpoint_payload.len() as i64) > OWNER_METADATA_LIMIT {
+            return Err(fail(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "Owner conversation metadata quota is 16 MiB. Delete or download conversations before writing more.",
+            ));
+        }
+        let refs = checkpoint_blob_refs(&checkpoint.payload)?;
+        require_checkpoint_blobs(&tx, &owner, &project, &conversation, &refs)?;
+        if let Err(e)=tx.execute("INSERT INTO conversation_checkpoints(conversation,checkpoint_id,seq,payload,byte_size,created_at) VALUES(?1,?2,?3,?4,?5,?6)",params![conversation,checkpoint.id,final_seq,checkpoint_payload,checkpoint_payload.len() as i64,now]){return Err(fail(StatusCode::CONFLICT,&format!("Atomic checkpoint already exists or could not be stored: {e}")))}
+        checkpoint_bytes_added = checkpoint_payload.len() as i64;
+        record_checkpoint_blobs(&tx, &conversation, &refs).map_err(internal)?;
+        checkpoint_stored = true;
     }
     let receipt = json!({"requestId":input.request_id,"stored":accepted.len(),"sequences":accepted,"lastSeq":final_seq,"refused":refusal,"checkpointStored":checkpoint_stored});
     let receipt_text = serde_json::to_string(&receipt).unwrap();
@@ -1665,6 +1664,7 @@ mod tests {
         authority.port().map(|port| format!("{host}:{port}")).unwrap_or_else(|| host.to_owned())
     }
 
+    #[expect(clippy::too_many_arguments)]
     async fn owner_request(
         state: &AppState,
         konae: &Konae,
@@ -1692,6 +1692,7 @@ mod tests {
             .unwrap()
     }
 
+    #[expect(clippy::too_many_arguments)]
     async fn call(
         state: &AppState,
         konae: &Konae,
@@ -1723,6 +1724,7 @@ mod tests {
         serde_json::from_slice(&bytes).unwrap_or(Value::Null)
     }
 
+    #[expect(clippy::too_many_arguments)]
     async fn authorize_agent_mcp_call(
         state: &Konae,
         owner: &str,

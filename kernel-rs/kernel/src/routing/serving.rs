@@ -141,22 +141,22 @@ async fn serve_deployment(
     {
         return response;
     }
-    if let Some(address) = &address {
-        if matches!(path.as_str(), "robots.txt" | "sitemap.xml") {
-            let resource = read_artifact(&state, &deployment, &path).await;
-            if let Err(failure) = &resource
-                && remote_failure(failure)
-            {
-                return error(StatusCode::SERVICE_UNAVAILABLE, "Published asset unavailable.");
-            }
-            if path == "robots.txt" {
-                return seo::robots_response(&deployment, &path, resource.ok(), address, &headers, &cache, navigation)
-                    .unwrap();
-            }
-            return seo::sitemap_response(&state, &deployment, &path, resource.ok(), address, &headers, &cache)
-                .await
+    if let Some(address) = &address
+        && matches!(path.as_str(), "robots.txt" | "sitemap.xml")
+    {
+        let resource = read_artifact(&state, &deployment, &path).await;
+        if let Err(failure) = &resource
+            && remote_failure(failure)
+        {
+            return error(StatusCode::SERVICE_UNAVAILABLE, "Published asset unavailable.");
+        }
+        if path == "robots.txt" {
+            return seo::robots_response(&deployment, &path, resource.ok(), address, &headers, &cache, navigation)
                 .unwrap();
         }
+        return seo::sitemap_response(&state, &deployment, &path, resource.ok(), address, &headers, &cache)
+            .await
+            .unwrap();
     }
     for candidate in candidates {
         let result = read_artifact(&state, &deployment, &candidate).await;

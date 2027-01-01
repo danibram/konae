@@ -25,7 +25,7 @@ pub(crate) use index::{invalidate_file_index, invalidate_file_indexes};
 pub(crate) use policy::FileReader;
 pub(crate) use policy::{INVALID_FOLDER, valid_folder};
 pub use policy::{app_user_files, file_owner, file_readable, file_view, file_visibility, valid_file_id};
-pub use read::{FILE_CACHE_CONTROL, requested_range, serve_file, served_type};
+pub use read::{FILE_CACHE_CONTROL, RangeNotSatisfiable, requested_range, serve_file, served_type};
 pub(crate) use read::{FileReadError, FileReads, OpenFile};
 pub(crate) use save::{FileSave, FileSaveOptions, SaveError};
 #[cfg(any(test, feature = "testing"))]

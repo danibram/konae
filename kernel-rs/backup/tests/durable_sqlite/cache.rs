@@ -6,9 +6,11 @@ use aws_smithy_runtime_api::client::{
 };
 use std::{collections::HashMap, fs, sync::Mutex};
 
+type TaggedBody = (String, Vec<u8>);
+
 #[derive(Clone, Debug, Default)]
 struct Objects {
-    store: Arc<Mutex<HashMap<String, (String, Vec<u8>)>>>,
+    store: Arc<Mutex<HashMap<String, TaggedBody>>>,
     app_data: Arc<Mutex<Vec<String>>>,
 }
 

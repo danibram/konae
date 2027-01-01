@@ -68,10 +68,10 @@ async fn change(state: &AppState, headers: &HeaderMap, id: &str, change: Change<
         }
     };
     index.publish().await?;
-    if matches!(change, Change::Delete) {
-        if let Err(e) = state.files.store.delete(&deployment.id, id).await {
-            eprintln!("konae: could not remove the bytes of deleted file {id}: {e:#}");
-        }
+    if matches!(change, Change::Delete)
+        && let Err(e) = state.files.store.delete(&deployment.id, id).await
+    {
+        eprintln!("konae: could not remove the bytes of deleted file {id}: {e:#}");
     }
     Ok(Json(json!({"result": result})))
 }

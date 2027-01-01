@@ -111,7 +111,7 @@ pub struct InvocationConfig {
 
 pub enum Admission {
     Replay(Failure),
-    Run(Invocation),
+    Run(Box<Invocation>),
 }
 
 pub(super) fn required_receipt_key<K: AsRef<str>>(key: Option<K>) -> Result<K> {
@@ -131,7 +131,7 @@ enum ReceiptSchema {
 }
 
 pub(super) fn lookup_receipt(
-    database: &PathBuf,
+    database: &std::path::Path,
     actor: Option<&str>,
     function_name: &str,
     key: &str,
@@ -301,7 +301,7 @@ fn admit_inner(
             return Ok(Admission::Replay(Failure::replay()));
         }
     }
-    Ok(Admission::Run(invocation))
+    Ok(Admission::Run(Box::new(invocation)))
 }
 
 impl Invocation {
@@ -560,7 +560,7 @@ impl RequestConnection {
     }
 
     fn open(
-        path: &PathBuf,
+        path: &std::path::Path,
         read_only: bool,
         verify_read_response: bool,
         allow_pool: bool,

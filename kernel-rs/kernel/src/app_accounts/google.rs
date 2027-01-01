@@ -361,7 +361,8 @@ fn take_flow(
     browser: Option<&str>,
     now: i64,
 ) -> std::result::Result<Flow, &'static str> {
-    let row: Option<(String, String, String, String, String, String, String, i64, String)> = db
+    type FlowRow = (String, String, String, String, String, String, String, i64, String);
+    let row: Option<FlowRow> = db
         .query_row(
             "SELECT browser_hash, deployment_id, app_origin, nonce, verifier, intent, intent_value, expires_at, return_to
              FROM google_flows WHERE state_hash = ?1",
@@ -1033,7 +1034,8 @@ mod tests {
     #[tokio::test]
     async fn a_forged_expired_foreign_mismatched_or_unverified_token_is_refused() {
         let mut fixture = fixture(SignupMode::Open).await;
-        let cases: Vec<(&str, &'static str, Box<dyn FnOnce(&mut Value)>)> = vec![
+        type Forge = Box<dyn FnOnce(&mut Value)>;
+        let cases: Vec<(&str, &'static str, Forge)> = vec![
             ("unknown key", "someone-else", Box::new(|_| {})),
             ("expired", "local-test", Box::new(|c| c["exp"] = json!(auth::now_seconds() - 1))),
             (

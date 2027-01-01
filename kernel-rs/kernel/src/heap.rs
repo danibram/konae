@@ -88,10 +88,10 @@ fn detected_memory_ceiling() -> Option<u64> {
             .and_then(|(membership, mounts)| {
                 cgroup_memory_limit(&membership, &mounts, |path| std::fs::read_to_string(path).ok())
             });
-        return match (physical, cgroup) {
+        match (physical, cgroup) {
             (Some(physical), Some(cgroup)) => Some(physical.min(cgroup)),
             (physical, cgroup) => physical.or(cgroup),
-        };
+        }
     }
     #[cfg(not(target_os = "linux"))]
     physical

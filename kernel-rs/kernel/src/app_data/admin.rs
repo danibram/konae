@@ -56,10 +56,10 @@ pub async fn admin_database_with(
     if let Err(failure) = admission {
         return error(StatusCode::CONFLICT, &failure.to_string());
     }
-    if !matches!(operation, "list-backups" | "restore-backup") {
-        if let Err(refused) = modules::require_on(&deployment.modules, "actions") {
-            return refusal_error(&refused);
-        }
+    if !matches!(operation, "list-backups" | "restore-backup")
+        && let Err(refused) = modules::require_on(&deployment.modules, "actions")
+    {
+        return refusal_error(&refused);
     }
     if operation == "restore-backup" {
         let prepared = match BackupRestore::prepare(

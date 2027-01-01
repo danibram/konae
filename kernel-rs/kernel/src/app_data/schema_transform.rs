@@ -344,10 +344,10 @@ pub fn plan(connection: &Connection, definition: &Definition) -> Result<Plan, Re
     let history = load_history(connection)?;
     let current_fingerprint = fingerprint(connection)?;
     validate_history_prefix(definition, &history)?;
-    if let Some(stored) = history.fingerprint.as_deref() {
-        if stored != current_fingerprint {
-            return Err(history_error("The current SQLite schema does not match its transformation journal."));
-        }
+    if let Some(stored) = history.fingerprint.as_deref()
+        && stored != current_fingerprint
+    {
+        return Err(history_error("The current SQLite schema does not match its transformation journal."));
     }
     let applied_count = history.entries.len();
     let mut transitions = Vec::new();
@@ -406,12 +406,11 @@ fn validate_history_prefix(definition: &Definition, history: &HistoryState) -> R
             )));
         }
     }
-    if let Some(head) = history.head_id.as_deref() {
-        if definition.transitions.get(history.entries.len().saturating_sub(1)).map(|item| item.id.as_str())
+    if let Some(head) = history.head_id.as_deref()
+        && definition.transitions.get(history.entries.len().saturating_sub(1)).map(|item| item.id.as_str())
             != Some(head)
-        {
-            return Err(history_error("The transformation history head is missing from schema-transforms.json."));
-        }
+    {
+        return Err(history_error("The transformation history head is missing from schema-transforms.json."));
     }
     Ok(())
 }

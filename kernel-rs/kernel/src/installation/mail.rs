@@ -605,10 +605,10 @@ impl MailQueue {
                 "This address has received the most account emails allowed today. Try again tomorrow.".into(),
             ));
         }
-        if let Some(client) = &client {
-            if requests("client", client, at - 3_600_000)? >= limits.client_per_hour {
-                return Err(AuthError::MailLimit("Too many email requests from this network. Try again later.".into()));
-            }
+        if let Some(client) = &client
+            && requests("client", client, at - 3_600_000)? >= limits.client_per_hour
+        {
+            return Err(AuthError::MailLimit("Too many email requests from this network. Try again later.".into()));
         }
         check_job_budget(&transaction, "main", limits, admission.scope, admission.creator, at)?;
         let counted = [("recipient", &recipient), ("recipient-scope", &recipient_in_scope)];
@@ -1202,13 +1202,12 @@ fn check_job_budget(
             "This installation has sent its daily allowance of account emails. Try again tomorrow.".into(),
         ));
     }
-    if let Some(creator) = creator {
-        if count("AND creator = ?2", Some(creator))? >= limits.creator_per_day {
-            return Err(AuthError::MailLimit(
-                "The apps of this creator have sent their daily allowance of account emails. Try again tomorrow."
-                    .into(),
-            ));
-        }
+    if let Some(creator) = creator
+        && count("AND creator = ?2", Some(creator))? >= limits.creator_per_day
+    {
+        return Err(AuthError::MailLimit(
+            "The apps of this creator have sent their daily allowance of account emails. Try again tomorrow.".into(),
+        ));
     }
     if scope.starts_with("deployment:") && count("AND scope = ?2", Some(scope))? >= limits.app_per_day {
         return Err(AuthError::MailLimit(
@@ -1563,11 +1562,10 @@ async fn resend_events(State(state): State<AppState>, headers: HeaderMap, body: 
             "INSERT INTO provider_events(id, type, email_id, received_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO NOTHING",
             params![id, kind, email_id, now()],
         )?;
-        if inserted == 1 {
-            if let Some(email_id) = &email_id {
+        if inserted == 1
+            && let Some(email_id) = &email_id {
                 advance(&transaction, email_id, &kind)?;
             }
-        }
         transaction.commit()?;
         Ok(inserted == 1) }).await;
     match result {
@@ -1778,6 +1776,8 @@ mod tests {
         fixture_with(transport, Limits::default()).await
     }
 
+    type JobRow = (String, String, i64, Option<String>, Option<String>, bool);
+
     impl Fixture {
         fn queue(&self) -> Arc<MailQueue> {
             self.state.accounts.queue.clone().unwrap()
@@ -1788,7 +1788,7 @@ mod tests {
         fn db(&self) -> Connection {
             Connection::open(self.root.join(MAIL_DATABASE)).unwrap()
         }
-        fn jobs(&self) -> Vec<(String, String, i64, Option<String>, Option<String>, bool)> {
+        fn jobs(&self) -> Vec<JobRow> {
             let db = self.db();
             let mut statement = db
 .prepare("SELECT id, state, attempts, provider_id, error_kind, link_sealed IS NOT NULL FROM jobs ORDER BY created_at, rowid").unwrap();

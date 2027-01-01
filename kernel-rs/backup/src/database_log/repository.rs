@@ -926,6 +926,8 @@ struct SealedPut {
     plaintext_sha256: String,
 }
 
+type Envelope = (String, Vec<u8>, Vec<u8>);
+
 impl Repository {
     pub fn new(
         client: Client,
@@ -2664,7 +2666,7 @@ impl Repository {
         Ok(self.get_envelope(key, limit).await?.map(|(etag, plaintext, _)| (etag, plaintext)))
     }
 
-    fn cached_envelope(&self, key: &str, limit: usize) -> Result<Option<(String, Vec<u8>, Vec<u8>)>> {
+    fn cached_envelope(&self, key: &str, limit: usize) -> Result<Option<Envelope>> {
         if let Some(objects) = &self.copy_objects
             && let Some((etag, ciphertext)) = objects.read(&objects.name(&self.bucket, &self.scope, key))
             && ciphertext.len() <= limit + ENVELOPE_BYTES
@@ -2675,7 +2677,7 @@ impl Repository {
         Ok(None)
     }
 
-    async fn get_envelope(&self, key: &str, limit: usize) -> Result<Option<(String, Vec<u8>, Vec<u8>)>> {
+    async fn get_envelope(&self, key: &str, limit: usize) -> Result<Option<Envelope>> {
         if let Some(saved) = &self.saved {
             let envelope = saved.get(key).with_context(|| format!("The copy has no durable object {key}."))?;
             let ciphertext = std::fs::read(&envelope.path)?;
@@ -2693,10 +2695,10 @@ impl Repository {
         }
         let name = objects.name(&self.bucket, &self.scope, key);
         let fetched = self.fetch_envelope(key, limit, None).await?;
-        if let Some((etag, _, ciphertext)) = &fetched {
-            if let Err(error) = objects.keep(&name, etag, ciphertext) {
-                eprintln!("The next copy will download {key} again: {error:#}");
-            }
+        if let Some((etag, _, ciphertext)) = &fetched
+            && let Err(error) = objects.keep(&name, etag, ciphertext)
+        {
+            eprintln!("The next copy will download {key} again: {error:#}");
         }
         Ok(fetched)
     }
@@ -2740,12 +2742,7 @@ impl Repository {
         Ok(Some(plain))
     }
 
-    async fn fetch_envelope(
-        &self,
-        key: &str,
-        limit: usize,
-        trace: Option<HeadTrace>,
-    ) -> Result<Option<(String, Vec<u8>, Vec<u8>)>> {
+    async fn fetch_envelope(&self, key: &str, limit: usize, trace: Option<HeadTrace>) -> Result<Option<Envelope>> {
         let request = self.client.get_object().bucket(&self.bucket);
         let request = match UploadBlock::parse(key) {
             Some(block) => {

@@ -67,9 +67,7 @@ fn query_reason(tokens: &[SqlTok]) -> Option<&'static str> {
     if tokens.iter().any(|token| token.is_word("OVER")) {
         return Some("uses OVER, which keeps one result row per stored row, and has no LIMIT.");
     }
-    let Some(from) = top.iter().position(|token| token.is_word("FROM")) else {
-        return None;
-    };
+    let from = top.iter().position(|token| token.is_word("FROM"))?;
     for pair in top.windows(2) {
         if pair[0].is_word("GROUP") && pair[1].is_word("BY") {
             return Some("groups rows and has no LIMIT, so the result can grow with the data.");

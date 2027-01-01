@@ -22,19 +22,19 @@ pub(crate) fn action_entries(source: &[u8]) -> Option<serde_json::Map<String, Va
 pub fn read(source: &str) -> anyhow::Result<ActionProgram> {
     let value: Value =
         serde_json::from_str(source).map_err(|error_value| anyhow::anyhow!("Invalid actions.json: {error_value}"))?;
-    if value["version"] == 1 {
-        if let Some(actions) = value["actions"].as_object().filter(|actions| actions.len() <= MAX_ACTIONS) {
-            let mut names = actions.keys().collect::<Vec<_>>();
-            names.sort();
-            check_names(&names)?;
-            for (at, name) in names.iter().enumerate() {
-                if let Err(refused) = check_types(name, &actions[*name]) {
-                    for earlier in &names[..at] {
-                        let action: ActionDefinition = serde_json::from_value(actions[*earlier].clone())?;
-                        crate::validate_action(earlier, &action)?;
-                    }
-                    return Err(refused.into());
+    if value["version"] == 1
+        && let Some(actions) = value["actions"].as_object().filter(|actions| actions.len() <= MAX_ACTIONS)
+    {
+        let mut names = actions.keys().collect::<Vec<_>>();
+        names.sort();
+        check_names(&names)?;
+        for (at, name) in names.iter().enumerate() {
+            if let Err(refused) = check_types(name, &actions[*name]) {
+                for earlier in &names[..at] {
+                    let action: ActionDefinition = serde_json::from_value(actions[*earlier].clone())?;
+                    crate::validate_action(earlier, &action)?;
                 }
+                return Err(refused.into());
             }
         }
     }

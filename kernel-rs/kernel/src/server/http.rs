@@ -502,10 +502,10 @@ pub async fn health(State(state): State<AppState>) -> impl IntoResponse {
 
 pub fn same_origin(headers: &HeaderMap) -> bool {
     let host = header_text(headers, header::HOST);
-    if let Some(site) = header_text(headers, "sec-fetch-site") {
-        if site == "cross-site" {
-            return false;
-        }
+    if let Some(site) = header_text(headers, "sec-fetch-site")
+        && site == "cross-site"
+    {
+        return false;
     }
     match (header_text(headers, header::ORIGIN), host) {
         (Some(origin), Some(host)) => url::Url::parse(origin).ok().is_some_and(|origin| {

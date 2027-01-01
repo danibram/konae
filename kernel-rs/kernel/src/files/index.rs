@@ -242,10 +242,10 @@ pub(super) async fn find_file_metadata(state: &AppState, deployment: &str, id: &
         return Ok(None);
     };
     let version = file.metadata().await.ok().and_then(|metadata| index_version(&metadata));
-    if let Some(version) = version {
-        if let Some(file) = cached_file(&path, version, id) {
-            return Ok(file);
-        }
+    if let Some(version) = version
+        && let Some(file) = cached_file(&path, version, id)
+    {
+        return Ok(file);
     }
     let mut bytes = Vec::new();
     tokio::io::AsyncReadExt::read_to_end(&mut file, &mut bytes).await?;

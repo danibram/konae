@@ -46,15 +46,15 @@ pub fn validate_declarations(name: &str, action: &ActionDefinition) -> std::resu
     if action.kind != "signal" {
         sql_rules::check_statement(name, action)?;
     }
-    if action.kind == "query" {
-        if let Some(reason) = unbounded_query_reason(&action.statement) {
-            return Err(refusal::refuse(
-                "query.limit-missing",
-                format!(
-                    "Action {name} {reason} Add a LIMIT. A total (count, sum, avg, min or max) with no GROUP BY does not need one."
-                ),
-            ));
-        }
+    if action.kind == "query"
+        && let Some(reason) = unbounded_query_reason(&action.statement)
+    {
+        return Err(refusal::refuse(
+            "query.limit-missing",
+            format!(
+                "Action {name} {reason} Add a LIMIT. A total (count, sum, avg, min or max) with no GROUP BY does not need one."
+            ),
+        ));
     }
     usage::declaration(name, action)?;
     http::binding(name, action)?;

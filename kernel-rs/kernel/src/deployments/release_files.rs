@@ -49,10 +49,10 @@ pub(crate) fn swap_database_with(
 ) -> std::io::Result<()> {
     std::fs::rename(live, replaced)?;
     for (from, to) in wal_sidecars(live).zip(wal_sidecars(replaced)) {
-        if from.exists() {
-            if let Err(failure) = std::fs::rename(&from, to) {
-                return Err(undone(failure, put_moved_files_back(live, replaced)));
-            }
+        if from.exists()
+            && let Err(failure) = std::fs::rename(&from, to)
+        {
+            return Err(undone(failure, put_moved_files_back(live, replaced)));
         }
     }
     between_renames();

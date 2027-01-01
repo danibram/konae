@@ -66,7 +66,7 @@ impl Fixture {
     }
     fn run(&self, key: &str) -> Invocation {
         match admit(self.config("POST", key), budget()).unwrap() {
-            Admission::Run(invocation) => invocation,
+            Admission::Run(invocation) => *invocation,
             Admission::Replay(_) => panic!("unexpected replay"),
         }
     }

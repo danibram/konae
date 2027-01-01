@@ -667,7 +667,8 @@ pub(crate) fn restore_revocation(db: &Connection, invitation: &str) -> Result<us
 }
 
 fn revoke(tx: &Connection, invitation: &str) -> Result<Value, Refusal> {
-    let row: Option<(String, String, Option<String>, Option<String>, bool)> = tx
+    type InvitationRow = (String, String, Option<String>, Option<String>, bool);
+    let row: Option<InvitationRow> = tx
         .query_row(
             "SELECT email, state, token_hash, user_id, created_user FROM app_invitations WHERE id = ?1",
             [invitation],

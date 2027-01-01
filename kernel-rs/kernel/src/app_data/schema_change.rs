@@ -743,10 +743,10 @@ fn column_definition(sql: &str, column: &str) -> Option<String> {
         match token.text.as_str() {
             "(" => depth += 1,
             ")" | "," if depth == 1 => {
-                if let Some(first) = tokens.get(start).filter(|first| first.text == column.to_lowercase()) {
-                    if index > start {
-                        return Some(sql[first.start..tokens[index - 1].end].to_owned());
-                    }
+                if let Some(first) = tokens.get(start).filter(|first| first.text == column.to_lowercase())
+                    && index > start
+                {
+                    return Some(sql[first.start..tokens[index - 1].end].to_owned());
                 }
                 if token.text == ")" {
                     return None;

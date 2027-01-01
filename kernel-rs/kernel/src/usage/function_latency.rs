@@ -125,6 +125,17 @@ pub(super) fn prune_actions(db: &Connection, now: u64) -> Result<()> {
     prune_samples(db, now, Samples::Action)
 }
 
+#[derive(Default)]
+struct ActionSamples {
+    duration: Vec<i64>,
+    sqlite: Vec<i64>,
+    rows_read: u64,
+    rows_written: u64,
+    reply_bytes: u64,
+    errors: BTreeMap<String, u64>,
+    last_at: i64,
+}
+
 pub(super) fn read_actions(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<Value> {
     let empty = json!({"series": [], "maxSamples": MAX_SAMPLES, "seriesLimit": MAX_SERIES, "seriesTruncated": false, "retainedOnly": true});
     let Some(db) = snapshot else {
@@ -136,26 +147,23 @@ pub(super) fn read_actions(snapshot: Option<&Connection>, from: i64, to: i64) ->
     let (pruned, retained_from) = Samples::Action.retention_bounds(db)?;
     let mut query = db.prepare("SELECT action,version,origin,duration_us,sqlite_us,rows_read,rows_written,reply_bytes,error_code,at FROM function_action_latency WHERE at >= ?1 AND at < ?2 ORDER BY id DESC LIMIT ?3")?;
     let mut rows = query.query(params![from, to, MAX_SAMPLES])?;
-    let mut groups: BTreeMap<
-        (String, String, String),
-        (Vec<i64>, Vec<i64>, u64, u64, u64, BTreeMap<String, u64>, i64),
-    > = BTreeMap::new();
+    let mut groups: BTreeMap<(String, String, String), ActionSamples> = BTreeMap::new();
     let mut sample_count = 0u64;
     while let Some(row) = rows.next()? {
         sample_count += 1;
         let key = (row.get(0)?, row.get(1)?, row.get(2)?);
         let group = groups.entry(key).or_default();
-        group.0.push(row.get(3)?);
-        group.1.push(row.get(4)?);
-        group.2 += row.get::<_, Option<i64>>(5)?.unwrap_or(0).max(0) as u64;
-        group.3 += row.get::<_, Option<i64>>(6)?.unwrap_or(0).max(0) as u64;
-        group.4 += row.get::<_, Option<i64>>(7)?.unwrap_or(0).max(0) as u64;
+        group.duration.push(row.get(3)?);
+        group.sqlite.push(row.get(4)?);
+        group.rows_read += row.get::<_, Option<i64>>(5)?.unwrap_or(0).max(0) as u64;
+        group.rows_written += row.get::<_, Option<i64>>(6)?.unwrap_or(0).max(0) as u64;
+        group.reply_bytes += row.get::<_, Option<i64>>(7)?.unwrap_or(0).max(0) as u64;
         if let Some(code) = row.get::<_, Option<String>>(8)? {
-            *group.5.entry(code).or_default() += 1;
+            *group.errors.entry(code).or_default() += 1;
         }
-        group.6 = group.6.max(row.get(9)?);
+        group.last_at = group.last_at.max(row.get(9)?);
     }
-    let mut series: Vec<Value> = groups.into_iter().map(|((action,version,origin),(mut duration,mut sqlite,rows_read,rows_written,reply_bytes,errors,last_at))|
+    let mut series: Vec<Value> = groups.into_iter().map(|((action,version,origin),ActionSamples { mut duration, mut sqlite, rows_read, rows_written, reply_bytes, errors, last_at })|
         json!({"action":action,"version":version,"origin":origin,"samples":duration.len(),"duration":percentiles(&mut duration),"sqlite":percentiles(&mut sqlite),"rowsRead":rows_read,"rowsWritten":rows_written,"replyBytes":reply_bytes,"errors":errors,"lastAt":last_at})).collect();
     series.sort_by_key(|value| std::cmp::Reverse(value["lastAt"].as_i64().unwrap_or_default()));
     let truncated = series.len() > MAX_SERIES;
@@ -633,8 +641,7 @@ mod tests {
         second.sqlite = Duration::from_micros(60);
         second.rows_read = Some(3);
         second.error_code = Some("function.action-failed".into());
-        let mut batch = Batch::default();
-        batch.function_action_timings = vec![(now, first), (now + 1, second)];
+        let batch = Batch { function_action_timings: vec![(now, first), (now + 1, second)], ..Batch::default() };
         crate::usage::write(&fixture.0, &batch, now + 1).unwrap();
         let summary = read_actions(Some(&fixture.database()), now as i64, now as i64 + 2).unwrap();
         assert_eq!(summary["series"][0]["samples"], 2);
@@ -659,8 +666,10 @@ mod tests {
             reply_bytes: Some(32),
             error_code: None,
         };
-        let mut batch = Batch::default();
-        batch.function_action_timings = (0..MAX_SAMPLES + 5).map(|n| (now + n as u64, timing.clone())).collect();
+        let batch = Batch {
+            function_action_timings: (0..MAX_SAMPLES + 5).map(|n| (now + n as u64, timing.clone())).collect(),
+            ..Batch::default()
+        };
         crate::usage::write(&fixture.0, &batch, now + MAX_SAMPLES as u64 + 5).unwrap();
         let summary = read_actions(Some(&fixture.database()), now as i64, now as i64 + MAX_SAMPLES + 6).unwrap();
         assert_eq!(summary["series"][0]["samples"], MAX_SAMPLES);
@@ -680,7 +689,7 @@ mod tests {
                 folder: fixture.0.clone(),
                 generation: None,
                 at: now + n as u64,
-                event: Event::FunctionLatency(timing(10)),
+                event: Box::new(Event::FunctionLatency(timing(10))),
             })
             .unwrap();
         }

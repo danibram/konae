@@ -312,7 +312,10 @@ impl Validator {
     }
 }
 
-pub fn requested_range(headers: &HeaderMap, size: u64) -> Result<Option<std::ops::Range<u64>>, ()> {
+#[derive(Debug, PartialEq, Eq)]
+pub struct RangeNotSatisfiable;
+
+pub fn requested_range(headers: &HeaderMap, size: u64) -> Result<Option<std::ops::Range<u64>>, RangeNotSatisfiable> {
     if size == 0 {
         return Ok(None);
     }
@@ -330,7 +333,7 @@ pub fn requested_range(headers: &HeaderMap, size: u64) -> Result<Option<std::ops
     };
     let (first, last) = (first.trim(), last.trim());
     let range = match (first.parse::<u64>().ok(), last.parse::<u64>().ok()) {
-        (Some(start), _) if start >= size => return Err(()),
+        (Some(start), _) if start >= size => return Err(RangeNotSatisfiable),
         (Some(start), Some(end)) if end >= start => start..end.saturating_add(1).min(size),
         (Some(start), None) if last.is_empty() => start..size,
         (None, Some(suffix)) if first.is_empty() && suffix > 0 => size.saturating_sub(suffix)..size,
@@ -357,7 +360,7 @@ async fn file_response(file: AuthorizedFile<'_>, headers: &HeaderMap) -> Respons
     let range = if validator.accepts_range_of(headers) { requested_range(headers, size) } else { Ok(None) };
     let range = match range {
         Ok(range) => range,
-        Err(()) => {
+        Err(RangeNotSatisfiable) => {
             let mut response = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
             if let Ok(value) = HeaderValue::from_str(&format!("bytes */{size}")) {
                 response.headers_mut().insert(header::CONTENT_RANGE, value);

@@ -37,7 +37,7 @@ pub(super) async fn identity_if_needed(state: &AppState, app: &str, held: Option
 #[serde(tag = "phase", rename_all = "snake_case")]
 enum Record {
     Preparing,
-    Ready(LocalImport),
+    Ready(Box<LocalImport>),
 }
 
 pub(super) struct Preparation {
@@ -64,11 +64,11 @@ impl Preparation {
         backup: &DatabaseBackup,
     ) -> Result<LocalImport> {
         let import = LocalImport::capture(state, previous, backup)?;
-        let record = Record::Ready(import);
+        let record = Record::Ready(Box::new(import));
         write_record(&self.path, &record)?;
         self.recorded = true;
         let Record::Ready(import) = record else { unreachable!() };
-        Ok(import)
+        Ok(*import)
     }
 }
 

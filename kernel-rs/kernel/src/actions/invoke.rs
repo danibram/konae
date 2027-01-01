@@ -127,10 +127,11 @@ async fn invoke(
     if action.kind == "call" {
         let _guard = action_lock(state, &deployment.id, "call").await;
         let response = calls::enqueue_with_traceparent(state, deployment, &name, &input, invocation.traceparent).await;
-        if response.is_ok() && !enter::entered(actor.as_ref()) {
-            if let Some(user) = actor.as_ref() {
-                usage::count_account(&state.data_root, &deployment.id, &user.user_id, usage::AccountKind::Action);
-            }
+        if response.is_ok()
+            && !enter::entered(actor.as_ref())
+            && let Some(user) = actor.as_ref()
+        {
+            usage::count_account(&state.data_root, &deployment.id, &user.user_id, usage::AccountKind::Action);
         }
         return response;
     }

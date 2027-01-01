@@ -88,10 +88,8 @@ async fn serve(
             Some(result) = tasks.join_next_with_id(), if !tasks.is_empty() => {
                 let (task, result) = result?;
                 active.remove(&task);
-                if let Err(error) = result {
-                    if !error.is::<jobs::LeaseLost>() {
-                        return Err(error);
-                    }
+                if let Err(error) = result && !error.is::<jobs::LeaseLost>() {
+                    return Err(error);
                 }
             }
             _ = tick.tick() => {
@@ -122,8 +120,7 @@ async fn serve(
                     ensure!(lease.recovery, "The store returned a runnable lease during recovery.");
                     jobs::finish(db, &lease, "failed", "worker_lost", &Value::Null)?;
                 }
-                if profile_verified && super::managed() && tasks.len() < 2 {
-                    if let Some(lease) = jobs::claim(db)? {
+                if profile_verified && super::managed() && tasks.len() < 2 && let Some(lease) = jobs::claim(db)? {
                         let root = root.to_path_buf();
                         let sandbox = sandbox.clone();
                         let profile = profile.clone();
@@ -133,7 +130,6 @@ async fn serve(
                             let db = super::open(&root)?;
                             run_job(&root, db, sandbox, stop, profile, lease).await });
                         active.insert(task.id(), id);
-                    }
                 }
             }
         }

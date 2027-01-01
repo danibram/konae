@@ -188,7 +188,7 @@ async fn history_reports_three_missing_payloads_and_writes_a_separate_recovery_p
     let target = Target::Directory(repo.clone());
     let refusal = run_copy(&state, std::slice::from_ref(&target)).await.unwrap_err().to_string();
     assert!(refusal.contains("Backup") && refusal.contains("(data)"), "{refusal}");
-    assert_eq!(source.complete_copies().await.unwrap(), [old.clone()]);
+    assert_eq!(source.complete_copies().await.unwrap(), std::slice::from_ref(&old));
     let dir = layout::backups(&restored, app);
     for id in ["first", "second", "third"] {
         copy_tree(&preserved.join(id), &dir.join(id)).unwrap();

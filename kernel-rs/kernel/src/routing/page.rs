@@ -60,13 +60,13 @@ pub fn validate_action(name: &str, action: &ActionDefinition) -> Result<(), crat
     if !crate::safe_relative_path(file) {
         return Err(invalid());
     }
-    if let Some(list) = record.get("list") {
-        if !list.as_str().is_some_and(crate::action_shape::dotted_name) {
-            return Err(crate::refusal::refuse(
-                "page.list-invalid",
-                format!("Action {name} has an invalid page list. Name an anonymous query with no input bindings."),
-            ));
-        }
+    if let Some(list) = record.get("list")
+        && !list.as_str().is_some_and(crate::action_shape::dotted_name)
+    {
+        return Err(crate::refusal::refuse(
+            "page.list-invalid",
+            format!("Action {name} has an invalid page list. Name an anonymous query with no input bindings."),
+        ));
     }
     Ok(())
 }

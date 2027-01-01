@@ -323,7 +323,7 @@ impl<'a> ProjectImport<'a> {
 }
 
 pub enum ImportPublication {
-    Imported { backup: Value, deployment: Deployment },
+    Imported { backup: Value, deployment: Box<Deployment> },
     RestoredAfterRefusal(anyhow::Error),
 }
 
@@ -374,12 +374,18 @@ pub async fn import_publication(
             return Ok(ImportPublication::RestoredAfterRefusal(failure));
         }
     } else {
-        durable::replace(state, deployment, incoming, durable::Replacement::Publication(release), hold.as_ref())
-            .await?;
+        durable::replace(
+            state,
+            deployment,
+            incoming,
+            durable::Replacement::Publication(Box::new(release)),
+            hold.as_ref(),
+        )
+        .await?;
     }
     let published = crate::deployment_by_id(state, &deployment.id).await.context("Imported deployment is missing.")?;
     crate::modules::wake_durable_work(state, &deployment.id);
-    Ok(ImportPublication::Imported { backup: backup.view(), deployment: published })
+    Ok(ImportPublication::Imported { backup: backup.view(), deployment: Box::new(published) })
 }
 
 /// Returns the failure that made it put the app back as `backup` holds it.
@@ -462,14 +468,14 @@ pub async fn import_folder(
     .await;
     drop(stage);
     let outcome = result?;
-    if matches!(outcome, Outcome::Imported { .. }) && !state.app_recovery.protects(&deployment.id) {
-        if let Some(modules) =
+    if matches!(outcome, Outcome::Imported { .. })
+        && !state.app_recovery.protects(&deployment.id)
+        && let Some(modules) =
             crate::folder::decide_app_modules(&state.data_root, &deployment.id, crate::folder::ModuleSource::Installed)
                 .await?
-        {
-            let mut deployments = state.deployments.write().await;
-            deployments.set_modules(&deployment.id, modules);
-        }
+    {
+        let mut deployments = state.deployments.write().await;
+        deployments.set_modules(&deployment.id, modules);
     }
     Ok(outcome)
 }
