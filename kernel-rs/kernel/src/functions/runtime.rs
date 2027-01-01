@@ -75,6 +75,16 @@ impl State {
             .map(|(key, _)| key.clone())?;
         self.slots.remove(&oldest)
     }
+
+    fn next_expiry(&self, idle: Duration) -> Instant {
+        let now = Instant::now();
+        self.slots
+            .values()
+            .map(|slot| if slot.pins.load(Ordering::SeqCst) == 0 { *slot.last_used.lock().unwrap() } else { now })
+            .min()
+            .unwrap_or(now)
+            + idle
+    }
 }
 
 struct PreparedRelease {
@@ -445,10 +455,10 @@ impl Runtime {
         }
         state.reaper_running = true;
         let weak = Arc::downgrade(self);
-        let interval = self.idle.clamp(Duration::from_millis(1), Duration::from_millis(100));
+        let mut next_expiry = Instant::now() + self.idle;
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(interval).await;
+                tokio::time::sleep_until(next_expiry.into()).await;
                 let Some(runtime) = weak.upgrade() else {
                     return;
                 };
@@ -462,6 +472,7 @@ impl Runtime {
                         })
                         .map(|(_, slot)| slot)
                         .collect();
+                    next_expiry = state.next_expiry(runtime.idle);
                     let empty = state.slots.is_empty();
                     if empty {
                         state.reaper_running = false;
@@ -686,18 +697,13 @@ fn check(budget: &Budget) -> Result<(), String> {
 
 async fn wait<T>(budget: &Budget, future: impl Future<Output = T>) -> Result<T, String> {
     check(budget)?;
-    tokio::pin!(future);
-    loop {
-        tokio::select! {
-            biased;
-            result = &mut future => { check(budget)?; return Ok(result); }
-            _ = async {
-                let deadline = tokio::time::Instant::from_std(budget.deadline());
-                let next_check = tokio::time::Instant::now() + Duration::from_millis(5);
-                tokio::time::sleep_until(deadline.min(next_check)).await;
-            } => check(budget)?,
-        }
-    }
+    let result = tokio::select! {
+        biased;
+        result = future => Ok(result),
+        _ = async { tokio::time::sleep_until(tokio::time::Instant::from_std(budget.deadline())).await } => Err("deadline_exceeded".to_owned()),
+    };
+    check(budget)?;
+    result
 }
 
 pub(crate) fn wasm_selected() -> bool {
@@ -1164,6 +1170,17 @@ mod tests {
         let again = runtime.lease("a".into(), &budget()).await.unwrap();
         assert!(runtime.state.lock().unwrap().reaper_running);
         assert!(again.is_cold());
+    }
+
+    #[tokio::test]
+    async fn a_worker_busy_when_the_reaper_wakes_exits_one_idle_time_after_its_request() {
+        let runtime = runtime(Duration::from_millis(200));
+        let held = runtime.lease("a".into(), &budget()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        drop(held);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(runtime.state.lock().unwrap().slots.len(), 1);
+        eventually(|| runtime.state.lock().unwrap().slots.is_empty()).await;
     }
 
     #[tokio::test]

@@ -22,6 +22,7 @@ use tokio::sync::Semaphore;
 
 use super::{
     ServerArtifact,
+    pinned_release::{FileStamp, settled},
     wasm_validation::{PrepareStatus, WasmManifest, helper_refusal, verify_component},
 };
 
@@ -651,10 +652,33 @@ fn cached_object(cache: &Path, key: &str) -> Result<Option<File>> {
     let Some(mut file) = open_cache_file(&path)? else {
         return Ok(None);
     };
-    if native_digest(&mut file)?.as_deref() != Some(digest) {
+    if !VERIFIED.matches(&path, &mut file, digest)? {
         return Ok(None);
     }
     Ok(Some(file))
+}
+
+static VERIFIED: VerifiedComponents = VerifiedComponents(Mutex::new(BTreeMap::new()));
+
+struct VerifiedComponents(Mutex<BTreeMap<PathBuf, (FileStamp, String)>>);
+
+impl VerifiedComponents {
+    fn matches(&self, path: &Path, file: &mut File, digest: &str) -> Result<bool> {
+        let started = std::time::SystemTime::now();
+        let stamp = FileStamp::of(&file.metadata()?);
+        if self.0.lock().unwrap().get(path).is_some_and(|(known, verified)| *known == stamp && verified == digest) {
+            return Ok(true);
+        }
+        if native_digest(file)?.as_deref() != Some(digest) {
+            return Ok(false);
+        }
+        if settled(stamp, started) && FileStamp::of(&file.metadata()?) == stamp {
+            let mut verified = self.0.lock().unwrap();
+            verified.retain(|path, _| path.exists());
+            verified.insert(path.to_owned(), (stamp, digest.to_owned()));
+        }
+        Ok(true)
+    }
 }
 
 fn open_cache_file(path: &Path) -> Result<Option<File>> {
@@ -997,6 +1021,27 @@ fi
 
         fs::write(&path, b"bad!").unwrap();
         assert!(cached_object(&cache.path, &key).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_unchanged_component_is_read_once_and_a_changed_one_again() {
+        let cache = Staging::new(&std::env::temp_dir()).unwrap();
+        let path = cache.path.join("component");
+        fs::write(&path, b"good").unwrap();
+        let written = fs::metadata(&path).unwrap().modified().unwrap();
+        let digest = format!("{:x}", Sha256::digest(b"good"));
+        let verified = VerifiedComponents(Mutex::new(BTreeMap::new()));
+        let unreadable = || OpenOptions::new().write(true).open(&path).unwrap();
+
+        assert!(verified.matches(&path, &mut File::open(&path).unwrap(), &digest).unwrap());
+        assert!(verified.matches(&path, &mut unreadable(), &digest).is_err());
+        std::thread::sleep(Duration::from_millis(2100));
+        assert!(verified.matches(&path, &mut File::open(&path).unwrap(), &digest).unwrap());
+        assert!(verified.matches(&path, &mut unreadable(), &digest).unwrap());
+
+        fs::write(&path, b"evil").unwrap();
+        File::open(&path).unwrap().set_modified(written).unwrap();
+        assert!(!verified.matches(&path, &mut File::open(&path).unwrap(), &digest).unwrap());
     }
 
     #[test]

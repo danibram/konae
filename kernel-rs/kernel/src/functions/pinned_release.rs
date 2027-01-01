@@ -12,7 +12,7 @@ use super::Published;
 const STAMP_SETTLE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct ManifestStamp {
+pub(super) struct FileStamp {
     dev: u64,
     ino: u64,
     len: u64,
@@ -25,7 +25,7 @@ struct PinnedRelease {
     version: String,
     published: Published,
     digest: Arc<str>,
-    stamp: Option<ManifestStamp>,
+    stamp: Option<FileStamp>,
     bundles: Option<Arc<BTreeMap<String, String>>>,
 }
 
@@ -143,7 +143,7 @@ pub(super) fn pinned_bundle(
 fn cached_bundles(
     deployment: &Arc<Deployment>,
     published: &Published,
-    before: Option<ManifestStamp>,
+    before: Option<FileStamp>,
 ) -> Option<Arc<BTreeMap<String, String>>> {
     let mut map = pinned();
     let entry = map.get_mut(&deployment.id)?;
@@ -173,7 +173,21 @@ fn entry_digest(deployment: &Arc<Deployment>, published: &Published) -> Arc<str>
     digest_of(published).into()
 }
 
-fn settled(stamp: ManifestStamp, started: SystemTime) -> bool {
+#[cfg(unix)]
+impl FileStamp {
+    pub(super) fn of(metadata: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+            len: metadata.len(),
+            mtime_ns: unix_ns(metadata.mtime(), metadata.mtime_nsec()),
+            ctime_ns: unix_ns(metadata.ctime(), metadata.ctime_nsec()),
+        }
+    }
+}
+
+pub(super) fn settled(stamp: FileStamp, started: SystemTime) -> bool {
     let Some(limit) = started.checked_sub(STAMP_SETTLE) else {
         return false;
     };
@@ -188,18 +202,10 @@ fn system_time_ns(time: SystemTime) -> i128 {
     }
 }
 
-fn stamp(path: &Path) -> anyhow::Result<Option<ManifestStamp>> {
+fn stamp(path: &Path) -> anyhow::Result<Option<FileStamp>> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = std::fs::symlink_metadata(path)?;
-        Ok(Some(ManifestStamp {
-            dev: metadata.dev(),
-            ino: metadata.ino(),
-            len: metadata.len(),
-            mtime_ns: unix_ns(metadata.mtime(), metadata.mtime_nsec()),
-            ctime_ns: unix_ns(metadata.ctime(), metadata.ctime_nsec()),
-        }))
+        Ok(Some(FileStamp::of(&std::fs::symlink_metadata(path)?)))
     }
     #[cfg(not(unix))]
     {
