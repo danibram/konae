@@ -14,6 +14,9 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - The Kernel checks the SHA-256 of a prepared Function when it first uses the file and again when the file's identity, size or times change. It checked each time an app loaded the Function.
 - While it serves, the Kernel reads a change to an app's `konae.json` within two seconds. It took half a second.
 - In a Function on StarlingMonkey, `request.url` and `request.headers` are accessors until the handler first reads them, and promise callbacks can run in a different order. A handler that replaces methods of `Headers`, `Request` or `Response` sees the runtime call fewer of them.
+- In a Function on StarlingMonkey, `Headers.name` is now `_Headers`. It was `Headers`. `Request.name` and `Response.name` already were `_Request` and `_Response`. A loop over a `Headers` object now reads the entries the object had when the loop started. A `set` during the loop does not show in it. A `delete` of a name the loop has not reached no longer throws, and the loop still yields that entry. `Headers` now keeps its entries in arrays, so a handler that replaces `Array.prototype.push` or `Array.prototype.indexOf` with a function that behaves differently can lose the headers of its reply or get a 500.
+- In a Function on StarlingMonkey, a POST handler that calls an action before it reads the request body can now pass with a larger body. The rule has not changed. Read the whole body before the first action. The Kernel refuses the action with `function.request-body-incomplete` if it has not received the whole body by then. The start of the body now travels with the request, so the Kernel can receive one more chunk before the handler reads. In a test, the previous version refused every unread body of 64 KiB or more. This version accepted most bodies of 64 KiB to 100 KB that the client sent at once, and refused the others. It still refused bodies of 64 KiB sent in parts and every body of 128 KiB or more.
+- In a Function on StarlingMonkey, a handler that keeps `new URL(request.url).searchParams` without the `URL` object can lose the parameters when it reads a large body. The fault is older than this version, and the smallest body that failed in a test was 1 MiB. `searchParams.get` can return `null` or throw, or the request can get `500 handler_error`. The same handler can now fail in a different way than before. Read the parameters you need before you read the body.
 
 ### Fixed
 
@@ -22,7 +25,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 ### Upgrade
 
 - The new version prepares every published Function again. Run [`prepare-functions`](./docs/operate.md#prepare-functions-before-an-upgrade) with the new image before you change it, so the Functions are ready at the first start.
-- The Kernel and the Functions runner now speak `konae-functions-ipc/8`. Install the Kernel, the runner and the preparer from the same release, and restart the service.
+- The Kernel and the Functions runner now speak `konae-functions-ipc/8`. Install the Kernel, the runner and the preparer from the same release, and restart the service. With StarlingMonkey, if only one of the Kernel and the runner has this change, every Function request gets a 502. The code is `worker_failed`, or sometimes `worker_memory_limit` when the Kernel is the older one. It is not `worker_protocol_mismatch`.
 
 ## [0.36.0] - 2027-01-01
 
