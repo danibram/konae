@@ -10,6 +10,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 - A request to a [Function](./docs/functions.md) uses less CPU in the Kernel and in the worker. A reply travels in one frame with its body as raw bytes, and the start of a POST body travels with the request. The worker builds the URL and the headers of a request when the handler first reads them. Each request still gets a new instance.
 - A Kernel with open apps and no requests wakes less often. The timer that stops idle workers sleeps until the next worker expires, and a request that waits for a worker no longer wakes every 5 ms.
+- The Kernel no longer reads its mail queue every 5 seconds when nothing in it is due. New email wakes the mail worker, and a retry wakes it when it falls due. `KONAE_MAIL_WORKER_INTERVAL_MS` now sets how long the worker waits after a pass that failed or left due work, and how often a Kernel in local test mode looks at the queue.
 - The Kernel checks the SHA-256 of a prepared Function when it first uses the file and again when the file's identity, size or times change. It checked each time an app loaded the Function.
 - While it serves, the Kernel reads a change to an app's `konae.json` within two seconds. It took half a second.
 - In a Function on StarlingMonkey, `request.url` and `request.headers` are accessors until the handler first reads them, and promise callbacks can run in a different order. A handler that replaces methods of `Headers`, `Request` or `Response` sees the runtime call fewer of them.

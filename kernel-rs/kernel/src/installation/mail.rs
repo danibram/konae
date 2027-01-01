@@ -28,6 +28,7 @@ const NOTICE_SYNC_BATCH: i64 = 50;
 const NOTICE_SYNC_RETRY_MS: i64 = 60_000;
 const WEBHOOK_TOLERANCE_SECONDS: i64 = crate::provider::SVIX_WINDOW_SECONDS as i64;
 const PREFLIGHT_RETRY_MS: i64 = 10 * 60 * 1000;
+const WALL_CLOCK_RECHECK: Duration = Duration::from_secs(60);
 const DAY_MS: i64 = 86_400_000;
 
 fn retry_backoff(attempts: i64) -> i64 {
@@ -242,6 +243,12 @@ pub struct Preflight {
     pub checked_at: Option<i64>,
 }
 
+impl Preflight {
+    fn retry_at(&self) -> Option<i64> {
+        self.checked_at.filter(|_| self.state == "refused").map(|at| at + PREFLIGHT_RETRY_MS)
+    }
+}
+
 pub struct Notice<'a> {
     pub recipient: &'a str,
     pub scope: &'a str,
@@ -356,7 +363,7 @@ impl MailQueue {
             &from,
             &secret,
             Limits::from_env()?,
-            Duration::from_millis(interval.max(50)),
+            Duration::from_millis(interval),
         )?;
         queue.accounts = installation.accounts.clone();
         Ok(Some(Arc::new(queue)))
@@ -391,7 +398,7 @@ impl MailQueue {
             limits,
             preflight: SyncMutex::new(Preflight { state: "checking", reason: None, checked_at: None }),
             wake: tokio::sync::Notify::new(),
-            interval,
+            interval: interval.max(Duration::from_millis(50)),
             accounts: Vec::new(),
         };
         install(&*queue.connection()?)?;
@@ -444,18 +451,24 @@ impl MailQueue {
         *self.preflight.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = next;
     }
 
+    async fn check_sender(&self) {
+        self.set_preflight(self.transport.preflight(&self.from).await);
+    }
+
     pub async fn run_preflight(&self) -> Preflight {
-        let result = self.transport.preflight(&self.from).await;
-        let ready = result == PreflightResult::Ready;
-        self.set_preflight(result);
-        if ready {
-            self.wake.notify_one();
-        }
+        self.check_sender().await;
+        self.wake();
         self.preflight()
     }
 
     pub fn wake(&self) {
         self.wake.notify_one();
+    }
+
+    fn commit_and_wake(&self, transaction: rusqlite::Transaction<'_>) -> Result<()> {
+        let committed = transaction.commit();
+        self.wake();
+        Ok(committed?)
     }
 
     pub fn record_notice(&self, notice: &Notice<'_>) -> Result<NoticeOutcome> {
@@ -468,13 +481,8 @@ impl MailQueue {
         let error_kind = (self.preflight().state != "ready").then_some("sender-not-ready");
         let id = Uuid::new_v4().to_string();
         self.insert_notice_job(&transaction, notice, &id, at, error_kind)?;
-        transaction.commit()?;
-        if let Some(kind) = error_kind {
-            Ok(NoticeOutcome::Refused(kind))
-        } else {
-            self.wake();
-            Ok(NoticeOutcome::Queued)
-        }
+        self.commit_and_wake(transaction)?;
+        if let Some(kind) = error_kind { Ok(NoticeOutcome::Refused(kind)) } else { Ok(NoticeOutcome::Queued) }
     }
 
     fn insert_notice_job(
@@ -531,7 +539,7 @@ impl MailQueue {
             )
             .optional()?;
         if let Some(outcome) = receipt {
-            transaction.commit()?;
+            self.commit_and_wake(transaction)?;
             return Ok(notice_outcome(&outcome));
         }
         let at = now();
@@ -548,10 +556,9 @@ impl MailQueue {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![intent_id, notice.recipient, receipt_job, notice.account_id, receipt_kind, at],
         )?;
-        transaction.commit()?;
+        self.commit_and_wake(transaction)?;
         drop(connection);
         if outcome == NoticeOutcome::Queued {
-            self.wake();
             self.sync_notice_result(&job_id, "queued")?;
         }
         Ok(outcome)
@@ -651,6 +658,25 @@ impl MailQueue {
             }
         }
         Ok(sent)
+    }
+
+    fn next_due_at(&self) -> Result<Option<i64>> {
+        let connection = self.read_connection()?;
+        let due: Option<i64> = connection.query_row(
+            "SELECT min(due) FROM (
+                SELECT min(CASE
+                    WHEN leased_until IS NULL THEN next_attempt_at
+                    WHEN ?1 AND purpose='notify' THEN leased_until + 1
+                    ELSE max(next_attempt_at, leased_until + 1)
+                END) AS due FROM jobs WHERE state='pending'
+                UNION ALL
+                SELECT min(r.sync_after) FROM notice_receipts r JOIN jobs j ON j.id=r.job_id
+                WHERE r.reflected_result IS NULL
+            )",
+            [self.transport.name() == "smtp"],
+            |row| row.get(0),
+        )?;
+        Ok(due.into_iter().chain(self.preflight().retry_at()).min())
     }
 
     fn has_due_jobs(&self, at: i64, protected_scopes: &str) -> Result<bool> {
@@ -954,7 +980,7 @@ impl MailQueue {
     }
 
     fn sync_notice_results(&self, protected_scopes: &str) -> Result<()> {
-        let receipts = self.notice_receipts_to_sync(None, protected_scopes)?;
+        let receipts = self.notice_receipts_to_sync(None, protected_scopes, now())?;
         for receipt in &receipts {
             self.try_sync_notice_result(receipt, true)?;
         }
@@ -963,7 +989,7 @@ impl MailQueue {
 
     fn sync_notice_results_for_scope(&self, scope: &str) -> Result<()> {
         loop {
-            let receipts = self.notice_receipts_to_sync(Some(scope), "[]")?;
+            let receipts = self.notice_receipts_to_sync(Some(scope), "[]", i64::MAX)?;
             if receipts.is_empty() {
                 return Ok(());
             }
@@ -978,9 +1004,13 @@ impl MailQueue {
         }
     }
 
-    fn notice_receipts_to_sync(&self, scope: Option<&str>, protected_scopes: &str) -> Result<Vec<NoticeReceiptSync>> {
+    fn notice_receipts_to_sync(
+        &self,
+        scope: Option<&str>,
+        protected_scopes: &str,
+        at: i64,
+    ) -> Result<Vec<NoticeReceiptSync>> {
         let connection = self.read_connection()?;
-        let retry_after = scope.map_or_else(now, |_| i64::MAX);
         let query = "SELECT r.job_id,r.intent_id,r.recipient,j.scope,
                     CASE WHEN r.outcome <> 'queued' THEN 'refused:' || r.outcome
                          WHEN j.error_kind='delivery-uncertain' THEN 'uncertain'
@@ -990,20 +1020,15 @@ impl MailQueue {
              WHERE r.reflected_result IS NULL AND r.sync_after<=?2 AND (?1 IS NULL OR j.scope=?1)
                AND j.scope NOT IN (SELECT value FROM json_each(?4))
              ORDER BY r.created_at,r.job_id LIMIT ?3";
-        Ok(crate::query_rows(
-            &connection,
-            query,
-            params![scope, retry_after, NOTICE_SYNC_BATCH, protected_scopes],
-            |row| {
-                Ok(NoticeReceiptSync {
-                    job_id: row.get(0)?,
-                    intent_id: row.get(1)?,
-                    recipient: row.get(2)?,
-                    scope: row.get(3)?,
-                    result: row.get(4)?,
-                })
-            },
-        )?)
+        Ok(crate::query_rows(&connection, query, params![scope, at, NOTICE_SYNC_BATCH, protected_scopes], |row| {
+            Ok(NoticeReceiptSync {
+                job_id: row.get(0)?,
+                intent_id: row.get(1)?,
+                recipient: row.get(2)?,
+                scope: row.get(3)?,
+                result: row.get(4)?,
+            })
+        })?)
     }
 
     fn reflect_notice_result(&self, receipt: &NoticeReceiptSync) -> Result<bool> {
@@ -1457,10 +1482,32 @@ impl ChallengeOutbox for JobOutbox<'_> {
     }
 }
 
+fn wait_before_next_pass(
+    next_due: Option<i64>,
+    pass_began_at: i64,
+    at: i64,
+    interval: Duration,
+    other_processes_queue_mail: bool,
+) -> Option<Duration> {
+    let until_due = next_due.map(|due| {
+        if due <= pass_began_at {
+            interval
+        } else {
+            Duration::from_millis(due.saturating_sub(at).max(0) as u64).min(WALL_CLOCK_RECHECK)
+        }
+    });
+    if other_processes_queue_mail { Some(until_due.map_or(interval, |wait| wait.min(interval))) } else { until_due }
+}
+
 pub fn spawn_worker(queue: Arc<MailQueue>, _copies: Arc<crate::copies::CopyStatus>, state: crate::AppState) {
+    let other_processes_queue_mail = state.execution_mode.is_test();
     tokio::spawn(async move {
-        queue.run_preflight().await;
+        queue.check_sender().await;
         loop {
+            let pass_began_at = now();
+            if queue.preflight().retry_at().is_some_and(|at| at <= pass_began_at) {
+                queue.check_sender().await;
+            }
             let protected_scopes = state
                 .deployments
                 .read()
@@ -1471,16 +1518,22 @@ pub fn spawn_worker(queue: Arc<MailQueue>, _copies: Arc<crate::copies::CopyStatu
                 })
                 .map(|deployment| auth::deployment_scope(&deployment.id))
                 .collect::<Vec<_>>();
-            if let Err(error_value) = queue.run_once_excluding(&protected_scopes).await {
-                eprintln!("Email worker pass failed: {error_value}");
-            }
-            let preflight = queue.preflight();
-            if preflight.state == "refused" && preflight.checked_at.is_some_and(|at| now() - at > PREFLIGHT_RETRY_MS) {
-                queue.run_preflight().await;
-            }
-            tokio::select! {
-                _ = queue.wake.notified() => {}
-                _ = tokio::time::sleep(queue.interval) => {}
+            let pass = queue.run_once_excluding(&protected_scopes).await;
+            let timed_wait = match pass.and_then(|_| queue.next_due_at()) {
+                Ok(next_due) => {
+                    wait_before_next_pass(next_due, pass_began_at, now(), queue.interval, other_processes_queue_mail)
+                }
+                Err(error) => {
+                    eprintln!("Email worker pass failed: {error}");
+                    Some(queue.interval)
+                }
+            };
+            match timed_wait {
+                Some(wait) => tokio::select! {
+                    _ = queue.wake.notified() => {}
+                    _ = tokio::time::sleep(wait) => {}
+                },
+                None => queue.wake.notified().await,
             }
         }
     });
@@ -1562,12 +1615,12 @@ async fn resend_events(State(state): State<AppState>, headers: HeaderMap, body: 
             "INSERT INTO provider_events(id, type, email_id, received_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO NOTHING",
             params![id, kind, email_id, now()],
         )?;
-        if inserted == 1
-            && let Some(email_id) = &email_id {
-                advance(&transaction, email_id, &kind)?;
-            }
-        transaction.commit()?;
-        Ok(inserted == 1) }).await;
+        if inserted == 1 && let Some(email_id) = &email_id {
+            advance(&transaction, email_id, &kind)?;
+        }
+        queue.commit_and_wake(transaction)?;
+        Ok(inserted == 1)
+    }).await;
     match result {
         Ok(Ok(fresh)) => Json(json!({"ok": true, "duplicate": !fresh})).into_response(),
         _ => error(StatusCode::INTERNAL_SERVER_ERROR, "Email event could not be stored."),
@@ -1733,17 +1786,21 @@ mod tests {
         }
     }
 
+    const SHORT_INTERVAL: Duration = Duration::from_millis(50);
+    const LONG_INTERVAL: Duration = Duration::from_secs(3600);
+
     fn queue_in(root: &Path, transport: Arc<dyn Transport>, limits: Limits) -> Arc<MailQueue> {
+        queue_with_interval(root, transport, limits, SHORT_INTERVAL)
+    }
+
+    fn queue_with_interval(
+        root: &Path,
+        transport: Arc<dyn Transport>,
+        limits: Limits,
+        interval: Duration,
+    ) -> Arc<MailQueue> {
         Arc::new(
-            MailQueue::open(
-                root,
-                transport,
-                "Konae <no-reply@mail.example.test>",
-                SECRET,
-                limits,
-                Duration::from_millis(50),
-            )
-            .unwrap(),
+            MailQueue::open(root, transport, "Konae <no-reply@mail.example.test>", SECRET, limits, interval).unwrap(),
         )
     }
 
@@ -1779,6 +1836,18 @@ mod tests {
     type JobRow = (String, String, i64, Option<String>, Option<String>, bool);
 
     impl Fixture {
+        fn start_worker(&mut self, transport: Arc<dyn Transport>, interval: Duration) {
+            let worker = queue_with_interval(&self.root, transport, Limits::default(), interval);
+            self.state.accounts.queue = Some(worker.clone());
+            spawn_worker(worker, Default::default(), self.state.clone());
+        }
+
+        async fn start_idle_worker(&mut self, transport: Arc<dyn Transport>, interval: Duration) {
+            self.signup(&self.app, "first@example.test").await.unwrap();
+            self.start_worker(transport, interval);
+            wait_until(|| self.jobs()[0].1 == "accepted").await;
+        }
+
         fn queue(&self) -> Arc<MailQueue> {
             self.state.accounts.queue.clone().unwrap()
         }
@@ -2166,6 +2235,213 @@ mod tests {
         }
         assert_eq!(transport.sent().len(), 1);
         assert_eq!(fixture.jobs()[0].1, "accepted");
+    }
+
+    async fn wait_until(mut observed: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !observed() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the mail worker did not finish in time");
+    }
+
+    #[tokio::test]
+    async fn idle_mail_waits_for_a_committed_job() -> Result<()> {
+        let transport = Scripted::new();
+        let mut fixture = fixture(transport.clone()).await;
+        fixture.start_idle_worker(transport.clone(), SHORT_INTERVAL).await;
+        pending_notices(&fixture.db(), 1, 0)?;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            fixture.db().query_row("SELECT state FROM jobs WHERE id='job-1'", [], |r| r.get::<_, String>(0))?,
+            "pending"
+        );
+        fixture.signup(&fixture.app, "second@example.test").await?;
+        wait_until(|| transport.sent().iter().any(|email| email.to == "second@example.test")).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_mail_worker_retries_at_the_stored_time_without_a_wake() -> Result<()> {
+        let transport = Scripted::new();
+        let mut fixture = fixture(transport.clone()).await;
+        fixture.signup(&fixture.app, "retry@example.test").await?;
+        let retry = now() + 1_000;
+        fixture.db().execute("UPDATE jobs SET next_attempt_at=?1, attempts=1", [retry])?;
+        fixture.start_worker(transport.clone(), LONG_INTERVAL);
+        wait_until(|| fixture.jobs()[0].1 == "accepted").await;
+        assert!(fixture.db().query_row("SELECT updated_at FROM jobs", [], |row| row.get::<_, i64>(0))? >= retry);
+        assert_eq!(transport.sent()[0].to, "retry@example.test");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_mail_worker_revisits_protected_scopes_without_a_wake() -> Result<()> {
+        let transport = Scripted::new();
+        let mut fixture = fixture(transport.clone()).await;
+        fixture.signup(&fixture.app, "held@example.test").await?;
+        fixture.signup(&fixture.other, "ready@example.test").await?;
+        fixture.state.app_recovery.mark_dormant(&fixture.app.id);
+        fixture.start_worker(transport.clone(), SHORT_INTERVAL);
+        wait_until(|| transport.sent().iter().any(|email| email.to == "ready@example.test")).await;
+        assert_eq!(fixture.jobs()[0].1, "pending");
+        fixture.state.app_recovery.clear_dormant_for_test(&fixture.app.id);
+        wait_until(|| transport.sent().iter().any(|email| email.to == "held@example.test")).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_test_kernel_sends_mail_that_another_process_queued() -> Result<()> {
+        let transport = Scripted::new();
+        let mut fixture = fixture(transport.clone()).await;
+        fixture.state.execution_mode = crate::execution::ExecutionMode::Test;
+        pending_notices(&fixture.db(), 1, now() + 3_600_000)?;
+        let worker = queue_in(&fixture.root, transport.clone(), Limits::default());
+        spawn_worker(worker, Default::default(), fixture.state.clone());
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        fixture.signup(&fixture.app, "command@example.test").await?;
+        wait_until(|| transport.sent().iter().any(|email| email.to == "command@example.test")).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_mail_worker_tries_again_after_a_failed_pass() -> Result<()> {
+        let transport = Scripted::new();
+        let mut fixture = fixture(transport.clone()).await;
+        fixture.start_idle_worker(transport.clone(), SHORT_INTERVAL).await;
+        fixture.db().execute_batch("ALTER TABLE notice_receipts RENAME TO receipts_set_aside")?;
+        fixture.signup(&fixture.app, "later@example.test").await?;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(transport.sent().iter().all(|email| email.to != "later@example.test"));
+        fixture.db().execute_batch("ALTER TABLE receipts_set_aside RENAME TO notice_receipts")?;
+        wait_until(|| transport.sent().iter().any(|email| email.to == "later@example.test")).await;
+        Ok(())
+    }
+
+    #[test]
+    fn the_mail_worker_waits_for_the_next_deadline_or_a_wake() {
+        let interval = Duration::from_secs(5);
+        let wait = |next_due, other_processes_queue_mail| {
+            wait_before_next_pass(next_due, 1_000, 2_000, interval, other_processes_queue_mail)
+        };
+        assert_eq!(wait(None, false), None, "nothing is pending");
+        assert_eq!(wait(Some(2_300), false), Some(Duration::from_millis(300)), "a retry is 300 ms away");
+        assert_eq!(wait(Some(3_602_000), false), Some(WALL_CLOCK_RECHECK), "a far deadline is checked again sooner");
+        assert_eq!(wait(Some(1_000), false), Some(interval), "the pass left work that was already due");
+        assert_eq!(wait(Some(1_500), false), Some(Duration::ZERO), "work fell due while the pass ran");
+        assert_eq!(wait(None, true), Some(interval), "another process may queue mail");
+        assert_eq!(wait(Some(2_300), true), Some(Duration::from_millis(300)));
+        assert_eq!(wait(Some(3_602_000), true), Some(interval), "a far deadline does not hide another process");
+    }
+
+    #[tokio::test]
+    async fn mail_leaves_when_its_commit_lands_but_reports_an_error() -> Result<()> {
+        let transport = Scripted::new();
+        let mut fixture = fixture(transport.clone()).await;
+        fixture.start_idle_worker(transport.clone(), LONG_INTERVAL).await;
+        let queue = fixture.queue();
+        let mut writer = fixture.db();
+        writer.wal_hook(Some(|_, _| Err(rusqlite::Error::InvalidQuery)));
+        let transaction = writer.transaction()?;
+        let notice = intent_notice("owner@example.test", "intent-1", None);
+        queue.insert_notice_job(&transaction, &notice, "stored", now(), None)?;
+        assert!(queue.commit_and_wake(transaction).is_err());
+        wait_until(|| transport.sent().iter().any(|email| email.to == "owner@example.test")).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_repeated_notice_wakes_the_worker_for_mail_already_stored() -> Result<()> {
+        let transport = Scripted::new();
+        let mut fixture = fixture(transport.clone()).await;
+        let first_attempt = fixture.queue();
+        fixture.start_idle_worker(transport.clone(), LONG_INTERVAL).await;
+        let notice = intent_notice("owner@example.test", "intent-1", None);
+        assert_eq!(first_attempt.record_notice_intent(&notice)?, NoticeOutcome::Queued);
+        assert_eq!(fixture.queue().record_notice_intent(&notice)?, NoticeOutcome::Queued);
+        wait_until(|| transport.sent().iter().any(|email| email.to == "owner@example.test")).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mail_leaves_when_an_account_request_stores_it_and_then_fails() -> Result<()> {
+        let transport = Scripted::new();
+        let mut fixture = fixture(transport.clone()).await;
+        let stores_the_mail = fixture.queue();
+        fixture.start_idle_worker(transport.clone(), LONG_INTERVAL).await;
+        let delivery = accounts::Delivery {
+            email: "later@example.test".into(),
+            client: Some(CLIENT),
+            scope: auth::deployment_scope(&fixture.app.id),
+            creator: None,
+            app_name: "Tasks".into(),
+            inviter: None,
+            page: "http://tasks.localhost/_konae/account".into(),
+        };
+        let request = accounts::issue_and_send(accounts::Outbox::Queue(fixture.queue()), delivery, move |_| {
+            stores_the_mail.record_notice(&intent_notice("owner@example.test", "intent-1", None)).unwrap();
+            Err(AuthError::InvalidChallenge)
+        });
+        assert!(request.await.is_err());
+        wait_until(|| transport.sent().iter().any(|email| email.to == "owner@example.test")).await;
+        Ok(())
+    }
+
+    fn notice_result_in_the_app(fixture: &Fixture) -> Result<impl Fn() -> Value + use<>> {
+        let app = Connection::open(crate::layout::database(&fixture.root, &fixture.app.id))?;
+        app.execute_batch(
+            "CREATE TABLE __konae_notify_intents(id TEXT PRIMARY KEY, payload_json TEXT NOT NULL);
+             INSERT INTO __konae_notify_intents VALUES('notice','{}');",
+        )?;
+        fixture.queue().record_notice_intent(&Notice {
+            recipient: "owner@example.test",
+            scope: &auth::deployment_scope(&fixture.app.id),
+            creator: "creator-a",
+            app_name: "Tasks",
+            action: "tasks.changed",
+            subject: "Changed",
+            text: "A row changed",
+            html: "<p>A row changed</p>",
+            account_id: None,
+            intent_id: Some("notice"),
+        })?;
+        Ok(move || {
+            let payload: String =
+                app.query_row("SELECT payload_json FROM __konae_notify_intents", [], |row| row.get(0)).unwrap();
+            serde_json::from_str::<Value>(&payload).unwrap()["results"]["owner@example.test"].clone()
+        })
+    }
+
+    #[tokio::test]
+    async fn a_delivery_webhook_wakes_the_idle_worker_to_update_the_app() -> Result<()> {
+        let mut fixture = fixture(Scripted::new()).await;
+        let result = notice_result_in_the_app(&fixture)?;
+        fixture.start_worker(Scripted::new(), LONG_INTERVAL);
+        wait_until(|| result() == "accepted").await;
+        let provider = fixture.jobs()[0].3.clone().unwrap();
+        assert_eq!(event(&fixture, "delivery", "email.delivered", &provider, None).await.0, StatusCode::OK);
+        wait_until(|| result() == "delivered").await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_repeated_delivery_event_wakes_the_worker_to_update_the_app() -> Result<()> {
+        let mut fixture = fixture(Scripted::new()).await;
+        let result = notice_result_in_the_app(&fixture)?;
+        fixture.start_worker(Scripted::new(), LONG_INTERVAL);
+        wait_until(|| result() == "accepted").await;
+        let provider = fixture.jobs()[0].3.clone().unwrap();
+        let stored = fixture.db();
+        stored.execute(
+            "INSERT INTO provider_events(id, type, email_id, received_at) VALUES ('delivery', 'email.delivered', ?1, 1)",
+            [&provider],
+        )?;
+        assert_eq!(advance(&stored, &provider, "email.delivered")?, 1);
+        assert_eq!(event(&fixture, "delivery", "email.delivered", &provider, None).await.0, StatusCode::OK);
+        wait_until(|| result() == "delivered").await;
+        Ok(())
     }
 
     fn sign(secret: &[u8], id: &str, timestamp: i64, body: &str) -> String {
@@ -3241,6 +3517,74 @@ mod tests {
         assert!(!smtp.has_due_jobs(121, "[]")?);
         db.execute("UPDATE jobs SET purpose='notify', state='failed'", [])?;
         assert!(!smtp.has_due_jobs(201, "[]")?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mail_deadlines_match_job_and_receipt_eligibility() -> Result<()> {
+        let fixture = fixture(Scripted::new()).await;
+        let db = fixture.db();
+        let queue = fixture.queue();
+        let smtp = queue_in(&fixture.root, scripted_as(Scripted::new(), "smtp"), Limits::default());
+        let protected = r#"["deployment:a"]"#;
+        let check_job = |worker: &MailQueue, expected: i64| -> Result<()> {
+            let at = worker.next_due_at()?.unwrap();
+            assert_eq!(at, expected);
+            assert!(!worker.has_due_jobs(at - 1, "[]")?);
+            assert!(worker.has_due_jobs(at, "[]")?);
+            assert!(!worker.has_due_jobs(at, protected)?);
+            Ok(())
+        };
+        pending_notices(&db, 1, 100)?;
+        check_job(&queue, 100)?;
+        db.execute("UPDATE jobs SET leased_until=120", [])?;
+        check_job(&queue, 121)?;
+        db.execute("UPDATE jobs SET next_attempt_at=200", [])?;
+        check_job(&queue, 200)?;
+        check_job(&smtp, 121)?;
+        db.execute("UPDATE jobs SET purpose='invitation'", [])?;
+        check_job(&smtp, 200)?;
+        db.execute("UPDATE jobs SET purpose='notify',state='accepted'", [])?;
+        db.execute(
+            "INSERT INTO notice_receipts(intent_id,recipient,job_id,outcome,created_at,sync_after)
+                    VALUES('intent','owner@example.test','job-1','queued',1,150)",
+            [],
+        )?;
+        let at = queue.next_due_at()?.unwrap();
+        assert_eq!(at, 150);
+        assert!(queue.notice_receipts_to_sync(None, "[]", at - 1)?.is_empty());
+        assert!(queue.notice_receipts_to_sync(None, protected, at)?.is_empty());
+        assert_eq!(queue.notice_receipts_to_sync(None, "[]", at)?[0].job_id, "job-1");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn empty_and_finished_mail_have_no_deadline() -> Result<()> {
+        let fixture = fixture(Scripted::new()).await;
+        let queue = fixture.queue();
+        assert_eq!(queue.next_due_at()?, None);
+        let db = fixture.db();
+        pending_notices(&db, 3, 100)?;
+        db.execute_batch(
+            "UPDATE jobs SET state=CASE id WHEN 'job-1' THEN 'accepted' WHEN 'job-2' THEN 'delivered' ELSE 'failed' END;
+             INSERT INTO notice_receipts(intent_id,recipient,job_id,outcome,created_at,reflected_result)
+             SELECT id,recipient,id,'queued',1,state FROM jobs;
+             INSERT INTO notice_receipts(intent_id,recipient,outcome,created_at) VALUES('refused','owner','app-limit',1);"
+        )?;
+        assert_eq!(queue.next_due_at()?, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_refused_sender_adds_a_deadline_even_without_mail() -> Result<()> {
+        let transport = Scripted::new();
+        let fixture = fixture(transport.clone()).await;
+        let queue = fixture.queue();
+        *transport.preflight.lock().unwrap() = PreflightResult::Refused("pending".into());
+        let checked = queue.run_preflight().await.checked_at.unwrap();
+        assert_eq!(queue.next_due_at()?, Some(checked + PREFLIGHT_RETRY_MS));
+        pending_notices(&fixture.db(), 1, checked)?;
+        assert_eq!(queue.next_due_at()?, Some(checked));
         Ok(())
     }
 
