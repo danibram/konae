@@ -6,6 +6,10 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+
+- The Kernel no longer reads its mail queue every 5 seconds when nothing in it is due. New email wakes the mail worker, and a retry wakes it when it falls due. `KONAE_MAIL_WORKER_INTERVAL_MS` now sets how long the worker waits after a pass that failed or left due work, and how often a Kernel in local test mode looks at the queue.
+
 ## [0.36.0] - 2027-01-01
 
 ### Fixed
