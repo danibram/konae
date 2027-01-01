@@ -679,6 +679,11 @@ impl AppRecovery {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn clear_dormant_for_test(&self, app_id: &str) {
+        self.registry().offline.remove(app_id);
+    }
+
     pub(crate) fn restored_dormant(&self, app: &str) -> Result<()> {
         let mut registry = self.registry();
         ensure!(
