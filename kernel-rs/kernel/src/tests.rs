@@ -152,13 +152,13 @@ pub async fn login_test_state(root: &Path, visibility: &str) -> (AppState, Heade
         released_schema: String::new(),
         server: None,
     };
-    tokio::fs::create_dir_all(crate::layout::data(&root, &deployment.id)).await.unwrap();
+    tokio::fs::create_dir_all(crate::layout::data(root, &deployment.id)).await.unwrap();
     let state = AppState {
         deployments: Arc::new(RwLock::new(crate::deployments::LiveDeployments::from([(
             deployment.hostname.clone(),
             deployment,
         )]))),
-        ..AppState::for_test(&root)
+        ..AppState::for_test(root)
     };
     let mut headers = HeaderMap::new();
     headers.insert(header::HOST, HeaderValue::from_static("login-test.localhost"));
@@ -866,7 +866,7 @@ fn redeploy_rolls_back_schema_when_an_action_does_not_prepare() {
 }
 
 fn test_state(root: &Path) -> AppState {
-    AppState::for_test(&root)
+    AppState::for_test(root)
 }
 
 fn input_binding(key: &str, value_type: &str, max_length: Option<usize>) -> ActionBinding {
@@ -1151,7 +1151,7 @@ async fn deploy_with_visibility(state: &AppState, files: Value, visibility: &str
         "visibility": visibility,
         "artifact": {"version": 1, "entrypoint": "index.html", "files": files}
     });
-    let response = deploy(&state, body.to_string().as_bytes()).await;
+    let response = deploy(state, body.to_string().as_bytes()).await;
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), 1_000_000).await.unwrap();
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
@@ -1494,7 +1494,7 @@ async fn page_queries_wait_through_database_swap_and_keep_the_new_wal() {
     continue_tx.send(()).unwrap();
     swap.await.unwrap().unwrap();
     assert!(blocked, "the page request completed inside the database swap");
-    let writer = Connection::open(&crate::layout::database(&root, &deployment.id)).unwrap();
+    let writer = Connection::open(crate::layout::database(&root, &deployment.id)).unwrap();
     writer.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
     writer.execute("INSERT INTO posts VALUES('later', 'WAL row')", []).unwrap();
     assert!(
@@ -2575,7 +2575,7 @@ async fn restoring_a_backup_first_backs_up_the_live_database() {
         .iter()
         .find(|item| item["label"] == "Before restore")
         .expect("restore must keep a copy of the live database");
-    let snapshot = crate::layout::backups(&root, &id).join(format!("{}.sqlite", before["id"].as_str().unwrap()));
+    let snapshot = crate::layout::backups(&root, id).join(format!("{}.sqlite", before["id"].as_str().unwrap()));
     let rows: i64 =
         Connection::open(snapshot).unwrap().query_row("SELECT COUNT(*) FROM notes", [], |row| row.get(0)).unwrap();
     assert_eq!(rows, 2);

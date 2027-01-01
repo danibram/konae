@@ -1009,6 +1009,44 @@ impl Drop for Worker {
         let _ = self.shutdown();
     }
 }
+fn header_bytes(headers: &[(String, String)]) -> usize {
+    headers.iter().fold(0usize, |sum, (k, v)| sum.saturating_add(k.len()).saturating_add(v.len()))
+}
+fn validate_output(output: &Output, limits: &WorkerLimits) -> Result<()> {
+    if output.body.len() > limits.response_bytes || header_bytes(&output.headers) > protocol::MAX_HEADER_BYTES {
+        return Err(fail("response_too_large"));
+    }
+    if !(200..=599).contains(&output.status) || output.headers.len() > 128 {
+        return Err(fail("invalid_response"));
+    }
+    for (name, value) in &output.headers {
+        if name.is_empty()
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+            || value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+        {
+            return Err(fail("invalid_response"));
+        }
+    }
+    Ok(())
+}
+#[cfg(target_os = "macos")]
+fn resident_bytes(pid: u32) -> Option<usize> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::zeroed();
+    let size = std::mem::size_of::<libc::proc_taskinfo>();
+    let read =
+        unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDTASKINFO, 0, info.as_mut_ptr().cast(), size as i32) };
+    (read == size as i32).then(|| unsafe { info.assume_init().pti_resident_size as usize })
+}
+#[cfg(target_os = "linux")]
+fn resident_bytes(pid: u32) -> Option<usize> {
+    let pages = std::fs::read_to_string(format!("/proc/{pid}/statm")).ok()?.split(' ').nth(1)?.parse::<usize>().ok()?;
+    // A process that is gone but not yet reaped reports no pages.
+    (pages > 0).then(|| pages.saturating_mul(unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize))
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn resident_bytes(_: u32) -> Option<usize> {
+    None
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1246,42 +1284,4 @@ mod tests {
         assert!(!oom_kill_confirmed(None, Some(1)));
         assert!(!oom_kill_confirmed(Some(1), None));
     }
-}
-fn header_bytes(headers: &[(String, String)]) -> usize {
-    headers.iter().fold(0usize, |sum, (k, v)| sum.saturating_add(k.len()).saturating_add(v.len()))
-}
-fn validate_output(output: &Output, limits: &WorkerLimits) -> Result<()> {
-    if output.body.len() > limits.response_bytes || header_bytes(&output.headers) > protocol::MAX_HEADER_BYTES {
-        return Err(fail("response_too_large"));
-    }
-    if !(200..=599).contains(&output.status) || output.headers.len() > 128 {
-        return Err(fail("invalid_response"));
-    }
-    for (name, value) in &output.headers {
-        if name.is_empty()
-            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-            || value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
-        {
-            return Err(fail("invalid_response"));
-        }
-    }
-    Ok(())
-}
-#[cfg(target_os = "macos")]
-fn resident_bytes(pid: u32) -> Option<usize> {
-    let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::zeroed();
-    let size = std::mem::size_of::<libc::proc_taskinfo>();
-    let read =
-        unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDTASKINFO, 0, info.as_mut_ptr().cast(), size as i32) };
-    (read == size as i32).then(|| unsafe { info.assume_init().pti_resident_size as usize })
-}
-#[cfg(target_os = "linux")]
-fn resident_bytes(pid: u32) -> Option<usize> {
-    let pages = std::fs::read_to_string(format!("/proc/{pid}/statm")).ok()?.split(' ').nth(1)?.parse::<usize>().ok()?;
-    // A process that is gone but not yet reaped reports no pages.
-    (pages > 0).then(|| pages.saturating_mul(unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize))
-}
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn resident_bytes(_: u32) -> Option<usize> {
-    None
 }

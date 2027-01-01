@@ -224,10 +224,9 @@ pub(crate) async fn activate_recovered_build(
     state.functions.release_changed(&deployment.id, &deployment.artifact_version).await;
 }
 
-fn checked_build(
-    deployment: &Deployment,
-    input: &DeployInput,
-) -> Result<(HashMap<String, Vec<u8>>, Option<functions::Published>)> {
+type CheckedBuild = (HashMap<String, Vec<u8>>, Option<functions::Published>);
+
+fn checked_build(deployment: &Deployment, input: &DeployInput) -> Result<CheckedBuild> {
     ensure!(
         input.initial_package.is_none()
             && input.initial_released.is_none()

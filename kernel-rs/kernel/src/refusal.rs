@@ -193,8 +193,6 @@ mod tests {
         assert!(unused.is_empty(), "no refusal case uses {unused:?}");
     }
 
-    const WORKER_CODES_WITHOUT_A_REMEDY: [&str; 1] = ["worker_protocol_mismatch"];
-
     #[test]
     fn every_code_the_kernel_names_is_in_the_table() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -214,7 +212,7 @@ mod tests {
                         };
                         named += 1;
                         assert!(
-                            super::table().contains_key(code) || WORKER_CODES_WITHOUT_A_REMEDY.contains(&code),
+                            super::table().contains_key(code),
                             "{} names {code}, which refusal-codes.json does not hold",
                             path.display()
                         );

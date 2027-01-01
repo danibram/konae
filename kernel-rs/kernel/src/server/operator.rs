@@ -693,6 +693,66 @@ impl Arguments {
         std::mem::take(&mut self.words)
     }
 }
+
+/// Call this after every command had its turn. A server that starts by mistake can take the bucket from the one that serves.
+pub fn refuse_unknown_command(binary: &str, name: Option<&str>) -> Result<()> {
+    if let Some(name) = name {
+        bail!("{binary} has no command \"{name}\". Run {binary} without arguments to start the server.");
+    }
+    Ok(())
+}
+
+pub async fn operator_command(installation: &Installation) -> Result<bool> {
+    if std::env::args().nth(1).as_deref() == Some("prepare-functions") {
+        ensure!(std::env::args().len() == 2, "prepare-functions takes no arguments.");
+        let root = std::path::PathBuf::from(crate::env("KONAE_DATA_DIR", "/data"));
+        super::startup::prepare_published_functions(&root).await?;
+        return Ok(true);
+    }
+    if std::env::args().nth(1).as_deref() == Some("storage-migrate") {
+        Box::pin(copies::disk::command(installation)).await?;
+        return Ok(true);
+    }
+    if std::env::args().nth(1).as_deref() == Some("storage-config-save") {
+        ensure!(std::env::args().len() == 2, "storage-config-save takes no arguments.");
+        let root = crate::Startup::from_env()?.data_root;
+        let config = crate::app_recovery::StorageConfig::settled(&root)
+            .await?
+            .context("Set the installation storage configuration.")?;
+        ensure!(!config.bootstrap, "Unset KONAE_STORAGE_BOOTSTRAP before saving installation configuration.");
+        let _lock = file_store::hold_while_stopped(&root, "storage-config-save")?;
+        copies::check_activation(&root)?;
+        crate::app_recovery::storage::validate_admission(&root, Some(&config))?;
+        config.require_enforced_conditions().await?;
+        let stores = crate::app_recovery::AppRecovery::default();
+        crate::app_recovery::start_installation(&root, &stores, konae_backup::database_log::HeadClaim::WhenFree)
+            .await?;
+        if crate::installation::historical_restore::resume(&root, &stores, &config).await? {
+            bail!("Historical restore completed. Start the recovered installation before editing its configuration.");
+        }
+        crate::installation::configuration::preserve(&root, &config).await?;
+        crate::installation::configuration::restore(&root, &config).await?;
+        println!("Saved and verified the installation configuration in S3.");
+        return Ok(true);
+    }
+    if std::env::args().nth(1).as_deref() == Some("storage-convert") {
+        ensure!(std::env::args().len() == 2, "storage-convert takes no arguments.");
+        Box::pin(super::startup::convert_storage(&crate::Startup::from_env()?, installation.clone())).await?;
+        println!(
+            "Conversion confirmed. Use KONAE_STORAGE settings for the original durability bucket and secret. Unset the legacy durability settings before starting."
+        );
+        return Ok(true);
+    }
+    if let Some(command) = std::env::args().nth(1).filter(|name| !name.starts_with('-')) {
+        let startup = crate::Startup::from_env()?;
+        crate::app_recovery::reject_offline_command(&startup.data_root, &command)?;
+    }
+    Ok(copies::history::operator_command().await?
+        || Box::pin(copies::operator_command(installation)).await?
+        || Box::pin(file_store::operator_command(installation)).await?
+        || Box::pin(recovery::operator_command(installation)).await?
+        || Box::pin(recovery::drill_check(installation)).await?)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -836,64 +896,4 @@ mod tests {
         assert!(mail_key(&root).unwrap_err().to_string().contains("holds no key"));
         std::fs::remove_dir_all(root).unwrap();
     }
-}
-
-/// Call this after every command had its turn. A server that starts by mistake can take the bucket from the one that serves.
-pub fn refuse_unknown_command(binary: &str, name: Option<&str>) -> Result<()> {
-    if let Some(name) = name {
-        bail!("{binary} has no command \"{name}\". Run {binary} without arguments to start the server.");
-    }
-    Ok(())
-}
-
-pub async fn operator_command(installation: &Installation) -> Result<bool> {
-    if std::env::args().nth(1).as_deref() == Some("prepare-functions") {
-        ensure!(std::env::args().len() == 2, "prepare-functions takes no arguments.");
-        let root = std::path::PathBuf::from(crate::env("KONAE_DATA_DIR", "/data"));
-        super::startup::prepare_published_functions(&root).await?;
-        return Ok(true);
-    }
-    if std::env::args().nth(1).as_deref() == Some("storage-migrate") {
-        Box::pin(copies::disk::command(installation)).await?;
-        return Ok(true);
-    }
-    if std::env::args().nth(1).as_deref() == Some("storage-config-save") {
-        ensure!(std::env::args().len() == 2, "storage-config-save takes no arguments.");
-        let root = crate::Startup::from_env()?.data_root;
-        let config = crate::app_recovery::StorageConfig::settled(&root)
-            .await?
-            .context("Set the installation storage configuration.")?;
-        ensure!(!config.bootstrap, "Unset KONAE_STORAGE_BOOTSTRAP before saving installation configuration.");
-        let _lock = file_store::hold_while_stopped(&root, "storage-config-save")?;
-        copies::check_activation(&root)?;
-        crate::app_recovery::storage::validate_admission(&root, Some(&config))?;
-        config.require_enforced_conditions().await?;
-        let stores = crate::app_recovery::AppRecovery::default();
-        crate::app_recovery::start_installation(&root, &stores, konae_backup::database_log::HeadClaim::WhenFree)
-            .await?;
-        if crate::installation::historical_restore::resume(&root, &stores, &config).await? {
-            bail!("Historical restore completed. Start the recovered installation before editing its configuration.");
-        }
-        crate::installation::configuration::preserve(&root, &config).await?;
-        crate::installation::configuration::restore(&root, &config).await?;
-        println!("Saved and verified the installation configuration in S3.");
-        return Ok(true);
-    }
-    if std::env::args().nth(1).as_deref() == Some("storage-convert") {
-        ensure!(std::env::args().len() == 2, "storage-convert takes no arguments.");
-        Box::pin(super::startup::convert_storage(&crate::Startup::from_env()?, installation.clone())).await?;
-        println!(
-            "Conversion confirmed. Use KONAE_STORAGE settings for the original durability bucket and secret. Unset the legacy durability settings before starting."
-        );
-        return Ok(true);
-    }
-    if let Some(command) = std::env::args().nth(1).filter(|name| !name.starts_with('-')) {
-        let startup = crate::Startup::from_env()?;
-        crate::app_recovery::reject_offline_command(&startup.data_root, &command)?;
-    }
-    Ok(copies::history::operator_command().await?
-        || Box::pin(copies::operator_command(installation)).await?
-        || Box::pin(file_store::operator_command(installation)).await?
-        || Box::pin(recovery::operator_command(installation)).await?
-        || Box::pin(recovery::drill_check(installation)).await?)
 }

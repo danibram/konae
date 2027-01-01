@@ -645,11 +645,11 @@ async fn import_into_catalogue(
         "Pass transferId exactly when replace is sources or both."
     );
     anyhow::ensure!(
-        !a.get("sourcesTransferId").is_some() || sources,
+        a.get("sourcesTransferId").is_none() || sources,
         "Pass sourcesTransferId only when replace is sources or both."
     );
     anyhow::ensure!(
-        !a.get("artifactTransferId").is_some() || sources,
+        a.get("artifactTransferId").is_none() || sources,
         "Pass artifactTransferId only when replace is sources or both."
     );
     anyhow::ensure!(

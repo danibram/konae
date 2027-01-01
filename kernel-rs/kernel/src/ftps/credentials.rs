@@ -126,6 +126,7 @@ fn username(app_key: &str, id: &str) -> String {
     format!("k1.{app_key}.{id}")
 }
 
+#[expect(clippy::too_many_arguments)]
 fn create(
     root: &Path,
     app_id: &str,

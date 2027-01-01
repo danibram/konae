@@ -868,6 +868,7 @@ struct CapturedFiles {
     in_place: Vec<AppCutFile>,
 }
 
+#[expect(clippy::too_many_arguments)]
 async fn capture_files(
     files: &dyn FileStore,
     app_id: &str,

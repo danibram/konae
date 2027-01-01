@@ -5,7 +5,7 @@ use crate::{
 };
 use konae_functions_executor::MemoryPolicy;
 use rusqlite::Connection;
-use std::convert::Infallible;
+use std::{convert::Infallible, path::PathBuf};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 
@@ -289,21 +289,18 @@ async fn content_length_post_ends_on_one_read() {
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    let post = |path: &'static str| {
-        let address = address;
-        async move {
-            let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
-            let body = "hello";
-            let request = format!(
-                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            socket.write_all(request.as_bytes()).await.unwrap();
-            let mut response = Vec::new();
-            socket.read_to_end(&mut response).await.unwrap();
-            let text = String::from_utf8(response).unwrap();
-            text.split("\r\n\r\n").nth(1).unwrap_or("").trim().to_owned()
-        }
+    let post = |path: &'static str| async move {
+        let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+        let body = "hello";
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        socket.read_to_end(&mut response).await.unwrap();
+        let text = String::from_utf8(response).unwrap();
+        text.split("\r\n\r\n").nth(1).unwrap_or("").trim().to_owned()
     };
     let probe = post("/probe").await;
     let pumped = post("/pump").await;
@@ -1339,7 +1336,7 @@ async fn kernel_binary_keeps_other_apps_available_while_one_app_uploads_slowly()
         Duration::from_secs(10)
     };
     let b_response = loop {
-        if !server.try_wait().unwrap().is_none() {
+        if server.try_wait().unwrap().is_some() {
             panic!("Kernel stopped before serving the published apps");
         }
         let response = std::process::Command::new("curl")

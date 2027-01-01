@@ -378,24 +378,25 @@ pub(crate) fn check_method_change(
             "Keep email and password enabled while accounts or pending invitations exist. To add passkeys, keep email and password and turn on Passkeys as well."
         );
     }
-    if before.contains(&Passkey) && !after.contains(&Passkey) {
-        if let Some(db) = crate::app_db::read_optional(&crate::layout::identity(root, id))? {
-            if !crate::table_exists(&db, "passkeys")? {
-                return db.verify_read();
-            }
-            let needed = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM app_users WHERE email IS NULL)
+    if before.contains(&Passkey)
+        && !after.contains(&Passkey)
+        && let Some(db) = crate::app_db::read_optional(&crate::layout::identity(root, id))?
+    {
+        if !crate::table_exists(&db, "passkeys")? {
+            return db.verify_read();
+        }
+        let needed = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM app_users WHERE email IS NULL)
                 OR EXISTS(SELECT 1 FROM passkeys WHERE revoked IS NULL)
                 OR EXISTS(SELECT 1 FROM passkey_links WHERE expires > unixepoch())",
-                [],
-                |r| r.get::<_, bool>(0),
-            )?;
-            db.verify_read()?;
-            ensure!(
-                !needed,
-                "Keep passkeys enabled while an account has no email, a live key or a pending link. Revoke the keys and cancel the links. An account without email always needs passkeys."
-            );
-        }
+            [],
+            |r| r.get::<_, bool>(0),
+        )?;
+        db.verify_read()?;
+        ensure!(
+            !needed,
+            "Keep passkeys enabled while an account has no email, a live key or a pending link. Revoke the keys and cancel the links. An account without email always needs passkeys."
+        );
     }
     Ok(())
 }

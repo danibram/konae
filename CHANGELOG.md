@@ -26,6 +26,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - Long owner queries and backups no longer pause other requests on the same worker thread.
 - A request that arrives while a database gives up its S3 writer lease is now refused. It could wait forever.
 - Finished file receipts and expired sign-in grants of app MCP clients are now deleted. Upload receipts last 24 hours.
+- On a phone, the dialog shown after publishing no longer runs past the edge of the screen.
+- Publishing an app whose [Functions](./docs/functions.md) call Actions or Files, on an installation with a missing or mismatched Functions runner or preparer, is now refused with the code `function.worker-abi` and a repair hint. The code was `worker_protocol_mismatch`, which Function calls still return with status `503`.
 - `KONAE_FILE_MAX_BYTES` must now be below 8 GiB, the largest file an export can hold. The Kernel refuses to start with a higher value.
 
 ## [0.35.2] - 2026-12-31

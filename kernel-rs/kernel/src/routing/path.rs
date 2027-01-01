@@ -145,11 +145,11 @@ pub async fn route(State(state): State<AppState>, mut request: Request, next: Ne
     let mut response = next.run(request).await;
     if let (Some(prefix), Some(location)) =
         (prefix, response.headers().get(header::LOCATION).and_then(|value| value.to_str().ok()))
+        && location.starts_with('/')
+        && !location.starts_with("//")
     {
-        if location.starts_with('/') && !location.starts_with("//") {
-            let located = format!("{prefix}{location}");
-            response.headers_mut().insert(header::LOCATION, HeaderValue::from_str(&located).unwrap());
-        }
+        let located = format!("{prefix}{location}");
+        response.headers_mut().insert(header::LOCATION, HeaderValue::from_str(&located).unwrap());
     }
     response
 }

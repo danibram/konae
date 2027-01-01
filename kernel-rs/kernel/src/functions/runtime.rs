@@ -486,6 +486,8 @@ impl Drop for Lease {
     }
 }
 
+type StreamedBody<'a> = (Arc<dyn RequestBody>, Option<&'a dyn InvocationResources>);
+
 impl Lease {
     pub(crate) fn take_admission(&mut self) -> Option<Admission> {
         self._admission.take()
@@ -515,6 +517,7 @@ impl Lease {
         self.run_inner(function, &bundles, input, None, budget, callback)
     }
 
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn run_stream(
         &mut self,
         function: &str,
@@ -542,7 +545,7 @@ impl Lease {
         function: &str,
         bundles: &BTreeMap<String, String>,
         input: Input,
-        body: Option<(Arc<dyn RequestBody>, Option<&dyn InvocationResources>)>,
+        body: Option<StreamedBody<'_>>,
         budget: &Budget,
         callback: &mut dyn FnMut(&str, Value) -> Result<Value, String>,
     ) -> RunResult {
@@ -634,10 +637,11 @@ impl Lease {
             );
             worker_is_synchronized && !terminal
         });
-        if output.is_err() && !reusable_failure {
-            if let Some(mut worker) = self.allocation.worker.take() {
-                let _ = worker.shutdown();
-            }
+        if output.is_err()
+            && !reusable_failure
+            && let Some(mut worker) = self.allocation.worker.take()
+        {
+            let _ = worker.shutdown();
         }
         RunResult { output, initialization, execution, cold }
     }
@@ -805,9 +809,9 @@ mod environment_tests {
 
     #[test]
     fn runner_kind_defaults_to_wasm_and_rejects_unknown_values() {
-        assert_eq!(runner_kind(None).unwrap(), true);
-        assert_eq!(runner_kind(Some("deno")).unwrap(), false);
-        assert_eq!(runner_kind(Some("wasm")).unwrap(), true);
+        assert!(runner_kind(None).unwrap());
+        assert!(!runner_kind(Some("deno")).unwrap());
+        assert!(runner_kind(Some("wasm")).unwrap());
         assert!(runner_kind(Some("other")).is_err());
     }
 }

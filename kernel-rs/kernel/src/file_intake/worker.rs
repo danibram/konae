@@ -352,9 +352,10 @@ fn run_one_blocking(state: &AppState, app: &str) -> Result<bool> {
     let transaction = connection.unchecked_transaction()?;
     crate::app_data::with_kernel_effect_access(&internal, || super::accept::ensure_schema(&transaction))?;
     let now = crate::now_ms() as i64;
-    let job: Option<(String, String, String, String, String, String)> = crate::app_data::with_kernel_effect_access(
+    type JobRow = (String, String, String, String, String, String);
+    let job: Option<JobRow> = crate::app_data::with_kernel_effect_access(
         &internal,
-        || -> rusqlite::Result<Option<(String, String, String, String, String, String)>> {
+        || -> rusqlite::Result<Option<JobRow>> {
             transaction.query_row(
             "SELECT j.id,j.version_id,j.consumer_id,j.action,j.input,j.action_json FROM __konae_intake_jobs j WHERE j.action<>'' AND j.state IN ('pending','leased') AND j.next_attempt_at<=?1 AND (j.leased_until IS NULL OR j.leased_until<?1) ORDER BY j.next_attempt_at,j.created_at,j.id LIMIT 1",
             [now], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?)),

@@ -225,7 +225,7 @@ impl JobSandbox<'_> {
         let stats = unsafe { stats.assume_init() };
         ensure!(
             i128::from(stats.f_type) == i128::from(libc::TMPFS_MAGIC)
-                && stats.f_blocks * stats.f_bsize as u64 == WORKSPACE_BYTES
+                && i128::from(stats.f_blocks) * i128::from(stats.f_bsize) == i128::from(WORKSPACE_BYTES)
                 && stats.f_files == WORKSPACE_INODES,
             "The build filesystem did not apply its quotas."
         );

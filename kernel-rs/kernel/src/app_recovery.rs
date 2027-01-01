@@ -881,64 +881,6 @@ fn cut_change_result(app_id: &str, protected: bool, operation: &str) -> Result<(
     );
     Ok(())
 }
-#[cfg(test)]
-mod tests {
-    use super::cut_change_result;
-
-    #[test]
-    fn memory_databases_bypass_path_registration_and_remain_isolated() -> anyhow::Result<()> {
-        let path = std::path::Path::new(":memory:");
-        let connection = super::open_database(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE,
-        )?;
-        connection.execute_batch("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('memory');")?;
-        assert_eq!(connection.query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?, "memory");
-        assert!(!super::protects_path(path));
-        let other = super::ProtectedConnection::open_in_memory()?;
-        assert_eq!(
-            other
-                .query_row("SELECT count(*) FROM sqlite_schema WHERE name='fixture'", [], |row| row.get::<_, i64>(0))?,
-            0
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn dormant_registration_only_admits_authenticated_history() {
-        let stores = super::AppRecovery::default();
-        let id = "app_dormant";
-        assert!(stores.ensure_history_copy_safe(id).is_err());
-        stores.mark_dormant(id);
-        assert!(stores.protects(id));
-        assert!(stores.ensure_history_copy_safe(id).is_ok());
-        assert!(stores.ensure_copy_safe(id).is_err());
-        assert!(stores.allow_store_change(id, "write").is_err());
-        assert!(!stores.ordinary_reopen(id));
-        stores.mark_unavailable(id);
-        stores.mark_dormant(id);
-        assert!(stores.ensure_history_copy_safe(id).is_err());
-    }
-
-    #[test]
-    fn pending_database_without_a_head_cannot_serve() {
-        let stores = super::AppRecovery::default();
-        stores.mark_unavailable("app_pending");
-        assert!(stores.protects("app_pending"));
-        assert!(stores.ensure_available("app_pending").is_err());
-        assert!(stores.ensure_available("app_other").is_ok());
-    }
-
-    #[test]
-    fn cut_changes_are_allowed_for_local_apps_and_refused_for_protected_apps() {
-        assert!(cut_change_result("local-app", false, "publish the app").is_ok());
-        let refusal = cut_change_result("s3-app", true, "publish the app").unwrap_err();
-        assert_eq!(
-            refusal.to_string(),
-            "App s3-app cannot publish the app until the Kernel can publish the matching app cut atomically. No app data was changed."
-        );
-    }
-}
 
 pub fn open_database(path: &Path, flags: OpenFlags) -> Result<ProtectedConnection> {
     open_database_with_fence(path, flags, ReadVerification::Connection, None)
@@ -1172,4 +1114,62 @@ pub(crate) fn reject_offline_command(root: &std::path::Path, command: &str) -> R
         "Offline command {command} cannot use an S3-enrolled app. Run it through a Kernel with the matching durability settings."
     );
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::cut_change_result;
+
+    #[test]
+    fn memory_databases_bypass_path_registration_and_remain_isolated() -> anyhow::Result<()> {
+        let path = std::path::Path::new(":memory:");
+        let connection = super::open_database(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE,
+        )?;
+        connection.execute_batch("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('memory');")?;
+        assert_eq!(connection.query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?, "memory");
+        assert!(!super::protects_path(path));
+        let other = super::ProtectedConnection::open_in_memory()?;
+        assert_eq!(
+            other
+                .query_row("SELECT count(*) FROM sqlite_schema WHERE name='fixture'", [], |row| row.get::<_, i64>(0))?,
+            0
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn dormant_registration_only_admits_authenticated_history() {
+        let stores = super::AppRecovery::default();
+        let id = "app_dormant";
+        assert!(stores.ensure_history_copy_safe(id).is_err());
+        stores.mark_dormant(id);
+        assert!(stores.protects(id));
+        assert!(stores.ensure_history_copy_safe(id).is_ok());
+        assert!(stores.ensure_copy_safe(id).is_err());
+        assert!(stores.allow_store_change(id, "write").is_err());
+        assert!(!stores.ordinary_reopen(id));
+        stores.mark_unavailable(id);
+        stores.mark_dormant(id);
+        assert!(stores.ensure_history_copy_safe(id).is_err());
+    }
+
+    #[test]
+    fn pending_database_without_a_head_cannot_serve() {
+        let stores = super::AppRecovery::default();
+        stores.mark_unavailable("app_pending");
+        assert!(stores.protects("app_pending"));
+        assert!(stores.ensure_available("app_pending").is_err());
+        assert!(stores.ensure_available("app_other").is_ok());
+    }
+
+    #[test]
+    fn cut_changes_are_allowed_for_local_apps_and_refused_for_protected_apps() {
+        assert!(cut_change_result("local-app", false, "publish the app").is_ok());
+        let refusal = cut_change_result("s3-app", true, "publish the app").unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            "App s3-app cannot publish the app until the Kernel can publish the matching app cut atomically. No app data was changed."
+        );
+    }
 }

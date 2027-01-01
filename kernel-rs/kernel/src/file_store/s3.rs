@@ -379,7 +379,7 @@ impl FileStore for S3Store {
         &'a self,
         deployment: &'a str,
         file: &'a str,
-    ) -> BoxFuture<'a, Result<Option<(Blob, Option<String>)>>> {
+    ) -> BoxFuture<'a, Result<Option<super::VersionedBlob>>> {
         Box::pin(self.read_object(deployment, file, None))
     }
 

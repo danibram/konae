@@ -73,6 +73,10 @@ pub(crate) fn enroll(data_root: &Path, app_id: &str) -> Result<()> {
     fs::File::open(data_root)?.sync_all()?;
     Ok(())
 }
+
+pub(super) fn has_legacy_settings(get: Vars<'_>) -> bool {
+    SETTINGS.iter().any(|name| get(name).is_some()) || S3Settings::configured(get, S3_PREFIX)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,8 +148,4 @@ mod tests {
         fs::remove_dir_all(root)?;
         result
     }
-}
-
-pub(super) fn has_legacy_settings(get: Vars<'_>) -> bool {
-    SETTINGS.iter().any(|name| get(name).is_some()) || S3Settings::configured(get, S3_PREFIX)
 }

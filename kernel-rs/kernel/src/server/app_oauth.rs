@@ -459,7 +459,8 @@ async fn token(
         let _store_guard = store_guard;
         let mut db = open_store(&path)?;
         let transaction = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let code: Option<(String,String,String,String,String,String,i64,Option<i64>)> = transaction.query_row("SELECT app_id,client_id,user_id,redirect_uri,challenge,resource,expires_at,consumed_at FROM app_oauth_codes WHERE code_hash=?1", [&code_hash], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?,row.get(7)?))).optional()?;
+        type CodeRow = (String, String, String, String, String, String, i64, Option<i64>);
+        let code: Option<CodeRow> = transaction.query_row("SELECT app_id,client_id,user_id,redirect_uri,challenge,resource,expires_at,consumed_at FROM app_oauth_codes WHERE code_hash=?1", [&code_hash], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?,row.get(7)?))).optional()?;
         let Some((code_app,code_client,user_id,code_redirect,challenge,code_resource,expires,consumed)) = code else { return Ok(None); };
         if code_app != app_id || code_client != client_id || code_redirect != redirect_uri || code_resource != resource || expires <= now() || consumed.is_some()
             || challenge != expected { return Ok(None); }

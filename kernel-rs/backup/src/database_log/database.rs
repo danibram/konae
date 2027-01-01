@@ -34,7 +34,7 @@ const WAITING_OPERATIONS: usize = 32;
 enum Startup {
     Create { repository: Repository, seed: PathBuf, destination: PathBuf, app_cut: Option<PreparedAppCut> },
     Recover { repository: Repository, destination: PathBuf },
-    Recovered(Recovery),
+    Recovered(Box<Recovery>),
 }
 
 #[derive(Clone)]
@@ -119,7 +119,7 @@ impl Database {
     }
 
     pub async fn open_recovered(recovery: Recovery) -> Result<Self> {
-        Self::start(Startup::Recovered(recovery)).await
+        Self::start(Startup::Recovered(Box::new(recovery))).await
     }
 
     async fn start(startup: Startup) -> Result<Self> {
@@ -140,7 +140,7 @@ impl Database {
                     Startup::Recover { repository, destination } => {
                         recover_after_takeover(repository, &destination, interval, external).await
                     }
-                    Startup::Recovered(recovery) => Writer::open_recovered(recovery, external).await,
+                    Startup::Recovered(recovery) => Writer::open_recovered(*recovery, external).await,
                 };
                 match opened {
                     Ok(writer) => {

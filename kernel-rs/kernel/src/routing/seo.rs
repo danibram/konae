@@ -108,15 +108,15 @@ fn enrich_html_with(
             tags.push_str(&tag);
         }
     }
-    if let Some(image) = image {
-        if !has_value(&head, "meta", "property", "og:image") {
-            let image = if image.starts_with("http://") || image.starts_with("https://") {
-                image.to_owned()
-            } else {
-                format!("{}/{}", canonical.trim_end_matches('/'), image.trim_start_matches('/'))
-            };
-            tags.push_str(&format!("<meta property=\"og:image\" content=\"{}\">", escaped(&image)));
-        }
+    if let Some(image) = image
+        && !has_value(&head, "meta", "property", "og:image")
+    {
+        let image = if image.starts_with("http://") || image.starts_with("https://") {
+            image.to_owned()
+        } else {
+            format!("{}/{}", canonical.trim_end_matches('/'), image.trim_start_matches('/'))
+        };
+        tags.push_str(&format!("<meta property=\"og:image\" content=\"{}\">", escaped(&image)));
     }
     if !has_value(&head, "meta", "name", "twitter:card") {
         tags.push_str(&format!(
@@ -312,7 +312,7 @@ pub fn robots_response(
     Some(tagged.respond(&HeaderMap::new(), body, candidate))
 }
 
-pub fn sitemap_response(
+pub async fn sitemap_response(
     state: &AppState,
     deployment: &Deployment,
     candidate: &str,
@@ -320,104 +320,95 @@ pub fn sitemap_response(
     address: &Address,
     headers: &HeaderMap,
     cache: &ArtifactCache,
-) -> impl std::future::Future<Output = Option<Response>> + Send {
-    async move {
-        if candidate != "sitemap.xml" {
-            return None;
-        }
-        if let Some(bytes) = bytes {
-            return Some(cache.respond(headers, bytes, candidate));
-        }
-        let root = state.data_root.clone();
-        let id = deployment.id.clone();
-        let db = crate::layout::database(&root, &id);
-        let row_version = format!(
-            "{}-{}",
-            metadata_version(&db).await,
-            metadata_version(&konae_backup::sqlite_files::with_suffix(&db, "-wal")).await
-        );
-        let options = serde_json::to_string(&deployment.modules["seo"]).unwrap_or_default();
-        let key = format!("{}|{}|{}|{}|{}", deployment.artifact_version, address.url, options, row_version, candidate);
-        let body = if let Some((_, body)) = sitemap_cache()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&deployment.id)
-            .filter(|(cached, _)| cached == &key)
-            .cloned()
-        {
-            body
-        } else {
-            let program = crate::action_shape::read(&deployment.actions).ok();
-            let mut lists = std::collections::HashMap::new();
-            let mut cacheable = true;
-            if let Some(program) = &program {
-                let names = program
-                    .actions
-                    .values()
-                    .filter_map(|action| action.page.as_ref()?.get("list")?.as_str())
-                    .collect::<std::collections::BTreeSet<_>>();
-                for name in names {
-                    let Some(list) = program.actions.get(name).cloned() else { continue };
-                    if !sitemap_list_cacheable(&list) {
-                        cacheable = false;
-                    }
-                    let Ok(bindings) =
-                        crate::resolve_bindings(&list, &serde_json::Value::Object(serde_json::Map::new()), None)
-                    else {
+) -> Option<Response> {
+    if candidate != "sitemap.xml" {
+        return None;
+    }
+    if let Some(bytes) = bytes {
+        return Some(cache.respond(headers, bytes, candidate));
+    }
+    let root = state.data_root.clone();
+    let id = deployment.id.clone();
+    let db = crate::layout::database(&root, &id);
+    let row_version = format!(
+        "{}-{}",
+        metadata_version(&db).await,
+        metadata_version(&konae_backup::sqlite_files::with_suffix(&db, "-wal")).await
+    );
+    let options = serde_json::to_string(&deployment.modules["seo"]).unwrap_or_default();
+    let key = format!("{}|{}|{}|{}|{}", deployment.artifact_version, address.url, options, row_version, candidate);
+    let body = if let Some((_, body)) = sitemap_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&deployment.id)
+        .filter(|(cached, _)| cached == &key)
+        .cloned()
+    {
+        body
+    } else {
+        let program = crate::action_shape::read(&deployment.actions).ok();
+        let mut lists = std::collections::HashMap::new();
+        let mut cacheable = true;
+        if let Some(program) = &program {
+            let names = program
+                .actions
+                .values()
+                .filter_map(|action| action.page.as_ref()?.get("list")?.as_str())
+                .collect::<std::collections::BTreeSet<_>>();
+            for name in names {
+                let Some(list) = program.actions.get(name).cloned() else { continue };
+                if !sitemap_list_cacheable(&list) {
+                    cacheable = false;
+                }
+                let Ok(bindings) =
+                    crate::resolve_bindings(&list, &serde_json::Value::Object(serde_json::Map::new()), None)
+                else {
+                    cacheable = false;
+                    continue;
+                };
+                let _database = crate::action_lock(state, &deployment.id, &list.kind).await;
+                let permit = match state.guards.statement_permit(&deployment.id).await {
+                    Ok(permit) => permit,
+                    Err(_) => {
                         cacheable = false;
                         continue;
-                    };
-                    let _database = crate::action_lock(state, &deployment.id, &list.kind).await;
-                    let permit = match state.guards.statement_permit(&deployment.id).await {
-                        Ok(permit) => permit,
-                        Err(_) => {
-                            cacheable = false;
-                            continue;
-                        }
-                    };
-                    let path = db.clone();
-                    if let Ok(Ok(rows)) = tokio::task::spawn_blocking(move || {
-                        let _permit = permit;
-                        crate::run_query(&path, &list, bindings)
-                    })
-                    .await
-                    {
-                        lists.insert(name.to_owned(), rows);
-                    } else {
-                        cacheable = false;
                     }
+                };
+                let path = db.clone();
+                if let Ok(Ok(rows)) = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    crate::run_query(&path, &list, bindings)
+                })
+                .await
+                {
+                    lists.insert(name.to_owned(), rows);
+                } else {
+                    cacheable = false;
                 }
             }
-            let installed = match crate::app_recovery::build::InstalledDist::open(state, deployment).await {
-                Ok(installed) => installed,
-                Err(failure) => {
-                    eprintln!("The sitemap of {id} could not read the published build: {failure:#}");
-                    return Some(crate::error(
-                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                        "Published asset unavailable.",
-                    ));
-                }
-            };
-            let dist = installed.path();
-            let routing = crate::artifact::routing(&deployment.manifest);
-            let base = address.url.clone();
-            let built =
-                tokio::task::spawn_blocking(move || render_sitemap(&dist, routing, &base, program.as_ref(), lists))
-                    .await
-                    .ok()?;
-            drop(installed);
-            if cacheable {
-                sitemap_cache()
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .insert(id, (key, built.clone()));
+        }
+        let installed = match crate::app_recovery::build::InstalledDist::open(state, deployment).await {
+            Ok(installed) => installed,
+            Err(failure) => {
+                eprintln!("The sitemap of {id} could not read the published build: {failure:#}");
+                return Some(crate::error(axum::http::StatusCode::SERVICE_UNAVAILABLE, "Published asset unavailable."));
             }
-            built
         };
-        let digest = sha2::Sha256::digest([body.as_slice(), address.url.as_bytes()].concat());
-        let tagged = cache.for_document(deployment, digest);
-        Some(tagged.respond(headers, body, candidate))
-    }
+        let dist = installed.path();
+        let routing = crate::artifact::routing(&deployment.manifest);
+        let base = address.url.clone();
+        let built = tokio::task::spawn_blocking(move || render_sitemap(&dist, routing, &base, program.as_ref(), lists))
+            .await
+            .ok()?;
+        drop(installed);
+        if cacheable {
+            sitemap_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, (key, built.clone()));
+        }
+        built
+    };
+    let digest = sha2::Sha256::digest([body.as_slice(), address.url.as_bytes()].concat());
+    let tagged = cache.for_document(deployment, digest);
+    Some(tagged.respond(headers, body, candidate))
 }
 
 async fn metadata_version(path: &Path) -> String {
@@ -428,9 +419,10 @@ async fn metadata_version(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn sitemap_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, (String, Vec<u8>)>> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (String, Vec<u8>)>>> =
-        std::sync::OnceLock::new();
+type SitemapCache = std::sync::Mutex<std::collections::HashMap<String, (String, Vec<u8>)>>;
+
+fn sitemap_cache() -> &'static SitemapCache {
+    static CACHE: std::sync::OnceLock<SitemapCache> = std::sync::OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
 
@@ -585,10 +577,10 @@ fn render_sitemap(
         {
             continue;
         }
-        if let Ok(bytes) = std::fs::read(dist.join(&file)) {
-            if title(&bytes).is_some() {
-                xml.push_str(&format!("<url><loc>{}</loc></url>", escape(&page_canonical(base, &file, routing))));
-            }
+        if let Ok(bytes) = std::fs::read(dist.join(&file))
+            && title(&bytes).is_some()
+        {
+            xml.push_str(&format!("<url><loc>{}</loc></url>", escape(&page_canonical(base, &file, routing))));
         }
     }
     if let Some(program) = program {
@@ -652,10 +644,9 @@ pub(crate) fn visit_html(root: &Path, mut visit: impl FnMut(&Path, String)) {
                 walk(root, &path, visit);
             } else if path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| {
                 extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
-            }) {
-                if let Ok(relative) = path.strip_prefix(root) {
-                    visit(&path, relative.to_string_lossy().replace('\\', "/"));
-                }
+            }) && let Ok(relative) = path.strip_prefix(root)
+            {
+                visit(&path, relative.to_string_lossy().replace('\\', "/"));
             }
         }
     }

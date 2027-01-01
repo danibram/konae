@@ -236,6 +236,7 @@ export async function publish(page: Page, options: { signup?: "open" } = {}) {
   const link = page.locator("a.published-url");
   await expect(link).toBeVisible({ timeout: 30_000 });
   const url = await link.getAttribute("href");
+  await expect.poll(() => page.getByRole("dialog").evaluate((dialog) => dialog.scrollWidth - dialog.clientWidth)).toBeLessThanOrEqual(0);
   await page.getByRole("button", { name: "Done", exact: true }).click();
   return url!;
 }

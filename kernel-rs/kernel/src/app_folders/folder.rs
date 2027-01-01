@@ -255,25 +255,25 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         None if actions_enabled => plan(state, &database, target_schema())?,
         None => schema_change::Change::default(),
     };
-    if let Some(expected) = plan.confirmation() {
-        if confirmation != Some(expected.as_str()) {
-            let mut effects = plan.losses.iter().map(|loss| loss.sentence.clone()).collect::<Vec<_>>();
-            if let Some(transformations) = &plan.transformations {
-                effects.extend(transformations.iter().map(|item| {
-                    format!("Transition {} changed {} existing row(s) in the dry run.", item.id, item.affected_rows)
-                }));
-            }
-            if plan.transformations.as_ref().is_some_and(|items| !items.is_empty()) {
-                bail!(
-                    "app/schema-transforms.json asks to change existing data. {} To apply these changes, start the Kernel with {CONFIRM_SCHEMA}={expected}.",
-                    effects.join(" ")
-                );
-            }
+    if let Some(expected) = plan.confirmation()
+        && confirmation != Some(expected.as_str())
+    {
+        let mut effects = plan.losses.iter().map(|loss| loss.sentence.clone()).collect::<Vec<_>>();
+        if let Some(transformations) = &plan.transformations {
+            effects.extend(transformations.iter().map(|item| {
+                format!("Transition {} changed {} existing row(s) in the dry run.", item.id, item.affected_rows)
+            }));
+        }
+        if plan.transformations.as_ref().is_some_and(|items| !items.is_empty()) {
             bail!(
-                "app/schema.sql asks for a change that loses data. {} To apply it, start the Kernel with {CONFIRM_SCHEMA}={expected}.",
+                "app/schema-transforms.json asks to change existing data. {} To apply these changes, start the Kernel with {CONFIRM_SCHEMA}={expected}.",
                 effects.join(" ")
             );
         }
+        bail!(
+            "app/schema.sql asks for a change that loses data. {} To apply it, start the Kernel with {CONFIRM_SCHEMA}={expected}.",
+            effects.join(" ")
+        );
     }
     let existing = find_project_deployment(&*state.deployments.read().await, id);
     let (hostname, created_at, _taking) = match existing.as_ref() {

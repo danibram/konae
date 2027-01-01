@@ -817,12 +817,11 @@ fn commonjs_node_module(source: &str, builtins: &[&str]) -> Option<String> {
         return None;
     }
     for window in tokens.windows(3) {
-        if let [Token::Word(name), Token::Symbol('('), Token::String(specifier)] = window {
-            if name == "require" {
-                if let Some(module) = canonical_node_name(specifier, builtins) {
-                    return Some(module);
-                }
-            }
+        if let [Token::Word(name), Token::Symbol('('), Token::String(specifier)] = window
+            && name == "require"
+            && let Some(module) = canonical_node_name(specifier, builtins)
+        {
+            return Some(module);
         }
     }
     None
@@ -1053,6 +1052,45 @@ pub fn revision_digest(dist_digest: &str, server: Option<&Published>) -> String 
             digest.update(serde_json::to_vec(server).expect("server metadata serializes"));
             format!("{:x}", digest.finalize())
         }
+    }
+}
+
+impl crate::DeployInput {
+    pub fn restored(&self) -> Result<Self> {
+        let Some(snapshot) = &self.initial_released else {
+            return Ok(self.clone());
+        };
+        let dist = crate::artifact::decode(&self.artifact).map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            snapshot.artifact_digest.as_deref() == Some(crate::folder::version_of(&dist).as_str()),
+            "Published snapshot does not match the static artifact digest."
+        );
+        let server =
+            validate_artifact(self.server_artifact.as_ref().map(|a| &a.manifest), self.server_artifact.as_ref())?;
+        anyhow::ensure!(server == snapshot.server, "Published snapshot does not match the Server Artifact.");
+        let mut restored = self.clone();
+        restored.project.files.clear();
+        restored.project.encodings.clear();
+        restored.project.files.insert("actions.json".into(), snapshot.actions.clone());
+        restored.project.files.insert("schema.sql".into(), snapshot.schema_sql.clone());
+        for (key, file) in [
+            (crate::app_data::search::MANIFEST, crate::app_data::search::FILE),
+            (crate::files::MANIFEST_KEY, crate::files::DECLARATION_FILE),
+            ("ftps", crate::ftps_declaration::DECLARATION_FILE),
+        ] {
+            if let Some(declaration) = snapshot.manifest.get(key) {
+                restored.project.files.insert(file.into(), declaration.to_string());
+            }
+        }
+        if let Some(source) = &snapshot.schema_transforms {
+            restored.project.files.insert("schema-transforms.json".into(), source.clone());
+        }
+        if let Some(server) = &snapshot.server {
+            restored.project.files.extend(server.manifest.source_files()?);
+        }
+        restored.project.manifest = snapshot.manifest.clone();
+        restored.visibility = snapshot.visibility.clone();
+        Ok(restored)
     }
 }
 
@@ -1348,44 +1386,5 @@ pub(crate) mod tests {
                 (_, outcome) => panic!("{}: {outcome:?}", case["name"]),
             }
         }
-    }
-}
-
-impl crate::DeployInput {
-    pub fn restored(&self) -> Result<Self> {
-        let Some(snapshot) = &self.initial_released else {
-            return Ok(self.clone());
-        };
-        let dist = crate::artifact::decode(&self.artifact).map_err(anyhow::Error::msg)?;
-        anyhow::ensure!(
-            snapshot.artifact_digest.as_deref() == Some(crate::folder::version_of(&dist).as_str()),
-            "Published snapshot does not match the static artifact digest."
-        );
-        let server =
-            validate_artifact(self.server_artifact.as_ref().map(|a| &a.manifest), self.server_artifact.as_ref())?;
-        anyhow::ensure!(server == snapshot.server, "Published snapshot does not match the Server Artifact.");
-        let mut restored = self.clone();
-        restored.project.files.clear();
-        restored.project.encodings.clear();
-        restored.project.files.insert("actions.json".into(), snapshot.actions.clone());
-        restored.project.files.insert("schema.sql".into(), snapshot.schema_sql.clone());
-        for (key, file) in [
-            (crate::app_data::search::MANIFEST, crate::app_data::search::FILE),
-            (crate::files::MANIFEST_KEY, crate::files::DECLARATION_FILE),
-            ("ftps", crate::ftps_declaration::DECLARATION_FILE),
-        ] {
-            if let Some(declaration) = snapshot.manifest.get(key) {
-                restored.project.files.insert(file.into(), declaration.to_string());
-            }
-        }
-        if let Some(source) = &snapshot.schema_transforms {
-            restored.project.files.insert("schema-transforms.json".into(), source.clone());
-        }
-        if let Some(server) = &snapshot.server {
-            restored.project.files.extend(server.manifest.source_files()?);
-        }
-        restored.project.manifest = snapshot.manifest.clone();
-        restored.visibility = snapshot.visibility.clone();
-        Ok(restored)
     }
 }

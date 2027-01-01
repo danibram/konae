@@ -326,7 +326,7 @@ fn valid_body_segment(segment: &str) -> bool {
         return false;
     }
     if segment.bytes().all(|byte| byte.is_ascii_digit()) {
-        if !(segment == "0" || !segment.starts_with('0')) {
+        if segment != "0" && segment.starts_with('0') {
             return false;
         }
         return segment.parse::<usize>().ok().is_some_and(|index| index <= MAX_BODY_INDEX);
@@ -804,7 +804,7 @@ fn public_v6(address: Ipv6Addr) -> bool {
 }
 
 enum Target {
-    App(Deployment),
+    App(Box<Deployment>),
     Outside(SocketAddr),
 }
 
@@ -818,12 +818,12 @@ async fn target(state: &AppState, url: &url::Url) -> Result<Target, (&'static st
         return Err(("editor-host", false));
     }
     if let Some(deployment) = state.deployments.read().await.get(&host).cloned() {
-        return Ok(Target::App(deployment));
+        return Ok(Target::App(Box::new(deployment)));
     }
-    if let Some(id) = crate::hostname::held_by(state, &host) {
-        if let Some(deployment) = crate::deployment_by_id(state, &id).await {
-            return Ok(Target::App(deployment));
-        }
+    if let Some(id) = crate::hostname::held_by(state, &host)
+        && let Some(deployment) = crate::deployment_by_id(state, &id).await
+    {
+        return Ok(Target::App(Box::new(deployment)));
     }
     if installation_host(&rules, &host) {
         return Err(("app-not-found", false));
@@ -1071,15 +1071,17 @@ pub enum SyntheticSubmission {
 
 enum RecordedSyntheticResponse {
     RetryScheduled,
-    Completed {
-        deployment: String,
-        input: Value,
-        continuation: Option<Value>,
-        revision: String,
-        attempt: Attempt,
-        number: i64,
-        leased_until: i64,
-    },
+    Completed(Box<CompletedSyntheticCall>),
+}
+
+struct CompletedSyntheticCall {
+    deployment: String,
+    input: Value,
+    continuation: Option<Value>,
+    revision: String,
+    attempt: Attempt,
+    number: i64,
+    leased_until: i64,
 }
 
 pub async fn list_captured_requests(state: &AppState) -> Result<Vec<Value>> {
@@ -1250,7 +1252,7 @@ pub async fn submit_synthetic_response(
         )?;
         if changed != 1 { return Ok(None); }
         tx.commit()?;
-        Ok(Some(RecordedSyntheticResponse::Completed {
+        Ok(Some(RecordedSyntheticResponse::Completed(Box::new(CompletedSyntheticCall {
             deployment,
             input: serde_json::from_str(&input).unwrap_or(json!({})),
             continuation: continuation.and_then(|value| serde_json::from_str(&value).ok()),
@@ -1258,9 +1260,12 @@ pub async fn submit_synthetic_response(
             attempt,
             number: next_attempt,
             leased_until,
-        })) }).await??;
+        })))) }).await??;
     let Some(response) = response else { return Ok(SyntheticSubmission::Unchanged) };
-    let RecordedSyntheticResponse::Completed {
+    let RecordedSyntheticResponse::Completed(call) = response else {
+        return Ok(SyntheticSubmission::Accepted);
+    };
+    let CompletedSyntheticCall {
         deployment: deployment_id,
         input,
         continuation,
@@ -1268,10 +1273,7 @@ pub async fn submit_synthetic_response(
         attempt,
         number,
         leased_until,
-    } = response
-    else {
-        return Ok(SyntheticSubmission::Accepted);
-    };
+    } = *call;
     let deployment = crate::deployment_by_id(state, &deployment_id).await;
     if let Some(mut deployment) = deployment {
         deployment.artifact_version = revision.clone();
@@ -2005,10 +2007,9 @@ async fn send_to_target(
     }
     if let Some(traceparent) =
         traceparent.filter(|_| !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("traceparent")))
+        && let Some(attempt_traceparent) = crate::functions::trace::child_traceparent(traceparent)
     {
-        if let Some(attempt_traceparent) = crate::functions::trace::child_traceparent(traceparent) {
-            headers.push(("traceparent".into(), attempt_traceparent));
-        }
+        headers.push(("traceparent".into(), attempt_traceparent));
     }
     match target {
         Target::App(app) => {
@@ -2778,7 +2779,7 @@ mod tests {
 
         // https to a server that speaks plain HTTP fails as a network error, which retries.
         let (address, _) = server(b"HTTP/1.1 200 OK\r\n\r\n".to_vec(), Duration::ZERO).await;
-        assert_eq!(send_outside(&url, address, "GET", &[], b"").await.unwrap_err().1, true);
+        assert!(send_outside(&url, address, "GET", &[], b"").await.unwrap_err().1);
     }
 
     fn test_state(root: &Path, public_origin: &str) -> AppState {
@@ -3061,14 +3062,22 @@ mod tests {
         let body = br#"{"message":"synthetic"}"#;
         TEST_IN_PROCESS_TRACEPARENTS.get_or_init(Default::default).lock().unwrap().clear();
         for _ in 0..2 {
-            let answer =
-                send_to_target(&state, &caller, &call, &url, body, &[], Some(parent), Target::App(receiver.clone()))
-                    .await
-                    .unwrap();
+            let answer = send_to_target(
+                &state,
+                &caller,
+                &call,
+                &url,
+                body,
+                &[],
+                Some(parent),
+                Target::App(Box::new(receiver.clone())),
+            )
+            .await
+            .unwrap();
             assert_eq!(answer.0, 200);
         }
         assert_eq!(
-            send_to_target(&state, &caller, &call, &url, body, &[], None, Target::App(receiver.clone()))
+            send_to_target(&state, &caller, &call, &url, body, &[], None, Target::App(Box::new(receiver.clone())))
                 .await
                 .unwrap()
                 .0,

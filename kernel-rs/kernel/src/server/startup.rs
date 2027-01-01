@@ -180,7 +180,7 @@ pub(super) async fn prepare_published_functions(root: &Path) -> Result<()> {
 }
 
 async fn prepare_functions(state: &AppState, deployment: &crate::Deployment) -> Result<()> {
-    if !deployment.server.as_ref().is_some_and(|server| !server.manifest.functions.is_empty()) {
+    if deployment.server.as_ref().is_none_or(|server| server.manifest.functions.is_empty()) {
         return Ok(());
     }
     let id = &deployment.id;
@@ -919,13 +919,11 @@ async fn finish_recovery(
     .await;
     if let Err(failure) = install {
         let _ = std::fs::remove_dir_all(&app_folder);
-        if moved_previous {
-            if let Err(rollback) = std::fs::rename(&previous_app, &app_folder) {
-                return Err(failure).context(format!(
+        if moved_previous && let Err(rollback) = std::fs::rename(&previous_app, &app_folder) {
+            return Err(failure).context(format!(
                     "Recovered app could not be installed, and the previous app remains in quarantine at {} because rollback failed: {rollback}",
                     previous_app.display(),
                 ));
-            }
         }
         return Err(failure);
     }

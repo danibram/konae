@@ -107,7 +107,7 @@ impl Operation {
 }
 
 enum Message {
-    Record { folder: PathBuf, generation: Option<uuid::Uuid>, at: u64, event: Event },
+    Record { folder: PathBuf, generation: Option<uuid::Uuid>, at: u64, event: Box<Event> },
     Flush(SyncSender<()>),
 }
 
@@ -180,7 +180,7 @@ fn sender() -> &'static SyncSender<Message> {
 fn enqueue(data_root: &Path, deployment_id: &str, at: u64, event: Event) {
     let folder = crate::layout::data(data_root, deployment_id);
     let generation = crate::app_recovery::database_generation(&folder.join(USAGE_DATABASE));
-    if sender().try_send(Message::Record { folder, generation, at, event }).is_err() {
+    if sender().try_send(Message::Record { folder, generation, at, event: Box::new(event) }).is_err() {
         DROPPED.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -493,7 +493,7 @@ fn writer(receiver: Receiver<Message>) {
         let mut taken = 0;
         while let Some(message) = next.take() {
             let (folder, generation, at, event) = match message {
-                Message::Record { folder, generation, at, event } => (folder, generation, at, event),
+                Message::Record { folder, generation, at, event } => (folder, generation, at, *event),
                 Message::Flush(done) => {
                     flush = Some(done);
                     break;
@@ -858,7 +858,7 @@ mod tests {
                 folder: root.clone(),
                 generation: None,
                 at,
-                event: Event::Count { kind: "action", name: "orders.place".into() },
+                event: Box::new(Event::Count { kind: "action", name: "orders.place".into() }),
             })
             .unwrap();
         let started = Instant::now();
@@ -888,7 +888,7 @@ mod tests {
                         folder: folder.clone(),
                         generation: None,
                         at,
-                        event: Event::Count { kind: "action", name: "orders.place".into() },
+                        event: Box::new(Event::Count { kind: "action", name: "orders.place".into() }),
                     })
                     .unwrap();
                 sent_by_producer.fetch_add(1, Ordering::SeqCst);
@@ -952,7 +952,7 @@ mod tests {
                     folder: root.clone(),
                     generation: None,
                     at,
-                    event: Event::FunctionLatency(sample_timing()),
+                    event: Box::new(Event::FunctionLatency(sample_timing())),
                 })
                 .unwrap();
             std::thread::sleep(Duration::from_millis(2));

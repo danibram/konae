@@ -369,7 +369,7 @@ fn uses_operation_clients(artifact: &ServerArtifact) -> bool {
 
 fn incompatible(tool: &str) -> anyhow::Error {
     crate::refusal::refuse(
-        "worker_protocol_mismatch",
+        "function.worker-abi",
         format!(
             "Functions with operations require a compatible {tool} that reports {}.",
             konae_functions_executor::protocol::ABI
@@ -546,11 +546,11 @@ impl NativeCache {
         compile_component(&self.runner, &native, component, Instant::now() + PREPARE_LIMIT)?;
         let mut file = open_cache_file(&native)?.context("Native compiler wrote an unsafe component")?;
         let digest = native_digest(&mut file)?.context("Invalid native component size")?;
-        if let Some(mut existing) = open_cache_file(&installed)? {
-            if native_digest(&mut existing)?.as_deref() == Some(digest.as_str()) {
-                install_alias(cache, alias, &installed, &digest)?;
-                return Ok(existing);
-            }
+        if let Some(mut existing) = open_cache_file(&installed)?
+            && native_digest(&mut existing)?.as_deref() == Some(digest.as_str())
+        {
+            install_alias(cache, alias, &installed, &digest)?;
+            return Ok(existing);
         }
         let replaced =
             fs::symlink_metadata(&installed).ok().filter(|entry| entry.is_file()).map_or(0, |entry| entry.len());
@@ -894,6 +894,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn incompatible_tools_match_the_shared_cases() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../functions-worker-cases.json")).unwrap();
+        for case in cases["cases"].as_array().unwrap() {
+            let failure = incompatible(case["tool"].as_str().unwrap());
+            let refused = crate::refusal::of(&failure).unwrap();
+            assert_eq!(refused.code, case["code"].as_str().unwrap());
+            assert_eq!(refused.message, case["error"].as_str().unwrap());
+            assert_eq!(refused.hint()["fix"], "operator");
+        }
+    }
+
+    #[test]
     fn operation_ipc_probe_requires_the_current_abi_and_a_successful_exit() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -915,7 +927,7 @@ mod tests {
                 result.unwrap();
             } else {
                 let failure = result.unwrap_err();
-                assert_eq!(crate::refusal::of(&failure).unwrap().code, "worker_protocol_mismatch");
+                assert_eq!(crate::refusal::of(&failure).unwrap().code, "function.worker-abi");
             }
         }
     }

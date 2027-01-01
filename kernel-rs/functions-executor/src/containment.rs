@@ -42,7 +42,7 @@ impl Containment {
         let c_root = std::ffi::CString::new(root.as_os_str().as_bytes()).map_err(|_| unavailable())?;
         let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::zeroed();
         if unsafe { libc::statfs(c_root.as_ptr(), filesystem.as_mut_ptr()) } != 0
-            || unsafe { filesystem.assume_init().f_type as u64 } != libc::CGROUP2_SUPER_MAGIC as u64
+            || i128::from(unsafe { filesystem.assume_init() }.f_type) != i128::from(libc::CGROUP2_SUPER_MAGIC)
         {
             return Err(unavailable().into());
         }

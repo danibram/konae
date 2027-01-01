@@ -109,10 +109,11 @@ impl S3Store {
         self.layout
             .get_or_try_init(|| async {
                 // With one folder per app the key of an upload is its file ID.
-                if self.discover_layout && self.settings.layout == BucketLayout::V1 {
-                    if let Some((digest, _)) = self.active_layout().await? {
-                        return Layout::load(self, &digest).await;
-                    }
+                if self.discover_layout
+                    && self.settings.layout == BucketLayout::V1
+                    && let Some((digest, _)) = self.active_layout().await?
+                {
+                    return Layout::load(self, &digest).await;
                 }
                 Ok(Layout::default())
             })

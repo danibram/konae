@@ -266,7 +266,7 @@ pub(crate) async fn serve(root: &Path, key: &str, headers: &HeaderMap) -> Respon
     let size = meta.len();
     let range = match crate::files::requested_range(headers, size) {
         Ok(range) => range,
-        Err(()) => {
+        Err(crate::files::RangeNotSatisfiable) => {
             return (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{size}"))])
                 .into_response();
         }

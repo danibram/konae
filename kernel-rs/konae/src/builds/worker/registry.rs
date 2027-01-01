@@ -82,7 +82,7 @@ async fn resolve_with<I: IntoIterator<Item = SocketAddr>>(
 }
 
 pub(super) fn listen(work: &Path) -> Result<UnixListener> {
-    Ok(UnixListener::bind(work.join("npm.sock")).context("Bind the build registry socket")?)
+    UnixListener::bind(work.join("npm.sock")).context("Bind the build registry socket")
 }
 
 async fn transfer(
@@ -197,7 +197,7 @@ mod tests {
         let (mut client, mut relay) = UnixStream::pair().unwrap();
         let limit = tokio_util::sync::CancellationToken::new();
         client.write_all(b"hello").await.unwrap();
-        transfer(&mut relay, &mut tokio::io::sink(), &AtomicU64::new(4), &limit).await.unwrap();
+        Box::pin(transfer(&mut relay, &mut tokio::io::sink(), &AtomicU64::new(4), &limit)).await.unwrap();
         assert!(limit.is_cancelled());
     }
 }

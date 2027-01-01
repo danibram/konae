@@ -300,6 +300,9 @@ impl Drop for TracePhase<'_> {
     }
 }
 
+#[cfg(test)]
+type CompletionHook = Box<dyn FnOnce(CompletedTrace) + Send>;
+
 struct Inner {
     started: Instant,
     context: TraceContext,
@@ -309,7 +312,7 @@ struct Inner {
     completion: Mutex<CompletionState>,
     exporter: Option<super::otlp::Exporter>,
     #[cfg(test)]
-    hook: Mutex<Option<Box<dyn FnOnce(CompletedTrace) + Send>>>,
+    hook: Mutex<Option<CompletionHook>>,
 }
 
 impl Inner {

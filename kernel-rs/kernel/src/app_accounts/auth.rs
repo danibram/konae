@@ -957,10 +957,10 @@ impl AuthService {
         let mut connection = self.connection()?;
         if let Some(outbox) = outbox.filter(|outbox| {
             outbox.database() != self.path
-                && !std::fs::canonicalize(outbox.database())
+                && std::fs::canonicalize(outbox.database())
                     .ok()
                     .zip(std::fs::canonicalize(&self.path).ok())
-                    .is_some_and(|(left, right)| left == right)
+                    .is_none_or(|(left, right)| left != right)
         }) {
             connection.attach_protected(outbox.database(), "outbox").map_err(|error| {
                 AuthError::Storage(rusqlite::Error::SqliteFailure(

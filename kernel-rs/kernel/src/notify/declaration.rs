@@ -38,10 +38,10 @@ pub struct Declaration {
 impl Declaration {
     pub fn returning(&self) -> Vec<String> {
         let mut columns = self.changes.clone();
-        if let Recipient::Column(column) = &self.to {
-            if !columns.contains(column) {
-                columns.push(column.clone());
-            }
+        if let Recipient::Column(column) = &self.to
+            && !columns.contains(column)
+        {
+            columns.push(column.clone());
         }
         columns
     }

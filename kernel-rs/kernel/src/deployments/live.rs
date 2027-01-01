@@ -101,12 +101,12 @@ impl LiveDeployments {
     pub fn insert(&mut self, host: String, app: Deployment) {
         if let Some(ids) = &mut self.ids {
             let ids = Arc::make_mut(ids);
-            if let Some(previous) = self.hosts.get(&host) {
-                if let Some(None) = ids.remove(&previous.id) {
-                    self.hosts.insert(host, Arc::new(app));
-                    self.rebuild_ids();
-                    return;
-                }
+            if let Some(previous) = self.hosts.get(&host)
+                && let Some(None) = ids.remove(&previous.id)
+            {
+                self.hosts.insert(host, Arc::new(app));
+                self.rebuild_ids();
+                return;
             }
             record_host(ids, &app.id, &host);
         }
@@ -117,10 +117,8 @@ impl LiveDeployments {
         let mut rebuild = false;
         self.hosts.retain(|host, app| {
             let retained = keep(host, app);
-            if !retained {
-                if let Some(ids) = &mut self.ids {
-                    rebuild |= matches!(Arc::make_mut(ids).remove(&app.id), Some(None));
-                }
+            if !retained && let Some(ids) = &mut self.ids {
+                rebuild |= matches!(Arc::make_mut(ids).remove(&app.id), Some(None));
             }
             retained
         });
@@ -131,10 +129,10 @@ impl LiveDeployments {
 
     pub(crate) fn remove(&mut self, host: &str) -> Option<Arc<Deployment>> {
         let removed = self.hosts.remove(host)?;
-        if let Some(ids) = &mut self.ids {
-            if let Some(None) = Arc::make_mut(ids).remove(&removed.id) {
-                self.rebuild_ids();
-            }
+        if let Some(ids) = &mut self.ids
+            && let Some(None) = Arc::make_mut(ids).remove(&removed.id)
+        {
+            self.rebuild_ids();
         }
         Some(removed)
     }

@@ -116,10 +116,10 @@ pub(super) fn redact_file_view(deployment: &Deployment, view: &mut Value, actor_
         object.remove("ftpsUploadId");
         object.remove(super::save::SAVE_KEY);
         object.remove(super::save::SAVE_FINGERPRINT);
-        if let Some(binding) = object.remove(super::FILE_DESTINATION) {
-            if let Some(id) = binding["id"].as_str() {
-                object.insert("destination".into(), json!(id));
-            }
+        if let Some(binding) = object.remove(super::FILE_DESTINATION)
+            && let Some(id) = binding["id"].as_str()
+        {
+            object.insert("destination".into(), json!(id));
         }
         if app_user_files(deployment) && object.get("ownerOnly").and_then(Value::as_bool) != Some(true) {
             object.insert("visibility".into(), json!("app-users"));

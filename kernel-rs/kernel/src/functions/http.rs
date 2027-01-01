@@ -21,7 +21,7 @@ use konae_functions_executor::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    path::PathBuf,
+    path::Path,
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -300,12 +300,12 @@ struct InvocationLocks {
     _operation: Option<Operation>,
 }
 enum Prepared {
-    Replay(Timed),
-    Run(PreparedRun),
+    Replay(Box<Timed>),
+    Run(Box<PreparedRun>),
 }
 enum ReceiptPrelookup {
     Continue(Body),
-    Replay(Timed),
+    Replay(Box<Timed>),
 }
 async fn read_replay_body(body: Body, budget: &Budget) -> Result<(usize, [u8; 32]), Response> {
     let mut incoming = body.into_data_stream();
@@ -363,8 +363,9 @@ impl Timed {
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 async fn prelookup_receipt(
-    database: &PathBuf,
+    database: &Path,
     locks: Option<Arc<InvocationLocks>>,
     actor: Option<&str>,
     function_name: &str,
@@ -376,7 +377,7 @@ async fn prelookup_receipt(
     budget: &Budget,
     started: Instant,
 ) -> Result<ReceiptPrelookup, Response> {
-    let database = database.clone();
+    let database = database.to_owned();
     let actor = actor.map(str::to_owned);
     let function_name = function_name.to_owned();
     let key = key.to_owned();
@@ -398,7 +399,7 @@ async fn prelookup_receipt(
         return Err(failure(409, "idempotency_conflict", "Idempotency-Key was already used with a different request."));
     }
     let replay = function_data::Failure::replay();
-    Ok(ReceiptPrelookup::Replay(Timed {
+    Ok(ReceiptPrelookup::Replay(Box::new(Timed {
         response: data_refusal(replay),
         queue: started.elapsed(),
         initialization: Duration::ZERO,
@@ -407,7 +408,7 @@ async fn prelookup_receipt(
         outcome: FunctionOutcome::Replayed,
         error_code: None,
         error_detail: None,
-    }))
+    })))
 }
 
 fn data_refusal(error: function_data::Failure) -> Response {
@@ -867,7 +868,7 @@ pub(super) async fn invoke(
                     .guards
                     .function_write_worker_permit(&deployment.id, state.functions.app_slots(), deadline)
                     .await
-                    .map_err(|code| executor_failure(code))?,
+                    .map_err(executor_failure)?,
             )
         } else {
             None
@@ -904,16 +905,16 @@ pub(super) async fn invoke(
             headers,
             idempotency_key: key,
         };
-        Ok(Prepared::Run(PreparedRun { _write_slot: write_slot, lease, config, body, body_pump }))
+        Ok(Prepared::Run(Box::new(PreparedRun { _write_slot: write_slot, lease, config, body, body_pump })))
     };
     let prepared = tokio::time::timeout_at(deadline, prepare).await;
     let mut timed = match prepared {
         Err(_) => preparation_timeout(),
         Ok(Err(_)) if Instant::now() >= budget.deadline() => preparation_timeout(),
         Ok(Err(response)) => Timed::refusal(response, started.elapsed()),
-        Ok(Ok(Prepared::Replay(timed))) => timed,
-        Ok(Ok(Prepared::Run(PreparedRun { _write_slot, mut lease, config, body, body_pump }))) => {
-            let _write_slot = _write_slot;
+        Ok(Ok(Prepared::Replay(timed))) => *timed,
+        Ok(Ok(Prepared::Run(run))) => {
+            let PreparedRun { _write_slot, mut lease, config, body, body_pump } = *run;
             let _body_pump = body_pump;
             let intake = match trigger {
                 Trigger::Intake(event) => Some(event.clone()),

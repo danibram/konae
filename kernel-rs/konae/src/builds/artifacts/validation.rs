@@ -21,7 +21,7 @@ pub(super) fn static_paths(project: &Value, files: &Files) -> Result<Vec<String>
                 && !["oauth", ".well-known"].iter().any(|prefix| {
                     path == *prefix || path.strip_prefix(prefix).is_some_and(|tail| tail.starts_with('/'))
                 })
-                && !(["search.json", "crons.json"].contains(&path) && project["files"].get(path).is_some()),
+                && (!["search.json", "crons.json"].contains(&path) || project["files"].get(path).is_none()),
             "Invalid or reserved artifact path."
         );
         paths.push(path.to_owned());

@@ -492,8 +492,7 @@ mod tests {
         component.section(&types);
         let mut imports = ComponentImportSection::new();
         let mut runner_instance = None;
-        let mut instance_index = 0;
-        for name in import_names {
+        for (name, instance_index) in import_names.iter().zip(0..) {
             let type_index = if name == "konae:worker/host" {
                 0
             } else if name == CRYPTO_INTERFACE {
@@ -505,7 +504,6 @@ mod tests {
                 2
             };
             imports.import(name, ComponentTypeRef::Instance(type_index));
-            instance_index += 1;
         }
         component.section(&imports);
         let mut aliases = ComponentAliasSection::new();
@@ -573,7 +571,7 @@ mod tests {
                 .iter()
                 .filter(|name| !matches!(**name, "konae:worker/host" | CRYPTO_INTERFACE))
             {
-                imports.import(*name, ComponentTypeRef::Instance(1));
+                imports.import(name, ComponentTypeRef::Instance(1));
             }
         }
         component.section(&imports);

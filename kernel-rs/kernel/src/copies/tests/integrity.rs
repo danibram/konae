@@ -37,7 +37,7 @@ async fn indexed_bytes_and_pre_cut_deletion() {
         let error = run_copy(&state, &config.targets).await.unwrap_err().to_string();
         assert!(error.contains(&id) && error.contains(reason), "{error}");
         assert_eq!(state.copies.health()["targets"][0]["lastCopyId"], first);
-        assert_eq!(Source::Directory(copies.clone()).complete_copies().await.unwrap(), [first.clone()]);
+        assert_eq!(Source::Directory(copies.clone()).complete_copies().await.unwrap(), std::slice::from_ref(&first));
     }
     // An upload with an indexed digest also detects substitution on its first copy.
     std::fs::remove_file(live.join(".copy-state.json")).unwrap();
@@ -64,7 +64,7 @@ async fn indexed_bytes_and_pre_cut_deletion() {
         let error = run_copy(&state, &config.targets).await.unwrap_err().to_string();
         assert!(error.contains(&id), "{error}");
         assert_eq!(state.copies.health()["targets"][0]["lastCopyId"], first);
-        assert_eq!(from.complete_copies().await.unwrap(), [first.clone()]);
+        assert_eq!(from.complete_copies().await.unwrap(), std::slice::from_ref(&first));
     }
     std::fs::write(&prior_blob, b"attachment").unwrap();
     std::fs::write(files.join("index.json"), "[]").unwrap();
@@ -132,7 +132,7 @@ async fn s3_failure_is_local_to_the_target_and_survives_restart() {
         }
         let error = run_copy(&state, &config.targets).await.unwrap_err().to_string();
         assert!(error.contains("s3") && error.contains(&blob.path), "{error}");
-        assert_eq!(source.complete_copies().await.unwrap(), [first.clone()]);
+        assert_eq!(source.complete_copies().await.unwrap(), std::slice::from_ref(&first));
         assert!(
             restore_with_receipt(
                 &source,
@@ -498,9 +498,9 @@ async fn v3_split_streams_restore_required_apps_from_s3_when_the_combined_point_
     assert_eq!(restored_index[0]["visibility"], "private");
     assert_eq!(restored_index[0]["ownerId"], owner);
     assert_eq!(checksum_file(&blob).unwrap().1, restored_index[0]["sha256"].as_str().unwrap());
-    assert_eq!(crate::files::file_readable(&first, &restored_index[0], None), false);
-    assert_eq!(crate::files::file_readable(&first, &restored_index[0], Some(&owner)), true);
-    assert_eq!(crate::files::file_readable(&first, &restored_index[0], Some(&revoked)), false);
+    assert!(!crate::files::file_readable(&first, &restored_index[0], None));
+    assert!(crate::files::file_readable(&first, &restored_index[0], Some(&owner)));
+    assert!(!crate::files::file_readable(&first, &restored_index[0], Some(&revoked)));
     let restored_auth = AuthService::open(crate::layout::identity(&destination, &first.id)).unwrap();
     assert!(restored_auth.login("writer@copy.test", "correct horse battery").is_ok());
     assert!(restored_auth.login("revoked@copy.test", "correct horse battery").is_err());
@@ -558,7 +558,7 @@ async fn interrupted_split_publication_retries_without_signing_a_partial_install
         konae_backup::blocks::Repository::new(&installation_source, &repository_id, active_key)
             .unwrap()
             .with_previous(previous_keys);
-    assert_eq!(installation_repository.points().await.unwrap(), [first.clone()]);
+    assert_eq!(installation_repository.points().await.unwrap(), std::slice::from_ref(&first));
 
     let app_source =
         Source::S3 { client: client.clone(), bucket: bucket.clone(), prefix: format!("{prefix}apps/{}/", app.id) };

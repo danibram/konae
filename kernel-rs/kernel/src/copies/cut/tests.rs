@@ -48,7 +48,9 @@ fn confirmed_file_index_requires_the_blob_from_the_same_cut() -> Result<()> {
         sha256: "b".repeat(64),
         blocks: Vec::new(),
     };
-    assert!(checked_cut_files(&scratch.0, app, &[index.clone()]).err().unwrap().to_string().contains("missing"));
+    assert!(
+        checked_cut_files(&scratch.0, app, std::slice::from_ref(&index)).err().unwrap().to_string().contains("missing")
+    );
     assert!(
         checked_cut_files(&scratch.0, app, &[index.clone(), blob.clone()])
             .err()

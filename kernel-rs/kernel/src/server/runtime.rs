@@ -212,6 +212,7 @@ async fn put_transfer(
     Ok(crate::security::no_store(result.map(|value| Json(json!({"result": value}))).into_response()))
 }
 
+#[expect(clippy::too_many_arguments)]
 async fn receive_direct_upload(
     state: &AppState,
     deployment: &Deployment,
@@ -651,10 +652,10 @@ pub async fn response_value(response: Response) -> Result<Value> {
     }
     let bytes = axum::body::to_bytes(response.into_body(), MAX_TRANSFER).await?;
     let value: Value = serde_json::from_slice(&bytes)?;
-    if !status.is_success() {
-        if let Some(refused) = crate::refusal::Refusal::from_http_body(&value) {
-            return Err(refused.into());
-        }
+    if !status.is_success()
+        && let Some(refused) = crate::refusal::Refusal::from_http_body(&value)
+    {
+        return Err(refused.into());
     }
     anyhow::ensure!(status.is_success(), "{}", value["error"].as_str().unwrap_or("Kernel operation failed."));
     Ok(value["result"].clone())
@@ -700,29 +701,27 @@ pub async fn runtime_call(
     name: &str,
     a: Value,
 ) -> Result<Value> {
-    if name.starts_with("auth_") {
-        if let Some(id) = app {
-            if let Some(deployment) = state.deployments.read().await.by_id(id) {
-                crate::modules::require_on(&deployment.modules, "auth")?;
-            }
-        }
+    if name.starts_with("auth_")
+        && let Some(id) = app
+        && let Some(deployment) = state.deployments.read().await.by_id(id)
+    {
+        crate::modules::require_on(&deployment.modules, "auth")?;
     }
-    if name == "actions_invoke" {
-        if let Some(id) = app {
-            if let Some(deployment) = state.deployments.read().await.by_id(id) {
-                crate::modules::require_on(&deployment.modules, "actions")?;
-            }
-        }
+    if name == "actions_invoke"
+        && let Some(id) = app
+        && let Some(deployment) = state.deployments.read().await.by_id(id)
+    {
+        crate::modules::require_on(&deployment.modules, "actions")?;
     }
     match name {
         "auth_session" => {
             let result = response_value(session(State(state.clone()), headers.clone()).await).await;
-            if let (Ok(session), Some(id)) = (&result, app) {
-                if counted(state, id, headers).await {
-                    crate::usage::count(&state.data_root, id, crate::usage::Operation::Session);
-                    if let Some(account) = session["userId"].as_str() {
-                        crate::usage::count_account(&state.data_root, id, account, crate::usage::AccountKind::Open);
-                    }
+            if let (Ok(session), Some(id)) = (&result, app)
+                && counted(state, id, headers).await
+            {
+                crate::usage::count(&state.data_root, id, crate::usage::Operation::Session);
+                if let Some(account) = session["userId"].as_str() {
+                    crate::usage::count_account(&state.data_root, id, account, crate::usage::AccountKind::Open);
                 }
             }
             result
@@ -744,10 +743,10 @@ pub async fn runtime_call(
                 anyhow::bail!("File not found.");
             }
             let result = download_body(state, principal, response.into_body()).await;
-            if let (Ok(_), Some(id)) = (&result, app) {
-                if counted(state, id, headers).await {
-                    crate::usage::count(&state.data_root, id, crate::usage::Operation::FileRead);
-                }
+            if let (Ok(_), Some(id)) = (&result, app)
+                && counted(state, id, headers).await
+            {
+                crate::usage::count(&state.data_root, id, crate::usage::Operation::FileRead);
             }
             result
         }
@@ -785,10 +784,10 @@ pub async fn runtime_call(
                 "INSERT INTO file_receipts(transfer_id,principal,request_hash,body,created) VALUES(?1,?2,?3,?4,?5)",
                 params![id, principal, request_hash, result.to_string(), now_ms()],
             )?;
-            if let Some(deployment) = app {
-                if counted(state, deployment, headers).await {
-                    crate::usage::count(&state.data_root, deployment, crate::usage::Operation::Upload);
-                }
+            if let Some(deployment) = app
+                && counted(state, deployment, headers).await
+            {
+                crate::usage::count(&state.data_root, deployment, crate::usage::Operation::Upload);
             }
             let result = Ok(result);
             audit(state, principal, name, app, &result);

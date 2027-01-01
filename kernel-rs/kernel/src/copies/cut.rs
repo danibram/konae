@@ -438,7 +438,7 @@ impl SourceCache {
     async fn reuse(&self, state: &AppState, app: &str, staging: &Path, file: &Attachment) -> Option<(String, String)> {
         let cache = self.0.as_ref()?;
         let cached = cache.files.get(&file.path)?;
-        if !file.expected.as_ref().is_none_or(|expected| expected == &cached.digest)
+        if file.expected.as_ref().is_some_and(|expected| expected != &cached.digest)
             || !state.files.store.confirms_version(app, &file.id, &cached.version, file.size).await
         {
             return None;
@@ -984,6 +984,7 @@ impl DurableCut {
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 async fn pin(
     state: &AppState,
     staging: &Path,

@@ -181,7 +181,7 @@ fn check_handed_off_receipts(connection: &Connection) -> anyhow::Result<()> {
 fn check_portable_pending(connection: &Connection, destination: Option<&str>) -> anyhow::Result<()> {
     check_intents(connection, "pending", |id, payload| {
         anyhow::ensure!(
-            !payload["results"].as_object().is_some_and(|results| !results.is_empty()),
+            payload["results"].as_object().is_none_or(|results| results.is_empty()),
             "App transfer is blocked because notice intent {id} has a partial handoff. Finish handing off the notice on the source installation, then export again."
         );
         if let Some(destination) = destination {
