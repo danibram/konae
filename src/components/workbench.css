@@ -114,7 +114,7 @@
 .publish-footnote { flex: 1 1 100%; display: flex; align-items: center; gap: 6px; margin: 0; color: var(--ds-muted); font: 400 13px/1.45 var(--ds-font); }
 .deploy-dialog .deploy-confirm { display: inline-flex; align-items: center; gap: 7px; }
 .deploy-dialog .deploy-confirm:disabled { opacity: .5; cursor: not-allowed; }
-.deploy-receipt { display: grid; gap: 14px; }
+.deploy-receipt { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .deploy-dialog .published-url { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid var(--ds-border); background: var(--ds-subtle); color: var(--ds-text); font: 500 13px/1.4 var(--ds-mono); text-decoration: none; }
 .deploy-dialog .published-url span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .receipt-policy { margin: 0; font: 400 14px/1.5 var(--ds-font); }
