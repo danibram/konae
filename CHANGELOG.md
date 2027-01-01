@@ -6,6 +6,23 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+
+- A request to a [Function](./docs/functions.md) uses less CPU in the Kernel and in the worker. A reply travels in one frame with its body as raw bytes, and the start of a POST body travels with the request. The worker builds the URL and the headers of a request when the handler first reads them. Each request still gets a new instance.
+- A Kernel with open apps and no requests wakes less often. The timer that stops idle workers sleeps until the next worker expires, and a request that waits for a worker no longer wakes every 5 ms.
+- The Kernel checks the SHA-256 of a prepared Function when it first uses the file and again when the file's identity, size or times change. It checked each time an app loaded the Function.
+- While it serves, the Kernel reads a change to an app's `konae.json` within two seconds. It took half a second.
+- In a Function on StarlingMonkey, `request.url` and `request.headers` are accessors until the handler first reads them, and promise callbacks can run in a different order. A handler that replaces methods of `Headers`, `Request` or `Response` sees the runtime call fewer of them.
+
+### Fixed
+
+- With StarlingMonkey on Linux, a Function worker that died could be reported as `worker_memory_limit`. It is now reported as `worker_failed`, and a [File intake](./docs/file-intake.md) job whose worker died records an uncertain outcome where it could record a failed one.
+
+### Upgrade
+
+- The new version prepares every published Function again. Run [`prepare-functions`](./docs/operate.md#prepare-functions-before-an-upgrade) with the new image before you change it, so the Functions are ready at the first start.
+- The Kernel and the Functions runner now speak `konae-functions-ipc/8`. Install the Kernel, the runner and the preparer from the same release, and restart the service.
+
 ## [0.36.0] - 2027-01-01
 
 ### Fixed
