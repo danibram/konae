@@ -1,8 +1,13 @@
 use super::*;
-use std::{collections::{HashMap, VecDeque}, sync::{Mutex, OnceLock}, time::SystemTime};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Mutex, OnceLock},
+    time::SystemTime,
+};
 
 pub const MAX_FILES: usize = 10_000;
-pub const TOO_MANY_FILES: &str = "This deployment has reached its limit of 10,000 files. Delete files before uploading more.";
+pub const TOO_MANY_FILES: &str =
+    "This deployment has reached its limit of 10,000 files. Delete files before uploading more.";
 
 const INDEX_CACHE_ENTRIES: usize = 32;
 const INDEX_CACHE_BYTES: usize = 8 * 1024 * 1024;
@@ -60,7 +65,8 @@ impl IndexCache {
             if !retained {
                 self.bytes = self.bytes.saturating_sub(entry.bytes);
             }
-            retained });
+            retained
+        });
     }
 }
 
@@ -84,7 +90,16 @@ fn cache_index(path: &Path, version: IndexVersion, files: HashMap<String, Value>
     let mut cache = cache();
     cache.retain(|entry| entry != path);
     cache.bytes = cache.bytes.saturating_add(bytes);
-    cache.entries.push_back((path.to_owned(), CachedIndex { version, files, bytes, #[cfg(test)] hits: Default::default() }));
+    cache.entries.push_back((
+        path.to_owned(),
+        CachedIndex {
+            version,
+            files,
+            bytes,
+            #[cfg(test)]
+            hits: Default::default(),
+        },
+    ));
     while cache.entries.len() > INDEX_CACHE_ENTRIES || cache.bytes > INDEX_CACHE_BYTES {
         let Some((_, entry)) = cache.entries.pop_front() else { break };
         cache.bytes = cache.bytes.saturating_sub(entry.bytes);
@@ -108,7 +123,11 @@ pub(crate) async fn list_files_in(state: &AppState, headers: &HeaderMap, folder:
     list_visible_files(state, headers, folder).await.into_response()
 }
 
-async fn list_visible_files(state: &AppState, headers: &HeaderMap, folder: Option<&str>) -> Result<Json<Value>, Response> {
+async fn list_visible_files(
+    state: &AppState,
+    headers: &HeaderMap,
+    folder: Option<&str>,
+) -> Result<Json<Value>, Response> {
     let deployment = files_deployment(state, headers).await?;
     let actor = authenticate_deployment(state, &deployment, headers).await?;
     let reader = FileReader::session(actor.as_ref());
@@ -116,7 +135,8 @@ async fn list_visible_files(state: &AppState, headers: &HeaderMap, folder: Optio
     if folder.is_some_and(|value| !valid_folder(value)) {
         return Err(error(StatusCode::BAD_REQUEST, INVALID_FOLDER));
     }
-    let _index = lock_published_index(state, &deployment.id).await
+    let _index = lock_published_index(state, &deployment.id)
+        .await
         .map_err(|failure| error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()))?;
     let actor_id = actor.as_ref().map(|user| user.user_id.as_str());
     let directory = crate::layout::files(&state.data_root, &deployment.id);
@@ -124,8 +144,10 @@ async fn list_visible_files(state: &AppState, headers: &HeaderMap, folder: Optio
     let candidates = files
         .into_iter()
         .filter(|file| folder.is_none_or(|value| file["folder"].as_str().unwrap_or("") == value))
-.filter(|file| file.get(super::FILE_DESTINATION).is_some() || reader.can_read(&deployment, file)).collect();
-    let mut files = super::destinations::filter_readable(state, &deployment, actor_id, candidates).await
+        .filter(|file| file.get(super::FILE_DESTINATION).is_some() || reader.can_read(&deployment, file))
+        .collect();
+    let mut files = super::destinations::filter_readable(state, &deployment, actor_id, candidates)
+        .await
         .map_err(|failure| super::permissions_unavailable(&failure))?;
     for file in &mut files {
         super::policy::redact_file_view(&deployment, file, actor_id);
@@ -138,15 +160,24 @@ async fn list_visible_files(state: &AppState, headers: &HeaderMap, folder: Optio
 pub const OWNER_FILES_PAGE: usize = 100;
 
 pub async fn owner_files(
-    state: &AppState, deployment: &Deployment, limit: usize, cursor: Option<&str>, with_emails: bool,
+    state: &AppState,
+    deployment: &Deployment,
+    limit: usize,
+    cursor: Option<&str>,
+    with_emails: bool,
 ) -> anyhow::Result<Value> {
-    let after = cursor.map(|cursor| {
-        cursor.split_once('.').and_then(|(created, id)| Some((created.parse::<u64>().ok()?, id)))
-            .ok_or_else(|| anyhow::anyhow!("Pass nextCursor from the previous page as cursor."))
-    }).transpose()?;
+    let after = cursor
+        .map(|cursor| {
+            cursor
+                .split_once('.')
+                .and_then(|(created, id)| Some((created.parse::<u64>().ok()?, id)))
+                .ok_or_else(|| anyhow::anyhow!("Pass nextCursor from the previous page as cursor."))
+        })
+        .transpose()?;
     let files = {
         let _index = lock_published_index(state, &deployment.id).await?;
-        read_file_index(&crate::layout::files(&state.data_root, &deployment.id)).await
+        read_file_index(&crate::layout::files(&state.data_root, &deployment.id))
+            .await
             .map_err(|_| anyhow::anyhow!("The app's file list could not be read."))?
     };
     let total = files.len();
@@ -175,7 +206,9 @@ pub async fn owner_files(
     let emails = if with_emails {
         let owners = page.iter().filter_map(|file| file_owner(file)).map(str::to_owned).collect();
         crate::invitations::emails(state, deployment, owners).await?
-    } else { HashMap::new() };
+    } else {
+        HashMap::new()
+    };
     let files = page.into_iter().map(|file| {
         let owner = file_owner(file);
         let readers = if let Some(destination) = file[super::FILE_DESTINATION]["id"].as_str() { json!({"visibility": "destination", "destination": destination}) }
@@ -191,9 +224,7 @@ pub async fn owner_files(
     Ok(json!({"files": files, "nextCursor": next, "total": total, "totalBytes": bytes}))
 }
 
-pub(super) async fn lock_published_index(
-    state: &AppState, app_id: &str,
-) -> anyhow::Result<Option<NamedLockGuard>> {
+pub(super) async fn lock_published_index(state: &AppState, app_id: &str) -> anyhow::Result<Option<NamedLockGuard>> {
     if !state.app_recovery.protects(app_id) {
         return Ok(None);
     }
@@ -212,7 +243,9 @@ pub(super) async fn find_file_metadata(state: &AppState, deployment: &str, id: &
     };
     let version = file.metadata().await.ok().and_then(|metadata| index_version(&metadata));
     if let Some(version) = version {
-        if let Some(file) = cached_file(&path, version, id) { return Ok(file); }
+        if let Some(file) = cached_file(&path, version, id) {
+            return Ok(file);
+        }
     }
     let mut bytes = Vec::new();
     tokio::io::AsyncReadExt::read_to_end(&mut file, &mut bytes).await?;
@@ -259,9 +292,14 @@ impl<'a> WritableFileIndex<'a> {
         Self::open_locked(state, deployment, guard).await
     }
 
-    pub(super) async fn open_locked(state: &'a AppState, deployment: &'a Deployment, guard: NamedLockGuard) -> Result<Self, Response> {
+    pub(super) async fn open_locked(
+        state: &'a AppState,
+        deployment: &'a Deployment,
+        guard: NamedLockGuard,
+    ) -> Result<Self, Response> {
         let app = &deployment.id;
-        reconcile_ftps_uploads(state, deployment).await
+        reconcile_ftps_uploads(state, deployment)
+            .await
             .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
         let directory = crate::layout::files(&state.data_root, app);
         let files = read_file_index(&directory).await?;
@@ -276,7 +314,9 @@ impl<'a> WritableFileIndex<'a> {
         async {
             tokio::fs::File::open(self.directory.join("index.json")).await?.sync_all().await?;
             tokio::fs::File::open(&self.directory).await?.sync_all().await
-        }.await.map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))
+        }
+        .await
+        .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))
     }
 
     pub(super) async fn publish(self) -> Result<(), Response> {
@@ -286,27 +326,37 @@ impl<'a> WritableFileIndex<'a> {
     pub(super) async fn publish_upload(self, staged: Option<(&str, &Path)>) -> Result<(), Response> {
         let index = serde_json::to_vec_pretty(&self.files)
             .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
-        write_atomic(&self.directory.join("index.json"), &index).await
+        write_atomic(&self.directory.join("index.json"), &index)
+            .await
             .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
         invalidate_file_index(&self.directory);
         if let Err(failure) = self.sync().await {
             self.state.app_recovery.mark_unavailable(self.app);
             return Err(failure);
         }
-        self.state.app_recovery.publish_files(self.state, self.app, staged).await
+        self.state
+            .app_recovery
+            .publish_files(self.state, self.app, staged)
+            .await
             .map_err(|failure| error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()))
     }
 }
 
 pub(crate) async fn apply_placement_folders(
-    state: &AppState, app: &str, paths: &std::collections::BTreeMap<String, String>,
+    state: &AppState,
+    app: &str,
+    paths: &std::collections::BTreeMap<String, String>,
 ) -> anyhow::Result<usize> {
-    let deployment = crate::deployment_by_id(state, app).await.ok_or_else(|| anyhow::anyhow!("Deployment does not exist."))?;
-    let mut index = WritableFileIndex::open(state, &deployment).await
+    let deployment =
+        crate::deployment_by_id(state, app).await.ok_or_else(|| anyhow::anyhow!("Deployment does not exist."))?;
+    let mut index = WritableFileIndex::open(state, &deployment)
+        .await
         .map_err(|response| anyhow::anyhow!("Opening the Files index returned HTTP {}.", response.status()))?;
     let mut changed = 0;
     for file in &mut index.files {
-        let Some(path) = file["id"].as_str().and_then(|id| paths.get(id)) else { continue; };
+        let Some(path) = file["id"].as_str().and_then(|id| paths.get(id)) else {
+            continue;
+        };
         let (folder, _) = path.rsplit_once('/').ok_or_else(|| anyhow::anyhow!("File path lacks a folder."))?;
         if file["folder"].as_str() != Some(folder) {
             file["folder"] = json!(folder);
@@ -314,7 +364,10 @@ pub(crate) async fn apply_placement_folders(
         }
     }
     if changed > 0 {
-        index.publish().await.map_err(|response| anyhow::anyhow!("Publishing the file index returned HTTP {}.", response.status()))?;
+        index
+            .publish()
+            .await
+            .map_err(|response| anyhow::anyhow!("Publishing the file index returned HTTP {}.", response.status()))?;
     }
     Ok(changed)
 }
@@ -420,11 +473,13 @@ mod tests {
         let id = |i: usize| format!("00000000-0000-4000-8000-{i:012x}");
         let cursor = |i: usize| format!("{}.{}", i / 8, id(i));
         for (case, count, skip) in [("small", 32, 0), ("first", MAX_FILES, 0), ("deep", MAX_FILES, 9_000)] {
-            let rows = (0..count).map(|i| {
-                let key = i * 7919 % count;
-                json!({"id":id(key),"createdAt":key / 8,"size":key + 1,"name":format!("file-{key}"),
+            let rows = (0..count)
+                .map(|i| {
+                    let key = i * 7919 % count;
+                    json!({"id":id(key),"createdAt":key / 8,"size":key + 1,"name":format!("file-{key}"),
                     "type":"text/plain","ownerId":"alice","visibility":"private"})
-            }).collect::<Vec<_>>();
+                })
+                .collect::<Vec<_>>();
             tokio::fs::write(directory.join("index.json"), serde_json::to_vec_pretty(&rows)?).await?;
             let upper = count - skip;
             let lower = upper.saturating_sub(OWNER_FILES_PAGE);
@@ -436,7 +491,9 @@ mod tests {
                 let start = Instant::now();
                 let page = owner_files(&state, &deployment, 200, after.as_deref(), false).await?;
                 let elapsed = start.elapsed().as_nanos();
-                if run >= 4 { samples.push(elapsed); }
+                if run >= 4 {
+                    samples.push(elapsed);
+                }
                 assert_eq!(page["total"], count);
                 assert_eq!(page["totalBytes"], count * (count + 1) / 2);
                 assert_eq!(page["nextCursor"], next);
@@ -456,7 +513,9 @@ mod tests {
         let id = Uuid::new_v4().to_string();
         let directory = crate::layout::files(&root, "app");
         tokio::fs::create_dir_all(&directory).await.unwrap();
-        tokio::fs::write(directory.join("index.json"), json!([{"id":id,"name":"warm","size":4}]).to_string()).await.unwrap();
+        tokio::fs::write(directory.join("index.json"), json!([{"id":id,"name":"warm","size":4}]).to_string())
+            .await
+            .unwrap();
         assert_eq!(find_file_metadata(&state, "app", &id).await.unwrap().unwrap()["name"], "warm");
         let path = directory.join("index.json");
         assert_eq!(cached_hits(&path), 0);
@@ -556,13 +615,17 @@ mod tests {
         let state = AppState::for_test(&root);
         let directory = crate::layout::files(&root, "app");
         tokio::fs::create_dir_all(&directory).await.unwrap();
-        let rows = (0..MAX_FILES).map(|number| json!({
-            "id": format!("00000000-0000-4000-8000-{number:012x}"),
-            "name": format!("file-{number}"),
-            "size": number + 1,
-            "ownerId": "owner",
-            "visibility": "private",
-        })).collect::<Vec<_>>();
+        let rows = (0..MAX_FILES)
+            .map(|number| {
+                json!({
+                    "id": format!("00000000-0000-4000-8000-{number:012x}"),
+                    "name": format!("file-{number}"),
+                    "size": number + 1,
+                    "ownerId": "owner",
+                    "visibility": "private",
+                })
+            })
+            .collect::<Vec<_>>();
         let id = rows.last().unwrap()["id"].as_str().unwrap().to_owned();
         tokio::fs::write(directory.join("index.json"), serde_json::to_vec(&rows).unwrap()).await.unwrap();
 
@@ -581,7 +644,11 @@ mod tests {
         }
         cold.sort_unstable();
         hot.sort_unstable();
-        eprintln!("file index with {MAX_FILES} rows, median lookup without index cache {} us, with cache {} us", cold[cold.len() / 2].as_micros(), hot[hot.len() / 2].as_micros());
+        eprintln!(
+            "file index with {MAX_FILES} rows, median lookup without index cache {} us, with cache {} us",
+            cold[cold.len() / 2].as_micros(),
+            hot[hot.len() / 2].as_micros()
+        );
         invalidate_file_index(&directory);
         let _ = tokio::fs::remove_dir_all(root).await;
     }

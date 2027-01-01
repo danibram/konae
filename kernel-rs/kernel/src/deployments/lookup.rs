@@ -2,14 +2,8 @@ use super::LiveDeployments;
 
 use crate::{AppState, Deployment};
 
-pub fn find_project_deployment(
-    deployments: &LiveDeployments,
-    project_id: &str,
-) -> Option<Deployment> {
-    deployments
-        .values()
-        .find(|deployment| deployment.project_id == project_id)
-        .cloned()
+pub fn find_project_deployment(deployments: &LiveDeployments, project_id: &str) -> Option<Deployment> {
+    deployments.values().find(|deployment| deployment.project_id == project_id).cloned()
 }
 
 pub async fn deployment_by_id(state: &AppState, id: &str) -> Option<Deployment> {
@@ -25,10 +19,14 @@ pub(crate) async fn deployment_exists(state: &AppState, id: &str) -> bool {
 }
 
 pub(crate) async fn deployment_at_release(state: &AppState, observed: &Deployment) -> Option<Deployment> {
-    state.deployments.read().await.by_id_where(&observed.id, |live|
-        live.project_id == observed.project_id
-            && live.artifact_version == observed.artifact_version
-    ).cloned()
+    state
+        .deployments
+        .read()
+        .await
+        .by_id_where(&observed.id, |live| {
+            live.project_id == observed.project_id && live.artifact_version == observed.artifact_version
+        })
+        .cloned()
 }
 
 pub(crate) async fn deployment_ids(state: &AppState) -> Vec<String> {

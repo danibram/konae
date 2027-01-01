@@ -26,3 +26,12 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - run: bun run test:contracts
+  rust-format:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      RUSTUP_TOOLCHAIN: 1.91.0
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
+      - run: bash scripts/format-rust.sh --check

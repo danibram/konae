@@ -1,4 +1,3 @@
-
 use crate::*;
 use axum::middleware::Next;
 use sha2::{Digest, Sha256};
@@ -74,8 +73,7 @@ pub fn https(state: &AppState) -> bool {
 }
 
 pub fn uses_https<'a>(public_origin: &str, additional_origins: impl IntoIterator<Item = &'a str>) -> bool {
-    public_origin.starts_with("https://")
-        || additional_origins.into_iter().any(|origin| origin.starts_with("https://"))
+    public_origin.starts_with("https://") || additional_origins.into_iter().any(|origin| origin.starts_with("https://"))
 }
 
 pub fn hsts(state: &AppState, headers: &HeaderMap) -> Option<&'static str> {
@@ -101,7 +99,10 @@ pub fn inline_script_hashes(html: &[u8]) -> Vec<String> {
         let text = &html[text_start..text_end];
         if !text.is_empty() {
             let digest = if memchr::memchr(b'\r', text).is_some() {
-                Sha256::digest(normalize_newlines(text)) } else { Sha256::digest(text) };
+                Sha256::digest(normalize_newlines(text))
+            } else {
+                Sha256::digest(text)
+            };
             let hash = format!("'sha256-{}'", encode_base64(&digest));
             if !hashes.contains(&hash) {
                 hashes.push(hash);
@@ -113,9 +114,8 @@ pub fn inline_script_hashes(html: &[u8]) -> Vec<String> {
 }
 
 fn find_tag(html: &[u8], tag: &[u8]) -> Option<usize> {
-    memchr::memchr_iter(b'<', html).find(|&at| {
-        html.get(at..at + tag.len()).is_some_and(|name| name.eq_ignore_ascii_case(tag))
-    })
+    memchr::memchr_iter(b'<', html)
+        .find(|&at| html.get(at..at + tag.len()).is_some_and(|name| name.eq_ignore_ascii_case(tag)))
 }
 
 fn start_tag_end(html: &[u8], from: usize) -> Option<usize> {
@@ -155,7 +155,8 @@ pub async fn from_app_origin(state: &AppState, headers: &HeaderMap) -> bool {
     let Some(host) = url::Url::parse(origin).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase)) else {
         return false;
     };
-    let configured = |value: &str| url::Url::parse(value).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase));
+    let configured =
+        |value: &str| url::Url::parse(value).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase));
     let public = configured(&state.public_origin);
     let own = state.own_origins.iter().filter_map(|origin| configured(origin)).any(|own| own == host);
     let installation = public.as_deref() == Some(host.as_str()) || own;
@@ -177,7 +178,8 @@ pub async fn from_app_origin(state: &AppState, headers: &HeaderMap) -> bool {
 }
 
 pub async fn headers(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
-    let deployment = match crate::routing::deployment_for_request(&state, request.headers(), request.uri().path()).await {
+    let deployment = match crate::routing::deployment_for_request(&state, request.headers(), request.uri().path()).await
+    {
         Ok(deployment) => deployment,
         Err(failure) => return address_unavailable(&failure),
     };
@@ -199,7 +201,8 @@ pub async fn headers(State(state): State<AppState>, mut request: Request, next: 
 
 pub(crate) fn address_unavailable(failure: &anyhow::Error) -> Response {
     eprintln!("The address of a request could not be read: {failure:#}");
-    let mut response = platform_error(StatusCode::SERVICE_UNAVAILABLE, "This address is unavailable for a moment. Try again.");
+    let mut response =
+        platform_error(StatusCode::SERVICE_UNAVAILABLE, "This address is unavailable for a moment. Try again.");
     isolate_response(response.headers_mut(), None, true);
     response
 }
@@ -222,17 +225,22 @@ pub(super) fn isolate_response(headers: &mut HeaderMap, hsts: Option<&'static st
 }
 
 async fn content_policy(response: Response, publication: Option<&PublicationHeaders>) -> Result<Response, axum::Error> {
-    if response.headers().contains_key(header::CONTENT_SECURITY_POLICY) || response.status() == StatusCode::NOT_MODIFIED {
+    if response.headers().contains_key(header::CONTENT_SECURITY_POLICY) || response.status() == StatusCode::NOT_MODIFIED
+    {
         return Ok(response);
     }
     let (mut parts, body) = response.into_parts();
     let html = parts
         .headers
         .get(header::CONTENT_TYPE)
-.and_then(|value| value.to_str().ok()).is_some_and(|value| value.to_ascii_lowercase().starts_with("text/html"));
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.to_ascii_lowercase().starts_with("text/html"));
     let (hashes, body) = if html {
         let bytes = axum::body::to_bytes(body, MAX_HASHED_HTML).await?;
-        (inline_script_hashes(&bytes), Body::from(bytes)) } else { (Vec::new(), body) };
+        (inline_script_hashes(&bytes), Body::from(bytes))
+    } else {
+        (Vec::new(), body)
+    };
     let policy = match publication {
         Some(snapshot) => HeaderValue::from_str(&app_policy(&hashes, &snapshot.connects)).unwrap(),
         None if html => HeaderValue::from_str(&platform_page_policy(&hashes)).unwrap(),
@@ -249,11 +257,18 @@ mod tests {
     async fn an_oversized_html_error_is_not_indexed_for_a_public_response() {
         let root = std::env::temp_dir().join(format!("konae-security-large-{}", uuid::Uuid::new_v4()));
         let state = AppState { public_origin: "https://public.example".into(), ..AppState::for_test(&root) };
-        let app = axum::Router::new().route("/large", axum::routing::get(|| async {
-            ([(header::CONTENT_TYPE, "text/html")], Body::from(vec![b'x'; MAX_HASHED_HTML + 1]))
-        })).layer(axum::middleware::from_fn_with_state(state.clone(), headers)).with_state(state);
+        let app = axum::Router::new()
+            .route(
+                "/large",
+                axum::routing::get(|| async {
+                    ([(header::CONTENT_TYPE, "text/html")], Body::from(vec![b'x'; MAX_HASHED_HTML + 1]))
+                }),
+            )
+            .layer(axum::middleware::from_fn_with_state(state.clone(), headers))
+            .with_state(state);
         use tower::ServiceExt;
-        let request = Request::builder().uri("/large").header(header::HOST, "public.example").body(Body::empty()).unwrap();
+        let request =
+            Request::builder().uri("/large").header(header::HOST, "public.example").body(Body::empty()).unwrap();
         let response = app.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(response.headers()["x-robots-tag"], "noindex");
@@ -276,9 +291,13 @@ mod tests {
         let root = std::env::temp_dir().join(format!("konae-security-304-{}", uuid::Uuid::new_v4()));
         let (state, visitor) = crate::tests::login_test_state(&root, "public").await;
         let app = axum::Router::new()
-            .route("/fresh", axum::routing::get(|| async { ([(header::CONTENT_TYPE, "text/html")], "<script>window.a=1</script>") }))
+            .route(
+                "/fresh",
+                axum::routing::get(|| async { ([(header::CONTENT_TYPE, "text/html")], "<script>window.a=1</script>") }),
+            )
             .route("/same", axum::routing::get(|| async { StatusCode::NOT_MODIFIED }))
-.layer(axum::middleware::from_fn_with_state(state.clone(), headers)).with_state(state);
+            .layer(axum::middleware::from_fn_with_state(state.clone(), headers))
+            .with_state(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -301,13 +320,26 @@ mod tests {
         for deployment in state.deployments.write().await.values_mut() {
             deployment.manifest["connects"] = json!(["https://outside.example"]);
         }
-        let app = axum::Router::new().route("/probe", axum::routing::get(|headers: HeaderMap| async move {
-            if headers.contains_key(header::IF_NONE_MATCH) { StatusCode::NOT_MODIFIED.into_response() }
-            else { ([(header::CONTENT_TYPE, "text/html")], "<script>window.testMode=1</script>").into_response() }
-        })).layer(axum::middleware::from_fn_with_state(state.clone(), headers)).with_state(state);
+        let app = axum::Router::new()
+            .route(
+                "/probe",
+                axum::routing::get(|headers: HeaderMap| async move {
+                    if headers.contains_key(header::IF_NONE_MATCH) {
+                        StatusCode::NOT_MODIFIED.into_response()
+                    } else {
+                        ([(header::CONTENT_TYPE, "text/html")], "<script>window.testMode=1</script>").into_response()
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn_with_state(state.clone(), headers))
+            .with_state(state);
         use tower::ServiceExt;
-        let request = Request::builder().uri("/probe").header(header::HOST, visitor[header::HOST].clone())
-            .header(header::IF_NONE_MATCH, "\"cached\"").body(Body::empty()).unwrap();
+        let request = Request::builder()
+            .uri("/probe")
+            .header(header::HOST, visitor[header::HOST].clone())
+            .header(header::IF_NONE_MATCH, "\"cached\"")
+            .body(Body::empty())
+            .unwrap();
         let response = app.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let policy = response.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
@@ -324,7 +356,8 @@ mod tests {
             public_origin: "https://editor.apps.example.com".into(),
             own_origins: vec!["https://mcp.apps.example.com".into()],
             host_suffix: "apps.example.com".into(),
-..base };
+            ..base
+        };
         let id = "legacy";
         tokio::fs::create_dir_all(crate::layout::private(&root, id)).await.unwrap();
         tokio::fs::write(
@@ -332,10 +365,15 @@ mod tests {
             serde_json::to_vec(&crate::domain::Record {
                 hostname: "editor.apps.example.com".into(),
                 token: "legacy-token".into(),
-                passkeys_on_generated: false, verified: true,
+                passkeys_on_generated: false,
+                verified: true,
                 verified_at: Some(1),
                 created_at: 1,
-            }).unwrap()).await.unwrap();
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(header::ORIGIN, HeaderValue::from_static("https://editor.apps.example.com"));
         assert!(!from_app_origin(&state, &headers).await);
@@ -380,7 +418,13 @@ mod tests {
         assert!(policy.starts_with("default-src 'self'; script-src 'self' 'sha256-"));
         assert!(!policy.contains("'unsafe-inline' 'sha256"), "script-src must not allow inline script");
         assert!(!policy.contains("unsafe-eval"));
-        for directive in ["connect-src 'self';", "frame-ancestors 'none';", "object-src 'none';", "base-uri 'none'", "img-src 'self' blob: data:;"] {
+        for directive in [
+            "connect-src 'self';",
+            "frame-ancestors 'none';",
+            "object-src 'none';",
+            "base-uri 'none'",
+            "img-src 'self' blob: data:;",
+        ] {
             assert!(policy.contains(directive), "{directive} missing from {policy}");
         }
         assert!(platform_page_policy(&[]).contains("frame-ancestors 'none'"));
@@ -390,7 +434,10 @@ mod tests {
     #[test]
     fn connects_adds_its_origins_to_connect_src_and_nothing_else() {
         let policy = app_policy(&[], &["https://api.example.com".into(), "https://inbox-1.apps.example.org".into()]);
-        assert!(policy.contains("connect-src 'self' https://api.example.com https://inbox-1.apps.example.org;"), "{policy}");
+        assert!(
+            policy.contains("connect-src 'self' https://api.example.com https://inbox-1.apps.example.org;"),
+            "{policy}"
+        );
         assert!(policy.contains("default-src 'self';") && policy.contains("form-action 'self';"));
     }
 }

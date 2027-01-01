@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::{AppLock, AppState, copies, database_path, deployment_by_id, import, layout, now_ms, replace_database_file};
+use crate::{
+    AppLock, AppState, copies, database_path, deployment_by_id, import, layout, now_ms, replace_database_file,
+};
 
 use super::locks::{lock_admin_database, lock_release_switch};
 
@@ -81,7 +83,8 @@ pub(super) async fn create_backup_held(state: &AppState, id: &str, label: &str) 
         key: format!("{backup_id}.sqlite"),
         holds: Vec::new(),
     };
-    if let Err(error) = crate::write_atomic(&dir.join(format!("{backup_id}.json")), &serde_json::to_vec(&backup)?).await {
+    if let Err(error) = crate::write_atomic(&dir.join(format!("{backup_id}.json")), &serde_json::to_vec(&backup)?).await
+    {
         let _ = konae_backup::sqlite_files::remove_database(&snapshot_path);
         return Err(error.into());
     }
@@ -91,7 +94,8 @@ pub(super) async fn create_backup_held(state: &AppState, id: &str, label: &str) 
 async fn recovered_record(state: &AppState, id: &str, backup_id: &str) -> Result<DatabaseBackup> {
     if state.app_recovery.protects(id) {
         let record = import::backup_reference(&state.data_root, id, backup_id)?
-.context("This backup has no confirmed S3 reference.")?.record;
+            .context("This backup has no confirmed S3 reference.")?
+            .record;
         anyhow::ensure!(record.id == backup_id, "Backup reference belongs to another backup.");
         import::materialize_backup(state, id, &record).await?;
     }
@@ -135,7 +139,8 @@ impl RestoreImage {
             let bytes = std::io::copy(&mut reader, &mut output)?;
             anyhow::ensure!(bytes == expected, "The backup changed during restore.");
             Ok(())
-        }).await??;
+        })
+        .await??;
         Ok(image)
     }
 }
@@ -162,10 +167,15 @@ impl<'a> BackupRestore<'a> {
         anyhow::ensure!(record == current, "Backup {backup_id} changed while preparing restore.");
         if !record.holds.is_empty() {
             let deployment = deployment_by_id(state, id).await.context("Deployment not found.")?;
-            if record.holds.iter().any(|part| part == "sources") { before_sources_change()?; }
+            if record.holds.iter().any(|part| part == "sources") {
+                before_sources_change()?;
+            }
             return import::restore_held(state, &deployment, &record, publication).await;
         }
-        anyhow::ensure!(!state.app_recovery.protects(id), "This local backup has no confirmed S3 reference. Import its data through the app data import operation.");
+        anyhow::ensure!(
+            !state.app_recovery.protects(id),
+            "This local backup has no confirmed S3 reference. Import its data through the app data import operation."
+        );
         let backup_path = backup_dir(state, id).join(format!("{backup_id}.sqlite"));
         let live = database_path(state, id);
         let image = RestoreImage::stage(backup_path, live.with_extension("restore.sqlite"), record.size_bytes).await?;
@@ -174,10 +184,12 @@ impl<'a> BackupRestore<'a> {
         let integrity = tokio::task::spawn_blocking(move || -> Result<String> {
             let check = Connection::open_with_flags(&checked, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             Ok(konae_backup::sqlite_files::integrity_check(&check)?)
-        }).await??;
+        })
+        .await??;
         anyhow::ensure!(integrity == "ok", "The backup failed SQLite's integrity check.");
         if let Some(app) = &active {
-            super::search::restore_projection(&image.0, app).context("Could not rebuild search indexes for the backup.")?;
+            super::search::restore_projection(&image.0, app)
+                .context("Could not rebuild search indexes for the backup.")?;
         }
         let _generation = state.copies.generations.read().await;
         replace_database_file(&image.0, &live)?;

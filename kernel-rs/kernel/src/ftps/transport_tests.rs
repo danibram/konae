@@ -1,11 +1,7 @@
 use super::*;
 
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -58,7 +54,10 @@ async fn exercise_listener(tls: bool) {
                 "key.pem",
                 "-out",
                 "cert.pem",
-            ]).output().await.unwrap();
+            ])
+            .output()
+            .await
+            .unwrap();
         assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
         settings["certificate"] = json!("cert.pem");
         settings["privateKey"] = json!("key.pem");
@@ -86,12 +85,13 @@ async fn exercise_listener(tls: bool) {
     assert_eq!(b_connection["plainFtpAvailable"], false);
     assert_eq!(b_connection["available"], tls);
     let mut client = tokio::process::Command::new("python3")
-        .arg(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/ftps/transport_client.py"
-        ))
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/src/ftps/transport_client.py"))
         .stdin(std::process::Stdio::piped())
-.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
     let input = json!({"port":port,"tls":tls,"certificate":root.join("cert.pem"),"a":a_connection,"b":b_connection});
     client.stdin.take().unwrap().write_all(input.to_string().as_bytes()).await.unwrap();
     let output = tokio::time::timeout(Duration::from_secs(30), client.wait_with_output()).await.unwrap().unwrap();
@@ -100,21 +100,29 @@ async fn exercise_listener(tls: bool) {
     let db = rusqlite::Connection::open(crate::layout::database(&root, &a.id)).unwrap();
     let paths = db
         .prepare("SELECT path FROM __konae_intake_versions ORDER BY path")
-.unwrap().query_map([], |row| row.get::<_, String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
-    assert_eq!(paths, if tls { vec!["readings/optional-secure.txt", "readings/plain.txt"] } else { vec!["readings/plain.txt"] });
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        paths,
+        if tls { vec!["readings/optional-secure.txt", "readings/plain.txt"] } else { vec!["readings/plain.txt"] }
+    );
     if tls {
         let db = rusqlite::Connection::open(crate::layout::database(&root, &b.id)).unwrap();
         let paths = db
             .prepare("SELECT source_id,path FROM __konae_intake_versions ORDER BY path")
             .unwrap()
-.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
         assert_eq!(
             paths,
-            [
-                ("legacy", "legacy.txt"),
-                ("ftps:meter", "secure-after-login.txt"),
-                ("ftps:meter", "secure.txt"),
-            ].map(|(source, path)| (source.to_owned(), path.to_owned())));
+            [("legacy", "legacy.txt"), ("ftps:meter", "secure-after-login.txt"), ("ftps:meter", "secure.txt"),]
+                .map(|(source, path)| (source.to_owned(), path.to_owned()))
+        );
     }
     let _ = std::fs::remove_dir_all(root);
 }

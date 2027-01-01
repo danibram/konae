@@ -52,26 +52,24 @@ impl<'a> FileResources<'a> {
         authenticated_post: bool,
         budget: &'a Budget,
     ) -> Self {
-        Self {
-            state,
-            deployment,
-            actor,
-            authenticated_post,
-            budget,
-            resources: RefCell::default(),
-        }
+        Self { state, deployment, actor, authenticated_post, budget, resources: RefCell::default() }
     }
 
     pub(super) fn open(&self, args: Value) -> Result<Value, String> {
         self.open_file(args, |id, remaining| {
             let files = FileReads::open(self.state, self.deployment).map_err(|failure| failure.code)?;
             Ok(async move {
-                files.open_file(self.actor, &id, remaining).await.map_err(|failure| match failure {
-                    FileReadError::AuthenticationRequired => "authentication-required",
-                    FileReadError::Limit => LIMIT,
-                    FileReadError::Index | FileReadError::BlobMissing | FileReadError::Store
-                    | FileReadError::Unavailable(_) => UNAVAILABLE,
-                }.into())
+                files.open_file(self.actor, &id, remaining).await.map_err(|failure| {
+                    match failure {
+                        FileReadError::AuthenticationRequired => "authentication-required",
+                        FileReadError::Limit => LIMIT,
+                        FileReadError::Index
+                        | FileReadError::BlobMissing
+                        | FileReadError::Store
+                        | FileReadError::Unavailable(_) => UNAVAILABLE,
+                    }
+                    .into()
+                })
             })
         })
     }
@@ -83,7 +81,9 @@ impl<'a> FileResources<'a> {
     ) -> Result<Value, String> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct OpenArgs { id: String }
+        struct OpenArgs {
+            id: String,
+        }
 
         let mut resources = self.resources.borrow_mut();
         resources.check_storage()?;
@@ -102,8 +102,8 @@ impl<'a> FileResources<'a> {
         let actor = self.post_actor()?;
         let options: FileSaveOptions = serde_json::from_value(args).map_err(|_| INVALID_INPUT)?;
         let handle = resources.reserve_handle()?;
-        let writer = self
-.wait_for_storage(FileSave::begin(self.state, self.deployment, actor, options))?.map_err(save_error)?;
+        let writer =
+            self.wait_for_storage(FileSave::begin(self.state, self.deployment, actor, options))?.map_err(save_error)?;
         resources.writers.insert(handle, writer);
         Ok(json!({"handle": handle}))
     }
@@ -121,13 +121,9 @@ impl<'a> FileResources<'a> {
         let args: FinishArgs = serde_json::from_value(args).map_err(|_| INVALID_INPUT)?;
         let writer = resources.writers.remove(&args.handle).ok_or("worker_protocol_error")?;
         tokio::runtime::Handle::current()
-            .block_on(writer.finish(
-                self.state,
-                self.deployment,
-                actor,
-                self.interrupted(),
-                || self.budget.check().map_err(|failure| failure.code()),
-            ))
+            .block_on(writer.finish(self.state, self.deployment, actor, self.interrupted(), || {
+                self.budget.check().map_err(|failure| failure.code())
+            }))
             .map_err(save_error)
     }
 
@@ -146,14 +142,8 @@ impl<'a> FileResources<'a> {
         Ok(json!(text))
     }
 
-    pub(super) fn open_intake(
-        &self,
-        event: &super::intake::IntakeEvent,
-        args: Value,
-    ) -> Result<Value, String> {
-        self.open_file(args, |id, remaining| {
-            Ok(async move { self.intake_file(event, &id, remaining).await })
-        })
+    pub(super) fn open_intake(&self, event: &super::intake::IntakeEvent, args: Value) -> Result<Value, String> {
+        self.open_file(args, |id, remaining| Ok(async move { self.intake_file(event, &id, remaining).await }))
     }
 
     async fn intake_file(
@@ -162,7 +152,9 @@ impl<'a> FileResources<'a> {
         id: &str,
         maximum: u64,
     ) -> Result<Option<OpenFile>, String> {
-        if let Some(email) = event.email_index() { return email.open(id, maximum); }
+        if let Some(email) = event.email_index() {
+            return email.open(id, maximum);
+        }
         if id != event.version_id {
             return Ok(None);
         }
@@ -172,22 +164,23 @@ impl<'a> FileResources<'a> {
         let blob = event.open_blob(self.state, self.deployment).await.map_err(|_| UNAVAILABLE)?;
         let name = event.path.rsplit('/').next().unwrap_or(&event.path);
         Ok(Some(OpenFile::from_blob(
-            event.version_id.clone(), name.to_owned(), event.content_type().to_owned(), None, blob
+            event.version_id.clone(),
+            name.to_owned(),
+            event.content_type().to_owned(),
+            None,
+            blob,
         )))
     }
 
-    pub(super) fn scan_intake(
-        &self,
-        event: &super::intake::IntakeEvent,
-        args: Value,
-    ) -> Result<Value, String> {
+    pub(super) fn scan_intake(&self, event: &super::intake::IntakeEvent, args: Value) -> Result<Value, String> {
         self.resources.borrow().check_storage()?;
         let args: ScanArgs = serde_json::from_value(args).map_err(|_| "function.input-invalid")?;
         let text = self.wait_for_storage(async {
             let Some(file) = self.intake_file(event, &args.id, u64::MAX).await? else {
                 return Ok(None);
             };
-            crate::ocr::scan_input(self.state, file, args.language.as_deref(), self.budget).await })??;
+            crate::ocr::scan_input(self.state, file, args.language.as_deref(), self.budget).await
+        })??;
         Ok(json!(text))
     }
 
@@ -272,8 +265,8 @@ impl Resources {
     }
 
     fn reserve_handle(&mut self) -> Result<u32, String> {
-        if self.attempts >= MAX_FILE_OPEN_ATTEMPTS
-            || self.readers.len() + self.writers.len() >= RESOURCE_HANDLE_LIMIT { return Err(LIMIT.into());
+        if self.attempts >= MAX_FILE_OPEN_ATTEMPTS || self.readers.len() + self.writers.len() >= RESOURCE_HANDLE_LIMIT {
+            return Err(LIMIT.into());
         }
         self.attempts += 1;
         Ok(self.attempts)
@@ -314,10 +307,13 @@ impl InvocationResources for FileResources<'_> {
             return Err(LIMIT.into());
         }
         let writer = resources.writers.get_mut(&handle).ok_or("worker_protocol_error")?;
-        match self
-            .wait_for_storage(writer.append(bytes))
-.and_then(|result| result.map_err(save_error)) { Ok(()) => { resources.written_bytes = written;
-                Ok(()) } Err(error) => { resources.writers.remove(&handle);
+        match self.wait_for_storage(writer.append(bytes)).and_then(|result| result.map_err(save_error)) {
+            Ok(()) => {
+                resources.written_bytes = written;
+                Ok(())
+            }
+            Err(error) => {
+                resources.writers.remove(&handle);
                 Err(error)
             }
         }
@@ -340,8 +336,9 @@ mod tests {
         let deployment = state.deployments.read().await.values().next().unwrap().clone();
         let budget = Budget::new(Duration::from_secs(5));
         let files = FileResources::new(&state, &deployment, None, false, &budget);
-        let blob = crate::file_store::Blob { length: 1, reader: Box::pin(std::io::Cursor::new([1u8])), };
-        let file = OpenFile::from_blob("fixture".into(), "fixture".into(), "application/octet-stream".into(), None, blob);
+        let blob = crate::file_store::Blob { length: 1, reader: Box::pin(std::io::Cursor::new([1u8])) };
+        let file =
+            OpenFile::from_blob("fixture".into(), "fixture".into(), "application/octet-stream".into(), None, blob);
         files.resources.borrow_mut().open_reader(1, file).unwrap();
 
         files.enter_actions("GET");

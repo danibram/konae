@@ -28,29 +28,14 @@ async fn published(actions: usize) -> Fixture {
     app
 }
 
-async fn during_publication(
-    app: &Fixture,
-    change: impl FnOnce(&mut crate::Deployment),
-) -> axum::response::Response {
+async fn during_publication(app: &Fixture, change: impl FnOnce(&mut crate::Deployment)) -> axum::response::Response {
     let id = app.app(APP_HOST).await.id;
     let guard = crate::AppLock::Serving.acquire(&app.state, &id, true).await;
     let mut headers = host_headers(APP_HOST);
     headers.insert(header::IF_NONE_MATCH, "\"v1\"".parse().unwrap());
-    let mut request = std::pin::pin!(super::serve_key_with_routes(
-        app.state.clone(),
-        headers,
-        "app.css".into(),
-        true,
-    ));
+    let mut request = std::pin::pin!(super::serve_key_with_routes(app.state.clone(), headers, "app.css".into(), true,));
     assert!(request.as_mut().now_or_never().is_none());
-    change(
-        app.state
-            .deployments
-            .write()
-            .await
-            .get_mut(APP_HOST)
-            .unwrap(),
-    );
+    change(app.state.deployments.write().await.get_mut(APP_HOST).unwrap());
     drop(guard);
     request.await
 }
@@ -69,8 +54,7 @@ async fn waiting_asset_checks_publication_and_access_before_returning_a_cached_r
     assert_eq!(body_text(updated).await, "p{}");
 
     let app = published(0).await;
-    let private =
-        during_publication(&app, |item| item.manifest["visibility"] = json!("private")).await;
+    let private = during_publication(&app, |item| item.manifest["visibility"] = json!("private")).await;
     assert_eq!(private.status(), StatusCode::OK);
     assert!(body_text(private).await.contains("<h1>Sign in</h1>"));
 }
@@ -80,11 +64,7 @@ async fn waiting_asset_refuses_a_reassigned_host() {
     let app = published(0).await;
     let missing = during_publication(&app, |item| *item = deployment(APP_HOST)).await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
-    assert!(
-        body_text(missing)
-            .await
-            .contains("Konae deployment not found.")
-    );
+    assert!(body_text(missing).await.contains("Konae deployment not found."));
 }
 
 #[tokio::test]
@@ -97,9 +77,7 @@ async fn bench_round4_hostreads() {
             let cached = status == StatusCode::NOT_MODIFIED;
             let mut samples = Vec::new();
             for run in 0..56 {
-                let mut request = Request::builder()
-                    .uri("/app.css")
-                    .header(header::HOST, APP_HOST);
+                let mut request = Request::builder().uri("/app.css").header(header::HOST, APP_HOST);
                 if cached {
                     request = request.header(header::IF_NONE_MATCH, "\"v1\"");
                 }
@@ -109,10 +87,7 @@ async fn bench_round4_hostreads() {
                 let elapsed = start.elapsed().as_nanos();
                 assert_eq!(response.status(), status);
                 assert_eq!(response.headers()[header::ETAG], "\"v1\"");
-                assert_eq!(
-                    body_text(response).await,
-                    if cached { "" } else { "body{}" }
-                );
+                assert_eq!(body_text(response).await, if cached { "" } else { "body{}" });
                 if run >= 5 {
                     samples.push(elapsed);
                 }

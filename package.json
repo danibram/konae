@@ -31,6 +31,7 @@
     "konae": "bun run scripts/konae.ts",
     "docs:site": "bun run scripts/docs-site.ts",
     "home:site": "bun run scripts/home-site.ts",
+    "format:rust": "bash scripts/format-rust.sh",
     "sdk:render": "bun run scripts/render-sdk.ts",
     "templates:render": "bun run scripts/render-templates.ts",
     "ui:render": "bun run scripts/render-app-ui.ts",

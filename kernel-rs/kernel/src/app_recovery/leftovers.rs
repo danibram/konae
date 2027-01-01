@@ -40,7 +40,8 @@ pub(crate) fn find(root: &Path, now: SystemTime) -> Result<Vec<PathBuf>> {
         let entry = entry?;
         let name = entry.file_name();
         let staging = name.to_str().is_some_and(|name| {
-            [APP_STAGING, APP_BOOTSTRAP_STAGING, AUXILIARY_STAGING, INSTALLATION_STAGING].iter()
+            [APP_STAGING, APP_BOOTSTRAP_STAGING, AUXILIARY_STAGING, INSTALLATION_STAGING]
+                .iter()
                 .filter_map(|prefix| name.strip_prefix(prefix))
                 .any(|suffix| uuid::Uuid::parse_str(suffix).is_ok())
         });
@@ -81,13 +82,16 @@ fn moved_at(metadata: &fs::Metadata) -> io::Result<SystemTime> {
 
 pub(crate) fn remove(folders: Vec<PathBuf>) {
     let found = folders.len();
-    let removed = folders.into_iter().filter(|folder| match fs::remove_dir_all(folder) {
-        Ok(()) => true,
-        Err(error) => {
-            eprintln!("Could not remove the old recovery folder {}: {error}", folder.display());
-            false
-        }
-    }).count();
+    let removed = folders
+        .into_iter()
+        .filter(|folder| match fs::remove_dir_all(folder) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("Could not remove the old recovery folder {}: {error}", folder.display());
+                false
+            }
+        })
+        .count();
     if found > 0 {
         eprintln!("Removed {removed} of {found} old recovery folders from the data folder.");
     }
@@ -102,7 +106,11 @@ mod tests {
         let root = crate::temporary::TemporaryDirectory::create(&std::env::temp_dir(), "konae-leftovers-")?;
         let staging = root.0.join(format!("{APP_STAGING}{}", uuid::Uuid::new_v4()));
         let set_aside = root.0.join(APP_QUARANTINE).join("app_one-copy");
-        let kept = [root.0.join("apps/app_one/data"), root.0.join(".s3-sqlite-cache-v1"), root.0.join(".s3-app-recovery-notes")];
+        let kept = [
+            root.0.join("apps/app_one/data"),
+            root.0.join(".s3-sqlite-cache-v1"),
+            root.0.join(".s3-app-recovery-notes"),
+        ];
         for folder in kept.iter().chain([&staging, &set_aside]) {
             fs::create_dir_all(folder)?;
             fs::write(folder.join("database.sqlite"), b"rows")?;

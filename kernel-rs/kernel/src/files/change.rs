@@ -11,7 +11,9 @@ enum Change<'a> {
 
 pub async fn update_file(state: &AppState, headers: &HeaderMap, id: &str, visibility: Option<&str>) -> Response {
     match visibility {
-        Some(value @ ("private" | "public" | "app-users")) => change(state, headers, id, Change::Visibility(value)).await.into_response(),
+        Some(value @ ("private" | "public" | "app-users")) => {
+            change(state, headers, id, Change::Visibility(value)).await.into_response()
+        }
         _ => error(StatusCode::BAD_REQUEST, BAD_VISIBILITY),
     }
 }
@@ -31,8 +33,11 @@ async fn change(state: &AppState, headers: &HeaderMap, id: &str, change: Change<
     let files = &mut index.files;
     let actor_id = actor.user_id.as_str();
     let position = files.iter().position(|file| file["id"].as_str() == Some(id)).ok_or_else(not_found)?;
-    if !super::FileReader::AppUser(actor_id).readable(state, &deployment, &files[position]).await
-        .map_err(|failure| super::permissions_unavailable(&failure))? {
+    if !super::FileReader::AppUser(actor_id)
+        .readable(state, &deployment, &files[position])
+        .await
+        .map_err(|failure| super::permissions_unavailable(&failure))?
+    {
         return Err(not_found());
     }
     if file_owner(&files[position]) != Some(actor_id) {
@@ -55,8 +60,13 @@ async fn change(state: &AppState, headers: &HeaderMap, id: &str, change: Change<
     let result = match change {
         Change::Visibility(visibility) => {
             files[position]["visibility"] = json!(visibility);
-            file_view(&deployment, &files[position], Some(actor_id)) } Change::Delete => { files.remove(position);
-            json!({"id": id, "deleted": true}) } };
+            file_view(&deployment, &files[position], Some(actor_id))
+        }
+        Change::Delete => {
+            files.remove(position);
+            json!({"id": id, "deleted": true})
+        }
+    };
     index.publish().await?;
     if matches!(change, Change::Delete) {
         if let Err(e) = state.files.store.delete(&deployment.id, id).await {

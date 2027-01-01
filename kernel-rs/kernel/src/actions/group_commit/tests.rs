@@ -1,4 +1,10 @@
-use std::{ path::PathBuf, sync::{ Arc, atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc, },
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    },
 };
 
 use aws_sdk_s3::{
@@ -10,11 +16,13 @@ use aws_sdk_s3::{
     error::BoxError,
 };
 use futures_util::FutureExt;
-use konae_backup::{ CopyKey, database_log::{Database, Repository}, };
+use konae_backup::{
+    CopyKey,
+    database_log::{Database, Repository},
+};
 use serde_json::json;
 use tokio::{sync::Notify, time::timeout};
 use tokio_util::sync::CancellationToken;
-
 
 use super::*;
 
@@ -68,7 +76,9 @@ fn separate_transactions_preserve_each_result_and_wal_boundary() -> Result<()> {
     assert!(frames[0] < frames[1]);
     let rows = batch
         .connection
-.prepare("SELECT id FROM items ORDER BY id")?.query_map([], |row| row.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        .prepare("SELECT id FROM items ORDER BY id")?
+        .query_map([], |row| row.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     assert_eq!(rows, vec![1, 3]);
     Ok(())
 }
@@ -137,7 +147,9 @@ async fn queue_refuses_overflow_and_drops_cancelled_and_stale_jobs() {
         while !state.guards.action_commits.lock().is_empty() {
             tokio::task::yield_now().await;
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     assert!(state.copies.operations.try_write().is_ok());
 }
 
@@ -200,7 +212,9 @@ impl Intercept for ObservePublication {
             self.0.awaiting_head.store(true, Ordering::Relaxed);
         } else if path.ends_with("/head")
             && self.0.awaiting_head.swap(false, Ordering::Relaxed)
-            && let Some(resume) = self.0.pause.lock().unwrap().take() { self.0.entered.notify_one();
+            && let Some(resume) = self.0.pause.lock().unwrap().take()
+        {
+            self.0.entered.notify_one();
             if !resume.recv_timeout(Duration::from_secs(10))? {
                 return Err(std::io::Error::other("The test refused the head update.").into());
             }
@@ -212,7 +226,11 @@ impl Intercept for ObservePublication {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn protected_actions_reply_after_publication_and_fence_reads_on_failure() -> Result<()> {
-    use axum::{ Router, body::{Body, to_bytes}, http::Request, };
+    use axum::{
+        Router,
+        body::{Body, to_bytes},
+        http::Request,
+    };
     use tower::ServiceExt;
 
     let directory = Directory::new();
@@ -225,9 +243,7 @@ async fn protected_actions_reply_after_publication_and_fence_reads_on_failure() 
 
     let publication = Arc::new(Publication::default());
     let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
-    ensure!(
-        endpoint.starts_with("http://127.0.0.1:"),
-        "The test needs a loopback S3 endpoint.");
+    ensure!(endpoint.starts_with("http://127.0.0.1:"), "The test needs a loopback S3 endpoint.");
     let client = Client::from_conf(
         aws_sdk_s3::Config::builder()
             .behavior_version(BehaviorVersion::latest())
@@ -240,7 +256,11 @@ async fn protected_actions_reply_after_publication_and_fence_reads_on_failure() 
                 "grouped-action-test",
             ))
             .endpoint_url(endpoint)
-.force_path_style(true).retry_config(RetryConfig::disabled()).interceptor(ObservePublication(publication.clone())).build());
+            .force_path_style(true)
+            .retry_config(RetryConfig::disabled())
+            .interceptor(ObservePublication(publication.clone()))
+            .build(),
+    );
     let repository = Repository::new(
         client,
         std::env::var("KONAE_TEST_S3_BUCKET")?,
@@ -254,17 +274,24 @@ async fn protected_actions_reply_after_publication_and_fence_reads_on_failure() 
     state.guards = Arc::new(crate::limits::Guards::new(vec![]).with_statement_wait(Duration::from_millis(25)));
 
     let stack = crate::server::stack(state.clone(), Router::new());
-    let call =
-        |name: &str, session: Option<&str>| {
-            let request = Request::post("/_konae/mcp").header("host", &deployment.hostname).header("content-type", "application/json");
-            let request = match session {
-                Some(token) => request.header("authorization", format!("Bearer {token}")),
-                None => request,
-            };
-            request.body(Body::from(json!({
-            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": "actions_invoke", "arguments": {"name": name, "input": {}}}
-        }).to_string())).unwrap() };
+    let call = |name: &str, session: Option<&str>| {
+        let request = Request::post("/_konae/mcp")
+            .header("host", &deployment.hostname)
+            .header("content-type", "application/json");
+        let request = match session {
+            Some(token) => request.header("authorization", format!("Bearer {token}")),
+            None => request,
+        };
+        request
+            .body(Body::from(
+                json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "actions_invoke", "arguments": {"name": name, "input": {}}}
+                })
+                .to_string(),
+            ))
+            .unwrap()
+    };
     let mut held = Vec::new();
     for _ in 0..crate::limits::STATEMENTS_PER_DEPLOYMENT {
         held.push(state.guards.statement_permit(&deployment.id).await.unwrap());
@@ -275,7 +302,8 @@ async fn protected_actions_reply_after_publication_and_fence_reads_on_failure() 
     assert_eq!(body["result"]["content"][0]["text"], "rate-limited");
     drop(held);
 
-    let session = crate::accounts::app_store(&state, &deployment)?.signup("member@example.test", "correct horse battery")?;
+    let session =
+        crate::accounts::app_store(&state, &deployment)?.signup("member@example.test", "correct horse battery")?;
     let solo = timeout(Duration::from_secs(5), stack.oneshot(call("items.bind", Some(&session.token)))).await??;
     let body: serde_json::Value = serde_json::from_slice(&to_bytes(solo.into_body(), 4096).await?)?;
     assert_eq!(body["result"]["structuredContent"]["result"]["lastInsertId"], 100, "{body}");
@@ -286,7 +314,9 @@ async fn protected_actions_reply_after_publication_and_fence_reads_on_failure() 
             "SELECT actor FROM items WHERE id = 100",
             [],
             |row| row.get(0),
-)?) }).await??;
+        )?)
+    })
+    .await??;
     assert_eq!(actor, session.user.user_id);
 
     let lock = action_lock(&state, &deployment.id, "mutation").await;

@@ -49,15 +49,16 @@ pub(super) fn tool_call(
                     "SELECT project FROM plans WHERE id=?1",
                     [arguments["planId"].as_str().unwrap_or("")],
                     |r| r.get::<_, String>(0),
-).ok() });
-            let deployment = result
-.as_ref().ok().and_then(|receipt| receipt["id"].as_str()).map(|id| format!("deployment {id}"));
+                )
+                .ok()
+            });
+            let deployment =
+                result.as_ref().ok().and_then(|receipt| receipt["id"].as_str()).map(|id| format!("deployment {id}"));
             (project, deployment)
         }
-        "app_user_verify" | "app_user_send_verification" => (
-            arguments["projectId"].as_str().map(str::to_owned),
-            arguments["userId"].as_str().map(str::to_owned),
-        ),
+        "app_user_verify" | "app_user_send_verification" => {
+            (arguments["projectId"].as_str().map(str::to_owned), arguments["userId"].as_str().map(str::to_owned))
+        }
         "app_user_enter" => (
             arguments["projectId"].as_str().map(str::to_owned),
             Some(match result {
@@ -66,10 +67,7 @@ pub(super) fn tool_call(
                     entered["email"].as_str().unwrap_or_default(),
                     entered["userId"].as_str().unwrap_or_default()
                 ),
-                Err(_) => format!(
-                    "as {} (refused)",
-                    arguments["userId"].as_str().unwrap_or_default()
-                ),
+                Err(_) => format!("as {} (refused)", arguments["userId"].as_str().unwrap_or_default()),
             }),
         ),
         "project_import" => (
@@ -80,26 +78,15 @@ pub(super) fn tool_call(
                     done["replace"].as_str().unwrap_or_default(),
                     done["backup"]["id"].as_str().unwrap_or_default()
                 ),
-                Ok(_) => format!(
-                    "{} waits for a schema confirmation",
-                    arguments["replace"].as_str().unwrap_or_default()
-                ),
-                Err(_) => format!(
-                    "{} refused",
-                    arguments["replace"].as_str().unwrap_or_default()
-                ),
+                Ok(_) => {
+                    format!("{} waits for a schema confirmation", arguments["replace"].as_str().unwrap_or_default())
+                }
+                Err(_) => format!("{} refused", arguments["replace"].as_str().unwrap_or_default()),
             }),
         ),
         _ => (arguments["projectId"].as_str().map(str::to_owned), None),
     };
-    record_audit(
-        &state.data_root,
-        principal,
-        name,
-        target.as_deref(),
-        detail.as_deref(),
-        result.is_ok(),
-    );
+    record_audit(&state.data_root, principal, name, target.as_deref(), detail.as_deref(), result.is_ok());
 }
 
 pub(crate) fn runtime_sink(root: PathBuf) -> crate::runtime::AuditSink {
@@ -108,14 +95,7 @@ pub(crate) fn runtime_sink(root: PathBuf) -> crate::runtime::AuditSink {
     })
 }
 
-fn record_audit(
-    root: &Path,
-    principal: &str,
-    name: &str,
-    target: Option<&str>,
-    detail: Option<&str>,
-    ok: bool,
-) {
+fn record_audit(root: &Path, principal: &str, name: &str, target: Option<&str>, detail: Option<&str>, ok: bool) {
     let written = kernel::installation::database::open(root)
         .and_then(|db| record_audit_on(&db, principal, name, target, detail, ok));
     if let Err(error_value) = written {
@@ -153,10 +133,14 @@ pub(super) fn audit_partition(actor: &str) -> (String, String) {
     let prefix = actor
         .strip_prefix("runtime:")
         .and_then(|rest| rest.split_once(':'))
-.map(|(deployment, _)| format!("runtime:{deployment}:")).unwrap_or_else(|| actor.to_owned());
+        .map(|(deployment, _)| format!("runtime:{deployment}:"))
+        .unwrap_or_else(|| actor.to_owned());
 
     let high = if prefix.starts_with("runtime:") {
-        format!("{};", &prefix[..prefix.len() - 1]) } else { format!("{prefix}\u{1}") };
+        format!("{};", &prefix[..prefix.len() - 1])
+    } else {
+        format!("{prefix}\u{1}")
+    };
     (prefix, high)
 }
 #[cfg(test)]
@@ -173,21 +157,11 @@ mod tests {
         let result = Ok(json!({}));
         let refusal = Err(anyhow::anyhow!("The transfer was refused."));
         for (name, transfer) in [
-            (
-                "transfer_read",
-                json!({"projectId":"draft","component":"database","exportData":true}),
-            ),
-            (
-                "transfer_write",
-                json!({"projectId":"draft","component":"database"}),
-            ),
+            ("transfer_read", json!({"projectId":"draft","component":"database","exportData":true})),
+            ("transfer_write", json!({"projectId":"draft","component":"database"})),
         ] {
-            for (offset, outcome) in [
-                (0, &result),
-                (0, &result),
-                (65536, &result),
-                (65536, &refusal),
-            ] { tool_call(&state, "owner:ana", name, &json!({"offset":offset}), Some(&transfer), outcome);
+            for (offset, outcome) in [(0, &result), (0, &result), (65536, &result), (65536, &refusal)] {
+                tool_call(&state, "owner:ana", name, &json!({"offset":offset}), Some(&transfer), outcome);
             }
         }
         let db = store(&state).unwrap();
@@ -199,32 +173,22 @@ mod tests {
                     row.get::<_, Option<String>>(1)?,
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, bool>(3)?,
-)) }).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
         assert_eq!(
             rows,
             vec![
-                (
-                    "package_download".into(),
-                    Some("draft".into()),
-                    Some("database".into()),
-                    true
-                ),
-                (
-                    "package_download".into(),
-                    Some("draft".into()),
-                    Some("database".into()),
-                    true
-                ),
-                (
-                    "package_download".into(),
-                    Some("draft".into()),
-                    Some("database".into()),
-                    false
-                ),
+                ("package_download".into(), Some("draft".into()), Some("database".into()), true),
+                ("package_download".into(), Some("draft".into()), Some("database".into()), true),
+                ("package_download".into(), Some("draft".into()), Some("database".into()), false),
                 ("transfer_write".into(), None, None, true),
                 ("transfer_write".into(), None, None, true),
                 ("transfer_write".into(), None, None, false),
-            ]);
+            ]
+        );
         drop(query);
         drop(db);
         let _ = std::fs::remove_dir_all(root);

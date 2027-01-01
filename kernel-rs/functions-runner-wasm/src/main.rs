@@ -24,9 +24,7 @@ fn main() -> Result<()> {
         }
         Some("--native-target") => native_target(),
         Some("--compile-component") => compile_component(std::path::Path::new(
-            &args
-                .next()
-                .ok_or_else(|| anyhow::anyhow!("expected output path"))?,
+            &args.next().ok_or_else(|| anyhow::anyhow!("expected output path"))?,
         )),
         _ => bail!("expected --function-worker"),
     }
@@ -93,24 +91,11 @@ fn worker() -> Result<()> {
     }
     let mut input = io::stdin();
     let (abi, generation, limits, components) = match protocol::read_parent(&mut input)? {
-        ParentMessage::InitPrepared {
-            abi,
-            generation,
-            limits,
-            components,
-        } => (abi, generation, limits, components),
+        ParentMessage::InitPrepared { abi, generation, limits, components } => (abi, generation, limits, components),
         _ => bail!("init_prepared_required"),
     };
-    if let Err(code) = protocol::validate_worker_init(&abi, &limits, || {
-        {
-            PreparedComponents::accepts(&components)
-        }
-    }) {
-        send(&ChildMessage::Failure {
-            capability: None,
-            code: code.into(),
-            detail: None,
-        })?;
+    if let Err(code) = protocol::validate_worker_init(&abi, &limits, || PreparedComponents::accepts(&components)) {
+        send(&ChildMessage::Failure { capability: None, code: code.into(), detail: None })?;
         bail!("{code}");
     }
 
@@ -125,8 +110,8 @@ fn worker() -> Result<()> {
     thread::spawn(move || {
         let cancel_active = |capability: &protocol::Capability| {
             let active = waiting.lock().unwrap();
-            if let Some(request) = active
-.as_ref().filter(|request| request.capability == *capability) { request.cancel();
+            if let Some(request) = active.as_ref().filter(|request| request.capability == *capability) {
+                request.cancel();
                 interrupt.increment_epoch();
             }
         };
@@ -134,8 +119,9 @@ fn worker() -> Result<()> {
             &mut input,
             &replies_tx,
             |message| {
-                let (ParentMessage::Invoke { ref capability, .. }
-                | ParentMessage::Spin { ref capability }) = message else { return false;
+                let (ParentMessage::Invoke { ref capability, .. } | ParentMessage::Spin { ref capability }) = message
+                else {
+                    return false;
                 };
                 if capability.generation != invoke_generation {
                     return false;
@@ -143,12 +129,13 @@ fn worker() -> Result<()> {
                 let request = Arc::new(Request::new(capability.clone()));
                 *waiting.lock().unwrap() = Some(request.clone());
                 let command = match message {
-                    ParentMessage::Invoke {
-                        function, input, ..
-                    } => Command::Invoke(request, function, input),
+                    ParentMessage::Invoke { function, input, .. } => Command::Invoke(request, function, input),
                     _ => Command::Spin(request),
                 };
-                command_tx.try_send(command).is_ok() }, |capability, _| cancel_active(capability));
+                command_tx.try_send(command).is_ok()
+            },
+            |capability, _| cancel_active(capability),
+        );
         if let Some(request) = waiting.lock().unwrap().as_ref() {
             request.cancel();
             interrupt.increment_epoch();
@@ -174,11 +161,7 @@ fn worker() -> Result<()> {
     });
     let mut prepared = PreparedComponents::open(components, &limits)?;
     let engine_kind = protocol::EngineKind::Starlingmonkey;
-    send(&ChildMessage::Ready {
-        abi,
-        generation,
-        engine: Some(engine_kind),
-    })?;
+    send(&ChildMessage::Ready { abi, generation, engine: Some(engine_kind) })?;
 
     while let Ok(command) = command_rx.recv() {
         let (request, input) = match command {
@@ -200,8 +183,12 @@ fn worker() -> Result<()> {
             let component = prepared.load(&compiler, function)?;
             let guest = instance.insert(Invocation::new(&compiler, bridge, &limits, component)?);
             if let Some((_, input)) = input {
-                guest.invoke(input, limits.response_bytes) } else { guest.spin()?;
-                bail!("unexpected_spin_result") } })();
+                guest.invoke(input, limits.response_bytes)
+            } else {
+                guest.spin()?;
+                bail!("unexpected_spin_result")
+            }
+        })();
         let capability = request.capability.clone();
         let response = ChildMessage::from_invocation(capability, result, None, "worker_execution_failed");
         send(&response)?;
@@ -213,7 +200,6 @@ fn worker() -> Result<()> {
 fn send(message: &ChildMessage) -> io::Result<()> {
     protocol::write(&mut io::stdout(), message)
 }
-
 
 fn store_limits(heap: usize) -> wasmtime::StoreLimits {
     wasmtime::StoreLimitsBuilder::new()

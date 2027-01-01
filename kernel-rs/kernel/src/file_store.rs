@@ -8,18 +8,18 @@ use std::{
     sync::Arc,
 };
 
+use crate::temporary::TemporaryFile;
 use anyhow::{Context, Result, bail, ensure};
 use konae_backup::database_log::BucketLayout;
-use crate::temporary::TemporaryFile;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 mod migration;
 mod placement;
 mod s3;
-pub(crate) use migration::{convert_files, upload_again, upload_keys};
 pub use migration::{Migrated, migrate};
-pub use s3::{S3Settings, S3Store, s3_client};
+pub(crate) use migration::{convert_files, upload_again, upload_keys};
 pub(crate) use s3::parse_flag;
+pub use s3::{S3Settings, S3Store, s3_client};
 
 const MIB: u64 = 1024 * 1024;
 pub const DEFAULT_QUOTA_BYTES: u64 = 20 * MIB;
@@ -70,11 +70,26 @@ pub trait FileStore: Send + Sync {
             self.put(deployment, file, staged.path()).await.map_err(UploadStreamError::Store)
         })
     }
-    fn get<'a>(&'a self, deployment: &'a str, file: &'a str, range: Option<Range<u64>>) -> BoxFuture<'a, Result<Option<Blob>>>;
-    fn get_for_copy<'a>(&'a self, deployment: &'a str, file: &'a str) -> BoxFuture<'a, Result<Option<(Blob, Option<String>)>>> {
+    fn get<'a>(
+        &'a self,
+        deployment: &'a str,
+        file: &'a str,
+        range: Option<Range<u64>>,
+    ) -> BoxFuture<'a, Result<Option<Blob>>>;
+    fn get_for_copy<'a>(
+        &'a self,
+        deployment: &'a str,
+        file: &'a str,
+    ) -> BoxFuture<'a, Result<Option<(Blob, Option<String>)>>> {
         Box::pin(async move { Ok(self.get(deployment, file, None).await?.map(|blob| (blob, None))) })
     }
-    fn confirms_version<'a>(&'a self, _deployment: &'a str, _file: &'a str, _version: &'a str, _size: u64) -> BoxFuture<'a, bool> {
+    fn confirms_version<'a>(
+        &'a self,
+        _deployment: &'a str,
+        _file: &'a str,
+        _version: &'a str,
+        _size: u64,
+    ) -> BoxFuture<'a, bool> {
         Box::pin(async { false })
     }
     fn delete<'a>(&'a self, deployment: &'a str, file: &'a str) -> BoxFuture<'a, Result<()>>;
@@ -139,15 +154,18 @@ async fn commit_blob(staged: TemporaryFile, file: tokio::fs::File, target: &Path
         if let Some(parent) = directory.parent() {
             std::fs::File::open(parent)?.sync_all()?;
         }
-        Ok::<_, std::io::Error>(()) }).await??;
+        Ok::<_, std::io::Error>(())
+    })
+    .await??;
     Ok(())
 }
 
 pub(crate) async fn stage_upload(
-    directory: &Path, file: &str, stream: UploadStream<'_>,
+    directory: &Path,
+    file: &str,
+    stream: UploadStream<'_>,
 ) -> Result<TemporaryFile, UploadStreamError> {
-    let (staged, mut output) = receive_stream(directory, file, stream)
-        .await.map_err(UploadStreamError::Receive)?;
+    let (staged, mut output) = receive_stream(directory, file, stream).await.map_err(UploadStreamError::Receive)?;
     output.flush().await.map_err(UploadStreamError::Flush)?;
     Ok(staged)
 }
@@ -171,84 +189,84 @@ impl FileStore for LocalFolder {
     }
 
     boxed_async! {
-        async fn put_stream<'a>(
-            &'a self,
-            deployment: &'a str,
-            file: &'a str,
-            _staging: &'a Path,
-            stream: UploadStream<'a>,
-        ) -> Result<(), UploadStreamError> {
-            self.receive_upload(deployment, file, stream.body, stream.size, stream.sha256)
-                .await
-                .map_err(UploadStreamError::Receive)
-        }
-
-        async fn put<'a>(&'a self, deployment: &'a str, file: &'a str, source: &'a Path) -> Result<()> {
-            let target = self.path(deployment, file);
-            let directory = target.parent().context("A file has no folder.")?;
-            tokio::fs::create_dir_all(directory).await?;
-            let temp = directory.join(format!(".{file}.blob.tmp-{}", uuid::Uuid::new_v4()));
-            let (staged, mut output) = TemporaryFile::create_async(temp).await?;
-            let mut input = tokio::fs::File::open(source).await?;
-            tokio::io::copy(&mut input, &mut output).await?;
-            commit_blob(staged, output, &target).await
-        }
-
-        async fn get<'a>(&'a self, deployment: &'a str, file: &'a str, range: Option<Range<u64>>) -> Result<Option<Blob>> {
-            let Some(mut handle) = crate::optional_file(tokio::fs::File::open(self.path(deployment, file)).await)? else {
-                return Ok(None);
-            };
-            let size = handle.metadata().await?.len();
-            let range = range.unwrap_or(0..size);
-            ensure!(range.start <= range.end && range.end <= size, "The range lies outside the file.");
-            handle.seek(std::io::SeekFrom::Start(range.start)).await?;
-            let length = range.end - range.start;
-            Ok(Some(Blob { length, reader: Box::pin(handle.take(length)) }))
-        }
-
-        async fn delete<'a>(&'a self, deployment: &'a str, file: &'a str) -> Result<()> {
-            match tokio::fs::remove_file(self.path(deployment, file)).await {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-                _ => Ok(()),
+            async fn put_stream<'a>(
+                &'a self,
+                deployment: &'a str,
+                file: &'a str,
+                _staging: &'a Path,
+                stream: UploadStream<'a>,
+            ) -> Result<(), UploadStreamError> {
+                self.receive_upload(deployment, file, stream.body, stream.size, stream.sha256)
+                    .await
+                    .map_err(UploadStreamError::Receive)
             }
-        }
 
-        async fn objects<'a>(&'a self, deployment: &'a str) -> Result<Vec<StoredObject>> {
-            let mut objects = Vec::new();
-            let Some(mut entries) = read_dir_optional(&crate::layout::files(&self.root, deployment)).await? else {
-                return Ok(objects);
-            };
-            while let Some(entry) = entries.next_entry().await? {
-                if let Some(id) = entry.file_name().to_str().and_then(|name| name.strip_suffix(".blob")) {
-                    if crate::files::valid_file_id(id) {
-                        let metadata = entry.metadata().await?;
-                        let modified_ms = metadata
-                            .modified()
-.ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|elapsed| elapsed.as_millis() as u64);
-                        objects.push(StoredObject { id: id.to_owned(), size: metadata.len(), modified_ms });
-                    }
+            async fn put<'a>(&'a self, deployment: &'a str, file: &'a str, source: &'a Path) -> Result<()> {
+                let target = self.path(deployment, file);
+                let directory = target.parent().context("A file has no folder.")?;
+                tokio::fs::create_dir_all(directory).await?;
+                let temp = directory.join(format!(".{file}.blob.tmp-{}", uuid::Uuid::new_v4()));
+                let (staged, mut output) = TemporaryFile::create_async(temp).await?;
+                let mut input = tokio::fs::File::open(source).await?;
+                tokio::io::copy(&mut input, &mut output).await?;
+                commit_blob(staged, output, &target).await
+            }
+
+            async fn get<'a>(&'a self, deployment: &'a str, file: &'a str, range: Option<Range<u64>>) -> Result<Option<Blob>> {
+                let Some(mut handle) = crate::optional_file(tokio::fs::File::open(self.path(deployment, file)).await)? else {
+                    return Ok(None);
+                };
+                let size = handle.metadata().await?.len();
+                let range = range.unwrap_or(0..size);
+                ensure!(range.start <= range.end && range.end <= size, "The range lies outside the file.");
+                handle.seek(std::io::SeekFrom::Start(range.start)).await?;
+                let length = range.end - range.start;
+                Ok(Some(Blob { length, reader: Box::pin(handle.take(length)) }))
+            }
+
+            async fn delete<'a>(&'a self, deployment: &'a str, file: &'a str) -> Result<()> {
+                match tokio::fs::remove_file(self.path(deployment, file)).await {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+                    _ => Ok(()),
                 }
             }
-            objects.sort_by(|a, b| a.id.cmp(&b.id));
-            Ok(objects)
-        }
 
-        async fn deployments<'a>(&'a self) -> Result<Vec<String>> {
-            let mut ids = Vec::new();
-            let Some(mut entries) = read_dir_optional(&crate::layout::apps(&self.root)).await? else {
-                return Ok(ids);
-            };
-            while let Some(entry) = entries.next_entry().await? {
-                if entry.file_type().await?.is_dir() {
-                    if let Some(name) = entry.file_name().to_str() {
-                        ids.push(name.to_owned());
+            async fn objects<'a>(&'a self, deployment: &'a str) -> Result<Vec<StoredObject>> {
+                let mut objects = Vec::new();
+                let Some(mut entries) = read_dir_optional(&crate::layout::files(&self.root, deployment)).await? else {
+                    return Ok(objects);
+                };
+                while let Some(entry) = entries.next_entry().await? {
+                    if let Some(id) = entry.file_name().to_str().and_then(|name| name.strip_suffix(".blob")) {
+                        if crate::files::valid_file_id(id) {
+                            let metadata = entry.metadata().await?;
+                            let modified_ms = metadata
+                                .modified()
+    .ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|elapsed| elapsed.as_millis() as u64);
+                            objects.push(StoredObject { id: id.to_owned(), size: metadata.len(), modified_ms });
+                        }
                     }
                 }
+                objects.sort_by(|a, b| a.id.cmp(&b.id));
+                Ok(objects)
             }
-            ids.sort();
-            Ok(ids)
+
+            async fn deployments<'a>(&'a self) -> Result<Vec<String>> {
+                let mut ids = Vec::new();
+                let Some(mut entries) = read_dir_optional(&crate::layout::apps(&self.root)).await? else {
+                    return Ok(ids);
+                };
+                while let Some(entry) = entries.next_entry().await? {
+                    if entry.file_type().await?.is_dir() {
+                        if let Some(name) = entry.file_name().to_str() {
+                            ids.push(name.to_owned());
+                        }
+                    }
+                }
+                ids.sort();
+                Ok(ids)
+            }
         }
-    }
 }
 
 pub type Vars<'a> = &'a dyn Fn(&str) -> Option<String>;
@@ -297,12 +315,14 @@ impl FileLimits {
             limits.max_file_bytes <= limits.quota_bytes,
             "KONAE_FILE_MAX_BYTES ({}) is larger than KONAE_FILES_QUOTA_BYTES ({}), so no file that size could be stored.",
             human_bytes(limits.max_file_bytes),
-            human_bytes(limits.quota_bytes));
+            human_bytes(limits.quota_bytes)
+        );
         ensure!(
             limits.max_file_bytes <= MAX_ARCHIVED_FILE_BYTES,
             "KONAE_FILE_MAX_BYTES ({}) is larger than {}, the largest file an app export or backup can hold.",
             human_bytes(limits.max_file_bytes),
-            human_bytes(MAX_ARCHIVED_FILE_BYTES));
+            human_bytes(MAX_ARCHIVED_FILE_BYTES)
+        );
         Ok(limits)
     }
 
@@ -391,7 +411,8 @@ impl BlockingFiles {
 
     pub fn open(&self, file: &str) -> Result<Option<(u64, impl std::io::Read + use<>)>> {
         let blob = self.handle.block_on(self.store.get(&self.deployment, file, None))?;
-        Ok(blob.map(|blob| (blob.length, tokio_util::io::SyncIoBridge::new_with_handle(blob.reader, self.handle.clone()))))
+        Ok(blob
+            .map(|blob| (blob.length, tokio_util::io::SyncIoBridge::new_with_handle(blob.reader, self.handle.clone()))))
     }
 
     pub fn put(&self, file: &str, source: &Path) -> Result<()> {
@@ -399,12 +420,20 @@ impl BlockingFiles {
             return self.handle.block_on(self.store.put(&self.deployment, file, source));
         };
         let (size, sha256) = crate::copies::checksum_file(source)?;
-        let blob = crate::app_recovery::repository::RestoredBlob { id: file.to_owned(), path: source.to_owned(), size, sha256 };
+        let blob = crate::app_recovery::repository::RestoredBlob {
+            id: file.to_owned(),
+            path: source.to_owned(),
+            size,
+            sha256,
+        };
         self.handle.block_on(crate::app_recovery::repository::return_upload(
-            history, self.store.as_ref(), &self.deployment, &blob))
+            history,
+            self.store.as_ref(),
+            &self.deployment,
+            &blob,
+        ))
     }
 }
-
 
 pub const MARKER_FILE: &str = "files-store.json";
 const ORPHAN_GRACE_MS: u64 = 60 * 60 * 1000;
@@ -446,8 +475,8 @@ pub(crate) async fn read_marker(data_root: &Path) -> Result<Option<serde_json::V
     let Some(bytes) = crate::optional_file(tokio::fs::read(data_root.join(MARKER_FILE)).await)? else {
         return Ok(None);
     };
-    let marker: serde_json::Value = serde_json::from_slice(&bytes)
-        .with_context(|| format!("{MARKER_FILE} is not valid JSON."))?;
+    let marker: serde_json::Value =
+        serde_json::from_slice(&bytes).with_context(|| format!("{MARKER_FILE} is not valid JSON."))?;
     ensure!(
         marker.get("prefix").is_none_or(|prefix| prefix == ""),
         "{MARKER_FILE} records an unsupported S3 key layout. Upgrade the file store with version 0.14.4 before starting this version."
@@ -471,7 +500,9 @@ async fn local_bytes_remain(data_root: &Path) -> Result<bool> {
 }
 
 async fn local_files_empty(data_root: &Path) -> Result<bool> {
-    if local_bytes_remain(data_root).await? { return Ok(false); }
+    if local_bytes_remain(data_root).await? {
+        return Ok(false);
+    }
     for id in LocalFolder::new(data_root).deployments().await? {
         if indexed_files(data_root, &id).await?.is_some_and(|files| !files.is_empty()) {
             return Ok(false);
@@ -496,16 +527,12 @@ impl Files {
         let limits = FileLimits::from_env()?;
         let recorded = read_marker(data_root).await?.unwrap_or_else(|| describe(None));
         let wanted = describe(Some(target));
-        let settings = if root_marker_matches(&recorded, &wanted) {
-            Some(target.clone()) } else { S3Settings::from_env()? };
+        let settings =
+            if root_marker_matches(&recorded, &wanted) { Some(target.clone()) } else { S3Settings::from_env()? };
         Self::open(data_root, limits, settings).await
     }
 
-    pub async fn open(
-        data_root: &Path,
-        limits: FileLimits,
-        settings: Option<S3Settings>,
-    ) -> Result<Self> {
+    pub async fn open(data_root: &Path, limits: FileLimits, settings: Option<S3Settings>) -> Result<Self> {
         let wanted = describe(settings.as_ref());
         match read_marker(data_root).await? {
             Some(recorded) if root_marker_matches(&recorded, &wanted) => {
@@ -513,23 +540,39 @@ impl Files {
                     write_marker(data_root, &wanted).await?;
                 }
             }
-            Some(recorded) if recorded["store"] == "local" && settings.is_some() && local_files_empty(data_root).await? => {
+            Some(recorded)
+                if recorded["store"] == "local" && settings.is_some() && local_files_empty(data_root).await? =>
+            {
                 write_marker(data_root, &wanted).await?;
             }
             Some(recorded) => {
                 let command = match (recorded["store"].as_str(), settings.is_some()) {
-                    (Some("s3"), false) => format!("Set the S3 settings it was started with again, or run {} files-migrate --to local with them set.", crate::program()),
+                    (Some("s3"), false) => format!(
+                        "Set the S3 settings it was started with again, or run {} files-migrate --to local with them set.",
+                        crate::program()
+                    ),
                     (Some("s3"), true) => format!(
                         "Set the S3 settings it was started with again. To move the files to this bucket, stop the Kernel, run {program} files-migrate --to local with the settings it was started with, then {program} files-migrate --to s3 with these.",
                         program = crate::program()
                     ),
-                    _ => format!("Stop the Kernel and run {} files-migrate --to s3 with these settings first.", crate::program()),
+                    _ => format!(
+                        "Stop the Kernel and run {} files-migrate --to s3 with these settings first.",
+                        crate::program()
+                    ),
                 };
-                bail!("The files of this installation are in {}, but the settings name {}. {command}", spoken(&recorded), spoken(&wanted));
+                bail!(
+                    "The files of this installation are in {}, but the settings name {}. {command}",
+                    spoken(&recorded),
+                    spoken(&wanted)
+                );
             }
             None => {
                 if settings.is_some() && local_bytes_remain(data_root).await? {
-                    bail!("The settings name {}, but the files of this installation are in the data directory. Stop the Kernel and run {} files-migrate --to s3 first.", spoken(&wanted), crate::program());
+                    bail!(
+                        "The settings name {}, but the files of this installation are in the data directory. Stop the Kernel and run {} files-migrate --to s3 first.",
+                        spoken(&wanted),
+                        crate::program()
+                    );
                 }
                 write_marker(data_root, &wanted).await?;
             }
@@ -543,7 +586,8 @@ impl Files {
 }
 
 fn same_s3_bucket(recorded: &serde_json::Value, wanted: &serde_json::Value) -> bool {
-    recorded["store"] == "s3" && wanted["store"] == "s3"
+    recorded["store"] == "s3"
+        && wanted["store"] == "s3"
         && recorded["endpoint"] == wanted["endpoint"]
         && recorded["bucket"] == wanted["bucket"]
         && recorded["layout"] == wanted["layout"]
@@ -557,9 +601,8 @@ pub async fn indexed_files(data_root: &Path, deployment: &str) -> Result<Option<
     let path = crate::layout::files(data_root, deployment).join("index.json");
     let references = crate::modules::blob_references(data_root, deployment)?;
     let exists = tokio::fs::try_exists(path).await?;
-    Ok((exists || !references.is_empty()).then(|| {
-        references.into_iter().map(|reference| (reference.id, reference.size)).collect()
-    }))
+    Ok((exists || !references.is_empty())
+        .then(|| references.into_iter().map(|reference| (reference.id, reference.size)).collect()))
 }
 
 pub(crate) fn file_index_references_in(directory: &Path) -> Result<Vec<(String, u64)>> {
@@ -573,17 +616,24 @@ pub(crate) fn file_index_references_in(directory: &Path) -> Result<Vec<(String, 
 pub(crate) fn file_references_with_pending_uploads(directory: &Path, database: &Path) -> Result<Vec<(String, u64)>> {
     let connection = crate::app_db::database_entry_present(database)?
         .then(|| rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY))
-.transpose().with_context(|| format!("Could not read FTPS receipts from {}.", database.display()))?;
+        .transpose()
+        .with_context(|| format!("Could not read FTPS receipts from {}.", database.display()))?;
     file_references_from_view(directory, connection.as_ref())
 }
 
-pub(crate) fn file_references_from_view(directory: &Path, connection: Option<&rusqlite::Connection>) -> Result<Vec<(String, u64)>> {
+pub(crate) fn file_references_from_view(
+    directory: &Path,
+    connection: Option<&rusqlite::Connection>,
+) -> Result<Vec<(String, u64)>> {
     let mut references = file_index_references_in(directory)?;
     if let Some(connection) = connection {
         if crate::exact_table_exists(connection, "__konae_ftps_uploads")? {
-            let pending = crate::query_rows(connection,
+            let pending = crate::query_rows(
+                connection,
                 "SELECT file_id,metadata_json FROM __konae_ftps_uploads WHERE state='pending'",
-                [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+                [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )?;
             // Small batches avoid hashing the whole file index. Larger batches
             // track only pending IDs and consume them in receipt order.
             let index_pending_at = if references.len() < 256 { 128 } else { 32 };
@@ -599,7 +649,9 @@ pub(crate) fn file_references_from_view(directory: &Path, connection: Option<&ru
                     Some(ids) => ids.remove(&id),
                     None => !references.iter().any(|(existing, _)| existing == &id),
                 };
-                if !is_new { continue; }
+                if !is_new {
+                    continue;
+                }
                 let metadata: serde_json::Value = serde_json::from_str(&metadata)?;
                 let size = metadata["size"].as_u64().context("Pending FTPS receipt has no size.")?;
                 references.push((id, size));
@@ -610,12 +662,19 @@ pub(crate) fn file_references_from_view(directory: &Path, connection: Option<&ru
 }
 
 pub(crate) fn parse_indexed_files(bytes: &[u8], path: &Path) -> Result<Vec<(String, u64)>> {
-    anyhow::ensure!(crate::modules::object_inventory("files") == Some("file-index"), "The Files module has no registered blob reference inventory.");
-    let index: Vec<serde_json::Value> = serde_json::from_slice(bytes).with_context(|| format!("{} is not valid JSON.", path.display()))?;
+    anyhow::ensure!(
+        crate::modules::object_inventory("files") == Some("file-index"),
+        "The Files module has no registered blob reference inventory."
+    );
+    let index: Vec<serde_json::Value> =
+        serde_json::from_slice(bytes).with_context(|| format!("{} is not valid JSON.", path.display()))?;
     index
         .iter()
         .map(|file| {
-            let id = file["id"].as_str().filter(|id| crate::files::valid_file_id(id)).with_context(|| format!("{} names an invalid file id.", path.display()))?;
+            let id = file["id"]
+                .as_str()
+                .filter(|id| crate::files::valid_file_id(id))
+                .with_context(|| format!("{} names an invalid file id.", path.display()))?;
             Ok((id.to_owned(), file["size"].as_u64().unwrap_or(0)))
         })
         .collect::<Result<Vec<_>>>()
@@ -681,8 +740,12 @@ pub struct Reconciled {
 pub async fn reconcile(data_root: &Path, store: &dyn FileStore, now_ms: u64, dry_run: bool) -> Result<Reconciled> {
     let mut summary = Reconciled::default();
     let mut deletions = Vec::new();
-    let mut owned: std::collections::HashSet<_> = LocalFolder::new(data_root).deployments().await?
-        .into_iter().filter(|id| crate::runtime::valid_app_id(id)).collect();
+    let mut owned: std::collections::HashSet<_> = LocalFolder::new(data_root)
+        .deployments()
+        .await?
+        .into_iter()
+        .filter(|id| crate::runtime::valid_app_id(id))
+        .collect();
     if crate::installation::database::path(data_root).try_exists()? {
         owned.extend(crate::app_recovery::storage::list_apps(data_root)?);
     }
@@ -691,11 +754,13 @@ pub async fn reconcile(data_root: &Path, store: &dyn FileStore, now_ms: u64, dry
             continue;
         }
         let indexed_files = indexed_files(data_root, &deployment).await?;
-        if !crate::layout::files(data_root, &deployment).join("index.json").try_exists()? && crate::layout::folder(data_root, &deployment).exists() {
+        if !crate::layout::files(data_root, &deployment).join("index.json").try_exists()?
+            && crate::layout::folder(data_root, &deployment).exists()
+        {
             anyhow::bail!("Deployment {deployment} has no readable Files index. Nothing was deleted.");
         }
-        let indexed: std::collections::HashSet<String> = indexed_files.unwrap_or_default()
-.into_iter().map(|(id, _)| id).collect();
+        let indexed: std::collections::HashSet<String> =
+            indexed_files.unwrap_or_default().into_iter().map(|(id, _)| id).collect();
         let mut unreferenced = Vec::new();
         for object in store.objects(&deployment).await? {
             if indexed.contains(&object.id) {
@@ -737,7 +802,11 @@ fn lock_kernel_file(data_root: &Path, blocked: impl FnOnce() -> String) -> Resul
     let path = data_root.join(KERNEL_LOCK_FILE);
     let mut file = std::fs::OpenOptions::new()
         .create(true)
-.truncate(false).read(true).write(true).open(&path).with_context(|| format!("Could not open {}.", path.display()))?;
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("Could not open {}.", path.display()))?;
     match file.try_lock() {
         Ok(()) => {
             if std::env::var_os("KONAE_STORAGE_SECRET").is_some() && file.metadata()?.len() == 0 {
@@ -760,12 +829,14 @@ pub struct KernelLock {
 }
 
 pub fn hold_kernel_lock(data_root: &Path) -> Result<KernelLock> {
-    let file = lock_kernel_file(data_root, || format!(
-        "Another Kernel or a files command is using {}. Stop it before starting this Kernel.",
-        data_root.display(),
-    ))?;
+    let file = lock_kernel_file(data_root, || {
+        format!(
+            "Another Kernel or a files command is using {}. Stop it before starting this Kernel.",
+            data_root.display(),
+        )
+    })?;
     crate::copies::check_activation(data_root)?;
-    Ok(KernelLock { _local:file, _authority:crate::copies::disk::writer_lock(data_root)? })
+    Ok(KernelLock { _local: file, _authority: crate::copies::disk::writer_lock(data_root)? })
 }
 
 pub fn external_operation(root: &Path) -> Result<std::fs::File> {
@@ -782,13 +853,17 @@ pub struct StoppedVolume {
 }
 
 pub fn hold_while_stopped(data_root: &Path, command: &str) -> Result<StoppedVolume> {
-    let file = lock_kernel_file(data_root, || format!(
-        "A Kernel is running on {}. Stop it before {command}, so no upload lands while the command reads the files.",
-        data_root.display(),
-    ))?;
+    let file = lock_kernel_file(data_root, || {
+        format!(
+            "A Kernel is running on {}. Stop it before {command}, so no upload lands while the command reads the files.",
+            data_root.display(),
+        )
+    })?;
     let volume = std::fs::File::open(data_root)?;
-    volume.try_lock().with_context(|| format!("An operator command is using the volume. Retry {command} after it exits."))?;
-    let lock = KernelLock { _local:file, _authority:crate::copies::disk::enrolled_writer_lock(data_root)? };
+    volume
+        .try_lock()
+        .with_context(|| format!("An operator command is using the volume. Retry {command} after it exits."))?;
+    let lock = KernelLock { _local: file, _authority: crate::copies::disk::enrolled_writer_lock(data_root)? };
     Ok(StoppedVolume { _kernel: lock, _volume: volume })
 }
 
@@ -800,9 +875,15 @@ fn reconcile_usage() -> String {
     format!("Usage: {} files-reconcile [--dry-run]", crate::program())
 }
 
-async fn recover_files_command(root: &Path, installation: &crate::installation::Installation) -> Result<crate::AppState> {
+async fn recover_files_command(
+    root: &Path,
+    installation: &crate::installation::Installation,
+) -> Result<crate::AppState> {
     let startup = crate::Startup::from_env()?;
-    let state = crate::state_from_env(&startup, installation.clone(), &crate::operator::mail_key(root)?, Vec::new(), None).await?.0;
+    let state =
+        crate::state_from_env(&startup, installation.clone(), &crate::operator::mail_key(root)?, Vec::new(), None)
+            .await?
+            .0;
     if crate::app_recovery::StorageConfig::from_env()?.is_some() {
         state.app_recovery.verify_available("installation").await?;
         for id in crate::app_recovery::storage::list_apps(root)? {
@@ -827,24 +908,38 @@ pub async fn operator_command(installation: &crate::installation::Installation) 
             };
             let _stopped = hold_while_stopped(&data_root, "files-migrate")?;
             crate::copies::disk::admit(&data_root)?;
-            ensure!(!crate::copies::disk::selected(), "Disk replication requires local files. Use storage-migrate stage-s3 to move a copy.");
+            ensure!(
+                !crate::copies::disk::selected(),
+                "Disk replication requires local files. Use storage-migrate stage-s3 to move a copy."
+            );
             let storage = crate::app_recovery::StorageConfig::settled(&data_root).await?;
-            ensure!(storage.is_none() || to == "s3", "Installation S3 storage keeps its live files in its bucket. Export app folders to carry local files elsewhere.");
+            ensure!(
+                storage.is_none() || to == "s3",
+                "Installation S3 storage keeps its live files in its bucket. Export app folders to carry local files elsewhere."
+            );
             if let Some(config) = &storage {
                 config.require_enforced_conditions().await?;
             }
-            let settings = storage.as_ref().map_or_else(S3Settings::from_env, |config| Ok(Some(config.s3.clone())))?.context("files-migrate needs the S3 settings of the bucket, in both directions.")?;
+            let settings = storage
+                .as_ref()
+                .map_or_else(S3Settings::from_env, |config| Ok(Some(config.s3.clone())))?
+                .context("files-migrate needs the S3 settings of the bucket, in both directions.")?;
             let recorded = read_marker(&data_root).await?.unwrap_or_else(|| describe(None));
             let bucket = describe(Some(&settings));
             let recovery = if storage.as_ref().is_some_and(|config| !config.bootstrap) {
-                Some(recover_files_command(&data_root, installation).await?) } else { None };
+                Some(recover_files_command(&data_root, installation).await?)
+            } else {
+                None
+            };
             let local = LocalFolder::new(&data_root);
             let s3 = S3Store::open(settings);
-            let recorded = if recovery.is_some() {
-                read_marker(&data_root).await?.unwrap_or(recorded) } else { recorded };
+            let recorded =
+                if recovery.is_some() { read_marker(&data_root).await?.unwrap_or(recorded) } else { recorded };
             let (source, target, marker): (&dyn FileStore, &dyn FileStore, serde_json::Value) = match to {
                 "s3" if root_marker_matches(&recorded, &bucket) => {
-                    if recorded != bucket { write_marker(&data_root, &bucket).await?; }
+                    if recorded != bucket {
+                        write_marker(&data_root, &bucket).await?;
+                    }
                     println!("The files are already in {}.", spoken(&bucket));
                     return Ok(true);
                 }
@@ -854,7 +949,11 @@ pub async fn operator_command(installation: &crate::installation::Installation) 
                     return Ok(true);
                 }
                 "local" if root_marker_matches(&recorded, &bucket) => (&s3, &local, describe(None)),
-                _ => bail!("The files are in {}, which is not {}. files-migrate moves files between the data directory and the bucket the settings name.", spoken(&recorded), spoken(&bucket)),
+                _ => bail!(
+                    "The files are in {}, which is not {}. files-migrate moves files between the data directory and the bucket the settings name.",
+                    spoken(&recorded),
+                    spoken(&bucket)
+                ),
             };
             let summary = migrate(&data_root, source, target, &marker).await?;
             println!(
@@ -875,8 +974,8 @@ pub async fn operator_command(installation: &crate::installation::Installation) 
             };
             let _stopped = hold_while_stopped(&data_root, "files-reconcile")?;
             let storage = crate::app_recovery::StorageConfig::from_env()?;
-            let _state = if storage.is_some() {
-                Some(recover_files_command(&data_root, installation).await?) } else { None };
+            let _state =
+                if storage.is_some() { Some(recover_files_command(&data_root, installation).await?) } else { None };
             let files = Files::from_env(&data_root).await?;
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
             let summary = reconcile(&data_root, files.store.as_ref(), now, dry_run).await?;
@@ -886,10 +985,13 @@ pub async fn operator_command(installation: &crate::installation::Installation) 
                 summary.removed,
                 files.store.kind(),
                 summary.kept_recent,
-                summary.kept_unowned);
+                summary.kept_unowned
+            );
             if summary.left_to_sweep > 0 {
-                println!("Left {} files to the bucket's sweep, which removes each one after no version or restore point names it.",
-                    summary.left_to_sweep);
+                println!(
+                    "Left {} files to the bucket's sweep, which removes each one after no version or restore point names it.",
+                    summary.left_to_sweep
+                );
             }
             Ok(true)
         }

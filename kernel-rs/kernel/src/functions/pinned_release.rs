@@ -31,10 +31,7 @@ struct PinnedRelease {
 static PINNED: OnceLock<Mutex<HashMap<String, PinnedRelease>>> = OnceLock::new();
 
 fn pinned() -> std::sync::MutexGuard<'static, HashMap<String, PinnedRelease>> {
-    PINNED
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    PINNED.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 pub(crate) fn forget(app: &str) {
@@ -42,10 +39,7 @@ pub(crate) fn forget(app: &str) {
 }
 
 fn digest_of(published: &Published) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(published).expect("published metadata serializes"))
-    )
+    format!("{:x}", Sha256::digest(serde_json::to_vec(published).expect("published metadata serializes")))
 }
 
 pub(super) fn release_digest(deployment: &Deployment) -> Arc<str> {
@@ -106,14 +100,17 @@ pub(super) fn pinned_bundle(
             let (artifact, checked) = super::read_artifact_with_metadata(&server, Some(published))?
                 .ok_or_else(|| anyhow::anyhow!("Missing server artifact"))?;
             anyhow::ensure!(&checked == published, "Published server artifact changed");
-            Arc::new(artifact.bundles) } };
+            Arc::new(artifact.bundles)
+        }
+    };
     anyhow::ensure!(bundles.contains_key(name), "Missing function bundle");
     let after = stamp(&manifest)?;
     let stored = match (before, after) {
-        (Some(before), Some(after))
-            if before == after && settled(before, started) && settled(after, started) =>
-        {
-            Some(after) } _ => None, };
+        (Some(before), Some(after)) if before == after && settled(before, started) && settled(after, started) => {
+            Some(after)
+        }
+        _ => None,
+    };
     pinned().insert(
         deployment.id.clone(),
         PinnedRelease {
@@ -145,10 +142,7 @@ fn cached_bundles(
     }
 }
 
-fn cached_bundles_for_release(
-    deployment: &Deployment,
-    published: &Published,
-) -> Option<Arc<BTreeMap<String, String>>> {
+fn cached_bundles_for_release(deployment: &Deployment, published: &Published) -> Option<Arc<BTreeMap<String, String>>> {
     let map = pinned();
     let entry = map.get(&deployment.id)?;
     if entry.version == deployment.artifact_version && entry.published == *published {

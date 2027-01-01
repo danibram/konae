@@ -10,9 +10,8 @@ use super::{
     validation::ValidatedRelease,
 };
 use crate::{
-    ActionProgram, DeployInput, Deployment, ProjectInput, Settings, SignupPolicy,
-    artifact, default_sign_in_methods, folder, is_private, now_ms, runtime,
-    sign_in_methods_from_input, sources,
+    ActionProgram, DeployInput, Deployment, ProjectInput, Settings, SignupPolicy, artifact, default_sign_in_methods,
+    folder, is_private, now_ms, runtime, sign_in_methods_from_input, sources,
 };
 
 pub(super) struct Candidate {
@@ -33,12 +32,16 @@ pub(super) fn prepare_candidate(
     url: String,
     require_published_sources: bool,
 ) -> std::result::Result<Candidate, ReleaseFailure> {
-    let release_sources = match input.project.sources() { Ok(v) => v, Err(message) => return failed(FailureKind::Invalid, &message) };
+    let release_sources = match input.project.sources() {
+        Ok(v) => v,
+        Err(message) => return failed(FailureKind::Invalid, &message),
+    };
     let digest_sources = || sources::digest_files(&release_sources);
     if require_published_sources
-        && input.initial_released.as_ref().is_some_and(|released| {
-            released.source_digest.as_deref() != Some(digest_sources().as_str())
-        })
+        && input
+            .initial_released
+            .as_ref()
+            .is_some_and(|released| released.source_digest.as_deref() != Some(digest_sources().as_str()))
     {
         return failed(
             FailureKind::Conflict,
@@ -47,15 +50,16 @@ pub(super) fn prepare_candidate(
     }
     let draft = input.initial_released.as_ref().map(|_| (input.project.clone(), input.visibility.clone()));
     let imported_snapshot = input.initial_released.as_ref();
-    let input = match input.restored() { Ok(v) => v, Err(e) => return failed(FailureKind::Invalid, &e.to_string()) };
-    let actions = input
-        .project
-        .files
-        .get("actions.json")
-        .cloned()
-        .unwrap_or_else(|| r#"{"version":1,"actions":{}}"#.to_owned());
+    let input = match input.restored() {
+        Ok(v) => v,
+        Err(e) => return failed(FailureKind::Invalid, &e.to_string()),
+    };
+    let actions =
+        input.project.files.get("actions.json").cloned().unwrap_or_else(|| r#"{"version":1,"actions":{}}"#.to_owned());
     let program = validated.program;
-    if let Err(refusal) = artifact::check_page_files(&program, &input.artifact.files) { return refused(&refusal); }
+    if let Err(refusal) = artifact::check_page_files(&program, &input.artifact.files) {
+        return refused(&refusal);
+    }
     if !runtime::valid_app_id(&input.project.id) {
         return failed(FailureKind::Invalid, "Invalid project ID.");
     }
@@ -68,8 +72,7 @@ pub(super) fn prepare_candidate(
     {
         return failed(FailureKind::Conflict, "Portable state can only be imported on the first deployment.");
     }
-    let package_policy = input
-.initial_package.as_ref().and_then(|package| package.manifest.signup_policy.as_ref());
+    let package_policy = input.initial_package.as_ref().and_then(|package| package.manifest.signup_policy.as_ref());
     let initial_signup_policy = match input.initial_signup_policy.as_ref().or(package_policy) {
         Some(policy) => match policy.normalized() {
             Ok(policy) => Some(policy),
@@ -78,8 +81,7 @@ pub(super) fn prepare_candidate(
         None => None,
     };
 
-    let package_methods = input
-.initial_package.as_ref().and_then(|package| package.manifest.sign_in_methods.as_ref());
+    let package_methods = input.initial_package.as_ref().and_then(|package| package.manifest.sign_in_methods.as_ref());
     let initial_sign_in_methods = match input.initial_sign_in_methods.as_ref().or(package_methods) {
         Some(methods) => match sign_in_methods_from_input(methods) {
             Ok(methods) => Some(methods),
@@ -109,23 +111,19 @@ pub(super) fn prepare_candidate(
         url,
         created_at: existing.map(|item| item.created_at).unwrap_or_else(now_ms),
         released_at: now_ms(),
-        source_digest: Some(imported_snapshot
-            .and_then(|snapshot| snapshot.source_digest.clone())
-            .unwrap_or_else(digest_sources)),
+        source_digest: Some(
+            imported_snapshot.and_then(|snapshot| snapshot.source_digest.clone()).unwrap_or_else(digest_sources),
+        ),
         manifest,
         hostname,
         actions,
         artifact_version,
         signup_policy: match existing {
-            Some(item) => item
-                .signup_policy
-                .for_republish(is_private(item), &input.visibility),
-            None => {
-                initial_signup_policy.unwrap_or_else(|| match &input.initial_package {
-                    Some(_) => SignupPolicy::unrecorded(&input.visibility),
-                    None => SignupPolicy::initial(),
-                })
-            }
+            Some(item) => item.signup_policy.for_republish(is_private(item), &input.visibility),
+            None => initial_signup_policy.unwrap_or_else(|| match &input.initial_package {
+                Some(_) => SignupPolicy::unrecorded(&input.visibility),
+                None => SignupPolicy::initial(),
+            }),
         },
         sign_in_methods: match existing {
             Some(item) => item.sign_in_methods.clone(),
@@ -139,15 +137,7 @@ pub(super) fn prepare_candidate(
     if let Err(e) = crate::app_accounts::policy::validate_app(&deployment) {
         return failed(FailureKind::Invalid, &e.to_string());
     }
-    Ok(Candidate {
-        input,
-        deployment,
-        release_sources,
-        artifact_files,
-        program,
-        search: validated.search,
-        draft,
-    })
+    Ok(Candidate { input, deployment, release_sources, artifact_files, program, search: validated.search, draft })
 }
 
 impl Candidate {
@@ -173,7 +163,8 @@ impl Candidate {
             &encodings,
             self.transforms(),
             Some(&deployment.modules),
-).await?;
+        )
+        .await?;
         if let Some((draft, visibility)) = &self.draft {
             let mut settings = Settings::read(root, &deployment.id)?;
             settings.name.clone_from(&draft.name);
@@ -196,10 +187,6 @@ impl Candidate {
     }
 
     pub fn transforms(&self) -> Option<&str> {
-        self.input
-            .project
-            .files
-            .get("schema-transforms.json")
-            .map(String::as_str)
+        self.input.project.files.get("schema-transforms.json").map(String::as_str)
     }
 }

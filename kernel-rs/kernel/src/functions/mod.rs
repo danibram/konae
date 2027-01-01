@@ -1,7 +1,7 @@
 pub mod cron;
-pub(crate) mod intake;
 mod file_resources;
 pub mod http;
+pub(crate) mod intake;
 pub mod invocation;
 mod manifest_artifact;
 mod pinned_release;

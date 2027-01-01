@@ -86,7 +86,8 @@ impl Exporter {
         let settings = parse_settings(
             std::env::var("KONAE_OTLP_TRACES_ENDPOINT").ok().as_deref(),
             std::env::var("KONAE_OTLP_TRACES_HEADERS").ok().as_deref(),
-            std::env::var("KONAE_OTLP_TRACES_SAMPLE_RATE").ok().as_deref())?;
+            std::env::var("KONAE_OTLP_TRACES_SAMPLE_RATE").ok().as_deref(),
+        )?;
         let Some(settings) = settings else {
             return Ok(None);
         };
@@ -119,8 +120,7 @@ impl Exporter {
             shutdown_requested: Arc::clone(&inner.shutdown_requested),
             shutdown_notify: Arc::clone(&inner.shutdown_notify),
         };
-        *inner
-.worker.lock().unwrap_or_else(|error| error.into_inner()) = Some(tokio::spawn(worker(worker_config, rx)));
+        *inner.worker.lock().unwrap_or_else(|error| error.into_inner()) = Some(tokio::spawn(worker(worker_config, rx)));
         Ok(Self { inner })
     }
 
@@ -161,10 +161,8 @@ impl Exporter {
     }
 
     pub(crate) async fn shutdown(&self) {
-        *self
-            .inner
-            .shutdown_deadline
-.lock().unwrap_or_else(|error| error.into_inner()) = Some(tokio::time::Instant::now() + Duration::from_secs(1));
+        *self.inner.shutdown_deadline.lock().unwrap_or_else(|error| error.into_inner()) =
+            Some(tokio::time::Instant::now() + Duration::from_secs(1));
         self.inner.shutdown_requested.store(true, Ordering::Release);
         self.inner.shutdown_notify.notify_one();
         let worker = self.inner.worker.lock().unwrap_or_else(|error| error.into_inner()).take();
@@ -183,7 +181,8 @@ fn parse_settings(
         .unwrap_or("1")
         .parse::<f64>()
         .ok()
-.filter(|rate| rate.is_finite() && (0.0..=1.0).contains(rate)).context("Invalid KONAE_OTLP_TRACES_SAMPLE_RATE")?;
+        .filter(|rate| rate.is_finite() && (0.0..=1.0).contains(rate))
+        .context("Invalid KONAE_OTLP_TRACES_SAMPLE_RATE")?;
     let headers = if let Some(raw) = raw_headers {
         let HeaderConfig(values) = serde_json::from_str(raw).context("Invalid KONAE_OTLP_TRACES_HEADERS")?;
         values
@@ -194,7 +193,12 @@ fn parse_settings(
                 if name == CONTENT_TYPE || name == HeaderName::from_static("host") {
                     bail!("Invalid KONAE_OTLP_TRACES_HEADERS");
                 }
-                Ok((name, value)) }).collect::<Result<Vec<_>>>()? } else { Vec::new() };
+                Ok((name, value))
+            })
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        Vec::new()
+    };
     let Some(endpoint) = endpoint else {
         return Ok(None);
     };
@@ -203,21 +207,15 @@ fn parse_settings(
         || endpoint.host_str().is_none()
         || endpoint.username() != ""
         || endpoint.password().is_some()
-        || endpoint.fragment().is_some() { bail!("Invalid KONAE_OTLP_TRACES_ENDPOINT");
+        || endpoint.fragment().is_some()
+    {
+        bail!("Invalid KONAE_OTLP_TRACES_ENDPOINT");
     }
-    Ok(Some(Settings {
-        endpoint,
-        headers,
-        sample_rate: rate,
-    }))
+    Ok(Some(Settings { endpoint, headers, sample_rate: rate }))
 }
 
 fn sample_threshold(rate: f64) -> u64 {
-    if rate >= 1.0 {
-        u64::MAX
-    } else {
-        (rate * u64::MAX as f64) as u64
-    }
+    if rate >= 1.0 { u64::MAX } else { (rate * u64::MAX as f64) as u64 }
 }
 
 async fn worker(config: WorkerConfig, mut rx: mpsc::Receiver<QueuedTrace>) {
@@ -284,8 +282,8 @@ async fn worker(config: WorkerConfig, mut rx: mpsc::Receiver<QueuedTrace>) {
         let mut reserved_bytes = 0usize;
         while let Some((_, span_bytes, _)) = queue.front() {
             let span_bytes = *span_bytes;
-            if !batch.is_empty()
-                && (batch.len() >= BATCH_SPANS || bytes.saturating_add(span_bytes) > BATCH_BYTES) { break;
+            if !batch.is_empty() && (batch.len() >= BATCH_SPANS || bytes.saturating_add(span_bytes) > BATCH_BYTES) {
+                break;
             }
             bytes = bytes.saturating_add(span_bytes);
             let item = queue.pop_front().unwrap();
@@ -296,7 +294,8 @@ async fn worker(config: WorkerConfig, mut rx: mpsc::Receiver<QueuedTrace>) {
         let spans = batch.into_iter().map(|(span, _, _)| span).collect::<Vec<_>>();
         let payload = json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"konae-kernel"}}]},"scopeSpans":[{"scope":{"name":"konae.functions"},"spans":spans}]}]});
         let post_deadline = shutdown_deadline
-.unwrap_or_else(|| tokio::time::Instant::now() + POST_TIMEOUT).min(tokio::time::Instant::now() + POST_TIMEOUT);
+            .unwrap_or_else(|| tokio::time::Instant::now() + POST_TIMEOUT)
+            .min(tokio::time::Instant::now() + POST_TIMEOUT);
         let post = async {
             let mut request = config.client.post(config.endpoint.clone()).header(CONTENT_TYPE, "application/json");
             for (name, value) in &config.headers {
@@ -310,7 +309,8 @@ async fn worker(config: WorkerConfig, mut rx: mpsc::Receiver<QueuedTrace>) {
             if body.len() > RESPONSE_BYTES {
                 return Err(());
             }
-            Ok(Some(serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null))) };
+            Ok(Some(serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null)))
+        };
         tokio::pin!(post);
         let response = tokio::select! {
             biased;
@@ -320,12 +320,11 @@ async fn worker(config: WorkerConfig, mut rx: mpsc::Receiver<QueuedTrace>) {
         let response = match response {
             Some(response) => response,
             None => {
-                let deadline = (*config
-                    .shutdown_deadline
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner()))
-                .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(1));
-                tokio::time::timeout_at(deadline, &mut post).await } };
+                let deadline = (*config.shutdown_deadline.lock().unwrap_or_else(|error| error.into_inner()))
+                    .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(1));
+                tokio::time::timeout_at(deadline, &mut post).await
+            }
+        };
         let lost = match response {
             Ok(Ok(Some(value))) => {
                 let rejected = value.pointer("/partialSuccess/rejectedSpans").and_then(Value::as_u64).unwrap_or(0);
@@ -340,7 +339,9 @@ async fn worker(config: WorkerConfig, mut rx: mpsc::Receiver<QueuedTrace>) {
                 } else {
                     config.losses.export_failed.fetch_add(batch_len as u64, Ordering::Relaxed);
                 }
-                batch_len as u64 } };
+                batch_len as u64
+            }
+        };
         let _ = lost;
         config.queued_bytes.fetch_sub(reserved_bytes as u64, Ordering::AcqRel);
         log_losses(&config.losses);
@@ -351,20 +352,20 @@ async fn worker(config: WorkerConfig, mut rx: mpsc::Receiver<QueuedTrace>) {
     log_losses(&config.losses);
 }
 
-async fn add_trace(
-    queue: &mut VecDeque<(Value, usize, usize)>,
-    trace: QueuedTrace,
-    config: &WorkerConfig,
-) {
+async fn add_trace(queue: &mut VecDeque<(Value, usize, usize)>, trace: QueuedTrace, config: &WorkerConfig) {
     let reserved_bytes = trace.bytes;
     let source_span_count = trace.trace.span_count();
     let encoded = tokio::task::spawn_blocking(move || {
         let spans = trace.trace.otlp_spans();
         let span_count = spans.len();
         let lengths = spans
-.iter().map(|span| serde_json::to_vec(span).map_or(usize::MAX, |bytes| bytes.len())).collect::<Vec<_>>();
+            .iter()
+            .map(|span| serde_json::to_vec(span).map_or(usize::MAX, |bytes| bytes.len()))
+            .collect::<Vec<_>>();
         let total = serde_json::to_vec(&spans).map_or(usize::MAX, |bytes| bytes.len());
-        (spans, lengths, total, span_count) }).await;
+        (spans, lengths, total, span_count)
+    })
+    .await;
     let Ok((spans, lengths, total, span_count)) = encoded else {
         config.losses.trace_too_large.fetch_add(source_span_count as u64, Ordering::Relaxed);
         config.queued_bytes.fetch_sub(reserved_bytes as u64, Ordering::AcqRel);
@@ -403,12 +404,13 @@ fn log_losses(losses: &Losses) {
     if last != 0 && now.saturating_sub(last) < 60 {
         return;
     }
-    if losses
-.last_log.compare_exchange(last, now.max(1), Ordering::Relaxed, Ordering::Relaxed).is_err() { return;
+    if losses.last_log.compare_exchange(last, now.max(1), Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return;
     }
     eprintln!(
         "OTLP trace losses queue_full={} trace_too_large={} export_failed={} partial_success={} shutdown={}",
-        counts[0], counts[1], counts[2], counts[3], counts[4]);
+        counts[0], counts[1], counts[2], counts[3], counts[4]
+    );
 }
 #[cfg(test)]
 mod tests {
@@ -417,11 +419,7 @@ mod tests {
     use axum::http::{HeaderMap, HeaderValue};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    fn completed_trace(
-        parent: Option<&str>,
-        records: usize,
-        action_name: Option<&str>,
-    ) -> CompletedTrace {
+    fn completed_trace(parent: Option<&str>, records: usize, action_name: Option<&str>) -> CompletedTrace {
         let mut headers = HeaderMap::new();
         if let Some(parent) = parent {
             headers.insert("traceparent", HeaderValue::from_str(parent).unwrap());
@@ -451,36 +449,19 @@ mod tests {
 
     #[test]
     fn configuration_accepts_json_headers_and_rejects_invalid_values() {
-        let settings = parse_settings(
-            Some("https://collector.example/v1/traces"),
-            Some(r#"{"x-tenant":"test"}"#),
-            Some("0.25"),
-).unwrap().unwrap();
+        let settings =
+            parse_settings(Some("https://collector.example/v1/traces"), Some(r#"{"x-tenant":"test"}"#), Some("0.25"))
+                .unwrap()
+                .unwrap();
         assert_eq!(settings.endpoint.path(), "/v1/traces");
         assert_eq!(settings.sample_rate, 0.25);
         assert_eq!(settings.headers[0].0, "x-tenant");
         assert!(parse_settings(None, None, None).unwrap().is_none());
         assert!(parse_settings(Some("file:///tmp/traces"), None, None).is_err());
-        assert!(
-            parse_settings(
-                Some("https://user:secret@collector.example/v1/traces"),
-                None,
-                None).is_err());
-        assert!(
-            parse_settings(
-                Some("https://collector.example/v1/traces"),
-                Some("[]"),
-                None).is_err());
-        assert!(
-            parse_settings(
-                Some("https://collector.example/v1/traces"),
-                Some(r#"{"x":"a\nb"}"#),
-                None).is_err());
-        assert!(
-            parse_settings(
-                Some("https://collector.example/v1/traces"),
-                None,
-                Some("1.1")).is_err());
+        assert!(parse_settings(Some("https://user:secret@collector.example/v1/traces"), None, None).is_err());
+        assert!(parse_settings(Some("https://collector.example/v1/traces"), Some("[]"), None).is_err());
+        assert!(parse_settings(Some("https://collector.example/v1/traces"), Some(r#"{"x":"a\nb"}"#), None).is_err());
+        assert!(parse_settings(Some("https://collector.example/v1/traces"), None, Some("1.1")).is_err());
         assert!(parse_settings(None, Some("bad"), None).is_err());
     }
 
@@ -507,20 +488,20 @@ mod tests {
                     let body_at = at + 4;
                     let headers = String::from_utf8_lossy(&request[..at]).to_ascii_lowercase();
                     let body_len = headers
-.lines().find_map(|line| { line.strip_prefix("content-length: ").and_then(|n| n.parse::<usize>().ok()) }).unwrap();
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: ").and_then(|n| n.parse::<usize>().ok()))
+                        .unwrap();
                     if request.len() >= body_at + body_len {
                         break;
                     }
                 }
             }
             stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await.unwrap();
-            request });
+            request
+        });
         let endpoint = format!("http://{address}/v1/traces");
-        let settings = parse_settings(
-            Some(&endpoint),
-            Some(r#"{"x-tenant":"tenant-fixture"}"#),
-            Some("1"),
-).unwrap().unwrap();
+        let settings =
+            parse_settings(Some(&endpoint), Some(r#"{"x-tenant":"tenant-fixture"}"#), Some("1")).unwrap().unwrap();
         let exporter = Exporter::start(settings).unwrap();
         let queued_at = tokio::time::Instant::now();
         exporter.enqueue(completed_trace(Some("00-4bf92f3577b34da6a3ce929d0e0e4736-b7ad6b7169203331-01"), 1, None));
@@ -531,8 +512,9 @@ mod tests {
         assert!(headers.to_ascii_lowercase().contains("x-tenant: tenant-fixture"));
         let payload: Value = serde_json::from_str(body).unwrap();
         assert_eq!(
-            payload
-.pointer("/resourceSpans/0/scopeSpans/0/spans/0/traceId").and_then(Value::as_str), Some("4bf92f3577b34da6a3ce929d0e0e4736"));
+            payload.pointer("/resourceSpans/0/scopeSpans/0/spans/0/traceId").and_then(Value::as_str),
+            Some("4bf92f3577b34da6a3ce929d0e0e4736")
+        );
         assert!(!body.contains("tenant-fixture"));
         exporter.shutdown().await;
     }
@@ -552,11 +534,17 @@ mod tests {
                     let body_at = at + 4;
                     let headers = String::from_utf8_lossy(&request[..at]).to_ascii_lowercase();
                     let body_len = headers
-.lines().find_map(|line| { line.strip_prefix("content-length: ")?.parse::<usize>().ok() }).unwrap();
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: ")?.parse::<usize>().ok())
+                        .unwrap();
                     if request.len() >= body_at + body_len {
                         let body = std::str::from_utf8(&request[body_at..body_at + body_len]).unwrap();
                         let payload: Value = serde_json::from_str(body).unwrap();
-                        let count = payload.pointer("/resourceSpans/0/scopeSpans/0/spans").and_then(Value::as_array).unwrap().len();
+                        let count = payload
+                            .pointer("/resourceSpans/0/scopeSpans/0/spans")
+                            .and_then(Value::as_array)
+                            .unwrap()
+                            .len();
                         stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await.unwrap();
                         return count;
                     }
@@ -592,10 +580,12 @@ mod tests {
         let exporter = Exporter::start(parse_settings(Some(&endpoint), None, None).unwrap().unwrap()).unwrap();
         exporter.enqueue(completed_trace(None, 1, None));
         tokio::time::timeout(Duration::from_secs(3), async {
-            while exporter
-.inner.losses.partial_success.load(Ordering::Relaxed) == 0 { tokio::time::sleep(Duration::from_millis(10)).await;
+            while exporter.inner.losses.partial_success.load(Ordering::Relaxed) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert_eq!(exporter.inner.losses.partial_success.load(Ordering::Relaxed), 1);
         assert_eq!(exporter.inner.losses.export_failed.load(Ordering::Relaxed), 0);
         collector.await.unwrap();
@@ -610,10 +600,7 @@ mod tests {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut buffer = [0; 8192];
             let _ = stream.read(&mut buffer).await;
-            stream
-                .write_all(
-                    b"HTTP/1.1 302 Found\r\nlocation: /v1/traces\r\ncontent-length: 0\r\n\r\n",
-).await.unwrap();
+            stream.write_all(b"HTTP/1.1 302 Found\r\nlocation: /v1/traces\r\ncontent-length: 0\r\n\r\n").await.unwrap();
             match tokio::time::timeout(Duration::from_millis(250), listener.accept()).await {
                 Ok(Ok(_)) => 1,
                 _ => 0,
@@ -626,7 +613,9 @@ mod tests {
             while exporter.inner.losses.export_failed.load(Ordering::Relaxed) == 0 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert_eq!(exporter.inner.losses.export_failed.load(Ordering::Relaxed), 1);
         assert_eq!(collector.await.unwrap(), 0);
         exporter.shutdown().await;
@@ -647,7 +636,9 @@ mod tests {
             while exporter.inner.losses.export_failed.load(Ordering::Relaxed) == 0 {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert_eq!(exporter.inner.losses.export_failed.load(Ordering::Relaxed), 1);
         exporter.shutdown().await;
         collector.abort();
@@ -711,10 +702,12 @@ mod tests {
         let expected = trace.otlp_spans().len();
         exporter.enqueue(trace);
         tokio::time::timeout(Duration::from_secs(3), async {
-            while exporter
-.inner.losses.trace_too_large.load(Ordering::Relaxed) == 0 { tokio::time::sleep(Duration::from_millis(10)).await;
+            while exporter.inner.losses.trace_too_large.load(Ordering::Relaxed) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert_eq!(exporter.inner.losses.trace_too_large.load(Ordering::Relaxed), expected as u64);
         assert_eq!(exporter.inner.queued_bytes.load(Ordering::Relaxed), 0);
         exporter.shutdown().await;

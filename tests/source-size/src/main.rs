@@ -1,12 +1,11 @@
 use std::io::{self, BufRead, Read};
-use syn::{spanned::Spanned, visit::Visit, Attribute};
+use syn::{Attribute, spanned::Spanned, visit::Visit};
 
 fn test_attr(attr: &Attribute) -> bool {
     if attr.path().segments.last().is_some_and(|segment| segment.ident == "test") {
         return true;
     }
-    attr.path().is_ident("cfg")
-        && attr.parse_args::<syn::Ident>().is_ok_and(|ident| ident == "test")
+    attr.path().is_ident("cfg") && attr.parse_args::<syn::Ident>().is_ok_and(|ident| ident == "test")
 }
 
 struct RustLines<'a>(&'a mut [bool]);

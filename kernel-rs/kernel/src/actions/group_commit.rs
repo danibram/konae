@@ -8,10 +8,13 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, ensure};
 use super::ActionFailure;
+use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, config::DbConfig, ffi, types::Value};
-use tokio::{runtime::Handle, sync::{oneshot, watch}};
+use tokio::{
+    runtime::Handle,
+    sync::{oneshot, watch},
+};
 
 use crate::{ActionDefinition, ActionLock, AppState, Deployment, Ran, action_lock};
 use tokio_util::sync::CancellationToken;
@@ -79,11 +82,7 @@ impl Job {
     }
 }
 
-pub(super) fn supports_batch(
-    state: &AppState,
-    deployment: &Deployment,
-    action: &ActionDefinition,
-) -> bool {
+pub(super) fn supports_batch(state: &AppState, deployment: &Deployment, action: &ActionDefinition) -> bool {
     eligible(action) && state.app_recovery.protects(&deployment.id)
 }
 
@@ -120,11 +119,10 @@ pub(super) async fn submit(
         match queues.entry(app.clone()) {
             Entry::Vacant(entry) => {
                 entry.insert(Queue { waiting: VecDeque::from([job]), publishing: Vec::new() });
-                Some(Writer {
-                    state: state.clone(),
-                    app: app.clone(),
-                    registered: true,
-                }) } Entry::Occupied(mut entry) => { let queue = &mut entry.get_mut().waiting;
+                Some(Writer { state: state.clone(), app: app.clone(), registered: true })
+            }
+            Entry::Occupied(mut entry) => {
+                let queue = &mut entry.get_mut().waiting;
                 if queue.len() == MAX_QUEUED {
                     queue.retain(|job| !job.cancelled());
                     if queue.len() == MAX_QUEUED {
@@ -132,13 +130,14 @@ pub(super) async fn submit(
                     }
                 }
                 queue.push_back(job);
-                None } } };
+                None
+            }
+        }
+    };
     if let Some(writer) = writer {
         tokio::spawn(writer.serve());
     }
-    response
-        .await
-        .unwrap_or_else(|_| Err(unavailable("The action writer stopped.")))
+    response.await.unwrap_or_else(|_| Err(unavailable("The action writer stopped.")))
 }
 
 struct Writer {
@@ -172,11 +171,9 @@ impl Writer {
         while self.has_work() {
             let mut batch = self.next_batch().await;
             let current = crate::deployment_by_id(&self.state, &self.app).await;
-            for job in batch.jobs.extract_if(.., |job| {
-                !current
-                    .as_ref()
-                    .is_some_and(|deployment| job.matches(deployment))
-            }) {
+            for job in
+                batch.jobs.extract_if(.., |job| !current.as_ref().is_some_and(|deployment| job.matches(deployment)))
+            {
                 let _ = job.reply.send(Err(ActionFailure::Conflict(
                     "The app changed while the action was waiting. Retry the request.".into(),
                 )));
@@ -187,8 +184,8 @@ impl Writer {
 
             let state = self.state.clone();
             let app = self.app.clone();
-            if tokio::task::spawn_blocking(move || batch.publish(state, &app))
-.await.is_err() { return;
+            if tokio::task::spawn_blocking(move || batch.publish(state, &app)).await.is_err() {
+                return;
             }
         }
     }
@@ -233,9 +230,7 @@ impl Batch {
             Err(error) => {
                 eprintln!("Could not confirm grouped SQLite actions for app {app}: {error:#}");
                 for job in self.jobs {
-                    let _ = job.reply.send(Err(unavailable(
-                        "The app database could not confirm its S3 commit.",
-                    )));
+                    let _ = job.reply.send(Err(unavailable("The app database could not confirm its S3 commit.")));
                 }
             }
         }
@@ -278,18 +273,16 @@ fn execute_batch(state: &AppState, app: &str, batch: &mut Batch) -> Result<Vec<O
                     return Err(error);
                 }
             };
-            let reader = if crate::installation::app_catalog::enabled(state) {
-                super::confirmed::pin(&path).ok()
-            } else {
-                None
-            };
+            let reader =
+                if crate::installation::app_catalog::enabled(state) { super::confirmed::pin(&path).ok() } else { None };
             connection = Some((sqlite, reader, external));
         }
         let outcome = if job.cancelled() {
             Outcome::Cancelled
         } else {
             let (connection, _, _) = connection.as_mut().expect("group connection is open");
-            Outcome::Sql(connection.transaction(&mut frames, &job.action, std::mem::take(&mut job.params))?) };
+            Outcome::Sql(connection.transaction(&mut frames, &job.action, std::mem::take(&mut job.params))?)
+        };
         drop(permit);
         outcomes.push(outcome);
     }
@@ -312,8 +305,8 @@ fn execute_batch(state: &AppState, app: &str, batch: &mut Batch) -> Result<Vec<O
             }
             return Err(failure);
         }
-        let verified = runtime.block_on(database.verify_reader())
-            .and_then(|_| state.app_recovery.ensure_data_and_identity(app));
+        let verified =
+            runtime.block_on(database.verify_reader()).and_then(|_| state.app_recovery.ensure_data_and_identity(app));
         external.finish();
         verified?;
     }
@@ -355,16 +348,9 @@ impl BatchConnection {
 
         let capture = Rc::new(WalCapture::default());
         unsafe {
-            ffi::sqlite3_wal_hook(
-                connection.handle(),
-                Some(observe_commit),
-                Rc::as_ptr(&capture).cast_mut().cast(),
-            );
+            ffi::sqlite3_wal_hook(connection.handle(), Some(observe_commit), Rc::as_ptr(&capture).cast_mut().cast());
         }
-        Ok(Self {
-            connection,
-            capture,
-        })
+        Ok(Self { connection, capture })
     }
 
     fn transaction(
@@ -380,7 +366,8 @@ impl BatchConnection {
             let tx = connection.transaction()?;
             let ran = super::run_mutation_on_connection(&tx, action, params)?;
             tx.commit()?;
-            Ok(ran) })();
+            Ok(ran)
+        })();
 
         ensure!(connection.is_autocommit(), "The action left a transaction open.");
         ensure!(!self.capture.invalid.get(), "The action emitted an invalid WAL boundary.");

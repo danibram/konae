@@ -5,19 +5,28 @@ use aws_sdk_s3::{
     Client,
     config::{
         BehaviorVersion, ConfigBag, Credentials, Intercept, Region, RuntimeComponents,
-        interceptors::{ BeforeDeserializationInterceptorContextRef, BeforeTransmitInterceptorContextRef, FinalizerInterceptorContextRef, },
+        interceptors::{
+            BeforeDeserializationInterceptorContextRef, BeforeTransmitInterceptorContextRef,
+            FinalizerInterceptorContextRef,
+        },
         timeout::TimeoutConfig,
     },
     error::BoxError,
 };
-use konae_backup::{ CopyKey, database_log::{Database, HeadClaim, Repository, Writer}, };
+use konae_backup::{
+    CopyKey,
+    database_log::{Database, HeadClaim, Repository, Writer},
+};
 use rusqlite::Connection;
 use std::{
     cell::Cell,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    sync::{ Arc, atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering}, },
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use uuid::Uuid;
@@ -30,22 +39,24 @@ const LEASE: Duration = Duration::from_secs(2);
 fn hold_clock<T>(future: impl Future<Output = T>) -> impl Future<Output = T> {
     let future = Box::pin(future);
     async move {
-    let running = Arc::new(AtomicBool::new(true));
-    let (flag, started) = (Arc::clone(&running), Arc::new(AtomicBool::new(false)));
-    let entered = Arc::clone(&started);
-    let blocker = tokio::task::spawn_blocking(move || {
-        entered.store(true, Ordering::Relaxed);
-        while flag.load(Ordering::Relaxed) {
+        let running = Arc::new(AtomicBool::new(true));
+        let (flag, started) = (Arc::clone(&running), Arc::new(AtomicBool::new(false)));
+        let entered = Arc::clone(&started);
+        let blocker = tokio::task::spawn_blocking(move || {
+            entered.store(true, Ordering::Relaxed);
+            while flag.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        while !started.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(1));
         }
-    });
-    while !started.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(1));
+        let result = future.await;
+        running.store(false, Ordering::Relaxed);
+        blocker.await.expect("clock hold");
+        result
     }
-    let result = future.await;
-    running.store(false, Ordering::Relaxed);
-    blocker.await.expect("clock hold");
-    result } }
+}
 static HALT_ID: AtomicI64 = AtomicI64::new(0);
 static UPLOADING_SEGMENT: AtomicBool = AtomicBool::new(false);
 thread_local! {
@@ -104,10 +115,12 @@ impl Intercept for HoldHeadWrites {
             && request.method() == "PUT"
             && request.uri().split('?').next().unwrap_or_default().ends_with("/head")
         {
-            self.0.first.get_or_init(|| (
-                request.headers().get("if-match").expect("conditional renewal").to_owned(),
-                request.body().bytes().expect("buffered head").to_vec(),
-            ));
+            self.0.first.get_or_init(|| {
+                (
+                    request.headers().get("if-match").expect("conditional renewal").to_owned(),
+                    request.body().bytes().expect("buffered head").to_vec(),
+                )
+            });
             return Err("renewal still in flight".into());
         }
         Ok(())
@@ -138,7 +151,9 @@ async fn late_renewal(expired: bool) -> Result<()> {
     let (config, bucket) = s3_config()?;
     let client = Client::from_conf(config.interceptor(HoldHeadWrites(delay.clone())).build());
     let repository = Repository::new(
-        client.clone(), bucket.clone(), &id,
+        client.clone(),
+        bucket.clone(),
+        &id,
         Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
         Duration::from_secs(30),
     )?;
@@ -150,8 +165,14 @@ async fn late_renewal(expired: bool) -> Result<()> {
     delay.armed.store(false, Ordering::Release);
 
     let (etag, bytes) = delay.first.get().context("missing delayed renewal")?;
-    client.put_object().bucket(bucket).key(format!("sqlite-wal/v1/{id}/head"))
-        .if_match(etag).body(bytes.clone().into()).send().await?;
+    client
+        .put_object()
+        .bucket(bucket)
+        .key(format!("sqlite-wal/v1/{id}/head"))
+        .if_match(etag)
+        .body(bytes.clone().into())
+        .send()
+        .await?;
     let epoch = lease.epoch();
     if expired {
         tokio::time::advance(Duration::from_secs(21)).await;
@@ -211,8 +232,8 @@ impl Intercept for AfterPublish {
     ) -> std::result::Result<(), BoxError> {
         let request = context.request();
         let path = request.uri().split('?').next().unwrap_or_default();
-        if request.method() == "PUT"
-            && path.ends_with("/head") && self.0.arm.swap(false, Ordering::Relaxed) { self.0.pending.store(true, Ordering::Relaxed);
+        if request.method() == "PUT" && path.ends_with("/head") && self.0.arm.swap(false, Ordering::Relaxed) {
+            self.0.pending.store(true, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -223,8 +244,7 @@ impl Intercept for AfterPublish {
         _: &RuntimeComponents,
         _: &mut ConfigBag,
     ) -> std::result::Result<(), BoxError> {
-        if self.0.pending.swap(false, Ordering::Relaxed) && context.response().status().is_success()
-        {
+        if self.0.pending.swap(false, Ordering::Relaxed) && context.response().status().is_success() {
             self.0.lost.store(true, Ordering::Relaxed);
             return Err(std::io::Error::other("Lost the successful head response.").into());
         }
@@ -330,9 +350,7 @@ fn store() -> Result<(Client, String)> {
 
 fn s3_config() -> Result<(aws_sdk_s3::config::Builder, String)> {
     let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
-    ensure!(
-        endpoint.starts_with("http://127.0.0.1:"),
-        "The test needs a loopback S3 endpoint.");
+    ensure!(endpoint.starts_with("http://127.0.0.1:"), "The test needs a loopback S3 endpoint.");
     let config = aws_sdk_s3::Config::builder()
         .behavior_version(BehaviorVersion::latest())
         .region(Region::new("us-east-1"))
@@ -345,19 +363,14 @@ fn s3_config() -> Result<(aws_sdk_s3::config::Builder, String)> {
         ))
         .endpoint_url(endpoint)
         .force_path_style(true)
-.interceptor(StopBeforePublishing).timeout_config(TimeoutConfig::builder().operation_timeout(Duration::from_secs(10)).build());
+        .interceptor(StopBeforePublishing)
+        .timeout_config(TimeoutConfig::builder().operation_timeout(Duration::from_secs(10)).build());
     Ok((config, std::env::var("KONAE_TEST_S3_BUCKET")?))
 }
 
 fn repository(name: &str) -> Result<Repository> {
     let (client, bucket) = store()?;
-    Repository::new(
-        client,
-        bucket,
-        name,
-        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
-        LEASE,
-    )
+    Repository::new(client, bucket, name, Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")), LEASE)
 }
 
 fn seed(path: &Path) -> Result<()> {
@@ -370,16 +383,15 @@ fn external_connection(path: &Path) -> Result<Connection> {
     EXTERNAL_COMMIT_FRAMES.set(0);
     connection.wal_hook(Some(|_, frames| {
         EXTERNAL_COMMIT_FRAMES.set(frames as u32);
-        Ok(()) }));
+        Ok(())
+    }));
     Ok(connection)
 }
 
 fn rows(writer: &Writer) -> Result<Vec<i64>> {
     writer.read(|connection| {
         let mut query = connection.prepare("SELECT id FROM writes ORDER BY id")?;
-        Ok(query
-            .query_map([], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?)
+        Ok(query.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?)
     })
 }
 
@@ -391,14 +403,19 @@ fn say(text: impl std::fmt::Display) -> Result<()> {
 
 #[test]
 fn sqlite_writer_child() -> Result<()> {
-    let Some(mode) = std::env::var_os("KONAE_WAL_CHILD") else { return Ok(()); };
+    let Some(mode) = std::env::var_os("KONAE_WAL_CHILD") else {
+        return Ok(());
+    };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async {
         let repository = repository(&std::env::var("KONAE_WAL_REPOSITORY")?)?;
         let path = PathBuf::from(std::env::var_os("KONAE_WAL_CHILD_DB").context("Child path missing.")?);
         let writer = if mode == "create" {
             let seed = PathBuf::from(std::env::var_os("KONAE_WAL_SEED").context("Seed image missing.")?);
-            Database::create(repository, seed, path).await? } else { Database::recover(repository, path).await? };
+            Database::create(repository, seed, path).await?
+        } else {
+            Database::recover(repository, path).await?
+        };
         say(format!("READY {}", writer.sequence().await?))?;
         for request in std::io::stdin().lock().lines() {
             let request = request?;
@@ -406,8 +423,12 @@ fn sqlite_writer_child() -> Result<()> {
             match command {
                 "WRITE" => {
                     let value: i64 = input.parse()?;
-                    writer.write(move |tx| { tx.execute("INSERT INTO writes VALUES (?1)", [value])?;
-                            Ok(()) }).await?;
+                    writer
+                        .write(move |tx| {
+                            tx.execute("INSERT INTO writes VALUES (?1)", [value])?;
+                            Ok(())
+                        })
+                        .await?;
                     say(format!("ACK {value}"))?;
                 }
                 "SNAPSHOT" => {
@@ -417,13 +438,23 @@ fn sqlite_writer_child() -> Result<()> {
                 "HALT" => {
                     let value: i64 = input.parse()?;
                     HALT_ID.store(value, Ordering::Relaxed);
-                    writer.write(move |tx| { tx.execute("INSERT INTO writes VALUES (?1)", [value])?;
-                            Ok(()) }).await?;
+                    writer
+                        .write(move |tx| {
+                            tx.execute("INSERT INTO writes VALUES (?1)", [value])?;
+                            Ok(())
+                        })
+                        .await?;
                     anyhow::bail!("Expected the test to stop this writer.");
                 }
                 "READ" => {
-                    let values = writer.read(|connection| { let mut query = connection.prepare("SELECT id FROM writes ORDER BY id")?;
-                            Ok(query.query_map([], |row| row.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?) }).await?;
+                    let values = writer
+                        .read(|connection| {
+                            let mut query = connection.prepare("SELECT id FROM writes ORDER BY id")?;
+                            Ok(query
+                                .query_map([], |row| row.get::<_, i64>(0))?
+                                .collect::<rusqlite::Result<Vec<_>>>()?)
+                        })
+                        .await?;
                     say(format!("ROWS {}", serde_json::to_string(&values)?))?;
                 }
                 _ => anyhow::bail!("Unknown test worker command."),
@@ -442,22 +473,17 @@ struct Worker {
 impl Worker {
     fn start(mode: &str, repository: &str, seed: &Path, path: &Path) -> Result<Self> {
         let mut child = Command::new(std::env::current_exe()?)
-            .args([
-                "--exact",
-                "sqlite_writer_child",
-                "--nocapture",
-                "--test-threads=1",
-            ])
+            .args(["--exact", "sqlite_writer_child", "--nocapture", "--test-threads=1"])
             .env("KONAE_WAL_CHILD", mode)
             .env("KONAE_WAL_REPOSITORY", repository)
-.env("KONAE_WAL_SEED", seed).env("KONAE_WAL_CHILD_DB", path).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+            .env("KONAE_WAL_SEED", seed)
+            .env("KONAE_WAL_CHILD_DB", path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
         let input = child.stdin.take().context("Missing child stdin.")?;
         let output = BufReader::new(child.stdout.take().context("Missing child stdout.")?);
-        Ok(Self {
-            child,
-            input,
-            output,
-        })
+        Ok(Self { child, input, output })
     }
 
     fn send(&mut self, command: &str) -> Result<()> {
@@ -511,7 +537,8 @@ fn a_clean_writer_recovers_all_confirmed_writes_after_sigkill() -> Result<()> {
     let id = Uuid::new_v4().simple().to_string();
     let seed_path = root.0.join("seed.sqlite");
     seed(&seed_path)?;
-    Connection::open(&seed_path)?.execute_batch("CREATE TABLE asset(payload BLOB); INSERT INTO asset VALUES (zeroblob(9437184));")?;
+    Connection::open(&seed_path)?
+        .execute_batch("CREATE TABLE asset(payload BLOB); INSERT INTO asset VALUES (zeroblob(9437184));")?;
 
     let mut first = Worker::start("create", &id, &seed_path, &root.0.join("first/db.sqlite"))?;
     assert_eq!(first.marker()?, "READY 0");
@@ -534,9 +561,11 @@ fn a_clean_writer_recovers_all_confirmed_writes_after_sigkill() -> Result<()> {
     assert!(!fresh.parent().unwrap().exists());
     let mut replacement = Worker::start("recover", &id, &seed_path, &fresh)?;
     assert_eq!(replacement.marker()?, "READY 5");
-    let size: i64 =
-        Connection::open_with_flags(&fresh, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
-            .query_row("SELECT length(payload) FROM asset", [], |row| row.get(0))?;
+    let size: i64 = Connection::open_with_flags(&fresh, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?.query_row(
+        "SELECT length(payload) FROM asset",
+        [],
+        |row| row.get(0),
+    )?;
     assert_eq!(size, 9437184);
     replacement.send("READ")?;
     assert_eq!(replacement.marker()?, format!("ROWS {}", serde_json::to_string(&acknowledged)?));
@@ -556,21 +585,39 @@ async fn an_expired_writer_is_fenced_and_a_missing_segment_prevents_startup() ->
     let mut old = Writer::create(repository(&id)?, &seed_path, &root.0.join("old/db.sqlite")).await?;
     old.write(|tx| {
         tx.execute("INSERT INTO writes VALUES (1)", [])?;
-        Ok(()) }).await?;
+        Ok(())
+    })
+    .await?;
     let head_key = format!("sqlite-wal/v1/{id}/head");
     let stale_etag = client
-.head_object().bucket(&bucket).key(&head_key).send().await?.e_tag().context("Head had no ETag.")?.to_owned();
-    assert!(Writer::recover(repository(&id)?, &root.0.join("concurrent/db.sqlite"), HeadClaim::WhenFree).await.is_err());
+        .head_object()
+        .bucket(&bucket)
+        .key(&head_key)
+        .send()
+        .await?
+        .e_tag()
+        .context("Head had no ETag.")?
+        .to_owned();
+    assert!(
+        Writer::recover(repository(&id)?, &root.0.join("concurrent/db.sqlite"), HeadClaim::WhenFree).await.is_err()
+    );
     tokio::time::sleep(LEASE + Duration::from_millis(100)).await;
     let new = Writer::recover(repository(&id)?, &root.0.join("new/db.sqlite"), HeadClaim::WhenFree).await?;
     assert_eq!(rows(&new)?, [1]);
     let stale = client
         .put_object()
-.bucket(&bucket).key(&head_key).if_match(stale_etag).body(b"stale publication attempt".to_vec().into()).send().await.unwrap_err();
+        .bucket(&bucket)
+        .key(&head_key)
+        .if_match(stale_etag)
+        .body(b"stale publication attempt".to_vec().into())
+        .send()
+        .await
+        .unwrap_err();
     assert_eq!(stale.raw_response().unwrap().status().as_u16(), 412);
     assert!(old.write(|_| Ok(())).await.is_err());
 
-    let listed = client.list_objects_v2().bucket(&bucket).prefix(format!("sqlite-wal/v1/{id}/segments/")).send().await?;
+    let listed =
+        client.list_objects_v2().bucket(&bucket).prefix(format!("sqlite-wal/v1/{id}/segments/")).send().await?;
     let segment = listed.contents().first().and_then(|object| object.key()).context("No durable segment found.")?;
     client.delete_object().bucket(&bucket).key(segment).send().await?;
     tokio::time::sleep(LEASE + Duration::from_millis(100)).await;
@@ -597,8 +644,12 @@ async fn a_successful_head_with_a_lost_response_is_confirmed_by_readback() -> Re
     )?;
     let mut writer = Writer::create(repository, &seed_path, &root.0.join("db.sqlite")).await?;
     fault.arm.store(true, Ordering::Relaxed);
-    writer.write(|tx| { tx.execute("INSERT INTO writes VALUES (8)", [])?;
-            Ok(()) }).await?;
+    writer
+        .write(|tx| {
+            tx.execute("INSERT INTO writes VALUES (8)", [])?;
+            Ok(())
+        })
+        .await?;
     assert!(fault.lost.load(Ordering::Relaxed));
     assert_eq!(writer.sequence(), 1);
     assert_eq!(rows(&writer)?, [8]);
@@ -627,10 +678,12 @@ async fn an_immutable_object_with_a_lost_response_is_confirmed_by_readback() -> 
     let lost = || fault.group.lock().unwrap().is_none();
     let mut writer = Writer::create(repository.clone(), &seed_path, &root.0.join("db.sqlite")).await?;
     lose("/segments/");
-    writer.write(|tx| {
-        tx.execute("INSERT INTO writes VALUES (8)", [])?;
-        Ok(())
-    }).await?;
+    writer
+        .write(|tx| {
+            tx.execute("INSERT INTO writes VALUES (8)", [])?;
+            Ok(())
+        })
+        .await?;
     assert!(lost());
     lose("/app-cuts/");
     let permissions = "0".repeat(64);
@@ -651,13 +704,19 @@ async fn an_immutable_object_with_a_lost_response_is_confirmed_by_readback() -> 
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_store_that_answers_no_rival_write_does_not_pass_the_condition_check() -> Result<()> {
     let (config, bucket) = s3_config()?;
-    let open = |client| Repository::new(
-        client, bucket.clone(), &Uuid::new_v4().simple().to_string(),
-        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")), LEASE,
-    );
+    let open = |client| {
+        Repository::new(
+            client,
+            bucket.clone(),
+            &Uuid::new_v4().simple().to_string(),
+            Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
+            LEASE,
+        )
+    };
     open(store()?.0)?.require_enforced_conditions().await?;
     let silent = Client::from_conf(config.interceptor(FailRivalWrites(AtomicU32::new(0))).build());
-    let failure = open(silent)?.require_enforced_conditions().await.expect_err("Accepted a store without rival answers.");
+    let failure =
+        open(silent)?.require_enforced_conditions().await.expect_err("Accepted a store without rival answers.");
     assert!(format!("{failure:#}").contains("answered no rival write"), "{failure:#}");
     Ok(())
 }
@@ -672,18 +731,22 @@ async fn close_releases_only_the_owned_app_head_and_confirms_a_lost_response() -
     let writes = Arc::new(AtomicU64::new(0));
     let (config, bucket) = s3_config()?;
     let repository = Repository::new(
-        Client::from_conf(config.interceptor(AfterPublish(fault.clone()))
-            .interceptor(CountHeadWrites(writes.clone())).build()),
+        Client::from_conf(
+            config.interceptor(AfterPublish(fault.clone())).interceptor(CountHeadWrites(writes.clone())).build(),
+        ),
         bucket,
         &Uuid::new_v4().simple().to_string(),
         Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
         Duration::from_secs(60),
-    )?.for_app_volume(Some(Uuid::new_v4()), Duration::from_secs(5))?;
+    )?
+    .for_app_volume(Some(Uuid::new_v4()), Duration::from_secs(5))?;
     let owner = Database::create(repository.clone(), seed_path, root.0.join("owned.sqlite")).await?;
-    owner.write(|tx| {
-        tx.execute("INSERT INTO writes VALUES (8)", [])?;
-        Ok(())
-    }).await?;
+    owner
+        .write(|tx| {
+            tx.execute("INSERT INTO writes VALUES (8)", [])?;
+            Ok(())
+        })
+        .await?;
     let foreign = repository.clone().for_app_volume(Some(Uuid::new_v4()), Duration::from_secs(5))?;
     let reader = foreign.begin_recovery(&root.0.join("reader.sqlite"), HeadClaim::ReadOnly).await?;
     let reader = Database::open_recovered(reader).await?;
@@ -724,11 +787,10 @@ async fn close_cannot_release_a_replaced_or_unconfirmed_app_head() -> Result<()>
         &Uuid::new_v4().simple().to_string(),
         Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
         Duration::from_secs(60),
-    )?.for_app_volume(Some(Uuid::new_v4()), Duration::from_secs(5))?;
+    )?
+    .for_app_volume(Some(Uuid::new_v4()), Duration::from_secs(5))?;
     let first = Database::create(repository.clone(), seed_path, root.0.join("first.sqlite")).await?;
-    let mut successor = Writer::recover(
-        repository.clone(), &root.0.join("next.sqlite"), HeadClaim::Startup,
-    ).await?;
+    let mut successor = Writer::recover(repository.clone(), &root.0.join("next.sqlite"), HeadClaim::Startup).await?;
     let failure = first.close().await.expect_err("Released a replaced head.");
     assert!(failure.to_string().contains("release was not confirmed"));
     successor.renew().await?;
@@ -777,10 +839,12 @@ async fn read_only_recovery_preserves_the_head_and_detects_a_cut_only_change() -
     initial.materialize_app_cut(&root.0.join("initial-cut")).await?;
     initial.mark_app_cut_ready().await?;
     let database = Database::open_recovered(initial).await?;
-    database.write(|tx| {
-        tx.execute("INSERT INTO writes VALUES (17)", [])?;
-        Ok(())
-    }).await?;
+    database
+        .write(|tx| {
+            tx.execute("INSERT INTO writes VALUES (17)", [])?;
+            Ok(())
+        })
+        .await?;
 
     let (client, bucket) = store()?;
     let head_key = format!("sqlite-wal/v1/{id}/head");
@@ -796,9 +860,10 @@ async fn read_only_recovery_preserves_the_head_and_detects_a_cut_only_change() -
     recovery.materialize_app_cut(&root.0.join("copy-cut")).await?;
     recovery.mark_app_cut_ready().await?;
     let reader = Database::open_recovered(recovery).await?;
-    assert_eq!(reader.read(|rows| Ok(rows.query_row(
-        "SELECT id FROM writes", [], |row| row.get::<_, i64>(0),
-    )?)).await?, 17);
+    assert_eq!(
+        reader.read(|rows| Ok(rows.query_row("SELECT id FROM writes", [], |row| row.get::<_, i64>(0),)?)).await?,
+        17
+    );
     assert_eq!(head_etag().await?, before);
     assert_eq!(database.sequence().await?, 1);
 
@@ -820,25 +885,34 @@ async fn startup_only_reclaims_a_live_app_head_on_the_same_volume() -> Result<()
     let node = Uuid::new_v4();
     let repository = repository(&id)?.for_app_volume(Some(node), Duration::from_secs(5))?;
     let mut first = Writer::create(repository.clone(), &seed_path, &root.0.join("first.sqlite")).await?;
-    first.write(|tx| {
-        tx.execute("INSERT INTO writes VALUES (19)", [])?;
-        Ok(())
-    }).await?;
+    first
+        .write(|tx| {
+            tx.execute("INSERT INTO writes VALUES (19)", [])?;
+            Ok(())
+        })
+        .await?;
 
     for foreign in [None, Some(Uuid::new_v4())] {
         let other = repository.clone().for_app_volume(foreign, Duration::from_secs(5))?;
         let path = root.0.join("foreign.sqlite");
         let result = other.begin_recovery(&path, HeadClaim::Startup).await;
-        assert_eq!(result.err().context("Claim accepted a foreign lease.")?.to_string(),
-            "Durable database already has a writer.");
+        assert_eq!(
+            result.err().context("Claim accepted a foreign lease.")?.to_string(),
+            "Durable database already has a writer."
+        );
         assert!(!path.exists());
     }
 
     let current = Writer::recover(repository, &root.0.join("same-volume.sqlite"), HeadClaim::Startup).await?;
-    assert!(first.write(|tx| {
-        tx.execute("INSERT INTO writes VALUES (20)", [])?;
-        Ok(())
-    }).await.is_err());
+    assert!(
+        first
+            .write(|tx| {
+                tx.execute("INSERT INTO writes VALUES (20)", [])?;
+                Ok(())
+            })
+            .await
+            .is_err()
+    );
     assert_eq!(rows(&current)?, [19]);
     Ok(())
 }
@@ -861,10 +935,12 @@ async fn a_recovered_app_reader_claims_on_write_after_the_foreign_lease_expires(
     drop(first);
 
     tokio::time::sleep(LEASE + Duration::from_millis(100)).await;
-    reader.write(|tx| {
-        tx.execute("INSERT INTO writes VALUES (23)", [])?;
-        Ok(())
-    }).await?;
+    reader
+        .write(|tx| {
+            tx.execute("INSERT INTO writes VALUES (23)", [])?;
+            Ok(())
+        })
+        .await?;
     assert_eq!(reader.sequence().await?, 1);
     Ok(())
 }
@@ -884,7 +960,8 @@ async fn recovery_reads_the_app_files_and_external_commit_named_by_one_head() ->
         let metadata = serde_json::json!({ "publishedRevision": revision, "permissionsSha256": permissions, });
         let repository = repository.clone();
         let app_files = app_files.clone();
-        async move { repository.prepare_app_cut(&app_files, metadata, revision, &permissions).await } };
+        async move { repository.prepare_app_cut(&app_files, metadata, revision, &permissions).await }
+    };
 
     std::fs::write(&file_path, b"seed")?;
     let path = root.0.join("working.sqlite");
@@ -902,7 +979,8 @@ async fn recovery_reads_the_app_files_and_external_commit_named_by_one_head() ->
     let connection = Connection::open(&path)?;
     connection.wal_hook(Some(|_, count| {
         FRAMES.set(count as u32);
-        Ok(()) }));
+        Ok(())
+    }));
     connection.execute("INSERT INTO writes VALUES (1)", [])?;
     let committed_frames = FRAMES.replace(0);
     assert!(database.snapshot().await.is_err());
@@ -936,7 +1014,10 @@ async fn recovery_reads_the_app_files_and_external_commit_named_by_one_head() ->
     let reopened = Database::open_recovered(recovered).await?;
     let rows: (i64, i64) = reopened
         .read(|connection| {
-            Ok(connection.query_row("SELECT COUNT(*), MAX(id) FROM writes", [], |row| { Ok((row.get(0)?, row.get(1)?)) })?) }).await?;
+            Ok(connection
+                .query_row("SELECT COUNT(*), MAX(id) FROM writes", [], |row| Ok((row.get(0)?, row.get(1)?)))?)
+        })
+        .await?;
     assert_eq!(rows, (1, 1));
     Ok(())
 }
@@ -961,21 +1042,14 @@ async fn pin_confirmed_history(open: OpenRepository, scope: &str, inline: bool) 
     let head_writes = Arc::new(AtomicU64::new(0));
     let (config, bucket) = s3_config()?;
     let repository = open(
-        Client::from_conf(
-            config
-                .interceptor(CountHeadWrites(head_writes.clone()))
-                .build(),
-        ),
+        Client::from_conf(config.interceptor(CountHeadWrites(head_writes.clone())).build()),
         bucket,
         &id,
         Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
         LEASE,
     )?;
-    let repository = if inline {
-        repository.for_app_volume(Some(Uuid::new_v4()), Duration::from_secs(5))?
-    } else {
-        repository
-    };
+    let repository =
+        if inline { repository.for_app_volume(Some(Uuid::new_v4()), Duration::from_secs(5))? } else { repository };
     let database_path = root.0.join("writer/database.sqlite");
     let mut writer = Writer::create(repository.clone(), &seed_path, &database_path).await?;
     writer
@@ -1013,10 +1087,7 @@ async fn pin_confirmed_history(open: OpenRepository, scope: &str, inline: bool) 
     assert_eq!(serde_json::to_value(&captured)?["head"]["inline"].is_object(), inline);
     let contents = captured.contents()?;
     let mut concurrent = captured.clone();
-    tokio::try_join!(
-        repository.materialize_for_copy(&mut captured),
-        repository.materialize_for_copy(&mut concurrent),
-    )?;
+    tokio::try_join!(repository.materialize_for_copy(&mut captured), repository.materialize_for_copy(&mut concurrent),)?;
     assert_eq!(contents, captured.contents()?);
     assert_eq!(contents, concurrent.contents()?);
     assert_eq!(head_writes.load(Ordering::Relaxed), writes_after_renewal);
@@ -1026,10 +1097,7 @@ async fn pin_confirmed_history(open: OpenRepository, scope: &str, inline: bool) 
     assert_eq!(after_renewal.sequence, 2);
     let fingerprint = after_renewal.fingerprint().to_owned();
     assert_eq!(repository.confirmed_history().await?.fingerprint(), fingerprint);
-    assert_eq!(
-        head_writes.load(Ordering::Relaxed),
-        writes_after_second_renewal
-    );
+    assert_eq!(head_writes.load(Ordering::Relaxed), writes_after_second_renewal);
 
     writer
         .write(|tx| {
@@ -1055,10 +1123,7 @@ async fn pin_confirmed_history(open: OpenRepository, scope: &str, inline: bool) 
     assert_eq!(cut.files[0].path, "apps/inventory_app/app/index.html");
     assert!(first.objects().iter().all(|object| object.encryption_scope == format!("{scope}{id}")));
     assert!(first.objects().iter().all(|object| !object.sha256.is_empty() && object.size > 0));
-    assert_eq!(
-        first.sequence, 2,
-        "the captured reference must not follow a later head"
-    );
+    assert_eq!(first.sequence, 2, "the captured reference must not follow a later head");
 
     drop(writer);
     std::fs::remove_dir_all(database_path.parent().context("Writer database has no directory.")?)?;
@@ -1089,28 +1154,20 @@ async fn pin_confirmed_history(open: OpenRepository, scope: &str, inline: bool) 
     let copied = without_bucket()?.for_saved_history(&first, saved.clone())?;
     let restored_database = root.0.join("empty-volume/database.sqlite");
     copied.recover_confirmed_history(&first, &restored_database).await?;
-    let restored_rows: (i64, i64) = Connection::open(&restored_database)?.query_row(
-        "SELECT COUNT(*), MAX(id) FROM writes",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
+    let restored_rows: (i64, i64) =
+        Connection::open(&restored_database)?
+            .query_row("SELECT COUNT(*), MAX(id) FROM writes", [], |row| Ok((row.get(0)?, row.get(1)?)))?;
     assert_eq!(restored_rows, (2, 2));
     let restored_cut = root.0.join("empty-volume/app-cut");
     copied.materialize_confirmed_app_cut(&first, &restored_cut).await?;
-    assert_eq!(
-        std::fs::read(restored_cut.join("apps/inventory_app/app/index.html"))?,
-        b"published-v1"
-    );
+    assert_eq!(std::fs::read(restored_cut.join("apps/inventory_app/app/index.html"))?, b"published-v1");
 
     let segment = &first.wal_segments[0].object.key;
     saved.insert(segment.clone(), saved[&first.snapshot.blocks[0].key].clone());
     let swapped = without_bucket()?.for_saved_history(&first, saved)?;
     let refused = swapped.recover_confirmed_history(&first, &root.0.join("swapped.sqlite")).await;
     assert!(refused.is_err(), "a copy served one object under the name of another");
-    assert_eq!(
-        head_writes.load(Ordering::Relaxed),
-        writes_after_later_commit
-    );
+    assert_eq!(head_writes.load(Ordering::Relaxed), writes_after_later_commit);
     assert!(!database_path.exists(), "inventory must remain usable after local SQLite loss");
     Ok(())
 }
@@ -1133,31 +1190,40 @@ async fn write_snapshots(open: OpenRepository, block: u64) -> Result<()> {
     )?;
     let (client, bucket) = store()?;
     let repository = open(
-        client.clone(), bucket.clone(), &Uuid::new_v4().simple().to_string(),
-        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")), Duration::from_secs(60),
+        client.clone(),
+        bucket.clone(),
+        &Uuid::new_v4().simple().to_string(),
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
+        Duration::from_secs(60),
     )?;
     let mut writer = Writer::create(repository.clone(), &seed_path, &root.0.join("writer/database.sqlite")).await?;
     let first = repository.confirmed_history().await?.snapshot;
     ensure!(first.blocks.len() >= 4, "The image is too small to compare blocks.");
     assert_eq!(first.blocks[0].size, block);
 
-    writer.write(|tx| {
-        tx.execute("INSERT INTO writes VALUES (1)", [])?;
-        Ok(())
-    }).await?;
+    writer
+        .write(|tx| {
+            tx.execute("INSERT INTO writes VALUES (1)", [])?;
+            Ok(())
+        })
+        .await?;
     writer.snapshot().await?;
     let second = repository.confirmed_history().await?.snapshot;
     let changed = second.blocks.iter().zip(&first.blocks).filter(|(new, old)| new.key != old.key).count();
     assert_eq!(second.blocks.len(), first.blocks.len());
     assert_eq!(changed, 1, "One inserted row changed more than its own block");
-    assert!(second.blocks.iter().zip(&first.blocks).all(|(new, old)| (new.key == old.key) == (new.sha256 == old.sha256)));
+    assert!(
+        second.blocks.iter().zip(&first.blocks).all(|(new, old)| (new.key == old.key) == (new.sha256 == old.sha256))
+    );
 
     let lost = &second.blocks[2];
     client.delete_object().bucket(&bucket).key(format!("{}/{}", lost.encryption_scope, lost.key)).send().await?;
-    writer.write(|tx| {
-        tx.execute("INSERT INTO writes VALUES (2)", [])?;
-        Ok(())
-    }).await?;
+    writer
+        .write(|tx| {
+            tx.execute("INSERT INTO writes VALUES (2)", [])?;
+            Ok(())
+        })
+        .await?;
     writer.snapshot().await?;
     drop(writer);
 
@@ -1186,7 +1252,10 @@ impl Intercept for CountSegmentReads {
     }
 
     fn read_before_transmit(
-        &self, context: &BeforeTransmitInterceptorContextRef<'_>, _: &RuntimeComponents, _: &mut ConfigBag,
+        &self,
+        context: &BeforeTransmitInterceptorContextRef<'_>,
+        _: &RuntimeComponents,
+        _: &mut ConfigBag,
     ) -> std::result::Result<(), BoxError> {
         if reads_segment(context.request().method(), context.request().uri()) {
             let now = self.0.0.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1196,7 +1265,10 @@ impl Intercept for CountSegmentReads {
     }
 
     fn read_after_execution(
-        &self, context: &FinalizerInterceptorContextRef<'_>, _: &RuntimeComponents, _: &mut ConfigBag,
+        &self,
+        context: &FinalizerInterceptorContextRef<'_>,
+        _: &RuntimeComponents,
+        _: &mut ConfigBag,
     ) -> std::result::Result<(), BoxError> {
         if context.request().is_some_and(|request| reads_segment(request.method(), request.uri())) {
             self.0.0.fetch_sub(1, Ordering::SeqCst);
@@ -1216,22 +1288,31 @@ async fn a_cold_open_reads_the_log_together_and_ignores_segments_outside_the_cha
     let client = Client::from_conf(config.interceptor(CountSegmentReads(Arc::clone(&reads))).build());
     let folder = Uuid::new_v4().simple().to_string();
     let repository = Repository::in_folder(
-        client.clone(), bucket.clone(), &folder,
-        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")), Duration::from_secs(60),
+        client.clone(),
+        bucket.clone(),
+        &folder,
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
+        Duration::from_secs(60),
     )?;
     let mut writer = Writer::create(repository.clone(), &seed_path, &root.0.join("writer/database.sqlite")).await?;
     let first = rows(&writer)?.len() as i64 + 1;
     for value in 0..12 {
-        writer.write(|tx| {
-            tx.execute("INSERT INTO writes VALUES (?1)", [first + value])?;
-            Ok(())
-        }).await?;
+        writer
+            .write(|tx| {
+                tx.execute("INSERT INTO writes VALUES (?1)", [first + value])?;
+                Ok(())
+            })
+            .await?;
     }
     drop(writer);
     for sequence in [3, 12, 13] {
-        client.put_object().bucket(&bucket)
+        client
+            .put_object()
+            .bucket(&bucket)
             .key(format!("{folder}/segments/{sequence:020}-{}", Uuid::new_v4().simple()))
-            .body(b"an interrupted upload".to_vec().into()).send().await?;
+            .body(b"an interrupted upload".to_vec().into())
+            .send()
+            .await?;
     }
 
     let successor = Writer::recover(repository, &root.0.join("next.sqlite"), HeadClaim::Startup).await?;
@@ -1257,14 +1338,20 @@ async fn a_sweep_keeps_what_the_head_and_the_points_can_restore() -> Result<()> 
     let (client, bucket) = store()?;
     let folder = Uuid::new_v4().simple().to_string();
     let repository = Repository::in_folder(
-        client.clone(), bucket.clone(), &folder,
-        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")), Duration::from_secs(60),
+        client.clone(),
+        bucket.clone(),
+        &folder,
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
+        Duration::from_secs(60),
     )?;
     let listed = || async {
         let page = client.list_objects_v2().bucket(&bucket).prefix(format!("{folder}/")).send().await?;
-        Ok::<_, anyhow::Error>(page.contents().iter()
-            .filter_map(|object| Some(object.key()?.strip_prefix(&format!("{folder}/"))?.to_owned()))
-            .collect::<std::collections::BTreeSet<_>>())
+        Ok::<_, anyhow::Error>(
+            page.contents()
+                .iter()
+                .filter_map(|object| Some(object.key()?.strip_prefix(&format!("{folder}/"))?.to_owned()))
+                .collect::<std::collections::BTreeSet<_>>(),
+        )
     };
     let add = |tx: &rusqlite::Transaction<'_>, value: i64| {
         tx.execute("INSERT INTO writes VALUES (?1)", [value])?;
@@ -1343,12 +1430,17 @@ async fn an_app_cut_names_an_upload_where_the_app_serves_it() -> Result<()> {
     let (client, bucket) = store()?;
     let app = Uuid::new_v4().simple().to_string();
     let repository = Repository::in_folder(
-        client.clone(), bucket.clone(), &format!("{app}/data"),
-        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")), Duration::from_secs(60),
+        client.clone(),
+        bucket.clone(),
+        &format!("{app}/data"),
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
+        Duration::from_secs(60),
     )?;
     let listed = || async {
         let page = client.list_objects_v2().bucket(&bucket).prefix(format!("{app}/")).send().await?;
-        Ok::<_, anyhow::Error>(page.contents().iter().filter_map(|object| object.key()).map(str::to_owned).collect::<Vec<_>>())
+        Ok::<_, anyhow::Error>(
+            page.contents().iter().filter_map(|object| object.key()).map(str::to_owned).collect::<Vec<_>>(),
+        )
     };
     // Two blocks, so a range in the middle of the object is read too.
     let bytes = (0..5 * 1024 * 1024u32).map(|index| (index % 251) as u8).collect::<Vec<_>>();
@@ -1381,7 +1473,11 @@ async fn an_app_cut_names_an_upload_where_the_app_serves_it() -> Result<()> {
     initial.mark_app_cut_ready().await?;
     let database = Database::open_recovered(initial).await?;
     let stored = listed().await?;
-    assert_eq!(stored.iter().filter(|key| key.contains("/app-data/")).count(), 1, "Only konae.json is a block: {stored:?}");
+    assert_eq!(
+        stored.iter().filter(|key| key.contains("/app-data/")).count(),
+        1,
+        "Only konae.json is a block: {stored:?}"
+    );
 
     let kept = repository.capture_confirmed_head().await?;
     let history = repository.inventory_confirmed_head(&kept).await?;
@@ -1417,8 +1513,13 @@ async fn an_app_cut_names_an_upload_where_the_app_serves_it() -> Result<()> {
     let error = repository.inventory_confirmed_head(&kept).await.unwrap_err();
     assert!(format!("{error:#}").contains("is missing"), "{error:#}");
 
-    let damaged = history.objects().into_iter().filter(|object| object.key.starts_with("files/"))
-        .map(|object| envelopes[&object.key].clone()).next().context("The copy has no upload.")?;
+    let damaged = history
+        .objects()
+        .into_iter()
+        .filter(|object| object.key.starts_with("files/"))
+        .map(|object| envelopes[&object.key].clone())
+        .next()
+        .context("The copy has no upload.")?;
     let saved = repository.clone().for_saved_history(&history, envelopes)?;
     saved.materialize_confirmed_app_cut(&history, &root.0.join("from-copy")).await?;
     assert_eq!(std::fs::read(root.0.join("from-copy").join(&path))?, bytes);
@@ -1435,8 +1536,7 @@ async fn confirmed_history_rejects_damaged_and_missing_wal_objects() -> Result<(
     seed(&seed_path)?;
     let id = Uuid::new_v4().simple().to_string();
     let repository = repository(&id)?;
-    let mut writer =
-        Writer::create(repository.clone(), &seed_path, &root.0.join("db.sqlite")).await?;
+    let mut writer = Writer::create(repository.clone(), &seed_path, &root.0.join("db.sqlite")).await?;
     writer
         .write(|tx| {
             tx.execute("INSERT INTO writes VALUES (1)", [])?;
@@ -1444,10 +1544,7 @@ async fn confirmed_history_rejects_damaged_and_missing_wal_objects() -> Result<(
         })
         .await?;
     let history = repository.confirmed_history().await?;
-    let segment = history
-        .wal_segments
-        .first()
-        .context("The confirmed history had no WAL segment.")?;
+    let segment = history.wal_segments.first().context("The confirmed history had no WAL segment.")?;
     let (client, bucket) = store()?;
     let key = format!("sqlite-wal/v1/{id}/{}", segment.object.key);
     let mut damaged = repository.read_confirmed_object(&segment.object).await?;
@@ -1457,38 +1554,13 @@ async fn confirmed_history_rejects_damaged_and_missing_wal_objects() -> Result<(
         &segment.object.key,
         damaged,
     )?;
-    client
-        .put_object()
-        .bucket(&bucket)
-        .key(&key)
-        .body(encrypted.into())
-        .send()
-        .await?;
-    let error = repository
-        .confirmed_history()
-        .await
-        .err()
-        .context("A changed WAL segment was accepted.")?;
-    assert!(
-        format!("{error:#}").contains("checksum differs"),
-        "{error:#}"
-    );
+    client.put_object().bucket(&bucket).key(&key).body(encrypted.into()).send().await?;
+    let error = repository.confirmed_history().await.err().context("A changed WAL segment was accepted.")?;
+    assert!(format!("{error:#}").contains("checksum differs"), "{error:#}");
 
-    client
-        .delete_object()
-        .bucket(&bucket)
-        .key(&key)
-        .send()
-        .await?;
-    let error = repository
-        .confirmed_history()
-        .await
-        .err()
-        .context("A missing WAL segment was accepted.")?;
-    assert_eq!(
-        error.root_cause().to_string(),
-        format!("Durable database object {} is missing.", segment.object.key)
-    );
+    client.delete_object().bucket(&bucket).key(&key).send().await?;
+    let error = repository.confirmed_history().await.err().context("A missing WAL segment was accepted.")?;
+    assert_eq!(error.root_cause().to_string(), format!("Durable database object {} is missing.", segment.object.key));
     Ok(())
 }
 
@@ -1516,13 +1588,11 @@ async fn a_business_commit_and_app_cut_share_one_head_cas() -> Result<()> {
             }),
             1,
             &permissions,
-).await?;
-    let database = Database::create_with_app_cut(
-        repository.clone(),
-        seed_path,
-        root.0.join("first/database.sqlite"),
-        first_cut,
-).await?;
+        )
+        .await?;
+    let database =
+        Database::create_with_app_cut(repository.clone(), seed_path, root.0.join("first/database.sqlite"), first_cut)
+            .await?;
     let initial = database.app_cut_ref().await?.context("Initial app cut was not published.")?;
     assert_eq!((initial.sequence, initial.published_revision), (0, 1));
 
@@ -1539,15 +1609,22 @@ async fn a_business_commit_and_app_cut_share_one_head_cas() -> Result<()> {
             }),
             2,
             &permissions,
-).await?;
+        )
+        .await?;
     let oversized = root.0.join("oversized-cut");
     let error = repository
         .materialize_prepared_with_limit(&second_cut, &oversized, 1)
-.await.err().context("A cut larger than its staging budget was accepted.")?;
+        .await
+        .err()
+        .context("A cut larger than its staging budget was accepted.")?;
     assert!(error.to_string().contains("staging limit"), "{error:#}");
     assert!(!oversized.exists());
-    database.write_with_app_cut(second_cut, |transaction| { transaction.execute("INSERT INTO writes VALUES (2)", [])?;
-            Ok(()) }).await?;
+    database
+        .write_with_app_cut(second_cut, |transaction| {
+            transaction.execute("INSERT INTO writes VALUES (2)", [])?;
+            Ok(())
+        })
+        .await?;
     let published = database.app_cut_ref().await?.context("Committed app cut is missing.")?;
     assert_eq!((published.sequence, published.published_revision), (1, 2));
     drop(database);
@@ -1568,14 +1645,15 @@ async fn a_local_reader_can_verify_before_a_waiting_write() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
     seed(&seed_path)?;
-    let database = Database::create(
-        repository(&Uuid::new_v4().simple().to_string())?,
-        seed_path,
-        root.0.join("database.sqlite"),
-).await?;
+    let database =
+        Database::create(repository(&Uuid::new_v4().simple().to_string())?, seed_path, root.0.join("database.sqlite"))
+            .await?;
 
     let read = database.begin_local_read().await;
-    let write = database.write(|transaction| { transaction.execute("INSERT INTO writes VALUES (1)", [])?; Ok(()) });
+    let write = database.write(|transaction| {
+        transaction.execute("INSERT INTO writes VALUES (1)", [])?;
+        Ok(())
+    });
     tokio::pin!(write);
     assert!(tokio::time::timeout(Duration::from_millis(50), &mut write).await.is_err());
     tokio::time::timeout(Duration::from_secs(5), database.verify_read_response()).await??;
@@ -1587,8 +1665,7 @@ async fn a_local_reader_can_verify_before_a_waiting_write() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
-async fn a_guarded_external_commit_cannot_be_snapshotted_or_read_before_publication() -> Result<()>
-{
+async fn a_guarded_external_commit_cannot_be_snapshotted_or_read_before_publication() -> Result<()> {
     let root = Scratch::new()?;
     let id = Uuid::new_v4().simple().to_string();
     let (client, bucket) = store()?;
@@ -1604,8 +1681,12 @@ async fn a_guarded_external_commit_cannot_be_snapshotted_or_read_before_publicat
     Connection::open(&seed_path)?.execute_batch("CREATE TABLE large(payload BLOB);")?;
     let database_path = root.0.join("database.sqlite");
     let database = Database::create(repository, seed_path, database_path.clone()).await?;
-    database.write(|transaction| { transaction.execute("INSERT INTO large(payload) VALUES (zeroblob(35651584))", [])?;
-            Ok(()) }).await?;
+    database
+        .write(|transaction| {
+            transaction.execute("INSERT INTO large(payload) VALUES (zeroblob(35651584))", [])?;
+            Ok(())
+        })
+        .await?;
     let guard = database.begin_external_commit().await?;
 
     let external = external_connection(&database_path)?;
@@ -1618,7 +1699,12 @@ async fn a_guarded_external_commit_cannot_be_snapshotted_or_read_before_publicat
     database.maintain().await?;
     assert!(
         database
-.read(|connection| Ok(connection.query_row("SELECT length(payload) FROM large", [], |row| row.get::<_, i64>(0))?)).await.is_err());
+            .read(|connection| Ok(
+                connection.query_row("SELECT length(payload) FROM large", [], |row| row.get::<_, i64>(0))?
+            ))
+            .await
+            .is_err()
+    );
     let sequence = database.confirm_external_commit(frames, None).await?;
     assert_eq!(database.confirm_external_commits(vec![]).await?, sequence);
     let mut followup = Vec::new();
@@ -1632,7 +1718,10 @@ async fn a_guarded_external_commit_cannot_be_snapshotted_or_read_before_publicat
     assert_eq!(sequence, 2);
     assert_eq!(
         database
-.read(|connection| Ok(connection.query_row("SELECT count(*) FROM large", [], |row| row.get::<_, i64>(0))?)).await?, 4);
+            .read(|connection| Ok(connection.query_row("SELECT count(*) FROM large", [], |row| row.get::<_, i64>(0))?))
+            .await?,
+        4
+    );
     Ok(())
 }
 
@@ -1654,7 +1743,10 @@ async fn verify_external_commit_batch(fail_later_head: bool) -> Result<()> {
     let (client, bucket) = store()?;
     let writer_client = if fail_later_head {
         let (config, _) = s3_config()?;
-        Client::from_conf(config.interceptor(StopLaterHead::default()).build()) } else { client.clone() };
+        Client::from_conf(config.interceptor(StopLaterHead::default()).build())
+    } else {
+        client.clone()
+    };
     let key = Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret"));
     let lease = Duration::from_secs(30);
     let repository = Repository::new(writer_client, bucket.clone(), &id, key.clone(), lease)?;
@@ -1679,13 +1771,17 @@ async fn verify_external_commit_batch(fail_later_head: bool) -> Result<()> {
         assert_eq!(error.to_string(), "Durable database head was not published by this writer.");
         assert!(!database.is_ready_for_read());
         assert!(database.sequence().await.is_err());
-        &[1, 2] } else { assert_eq!(result?, 3);
-        &[1, 2, 3] };
+        &[1, 2]
+    } else {
+        assert_eq!(result?, 3);
+        &[1, 2, 3]
+    };
     drop(external);
     drop(database);
     assert_eq!(guard.confirm_commits(vec![]).await.unwrap_err().to_string(), "Durable database is unavailable.");
 
-    let listed = client.list_objects_v2().bucket(&bucket).prefix(format!("sqlite-wal/v1/{id}/segments/")).send().await?;
+    let listed =
+        client.list_objects_v2().bucket(&bucket).prefix(format!("sqlite-wal/v1/{id}/segments/")).send().await?;
     assert_eq!(listed.contents().len(), 2);
 
     let recovery = Repository::new(client, bucket, &id, key, lease)?;
@@ -1722,13 +1818,7 @@ impl Intercept for CountHeadGets {
 fn counting_repository(name: &str, lease: Duration, gets: &Arc<AtomicU64>) -> Result<Repository> {
     let (config, bucket) = s3_config()?;
     let client = Client::from_conf(config.interceptor(CountHeadGets(Arc::clone(gets))).build());
-    Repository::new(
-        client,
-        bucket,
-        name,
-        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
-        lease,
-    )
+    Repository::new(client, bucket, name, Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")), lease)
 }
 
 #[tokio::test]
@@ -1787,10 +1877,14 @@ async fn a_replaced_head_fails_the_next_read_inside_the_margin() -> Result<()> {
     let mut writer = hold_clock(Writer::create(repository, &seed_path, &root.0.join("holder.sqlite"))).await?;
     hold_clock(writer.write(|transaction| {
         transaction.execute("INSERT INTO writes VALUES (1)", [])?;
-        Ok(()) })).await?;
+        Ok(())
+    }))
+    .await?;
     gets.store(0, Ordering::Relaxed);
-    let seen: i64 = hold_clock(writer.read_confirmed(|connection| {
-        Ok(connection.query_row("SELECT id FROM writes", [], |row| row.get(0))?) })).await?;
+    let seen: i64 = hold_clock(
+        writer.read_confirmed(|connection| Ok(connection.query_row("SELECT id FROM writes", [], |row| row.get(0))?)),
+    )
+    .await?;
     assert_eq!(seen, 1);
     assert_eq!(gets.load(Ordering::Relaxed), 0);
 
@@ -1799,7 +1893,8 @@ async fn a_replaced_head_fails_the_next_read_inside_the_margin() -> Result<()> {
         counting_repository(&id, lease, &gets)?,
         &root.0.join("takeover.sqlite"),
         HeadClaim::WhenFree,
-)).await?;
+    ))
+    .await?;
     gets.store(0, Ordering::Relaxed);
     hold_clock(writer.read_confirmed(|_| Ok(()))).await?;
     assert_eq!(gets.load(Ordering::Relaxed), 0, "the holder fetched the head while its local lease was still fresh");
@@ -1809,9 +1904,9 @@ async fn a_replaced_head_fails_the_next_read_inside_the_margin() -> Result<()> {
     for _ in 0..steps {
         tokio::time::advance(Duration::from_millis(500)).await;
         match hold_clock(writer.read_confirmed(|_| Ok(()))).await {
-            Ok(()) => ensure!(
-                gets.load(Ordering::Relaxed) == 0,
-                "A read fetched the head and still succeeded."), Err(error) => { failure = Some(error);
+            Ok(()) => ensure!(gets.load(Ordering::Relaxed) == 0, "A read fetched the head and still succeeded."),
+            Err(error) => {
+                failure = Some(error);
                 break;
             }
         }
@@ -1830,27 +1925,42 @@ async fn a_startup_claim_takes_a_live_lease_and_keeps_confirmed_rows() -> Result
     seed(&seed_path)?;
     let id = Uuid::new_v4().simple().to_string();
     let mut holder = Writer::create(repository(&id)?, &seed_path, &root.0.join("holder.sqlite")).await?;
-    holder.write(|transaction| { transaction.execute("INSERT INTO writes VALUES (1)", [])?;
-            Ok(()) }).await?;
+    holder
+        .write(|transaction| {
+            transaction.execute("INSERT INTO writes VALUES (1)", [])?;
+            Ok(())
+        })
+        .await?;
 
     let mut startup = Writer::recover(repository(&id)?, &root.0.join("startup.sqlite"), HeadClaim::Startup).await?;
-    let write = holder.write(|transaction| { transaction.execute("INSERT INTO writes VALUES (2)", [])?;
-            Ok(()) }).await;
+    let write = holder
+        .write(|transaction| {
+            transaction.execute("INSERT INTO writes VALUES (2)", [])?;
+            Ok(())
+        })
+        .await;
     let failure = write.unwrap_err();
     assert!(failure.to_string().contains("not published by this writer"), "{failure:#}");
     assert!(holder.renew().await.is_err());
     assert!(holder.read_confirmed(|_| Ok(())).await.is_err());
-    startup.write(|transaction| { transaction.execute("INSERT INTO writes VALUES (3)", [])?;
-            Ok(()) }).await?;
+    startup
+        .write(|transaction| {
+            transaction.execute("INSERT INTO writes VALUES (3)", [])?;
+            Ok(())
+        })
+        .await?;
     drop(holder);
     drop(startup);
     std::thread::sleep(LEASE + Duration::from_secs(1));
 
-    let mut recovered = Writer::recover(repository(&id)?, &root.0.join("recovered.sqlite"), HeadClaim::WhenFree).await?;
+    let mut recovered =
+        Writer::recover(repository(&id)?, &root.0.join("recovered.sqlite"), HeadClaim::WhenFree).await?;
     let seen: Vec<i64> = recovered
         .read_confirmed(|connection| {
             let mut query = connection.prepare("SELECT id FROM writes ORDER BY id")?;
-            Ok(query.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?) }).await?;
+            Ok(query.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await?;
     assert_eq!(seen, vec![1, 3]);
     Ok(())
 }
@@ -1900,17 +2010,24 @@ async fn an_idle_app_revalidates_without_renewing_and_claims_on_its_next_write()
     let fail_get = Arc::new(AtomicBool::new(false));
     let failed_gets = Arc::new(AtomicU64::new(0));
     let (config, bucket) = s3_config()?;
-    let client = Client::from_conf(config.interceptor(FailHeadCalls {
-        fail_put: Arc::new(AtomicBool::new(false)),
-        fail_get: fail_get.clone(),
-        failed_puts: Arc::new(AtomicU64::new(0)),
-        failed_gets: failed_gets.clone(),
-    }).build());
+    let client = Client::from_conf(
+        config
+            .interceptor(FailHeadCalls {
+                fail_put: Arc::new(AtomicBool::new(false)),
+                fail_get: fail_get.clone(),
+                failed_puts: Arc::new(AtomicU64::new(0)),
+                failed_gets: failed_gets.clone(),
+            })
+            .build(),
+    );
     let repository = Repository::new(
-        client.clone(), bucket.clone(), &id,
+        client.clone(),
+        bucket.clone(),
+        &id,
         Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
         LEASE,
-    )?.for_app_volume(Some(Uuid::new_v4()), Duration::from_secs(5))?;
+    )?
+    .for_app_volume(Some(Uuid::new_v4()), Duration::from_secs(5))?;
     let database = Database::create(repository, seed_path, root.0.join("idle.sqlite")).await?;
     let head_key = format!("sqlite-wal/v1/{id}/head");
     let head_etag = || async {
@@ -1925,15 +2042,18 @@ async fn an_idle_app_revalidates_without_renewing_and_claims_on_its_next_write()
     assert!(failed_gets.load(Ordering::Acquire) > 0);
     fail_get.store(false, Ordering::Release);
 
-    assert_eq!(database.read(|db| Ok(db.query_row(
-        "SELECT COUNT(*) FROM writes", [], |row| row.get::<_, i64>(0),
-    )?)).await?, 0);
+    assert_eq!(
+        database.read(|db| Ok(db.query_row("SELECT COUNT(*) FROM writes", [], |row| row.get::<_, i64>(0),)?)).await?,
+        0
+    );
     assert_eq!(head_etag().await?, before, "idling and reads changed the head");
 
-    database.write(|tx| {
-        tx.execute("INSERT INTO writes VALUES (21)", [])?;
-        Ok(())
-    }).await?;
+    database
+        .write(|tx| {
+            tx.execute("INSERT INTO writes VALUES (21)", [])?;
+            Ok(())
+        })
+        .await?;
     assert_ne!(head_etag().await?, before);
     assert_eq!(database.sequence().await?, 1);
     Ok(())
@@ -1974,14 +2094,8 @@ async fn transient_head_renewal_failure_recovers_before_lease_expires() -> Resul
     fail_put.store(true, Ordering::Release);
     fail_get.store(true, Ordering::Release);
     tokio::time::sleep(Duration::from_millis(4200)).await;
-    assert!(
-        failed_puts.load(Ordering::Relaxed) >= 1,
-        "expected heartbeat renewal to hit the injected PUT failure"
-    );
-    assert!(
-        database.is_ready_for_read(),
-        "transient renewal failure poisoned the database before lease expiry"
-    );
+    assert!(failed_puts.load(Ordering::Relaxed) >= 1, "expected heartbeat renewal to hit the injected PUT failure");
+    assert!(database.is_ready_for_read(), "transient renewal failure poisoned the database before lease expiry");
 
     fail_put.store(false, Ordering::Release);
     fail_get.store(false, Ordering::Release);
@@ -1996,9 +2110,8 @@ async fn transient_head_renewal_failure_recovers_before_lease_expires() -> Resul
             Ok(())
         })
         .await?;
-    let seen: i64 = database
-        .read(|connection| Ok(connection.query_row("SELECT id FROM writes", [], |row| row.get(0))?))
-        .await?;
+    let seen: i64 =
+        database.read(|connection| Ok(connection.query_row("SELECT id FROM writes", [], |row| row.get(0))?)).await?;
     assert_eq!(seen, 42);
     Ok(())
 }
@@ -2038,10 +2151,7 @@ async fn transient_verify_lease_failure_does_not_poison_external_writer() -> Res
     fail_get.store(true, Ordering::Release);
     assert!(database.begin_external_commit().await.is_err());
     assert!(failed_gets.load(Ordering::Relaxed) >= 1);
-    assert!(
-        database.is_ready_for_read(),
-        "transient GET error during begin_external_commit poisoned the database"
-    );
+    assert!(database.is_ready_for_read(), "transient GET error during begin_external_commit poisoned the database");
 
     fail_get.store(false, Ordering::Release);
     let guard = database.begin_external_commit().await?;
@@ -2079,14 +2189,8 @@ async fn replaced_head_poisons_database_on_next_maintenance() -> Result<()> {
     })
     .await
     .expect("old writer did not stop within one lease after takeover");
-    assert!(
-        !holder.is_ready_for_read(),
-        "replaced head did not poison the old writer"
-    );
-    assert!(
-        holder.is_stopped(),
-        "replaced head did not stop the old writer permanently"
-    );
+    assert!(!holder.is_ready_for_read(), "replaced head did not poison the old writer");
+    assert!(holder.is_stopped(), "replaced head did not stop the old writer permanently");
     assert!(holder.read(|_| Ok(())).await.is_err());
     Ok(())
 }
@@ -2126,14 +2230,8 @@ async fn expired_lease_reclaims_automatically_when_s3_returns_unchanged() -> Res
     fail_put.store(true, Ordering::Release);
     fail_get.store(true, Ordering::Release);
     tokio::time::sleep(Duration::from_millis(3600)).await;
-    assert!(
-        !database.is_ready_for_read(),
-        "expired lease must refuse reads during S3 outage"
-    );
-    assert!(
-        !database.is_stopped(),
-        "temporary S3 outage must enter safe reclaim mode instead of permanently stopping"
-    );
+    assert!(!database.is_ready_for_read(), "expired lease must refuse reads during S3 outage");
+    assert!(!database.is_stopped(), "temporary S3 outage must enter safe reclaim mode instead of permanently stopping");
     assert!(database.read(|_| Ok(())).await.is_err());
 
     fail_put.store(false, Ordering::Release);
@@ -2144,19 +2242,15 @@ async fn expired_lease_reclaims_automatically_when_s3_returns_unchanged() -> Res
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(
-        database.is_ready_for_read(),
-        "database did not reclaim its unchanged S3 writer lease after outage ended"
-    );
+    assert!(database.is_ready_for_read(), "database did not reclaim its unchanged S3 writer lease after outage ended");
     database
         .write(|transaction| {
             transaction.execute("INSERT INTO writes VALUES (77)", [])?;
             Ok(())
         })
         .await?;
-    let seen: i64 = database
-        .read(|connection| Ok(connection.query_row("SELECT id FROM writes", [], |row| row.get(0))?))
-        .await?;
+    let seen: i64 =
+        database.read(|connection| Ok(connection.query_row("SELECT id FROM writes", [], |row| row.get(0))?)).await?;
     assert_eq!(seen, 77);
     Ok(())
 }
@@ -2219,10 +2313,7 @@ async fn expired_lease_stops_permanently_when_another_kernel_took_over() -> Resu
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(
-        holder.is_stopped(),
-        "old writer did not stop permanently after another Kernel took over"
-    );
+    assert!(holder.is_stopped(), "old writer did not stop permanently after another Kernel took over");
     assert!(!holder.is_ready_for_read());
     takeover.renew().await?;
     assert_eq!(rows(&takeover)?, vec![99]);
@@ -2238,10 +2329,10 @@ fn write_app_marker(root: &Path, app_id: &str, marker: &str) -> Result<()> {
 
 #[path = "durable_sqlite/cache.rs"]
 mod cache;
-#[path = "durable_sqlite/inline.rs"]
-mod inline;
 #[path = "durable_sqlite/commit_claim.rs"]
 mod commit_claim;
+#[path = "durable_sqlite/inline.rs"]
+mod inline;
 
 #[tokio::test]
 #[ignore = "requires an empty bucket from tests/smoke/with-rustfs.py"]
@@ -2251,10 +2342,13 @@ async fn installation_reads_cannot_extend_a_lease_or_follow_a_new_owner() -> Res
     seed(&seed_path)?;
     let (client, bucket) = store()?;
     let repo = Repository::new(
-        client.clone(), bucket.clone(), "installation",
+        client.clone(),
+        bucket.clone(),
+        "installation",
         Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
         Duration::from_secs(3),
-    )?.for_installation(Duration::from_secs(1))?;
+    )?
+    .for_installation(Duration::from_secs(1))?;
     let db = Database::create(repo.clone(), seed_path, root.0.join("first.sqlite")).await?;
     let etag = || async {
         let response = client.head_object().bucket(&bucket).key("sqlite-wal/v1/installation/head").send().await?;
@@ -2267,7 +2361,8 @@ async fn installation_reads_cannot_extend_a_lease_or_follow_a_new_owner() -> Res
     db.write(|tx| {
         tx.execute("INSERT INTO writes VALUES(1)", [])?;
         Ok(())
-    }).await?;
+    })
+    .await?;
     assert_ne!(initial, etag().await?);
     let replacement = repo.claim_at_startup().await?;
     assert_eq!(replacement.sequence(), 1);
@@ -2287,19 +2382,26 @@ async fn an_expired_installation_shares_a_head_check_and_cannot_write_after_a_ta
     let fail_get = Arc::new(AtomicBool::new(false));
     let failed_gets = Arc::new(AtomicU64::new(0));
     let (config, bucket) = s3_config()?;
-    let client = Client::from_conf(config.interceptor(FailHeadCalls {
-        fail_put: Arc::new(AtomicBool::new(false)),
-        fail_get: fail_get.clone(),
-        failed_puts: Arc::new(AtomicU64::new(0)),
-        failed_gets: failed_gets.clone(),
-    }).build());
+    let client = Client::from_conf(
+        config
+            .interceptor(FailHeadCalls {
+                fail_put: Arc::new(AtomicBool::new(false)),
+                fail_get: fail_get.clone(),
+                failed_puts: Arc::new(AtomicU64::new(0)),
+                failed_gets: failed_gets.clone(),
+            })
+            .build(),
+    );
     let bucket = format!("{bucket}-{}", Uuid::new_v4().simple());
     client.create_bucket().bucket(&bucket).send().await?;
     let repo = Repository::new(
-        client, bucket, "installation",
+        client,
+        bucket,
+        "installation",
         Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
         Duration::from_secs(4),
-    )?.for_installation(Duration::from_secs(2))?;
+    )?
+    .for_installation(Duration::from_secs(2))?;
     let db = Database::create(repo.clone(), seed_path, root.0.join("first.sqlite")).await?;
     tokio::time::sleep(Duration::from_millis(4300)).await;
     db.verify_reader().await?;
@@ -2313,10 +2415,14 @@ async fn an_expired_installation_shares_a_head_check_and_cannot_write_after_a_ta
 
     let mut replacement = repo.claim_at_startup().await?;
     db.verify_reader().await?;
-    assert!(db.write(|tx| {
-        tx.execute("INSERT INTO writes VALUES(1)", [])?;
-        Ok(())
-    }).await.is_err());
+    assert!(
+        db.write(|tx| {
+            tx.execute("INSERT INTO writes VALUES(1)", [])?;
+            Ok(())
+        })
+        .await
+        .is_err()
+    );
     repo.verify_lease(&mut replacement).await?;
     assert_eq!(replacement.sequence(), 0);
     Ok(())
@@ -2330,23 +2436,34 @@ async fn a_failed_publication_cannot_restore_over_a_successor() -> Result<()> {
     seed(&seed_path)?;
     let fail_put = Arc::new(AtomicBool::new(false));
     let (config, bucket) = s3_config()?;
-    let client = Client::from_conf(config.interceptor(FailHeadCalls {
-        fail_put: fail_put.clone(),
-        fail_get: Arc::new(AtomicBool::new(false)),
-        failed_puts: Arc::new(AtomicU64::new(0)),
-        failed_gets: Arc::new(AtomicU64::new(0)),
-    }).build());
+    let client = Client::from_conf(
+        config
+            .interceptor(FailHeadCalls {
+                fail_put: fail_put.clone(),
+                fail_get: Arc::new(AtomicBool::new(false)),
+                failed_puts: Arc::new(AtomicU64::new(0)),
+                failed_gets: Arc::new(AtomicU64::new(0)),
+            })
+            .build(),
+    );
     let repo = Repository::new(
-        client, bucket, &Uuid::new_v4().simple().to_string(),
+        client,
+        bucket,
+        &Uuid::new_v4().simple().to_string(),
         Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
         Duration::from_secs(15),
-    )?.for_app_volume(Some(Uuid::new_v4()), Duration::from_secs(1))?;
+    )?
+    .for_app_volume(Some(Uuid::new_v4()), Duration::from_secs(1))?;
     let db = Database::create(repo.clone(), seed_path, root.0.join("first.sqlite")).await?;
     fail_put.store(true, Ordering::Release);
-    assert!(db.write(|tx| {
-        tx.execute("INSERT INTO writes VALUES(1)", [])?;
-        Ok(())
-    }).await.is_err());
+    assert!(
+        db.write(|tx| {
+            tx.execute("INSERT INTO writes VALUES(1)", [])?;
+            Ok(())
+        })
+        .await
+        .is_err()
+    );
     assert!(db.needs_restore());
     assert!(db.read(|_| Ok(())).await.is_err());
     assert!(db.restore_confirmed().await.is_err());
@@ -2356,7 +2473,8 @@ async fn a_failed_publication_cannot_restore_over_a_successor() -> Result<()> {
         while !db.is_stopped() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    }).await?;
+    })
+    .await?;
     assert!(db.restore_confirmed().await.is_err());
     assert!(db.is_stopped());
     repo.verify_lease(&mut successor).await?;

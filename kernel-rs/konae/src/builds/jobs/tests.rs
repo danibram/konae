@@ -51,11 +51,13 @@ fn concurrent_admission_replays_after_database_reopen() -> Result<()> {
             let db = Connection::open(&path)?;
             db.busy_timeout(Duration::from_secs(5))?;
             barrier.wait();
-            enqueue(&db, "one", "app", "request") };
+            enqueue(&db, "one", "app", "request")
+        };
         let (first, second) = std::thread::scope(|scope| {
             let first = scope.spawn(admit);
             let second = scope.spawn(admit);
-            (first.join().unwrap(), second.join().unwrap()) });
+            (first.join().unwrap(), second.join().unwrap())
+        });
         let id = first?;
         assert_eq!(id, second?);
         let db = Connection::open(&path)?;
@@ -69,7 +71,8 @@ fn concurrent_admission_replays_after_database_reopen() -> Result<()> {
         let lease = claim_required(&db)?;
         assert_eq!(lease.build_id, id);
         assert!(claim(&db)?.is_none());
-        Ok(()) };
+        Ok(())
+    };
     let result = run();
     std::fs::remove_dir_all(&root)?;
     result
@@ -188,10 +191,16 @@ fn verified_result_registration_commits_or_rolls_back_with_terminal() -> Result<
     let id = &lease.build_id;
     let register = |tx: &Transaction<'_>| -> Result<Value> {
         tx.execute("INSERT INTO verified VALUES (?1)", [id])?;
-        Ok(json!({"buildRef": id, "artifactDigest":"verified-digest"})) };
+        Ok(json!({"buildRef": id, "artifactDigest":"verified-digest"}))
+    };
     let count = || -> Result<usize> { Ok(db.query_row("SELECT count(*) FROM verified", [], |row| row.get(0))?) };
-    assert!(finish_verified(&db, &lease, |tx| { register(tx)?;
-            Ok(json!({})) }).is_err());
+    assert!(
+        finish_verified(&db, &lease, |tx| {
+            register(tx)?;
+            Ok(json!({}))
+        })
+        .is_err()
+    );
     assert_eq!(count()?, 0);
     assert_eq!(read(&db, "one", "app", id, 0)?["state"], "running");
     assert!(finish(&db, &lease, "succeeded", "completed", &json!({})).is_err());
@@ -221,7 +230,11 @@ fn pages_resume_after_rotation_and_report_terminal_early() -> Result<()> {
     let db = database()?;
     let id = enqueue(&db, "one", "app", "request")?;
     let lease = claim_required(&db)?;
-    append(&db, &lease, &json!({ "kind":"diagnostic","phase":"web","severity":"error","code":"E","message":"fixture" }))?;
+    append(
+        &db,
+        &lease,
+        &json!({ "kind":"diagnostic","phase":"web","severity":"error","code":"E","message":"fixture" }),
+    )?;
     let chunk = "a".repeat(8 * 1024);
     for seq in 0..145 {
         let stream = if seq % 2 == 0 { "stdout" } else { "stderr" };

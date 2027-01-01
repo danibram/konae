@@ -1,7 +1,4 @@
-use std::{
-    collections::HashMap,
-    path::Path,
-};
+use std::{collections::HashMap, path::Path};
 
 use anyhow::Result;
 use konae_backup::sqlite_files::wal_sidecars;
@@ -77,7 +74,9 @@ fn put_moved_files_back(live: &Path, replaced: &Path) -> std::io::Result<()> {
 fn undone(failure: std::io::Error, undo: std::io::Result<()>) -> std::io::Error {
     match undo {
         Ok(()) => failure,
-        Err(undo) => std::io::Error::new(failure.kind(), format!("{failure}. The live database could not be put back: {undo}")),
+        Err(undo) => {
+            std::io::Error::new(failure.kind(), format!("{failure}. The live database could not be put back: {undo}"))
+        }
     }
 }
 
@@ -100,7 +99,8 @@ mod tests {
     fn a_swap_that_cannot_move_the_wal_keeps_its_commits() -> anyhow::Result<()> {
         let root = std::env::temp_dir().join(format!("konae-swap-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root)?;
-        let (live, staged, replaced) = (root.join("live.sqlite"), root.join("staged.sqlite"), root.join("replaced.sqlite"));
+        let (live, staged, replaced) =
+            (root.join("live.sqlite"), root.join("staged.sqlite"), root.join("replaced.sqlite"));
         let writer = Connection::open(&live)?;
         writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE notes(body TEXT); INSERT INTO notes VALUES('kept');")?;
         std::fs::write(&staged, b"staged")?;

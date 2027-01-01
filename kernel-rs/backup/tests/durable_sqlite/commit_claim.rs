@@ -33,7 +33,13 @@ impl Intercept for Requests {
     ) -> std::result::Result<(), BoxError> {
         let request = context.request();
         let path = request.uri().split('?').next().unwrap_or_default();
-        let object = if path.ends_with("/head") { "head" } else if path.contains("/segments/") { "segment" } else { "other" };
+        let object = if path.ends_with("/head") {
+            "head"
+        } else if path.contains("/segments/") {
+            "segment"
+        } else {
+            "other"
+        };
         let request = format!("{} {object}", request.method());
         let stalls = self.stalls.lock().unwrap().take_if(|stalled| *stalled == request).is_some();
         self.seen.lock().unwrap().push(request);
@@ -65,10 +71,12 @@ async fn open(repository: Repository, image: &Path) -> Result<Database> {
 }
 
 async fn insert(database: &Database, id: i64) -> Result<()> {
-    database.write(move |tx| {
-        tx.execute("INSERT INTO writes VALUES(?1)", [id])?;
-        Ok(())
-    }).await?;
+    database
+        .write(move |tx| {
+            tx.execute("INSERT INTO writes VALUES(?1)", [id])?;
+            Ok(())
+        })
+        .await?;
     Ok(())
 }
 
@@ -78,7 +86,8 @@ impl Lab {
         let lost_reply = Arc::new(LoseHeadResponse::default());
         let (config, bucket) = s3_config()?;
         let client = Client::from_conf(
-            config.interceptor(requests.clone()).interceptor(AfterPublish(lost_reply.clone())).build());
+            config.interceptor(requests.clone()).interceptor(AfterPublish(lost_reply.clone())).build(),
+        );
         let folder = format!("apps/{}/data", Uuid::new_v4().simple());
         let root = Scratch::new()?;
         let writer = inline::app_writer(&volume(client, bucket, &folder)?, &root).await?;
@@ -149,11 +158,17 @@ async fn a_small_commit_claims_or_renews_its_lease_in_the_same_put() -> Result<(
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
 async fn a_large_commit_claims_its_lease_before_it_uploads_a_segment() -> Result<()> {
     let mut lab = Lab::expired().await?;
-    lab.commit("BEGIN; INSERT INTO writes VALUES(2); CREATE TABLE payload AS SELECT randomblob(262144) AS bytes; COMMIT;").await?;
+    lab.commit(
+        "BEGIN; INSERT INTO writes VALUES(2); CREATE TABLE payload AS SELECT randomblob(262144) AS bytes; COMMIT;",
+    )
+    .await?;
     let requests = lab.requests.take();
     assert_eq!(requests.first().map(String::as_str), Some("PUT head"), "{requests:?}");
     assert_eq!(requests.last().map(String::as_str), Some("PUT head"), "{requests:?}");
-    assert!(requests[1..requests.len() - 1].iter().all(|request| request == "PUT segment") && requests.len() > 2, "{requests:?}");
+    assert!(
+        requests[1..requests.len() - 1].iter().all(|request| request == "PUT segment") && requests.len() > 2,
+        "{requests:?}"
+    );
     assert_eq!(lab.confirmed().await?, [1, 2]);
     Ok(())
 }
@@ -222,8 +237,12 @@ async fn a_delayed_claiming_put_and_its_recovery_agree_on_one_history() -> Resul
         guard.finish();
         assert!(database.read(|_| Ok(())).await.is_err(), "an unconfirmed row was served");
         let (etag, head) = delay.first.get().context("missing delayed commit")?;
-        let late = client.put_object().bucket(bucket).key(format!("{}/head", lab.folder))
-            .if_match(etag).body(head.clone().into());
+        let late = client
+            .put_object()
+            .bucket(bucket)
+            .key(format!("{}/head", lab.folder))
+            .if_match(etag)
+            .body(head.clone().into());
 
         let mut rows = vec![1, 2];
         if lands_before_recovery {
@@ -290,10 +309,13 @@ async fn an_app_cut_is_never_published_after_its_lease_expired() -> Result<()> {
     lab.requests.take();
 
     lab.requests.stop_the_process_past_its_lease_at("GET segment");
-    let published = lab.writer.write_with_app_cut(Some(cut), |tx| {
-        tx.execute("INSERT INTO writes VALUES(2)", [])?;
-        Ok(())
-    }).await;
+    let published = lab
+        .writer
+        .write_with_app_cut(Some(cut), |tx| {
+            tx.execute("INSERT INTO writes VALUES(2)", [])?;
+            Ok(())
+        })
+        .await;
     let requests = lab.requests.take();
     assert!(published.is_err(), "{requests:?}");
     assert!(requests.contains(&"GET segment".to_owned()), "{requests:?}");

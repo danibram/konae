@@ -17,10 +17,26 @@ pub(crate) enum ScheduleError {
 impl ScheduleError {
     pub(crate) fn diagnostic(self, name: &str, text: &str) -> (&'static str, String) {
         match self {
-            Self::Invalid => ("schedule.invalid", format!(r#"Action {name} has an invalid schedule. Declare "every" with minutes or hours, such as "15m" or "6h", or "daily" with a UTC time, such as "02:00"."#)),
-            Self::TooOften => ("schedule.too-often", format!(r#"Action {name} runs every {text}, more often than every 5 minutes. Use "5m" or longer."#)),
-            Self::TooRare => ("schedule.too-rare", format!(r#"Action {name} runs every {text}, less often than once a day. Use "daily" or a period of 24 hours or less."#)),
-            Self::DailyInvalid => ("schedule.daily-invalid", format!("Action {name} has an invalid daily time. Use HH:MM in UTC, from 00:00 to 23:59.")),
+            Self::Invalid => (
+                "schedule.invalid",
+                format!(
+                    r#"Action {name} has an invalid schedule. Declare "every" with minutes or hours, such as "15m" or "6h", or "daily" with a UTC time, such as "02:00"."#
+                ),
+            ),
+            Self::TooOften => (
+                "schedule.too-often",
+                format!(r#"Action {name} runs every {text}, more often than every 5 minutes. Use "5m" or longer."#),
+            ),
+            Self::TooRare => (
+                "schedule.too-rare",
+                format!(
+                    r#"Action {name} runs every {text}, less often than once a day. Use "daily" or a period of 24 hours or less."#
+                ),
+            ),
+            Self::DailyInvalid => (
+                "schedule.daily-invalid",
+                format!("Action {name} has an invalid daily time. Use HH:MM in UTC, from 00:00 to 23:59."),
+            ),
         }
     }
 }
@@ -34,7 +50,10 @@ pub(crate) fn schedule(key: &str, text: &str) -> Result<Schedule, ScheduleError>
                 Some(b'h') => (&text[..text.len() - 1], 60),
                 _ => return Err(Invalid),
             };
-            if !(1..=5).contains(&digits.len()) || digits.starts_with('0') || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            if !(1..=5).contains(&digits.len())
+                || digits.starts_with('0')
+                || !digits.bytes().all(|byte| byte.is_ascii_digit())
+            {
                 return Err(Invalid);
             }
             let minutes = digits.parse::<u64>().map_err(|_| Invalid)? * multiplier;

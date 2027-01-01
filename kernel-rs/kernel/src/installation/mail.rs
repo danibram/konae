@@ -1,4 +1,3 @@
-
 use std::{net::IpAddr, sync::Mutex as SyncMutex, time::Duration};
 
 use ring::{
@@ -37,12 +36,13 @@ fn retry_backoff(attempts: i64) -> i64 {
 
 mod transport;
 
-pub use transport::{LOCAL_MAILBOX, MAILBOX_FILE, OutgoingEmail, PreflightResult, ResendTransport,
-    SendOutcome, SmtpTls, SmtpTransport, TEST_MAILBOX_FILE, Transport};
 use transport::transport_from_env;
 #[cfg(test)]
 use transport::{BoxFuture, DevelopmentTransport, webhook_key};
-
+pub use transport::{
+    LOCAL_MAILBOX, MAILBOX_FILE, OutgoingEmail, PreflightResult, ResendTransport, SendOutcome, SmtpTls, SmtpTransport,
+    TEST_MAILBOX_FILE, Transport,
+};
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -76,7 +76,10 @@ impl Default for Limits {
 
 impl Limits {
     fn from_env() -> Result<Self> {
-        for (old, new) in [("KONAE_MAIL_LIMIT_CREATOR_PER_DAY", "KONAE_MAIL_LIMIT_OWNER_PER_DAY"), ("KONAE_MAIL_LIMIT_NOTIFY_CREATOR_PER_DAY", "KONAE_MAIL_LIMIT_NOTIFY_OWNER_PER_DAY")] {
+        for (old, new) in [
+            ("KONAE_MAIL_LIMIT_CREATOR_PER_DAY", "KONAE_MAIL_LIMIT_OWNER_PER_DAY"),
+            ("KONAE_MAIL_LIMIT_NOTIFY_CREATOR_PER_DAY", "KONAE_MAIL_LIMIT_NOTIFY_OWNER_PER_DAY"),
+        ] {
             if std::env::var(old).ok().filter(|value| !value.is_empty()).is_some() {
                 anyhow::bail!("{old} is now {new}. Set {new} to the same value and remove {old}.");
             }
@@ -88,7 +91,10 @@ impl Limits {
                 Ok(value) => value
                     .parse::<u32>()
                     .ok()
-.filter(|value| *value > 0).ok_or_else(|| anyhow::anyhow!("{name}={value} is not a positive whole number.")), } };
+                    .filter(|value| *value > 0)
+                    .ok_or_else(|| anyhow::anyhow!("{name}={value} is not a positive whole number.")),
+            }
+        };
         Ok(Self {
             recipient_per_minute: read("KONAE_MAIL_LIMIT_RECIPIENT_PER_MINUTE", defaults.recipient_per_minute)?,
             recipient_per_day: read("KONAE_MAIL_LIMIT_RECIPIENT_PER_DAY", defaults.recipient_per_day)?,
@@ -98,7 +104,10 @@ impl Limits {
             client_per_hour: read("KONAE_MAIL_LIMIT_CLIENT_PER_HOUR", defaults.client_per_hour)?,
             notify_app_per_day: read("KONAE_MAIL_LIMIT_NOTIFY_APP_PER_DAY", defaults.notify_app_per_day)?,
             notify_owner_per_day: read("KONAE_MAIL_LIMIT_NOTIFY_OWNER_PER_DAY", defaults.notify_owner_per_day)?,
-            notify_recipient_per_day: read("KONAE_MAIL_LIMIT_NOTIFY_RECIPIENT_PER_DAY", defaults.notify_recipient_per_day)?,
+            notify_recipient_per_day: read(
+                "KONAE_MAIL_LIMIT_NOTIFY_RECIPIENT_PER_DAY",
+                defaults.notify_recipient_per_day,
+            )?,
         })
     }
 }
@@ -144,19 +153,26 @@ impl LinkKey {
 
 pub(crate) fn validate_migration_key(connection: &Connection, secret: &str) -> Result<()> {
     let key = LinkKey::derive(secret);
-    let mut statement = connection.prepare("SELECT id, link_nonce, link_sealed FROM jobs WHERE link_sealed IS NOT NULL ORDER BY id")?;
-    let rows = statement.query_map([], |row| Ok((
-        row.get::<_, String>(0)?, row.get::<_, Option<Vec<u8>>>(1)?, row.get::<_, Option<Vec<u8>>>(2)?)
-    ))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut statement =
+        connection.prepare("SELECT id, link_nonce, link_sealed FROM jobs WHERE link_sealed IS NOT NULL ORDER BY id")?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<Vec<u8>>>(1)?, row.get::<_, Option<Vec<u8>>>(2)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, nonce, sealed) in rows {
         let (Some(nonce), Some(sealed)) = (nonce, sealed) else {
-            anyhow::bail!("mail.sqlite job {id} has incomplete encrypted link data. Keep its backup and drain it with the Kernel release that created it.");
+            anyhow::bail!(
+                "mail.sqlite job {id} has incomplete encrypted link data. Keep its backup and drain it with the Kernel release that created it."
+            );
         };
-        anyhow::ensure!(key.open(&id, &nonce, &sealed).is_some(), "The supplied installation mail key cannot decrypt a queued link in mail.sqlite (job {id}). Preserve the original key and run the release that created this queue; a new key cannot recover these bytes.");
+        anyhow::ensure!(
+            key.open(&id, &nonce, &sealed).is_some(),
+            "The supplied installation mail key cannot decrypt a queued link in mail.sqlite (job {id}). Preserve the original key and run the release that created this queue; a new key cannot recover these bytes."
+        );
     }
     Ok(())
 }
-
 
 pub fn render(purpose: Purpose, app_name: &str, inviter: Option<&str>, link: &str) -> (String, String, String) {
     let name = one_line(app_name, 80);
@@ -217,7 +233,6 @@ pub fn one_line(value: &str, max: usize) -> String {
 }
 
 pub use crate::own_page::escape as escape_html;
-
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -319,13 +334,20 @@ fn hashed(kind: &str, value: &str) -> String {
 }
 
 impl MailQueue {
-    pub fn from_env(data_root: &Path, key: &str, installation: &crate::installation::Installation, force_local: bool) -> Result<Option<Arc<Self>>> {
+    pub fn from_env(
+        data_root: &Path,
+        key: &str,
+        installation: &crate::installation::Installation,
+        force_local: bool,
+    ) -> Result<Option<Arc<Self>>> {
         let Some((transport, from)) = transport_from_env(data_root, force_local)? else {
             return Ok(None);
         };
         let secret = mail_secret(key, transport.name() == "development")?;
         let interval = std::env::var("KONAE_MAIL_WORKER_INTERVAL_MS")
-.ok().and_then(|value| value.parse::<u64>().ok()).unwrap_or(5000);
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(5000);
         let queue_path = if force_local { TEST_MAIL_DATABASE } else { MAIL_DATABASE };
         let mut queue = Self::open_at(
             data_root,
@@ -351,7 +373,15 @@ impl MailQueue {
         Self::open_at(data_root, data_root.join(MAIL_DATABASE), transport, from, secret, limits, interval)
     }
 
-    fn open_at(data_root: &Path, path: PathBuf, transport: Arc<dyn Transport>, from: &str, secret: &str, limits: Limits, interval: Duration) -> Result<Self> {
+    fn open_at(
+        data_root: &Path,
+        path: PathBuf,
+        transport: Arc<dyn Transport>,
+        from: &str,
+        secret: &str,
+        limits: Limits,
+        interval: Duration,
+    ) -> Result<Self> {
         let queue = Self {
             path,
             data_root: data_root.to_path_buf(),
@@ -373,10 +403,7 @@ impl MailQueue {
     }
 
     fn read_connection(&self) -> rusqlite::Result<crate::installation::database::ProtectedConnection> {
-        crate::installation::database::open_with_flags(
-            &self.path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
+        crate::installation::database::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
     }
 
     pub fn preflight(&self) -> Preflight {
@@ -385,7 +412,11 @@ impl MailQueue {
 
     pub fn local_mailbox(&self) -> Option<PathBuf> {
         (self.transport.name() == "development").then(|| {
-            let name = if self.path.file_name().is_some_and(|name| name == TEST_MAIL_DATABASE) { TEST_MAILBOX_FILE } else { MAILBOX_FILE };
+            let name = if self.path.file_name().is_some_and(|name| name == TEST_MAIL_DATABASE) {
+                TEST_MAILBOX_FILE
+            } else {
+                MAILBOX_FILE
+            };
             self.data_root.join(name)
         })
     }
@@ -398,7 +429,9 @@ impl MailQueue {
         }
     }
 
-    fn database_path(&self) -> &Path { &self.path }
+    fn database_path(&self) -> &Path {
+        &self.path
+    }
 
     fn set_preflight(&self, result: PreflightResult) {
         let next = match result {
@@ -437,14 +470,20 @@ impl MailQueue {
         self.insert_notice_job(&transaction, notice, &id, at, error_kind)?;
         transaction.commit()?;
         if let Some(kind) = error_kind {
-            Ok(NoticeOutcome::Refused(kind)) } else { self.wake();
+            Ok(NoticeOutcome::Refused(kind))
+        } else {
+            self.wake();
             Ok(NoticeOutcome::Queued)
         }
     }
 
     fn insert_notice_job(
-        &self, transaction: &rusqlite::Transaction<'_>, notice: &Notice<'_>,
-        id: &str, at: i64, error_kind: Option<&str>,
+        &self,
+        transaction: &rusqlite::Transaction<'_>,
+        notice: &Notice<'_>,
+        id: &str,
+        at: i64,
+        error_kind: Option<&str>,
     ) -> Result<()> {
         let sealed = serde_json::to_string(&MailBody {
             subject: notice.subject.to_owned(),
@@ -452,14 +491,30 @@ impl MailQueue {
             html: notice.html.to_owned(),
         })?;
         let (state, nonce, sealed) = if error_kind.is_none() {
-            let (nonce, sealed) = self.key.seal(id, &sealed).map_err(|_| anyhow::anyhow!("The notice could not be sealed."))?;
-            ("pending", Some(nonce), Some(sealed)) } else { ("failed", None, None) };
+            let (nonce, sealed) =
+                self.key.seal(id, &sealed).map_err(|_| anyhow::anyhow!("The notice could not be sealed."))?;
+            ("pending", Some(nonce), Some(sealed))
+        } else {
+            ("failed", None, None)
+        };
         transaction.execute(
             "INSERT INTO jobs (id, purpose, recipient, scope, creator, app_name, token_hash, link_nonce, link_sealed,
                link_expires_at, state, attempts, next_attempt_at, error_kind, created_at, updated_at, action)
              VALUES (?1, 'notify', ?2, ?3, ?4, ?5, '', ?6, ?7, ?8, ?9, 0, ?10, ?11, ?10, ?10, ?12)",
-            params![id, notice.recipient, notice.scope, notice.creator, notice.app_name, nonce, sealed,
-                (at + NOTICE_TTL_MS) / 1000, state, at, error_kind, notice.action],
+            params![
+                id,
+                notice.recipient,
+                notice.scope,
+                notice.creator,
+                notice.app_name,
+                nonce,
+                sealed,
+                (at + NOTICE_TTL_MS) / 1000,
+                state,
+                at,
+                error_kind,
+                notice.action
+            ],
         )?;
         Ok(())
     }
@@ -468,21 +523,26 @@ impl MailQueue {
         let intent_id = notice.intent_id.ok_or_else(|| anyhow::anyhow!("Notify intent ID is missing."))?;
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let receipt: Option<String> = transaction.query_row(
-            "SELECT outcome FROM notice_receipts WHERE intent_id=?1 AND recipient=?2",
-            params![intent_id, notice.recipient], |row| row.get(0),
-        ).optional()?;
+        let receipt: Option<String> = transaction
+            .query_row(
+                "SELECT outcome FROM notice_receipts WHERE intent_id=?1 AND recipient=?2",
+                params![intent_id, notice.recipient],
+                |row| row.get(0),
+            )
+            .optional()?;
         if let Some(outcome) = receipt {
             transaction.commit()?;
             return Ok(notice_outcome(&outcome));
         }
         let at = now();
         let job_id = hex::encode(sha2::Sha256::digest(format!("notify:{intent_id}:{}", notice.recipient).as_bytes()));
-        let (outcome, receipt_job, receipt_kind) = if let Some(kind) = check_notice_budget(&transaction, &self.limits, notice, at)? {
-            (NoticeOutcome::Refused(kind), None, kind)
-        } else {
-            self.insert_notice_job(&transaction, notice, &job_id, at, None)?;
-            (NoticeOutcome::Queued, Some(job_id.as_str()), "queued") };
+        let (outcome, receipt_job, receipt_kind) =
+            if let Some(kind) = check_notice_budget(&transaction, &self.limits, notice, at)? {
+                (NoticeOutcome::Refused(kind), None, kind)
+            } else {
+                self.insert_notice_job(&transaction, notice, &job_id, at, None)?;
+                (NoticeOutcome::Queued, Some(job_id.as_str()), "queued")
+            };
         transaction.execute(
             "INSERT INTO notice_receipts (intent_id, recipient, job_id, account_id, outcome, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -502,10 +562,13 @@ impl MailQueue {
         let connection = self.connection()?;
         let pending: i64 = connection.query_row(
             "SELECT COUNT(*) FROM jobs WHERE scope=?1 AND purpose='notify' AND state='pending'",
-            [scope], |row| row.get(0),
+            [scope],
+            |row| row.get(0),
         )?;
-        anyhow::ensure!(pending == 0,
-            "App transfer is blocked while {pending} notice mail job(s) remain pending in mail.sqlite for {scope}. Keep the app on this installation until those jobs reach a terminal result, then retry.");
+        anyhow::ensure!(
+            pending == 0,
+            "App transfer is blocked while {pending} notice mail job(s) remain pending in mail.sqlite for {scope}. Keep the app on this installation until those jobs reach a terminal result, then retry."
+        );
         Ok(())
     }
 
@@ -513,7 +576,8 @@ impl MailQueue {
         let preflight = self.preflight();
         if preflight.state != "ready" {
             return Err(AuthError::MailBlocked(
-                "This installation cannot send email right now, so it cannot send account links. Try again later.".into(),
+                "This installation cannot send email right now, so it cannot send account links. Try again later."
+                    .into(),
             ));
         }
         let mut connection = self.connection()?;
@@ -529,7 +593,9 @@ impl MailQueue {
                     "SELECT COUNT(*) FROM requests WHERE dimension = ?1 AND key = ?2 AND at > ?3",
                     params![dimension, key, since],
                     |row| row.get(0),
-).map_err(Into::into) };
+                )
+                .map_err(Into::into)
+        };
         let limits = &self.limits;
         if requests("recipient", &recipient, at - 60_000)? >= limits.recipient_per_minute {
             return Err(AuthError::MailLimit("Too many emails to this address. Wait a minute and try again.".into()));
@@ -563,7 +629,6 @@ impl MailQueue {
     ) -> JobOutbox<'a> {
         JobOutbox { queue: self, scope, creator, app_name, inviter, page }
     }
-
 
     pub async fn run_once(&self) -> Result<usize> {
         self.run_once_excluding(&[]).await
@@ -622,12 +687,16 @@ impl MailQueue {
                       AND scope NOT IN (SELECT value FROM json_each(?2))
                      RETURNING id",
                     params![at, protected_scopes], |row| row.get::<_, String>(0),
-)? };
-            for id in uncertain { self.sync_notice_result(&id, "uncertain")?; }
+)?
+            };
+            for id in uncertain {
+                self.sync_notice_result(&id, "uncertain")?;
+            }
         }
         let connection = self.connection()?;
-        Ok(connection.query_row(
-            "UPDATE jobs SET leased_until = ?1, attempts = attempts + 1, updated_at = ?2
+        Ok(connection
+            .query_row(
+                "UPDATE jobs SET leased_until = ?1, attempts = attempts + 1, updated_at = ?2
              WHERE id IN (
                  SELECT id FROM jobs WHERE state = 'pending' AND next_attempt_at <= ?2
                    AND scope NOT IN (SELECT value FROM json_each(?3))
@@ -635,24 +704,26 @@ impl MailQueue {
                ORDER BY next_attempt_at LIMIT 1)
              RETURNING id, purpose, recipient, scope, app_name, token_hash, link_nonce, link_sealed,
                        link_expires_at, attempts, created_at, inviter, action",
-            params![at + LEASE_MS, at, protected_scopes], |row| {
-                Ok(Claimed {
-                    id: row.get(0)?,
-                    purpose: row.get(1)?,
-                    recipient: row.get(2)?,
-                    scope: row.get(3)?,
-                    app_name: row.get(4)?,
-                    token_hash: row.get(5)?,
-                    nonce: row.get(6)?,
-                    sealed: row.get(7)?,
-                    link_expires_at: row.get(8)?,
-                    attempts: row.get(9)?,
-                    created_at: row.get(10)?,
-                    inviter: row.get(11)?,
-                    action: row.get(12)?,
-                })
-            },
-        ).optional()?)
+                params![at + LEASE_MS, at, protected_scopes],
+                |row| {
+                    Ok(Claimed {
+                        id: row.get(0)?,
+                        purpose: row.get(1)?,
+                        recipient: row.get(2)?,
+                        scope: row.get(3)?,
+                        app_name: row.get(4)?,
+                        token_hash: row.get(5)?,
+                        nonce: row.get(6)?,
+                        sealed: row.get(7)?,
+                        link_expires_at: row.get(8)?,
+                        attempts: row.get(9)?,
+                        created_at: row.get(10)?,
+                        inviter: row.get(11)?,
+                        action: row.get(12)?,
+                    })
+                },
+            )
+            .optional()?)
     }
 
     fn identity_path(&self, scope: &str) -> Option<PathBuf> {
@@ -672,7 +743,9 @@ impl MailQueue {
     }
 
     fn challenge_open(&self, job: &Claimed) -> Result<bool> {
-        let Some(connection) = self.read_identity(&job.scope)? else { return Ok(false); };
+        let Some(connection) = self.read_identity(&job.scope)? else {
+            return Ok(false);
+        };
         Ok(connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM account_challenges WHERE token_hash = ?1 AND scope = ?2
                AND consumed_at IS NULL AND expires_at > ?3)",
@@ -705,7 +778,10 @@ impl MailQueue {
             }
             return self.refuse_delivery(&job, "superseded");
         }
-        let Some(opened) = job.nonce.as_ref().zip(job.sealed.as_ref())
+        let Some(opened) = job
+            .nonce
+            .as_ref()
+            .zip(job.sealed.as_ref())
             .and_then(|(nonce, sealed)| self.key.open(&job.id, nonce, sealed))
         else {
             return self.refuse_delivery(&job, "secret-unavailable");
@@ -721,26 +797,39 @@ impl MailQueue {
             };
             let (subject, text, html) = render(purpose, &job.app_name, job.inviter.as_deref(), &opened);
             let account = AccountMessage {
-                to: job.recipient.clone(), purpose, scope: job.scope.clone(),
-                link: opened, expires_at: job.link_expires_at,
+                to: job.recipient.clone(),
+                purpose,
+                scope: job.scope.clone(),
+                link: opened,
+                expires_at: job.link_expires_at,
             };
-            (MailBody { subject, text, html }, Some(account)) };
+            (MailBody { subject, text, html }, Some(account))
+        };
         let email = OutgoingEmail {
-            id: job.id.clone(), from: self.from.clone(), to: job.recipient.clone(), scope: job.scope.clone(),
-            subject: body.subject, text: body.text, html: body.html,
-            account, action: if notice { job.action.clone() } else { None },
+            id: job.id.clone(),
+            from: self.from.clone(),
+            to: job.recipient.clone(),
+            scope: job.scope.clone(),
+            subject: body.subject,
+            text: body.text,
+            html: body.html,
+            account,
+            action: if notice { job.action.clone() } else { None },
         };
         self.deliver(job, email).await
     }
 
     fn notice_recipient_active(&self, job: &Claimed) -> Result<bool> {
         let connection = self.connection()?;
-        let account_id: Option<String> = connection.query_row(
-            "SELECT account_id FROM notice_receipts WHERE job_id=?1", [&job.id], |row| row.get(0),
-        ).optional()?.flatten();
+        let account_id: Option<String> = connection
+            .query_row("SELECT account_id FROM notice_receipts WHERE job_id=?1", [&job.id], |row| row.get(0))
+            .optional()?
+            .flatten();
         drop(connection);
         let Some(account_id) = account_id else { return Ok(true) };
-        let Some(identity) = self.read_identity(&job.scope)? else { return Ok(false); };
+        let Some(identity) = self.read_identity(&job.scope)? else {
+            return Ok(false);
+        };
         Ok(identity.query_row(
             "SELECT EXISTS(SELECT 1 FROM app_users WHERE id=?1 AND state='active' AND verified_at IS NOT NULL AND email=?2 COLLATE NOCASE)",
             params![account_id, job.recipient], |row| row.get(0),
@@ -748,7 +837,11 @@ impl MailQueue {
     }
 
     async fn deliver(&self, job: Claimed, email: OutgoingEmail) -> Result<bool> {
-        let pending = crate::copies::Pending::begin(&self.data_root, &job.id, "delivering mail and recording the provider outcome")?;
+        let pending = crate::copies::Pending::begin(
+            &self.data_root,
+            &job.id,
+            "delivering mail and recording the provider outcome",
+        )?;
         let delivered = self.send_and_record(&job, &email).await;
         pending.finish()?;
         delivered
@@ -758,7 +851,10 @@ impl MailQueue {
         match self.transport.send(email).await {
             SendOutcome::Accepted { provider_id, delivered } => {
                 self.record_accepted(&job.id, provider_id.as_deref(), delivered)?;
-                Ok(true) } SendOutcome::Retry(reason) => { eprintln!("Email job {} will retry: {reason}", job.id);
+                Ok(true)
+            }
+            SendOutcome::Retry(reason) => {
+                eprintln!("Email job {} will retry: {reason}", job.id);
                 if job.attempts >= MAX_ATTEMPTS {
                     self.finish_failed(&job.id, "provider-unavailable")?;
                 } else {
@@ -779,7 +875,9 @@ impl MailQueue {
             SendOutcome::SenderRefused(reason) => {
                 self.release(&job.id, 0, false, Some("sender-refused"))?;
                 self.set_preflight(PreflightResult::Refused(reason));
-                Ok(false) } }
+                Ok(false)
+            }
+        }
     }
 
     fn release(&self, id: &str, delay_ms: i64, counted: bool, error_kind: Option<&str>) -> Result<()> {
@@ -814,8 +912,12 @@ impl MailQueue {
             params![if delivered { "delivered" } else { "accepted" }, provider_id, now(), id],
         )?;
         if let Some(provider_id) = provider_id {
-            let events = crate::query_rows(&transaction,
-                "SELECT type FROM provider_events WHERE email_id = ?1", [provider_id], |row| row.get::<_, String>(0))?;
+            let events = crate::query_rows(
+                &transaction,
+                "SELECT type FROM provider_events WHERE email_id = ?1",
+                [provider_id],
+                |row| row.get::<_, String>(0),
+            )?;
             for event in events {
                 advance(&transaction, provider_id, &event)?;
             }
@@ -828,14 +930,22 @@ impl MailQueue {
 
     fn sync_notice_result(&self, job_id: &str, result: &str) -> Result<()> {
         let connection = self.connection()?;
-        let receipt = connection.query_row(
-            "SELECT intent_id, recipient, (SELECT scope FROM jobs WHERE id=notice_receipts.job_id)
-             FROM notice_receipts WHERE job_id=?1", [job_id],
-            |row| Ok(NoticeReceiptSync {
-                job_id: job_id.to_owned(), result: result.to_owned(),
-                intent_id: row.get(0)?, recipient: row.get(1)?, scope: row.get(2)?,
-            }),
-        ).optional()?;
+        let receipt = connection
+            .query_row(
+                "SELECT intent_id, recipient, (SELECT scope FROM jobs WHERE id=notice_receipts.job_id)
+             FROM notice_receipts WHERE job_id=?1",
+                [job_id],
+                |row| {
+                    Ok(NoticeReceiptSync {
+                        job_id: job_id.to_owned(),
+                        result: result.to_owned(),
+                        intent_id: row.get(0)?,
+                        recipient: row.get(1)?,
+                        scope: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?;
         drop(connection);
         if let Some(receipt) = receipt {
             self.try_sync_notice_result(&receipt, false)?;
@@ -854,9 +964,15 @@ impl MailQueue {
     fn sync_notice_results_for_scope(&self, scope: &str) -> Result<()> {
         loop {
             let receipts = self.notice_receipts_to_sync(Some(scope), "[]")?;
-            if receipts.is_empty() { return Ok(()); }
+            if receipts.is_empty() {
+                return Ok(());
+            }
             for receipt in receipts {
-                anyhow::ensure!(self.reflect_notice_result(&receipt)?, "Notice receipt {} cannot be confirmed because its app database is unavailable.", receipt.job_id);
+                anyhow::ensure!(
+                    self.reflect_notice_result(&receipt)?,
+                    "Notice receipt {} cannot be confirmed because its app database is unavailable.",
+                    receipt.job_id
+                );
                 self.confirm_notice_result(&receipt.job_id, &receipt.result)?;
             }
         }
@@ -865,8 +981,7 @@ impl MailQueue {
     fn notice_receipts_to_sync(&self, scope: Option<&str>, protected_scopes: &str) -> Result<Vec<NoticeReceiptSync>> {
         let connection = self.read_connection()?;
         let retry_after = scope.map_or_else(now, |_| i64::MAX);
-        let query =
-            "SELECT r.job_id,r.intent_id,r.recipient,j.scope,
+        let query = "SELECT r.job_id,r.intent_id,r.recipient,j.scope,
                     CASE WHEN r.outcome <> 'queued' THEN 'refused:' || r.outcome
                          WHEN j.error_kind='delivery-uncertain' THEN 'uncertain'
                          WHEN j.state IN ('accepted','delivered','failed') THEN j.state
@@ -874,19 +989,32 @@ impl MailQueue {
              FROM notice_receipts r JOIN jobs j ON j.id=r.job_id
              WHERE r.reflected_result IS NULL AND r.sync_after<=?2 AND (?1 IS NULL OR j.scope=?1)
                AND j.scope NOT IN (SELECT value FROM json_each(?4))
-             ORDER BY r.created_at,r.job_id LIMIT ?3"
-        ;
-        Ok(crate::query_rows(&connection, query, params![scope, retry_after, NOTICE_SYNC_BATCH, protected_scopes], |row| Ok(NoticeReceiptSync {
-            job_id: row.get(0)?,
-            intent_id: row.get(1)?,
-            recipient: row.get(2)?,
-            scope: row.get(3)?,
-            result: row.get(4)?,
-        }))?)
+             ORDER BY r.created_at,r.job_id LIMIT ?3";
+        Ok(crate::query_rows(
+            &connection,
+            query,
+            params![scope, retry_after, NOTICE_SYNC_BATCH, protected_scopes],
+            |row| {
+                Ok(NoticeReceiptSync {
+                    job_id: row.get(0)?,
+                    intent_id: row.get(1)?,
+                    recipient: row.get(2)?,
+                    scope: row.get(3)?,
+                    result: row.get(4)?,
+                })
+            },
+        )?)
     }
 
     fn reflect_notice_result(&self, receipt: &NoticeReceiptSync) -> Result<bool> {
-        Ok(crate::notify::record_delivery_result(&self.data_root, &receipt.scope, &receipt.intent_id, &receipt.recipient, &receipt.result)?.is_some())
+        Ok(crate::notify::record_delivery_result(
+            &self.data_root,
+            &receipt.scope,
+            &receipt.intent_id,
+            &receipt.recipient,
+            &receipt.result,
+        )?
+        .is_some())
     }
 
     fn try_sync_notice_result(&self, receipt: &NoticeReceiptSync, batch: bool) -> Result<()> {
@@ -927,14 +1055,15 @@ impl MailQueue {
         Ok(())
     }
 
-
     fn counts(&self) -> Result<Value> {
         let connection = self.connection()?;
         let mut counts = json!({"pending": 0, "accepted": 0, "delivered": 0, "failed": 0});
         let mut notices = counts.clone();
-        let mut statement =
-            connection.prepare("SELECT state, purpose = 'notify', COUNT(*) FROM jobs GROUP BY state, purpose = 'notify'")?;
-        for row in statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?, row.get::<_, i64>(2)?)))? {
+        let mut statement = connection
+            .prepare("SELECT state, purpose = 'notify', COUNT(*) FROM jobs GROUP BY state, purpose = 'notify'")?;
+        for row in statement
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?, row.get::<_, i64>(2)?)))?
+        {
             let (state, notice, count) = row?;
             counts[&state] = json!(counts[&state].as_i64().unwrap_or(0) + count);
             if notice {
@@ -1011,7 +1140,12 @@ const NOTICE_PAGE: i64 = 50;
 
 pub async fn notices_tool(state: &AppState, deployment: &Deployment, a: &Value) -> Result<Value> {
     let before = crate::row_page::before(a.get("cursor").and_then(Value::as_str))?;
-    let path = state.accounts.queue.as_ref().map(|queue| queue.database_path().to_path_buf()).unwrap_or_else(|| state.data_root.join(MAIL_DATABASE));
+    let path = state
+        .accounts
+        .queue
+        .as_ref()
+        .map(|queue| queue.database_path().to_path_buf())
+        .unwrap_or_else(|| state.data_root.join(MAIL_DATABASE));
     let scope = format!("deployment:{}", deployment.id);
     tokio::task::spawn_blocking(move || read_notices(&path, &scope, before)).await?
 }
@@ -1025,7 +1159,11 @@ fn read_notices(path: &Path, scope: &str, before: i64) -> Result<Value> {
         &db,
         "SELECT rowid, id, action, state, attempts, error_kind, created_at, updated_at, next_attempt_at
          FROM jobs WHERE scope = ?2 AND purpose = 'notify' AND rowid < ?1 ORDER BY rowid DESC LIMIT ?3",
-        before, scope, NOTICE_PAGE, "notices", |row| {
+        before,
+        scope,
+        NOTICE_PAGE,
+        "notices",
+        |row| {
             let state: String = row.get(3)?;
             Ok(json!({
                 "noticeId": row.get::<_, String>(1)?,
@@ -1057,7 +1195,8 @@ fn check_job_budget(
             Some(value) => connection.query_row(&sql, params![since, value], |row| row.get(0)),
             None => connection.query_row(&sql, params![since], |row| row.get(0)),
         }
-.map_err(Into::into) };
+        .map_err(Into::into)
+    };
     if count("", None)? >= limits.installation_per_day {
         return Err(AuthError::MailLimit(
             "This installation has sent its daily allowance of account emails. Try again tomorrow.".into(),
@@ -1066,17 +1205,25 @@ fn check_job_budget(
     if let Some(creator) = creator {
         if count("AND creator = ?2", Some(creator))? >= limits.creator_per_day {
             return Err(AuthError::MailLimit(
-                "The apps of this creator have sent their daily allowance of account emails. Try again tomorrow.".into(),
+                "The apps of this creator have sent their daily allowance of account emails. Try again tomorrow."
+                    .into(),
             ));
         }
     }
     if scope.starts_with("deployment:") && count("AND scope = ?2", Some(scope))? >= limits.app_per_day {
-        return Err(AuthError::MailLimit("This app has sent its daily allowance of account emails. Try again tomorrow.".into()));
+        return Err(AuthError::MailLimit(
+            "This app has sent its daily allowance of account emails. Try again tomorrow.".into(),
+        ));
     }
     Ok(())
 }
 
-fn check_notice_budget(connection: &Connection, limits: &Limits, notice: &Notice<'_>, at: i64) -> rusqlite::Result<Option<&'static str>> {
+fn check_notice_budget(
+    connection: &Connection,
+    limits: &Limits,
+    notice: &Notice<'_>,
+    at: i64,
+) -> rusqlite::Result<Option<&'static str>> {
     let since = at - DAY_MS;
     let count = |filter: &str, values: &[&str]| -> rusqlite::Result<u32> {
         let sql = format!("SELECT COUNT(*) FROM jobs WHERE created_at > ?1 {filter}");
@@ -1096,7 +1243,9 @@ fn check_notice_budget(connection: &Connection, limits: &Limits, notice: &Notice
         return Ok(Some("app-limit"));
     }
     if count("AND purpose = 'notify' AND scope = ?2 AND recipient = ?3", &[notice.scope, notice.recipient])?
-        >= limits.notify_recipient_per_day { return Ok(Some("recipient-limit"));
+        >= limits.notify_recipient_per_day
+    {
+        return Ok(Some("recipient-limit"));
     }
     Ok(None)
 }
@@ -1173,10 +1322,7 @@ pub fn install(connection: &Connection) -> rusqlite::Result<()> {
            PRIMARY KEY (intent_id, recipient)) WITHOUT ROWID;
          CREATE UNIQUE INDEX IF NOT EXISTS notice_receipts_job ON notice_receipts(job_id) WHERE job_id IS NOT NULL;",
     )?;
-    for (column, definition) in [
-        ("reflected_result", "TEXT"),
-        ("sync_after", "INTEGER NOT NULL DEFAULT 0"),
-    ] {
+    for (column, definition) in [("reflected_result", "TEXT"), ("sync_after", "INTEGER NOT NULL DEFAULT 0")] {
         if !crate::table_has_column(connection, "notice_receipts", column)? {
             connection.execute(&format!("ALTER TABLE notice_receipts ADD COLUMN {column} {definition}"), [])?;
         }
@@ -1202,10 +1348,12 @@ pub fn install(connection: &Connection) -> rusqlite::Result<()> {
         connection.execute("ALTER TABLE jobs ADD COLUMN inviter TEXT", [])?;
     }
     let definition: String =
-        connection.query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'jobs'", [], |row| row.get(0))?;
+        connection
+            .query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'jobs'", [], |row| row.get(0))?;
     if !definition.contains("'notify'") {
         let has_action = crate::table_has_column(connection, "jobs", "action")?;
-        let columns = "id, purpose, recipient, scope, creator, app_name, token_hash, link_nonce, link_sealed, link_expires_at,
+        let columns =
+            "id, purpose, recipient, scope, creator, app_name, token_hash, link_nonce, link_sealed, link_expires_at,
              state, attempts, next_attempt_at, leased_until, provider_id, error_kind, created_at, updated_at, inviter";
         let transaction = connection.unchecked_transaction()?;
         transaction.execute_batch(&format!(
@@ -1230,7 +1378,9 @@ pub fn install(connection: &Connection) -> rusqlite::Result<()> {
 }
 
 fn notice_outcome(value: &str) -> NoticeOutcome {
-    if value == "queued" { return NoticeOutcome::Queued; }
+    if value == "queued" {
+        return NoticeOutcome::Queued;
+    }
     let kind = match value {
         "installation-limit" => "installation-limit",
         "creator-limit" => "creator-limit",
@@ -1265,39 +1415,45 @@ impl ChallengeOutbox for JobOutbox<'_> {
             return Err(AuthError::InvalidChallenge);
         }
         let at = now();
-        let attached: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM pragma_database_list WHERE name='outbox')", [], |row| row.get(0))?;
+        let attached: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_database_list WHERE name='outbox')",
+            [],
+            |row| row.get(0),
+        )?;
         let schema = if attached { "outbox" } else { "main" };
         check_job_budget(transaction, schema, &self.queue.limits, self.scope, self.creator, at)?;
-        transaction
-            .execute(
-                &format!("UPDATE {schema}.jobs SET state = 'failed', error_kind = 'superseded', link_nonce = NULL,
+        transaction.execute(
+            &format!(
+                "UPDATE {schema}.jobs SET state = 'failed', error_kind = 'superseded', link_nonce = NULL,
                    link_sealed = NULL, leased_until = NULL, updated_at = ?1
-                 WHERE scope = ?2 AND recipient = ?3 AND purpose = ?4 AND state = 'pending'"),
-                params![at, self.scope, challenge.email, challenge.purpose.as_str()],
-            )?;
+                 WHERE scope = ?2 AND recipient = ?3 AND purpose = ?4 AND state = 'pending'"
+            ),
+            params![at, self.scope, challenge.email, challenge.purpose.as_str()],
+        )?;
         let id = Uuid::new_v4().to_string();
         let link = format!("{}#{}={}", self.page, challenge.purpose.as_str(), challenge.token);
         let (nonce, sealed) = self.queue.key.seal(&id, &link)?;
-        transaction
-            .execute(
-                &format!("INSERT INTO {schema}.jobs (id, purpose, recipient, scope, creator, app_name, token_hash, link_nonce,
+        transaction.execute(
+            &format!(
+                "INSERT INTO {schema}.jobs (id, purpose, recipient, scope, creator, app_name, token_hash, link_nonce,
                    link_sealed, link_expires_at, state, attempts, next_attempt_at, created_at, updated_at, inviter)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', 0, ?11, ?11, ?11, ?12)"),
-                params![
-                    id,
-                    challenge.purpose.as_str(),
-                    challenge.email,
-                    self.scope,
-                    self.creator,
-                    self.app_name,
-                    token_hash,
-                    nonce,
-                    sealed,
-                    challenge.expires_at,
-                    at,
-                    self.inviter,
-                ],
-            )?;
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', 0, ?11, ?11, ?11, ?12)"
+            ),
+            params![
+                id,
+                challenge.purpose.as_str(),
+                challenge.email,
+                self.scope,
+                self.creator,
+                self.app_name,
+                token_hash,
+                nonce,
+                sealed,
+                challenge.expires_at,
+                at,
+                self.inviter,
+            ],
+        )?;
         Ok(())
     }
 }
@@ -1306,9 +1462,16 @@ pub fn spawn_worker(queue: Arc<MailQueue>, _copies: Arc<crate::copies::CopyStatu
     tokio::spawn(async move {
         queue.run_preflight().await;
         loop {
-            let protected_scopes = state.deployments.read().await.values()
-                .filter(|deployment| state.app_recovery.allow_store_change(&deployment.id, "deliver app email").is_err())
-.map(|deployment| auth::deployment_scope(&deployment.id)).collect::<Vec<_>>();
+            let protected_scopes = state
+                .deployments
+                .read()
+                .await
+                .values()
+                .filter(|deployment| {
+                    state.app_recovery.allow_store_change(&deployment.id, "deliver app email").is_err()
+                })
+                .map(|deployment| auth::deployment_scope(&deployment.id))
+                .collect::<Vec<_>>();
             if let Err(error_value) = queue.run_once_excluding(&protected_scopes).await {
                 eprintln!("Email worker pass failed: {error_value}");
             }
@@ -1353,13 +1516,14 @@ fn end_pending(path: &Path, error_kind: &str, scope: Option<&str>) -> Result<usi
     }
     let selected = if scope.is_some() { "scope = ?3" } else { "?3 IS NULL" };
     Ok(connection.execute(
-        &format!("UPDATE jobs SET state = 'failed', error_kind = ?1, link_nonce = NULL, link_sealed = NULL,
+        &format!(
+            "UPDATE jobs SET state = 'failed', error_kind = ?1, link_nonce = NULL, link_sealed = NULL,
            leased_until = NULL, updated_at = ?2
-         WHERE state = 'pending' AND {selected}"),
+         WHERE state = 'pending' AND {selected}"
+        ),
         params![error_kind, now(), scope],
     )?)
 }
-
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/_konae/mail/resend-events", post(resend_events))
@@ -1369,7 +1533,8 @@ pub fn verify_svix(secret: &[u8], id: &str, timestamp: &str, signatures: &str, b
     let Ok(sent) = timestamp.parse::<i64>() else {
         return false;
     };
-    now_seconds.abs_diff(sent) <= WEBHOOK_TOLERANCE_SECONDS as u64 && !id.is_empty()
+    now_seconds.abs_diff(sent) <= WEBHOOK_TOLERANCE_SECONDS as u64
+        && !id.is_empty()
         && crate::provider::svix_matches(secret, id, timestamp, body, crate::provider::svix_tags(signatures))
 }
 
@@ -1385,7 +1550,10 @@ async fn resend_events(State(state): State<AppState>, headers: HeaderMap, body: 
     if !verify_svix(secret, &id, header("svix-timestamp"), header("svix-signature"), &body, now() / 1000) {
         return error(StatusCode::UNAUTHORIZED, "Email event signature rejected.");
     }
-    let event: Value = match serde_json::from_slice(&body) { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "Email event is not JSON.") };
+    let event: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => return error(StatusCode::BAD_REQUEST, "Email event is not JSON."),
+    };
     let kind = event["type"].as_str().unwrap_or("").to_owned();
     let email_id = event["data"]["email_id"].as_str().map(str::to_owned);
     let result = tokio::task::spawn_blocking(move || -> Result<bool> {
@@ -1418,10 +1586,18 @@ mod tests {
         let (nonce, sealed) = key.seal("job-old", "https://app.invalid/verify?token=private").unwrap();
         db.execute("INSERT INTO jobs(id,purpose,recipient,scope,app_name,token_hash,link_nonce,link_sealed,link_expires_at,state,next_attempt_at,created_at,updated_at)
             VALUES ('job-old','verification','user@example.invalid','deployment:app','App','hash',?1,?2,999999,'pending',1,1,1)", params![nonce,sealed]).unwrap();
-        let original: (Vec<u8>, Vec<u8>) = db.query_row("SELECT link_nonce,link_sealed FROM jobs WHERE id='job-old'", [], |row| Ok((row.get(0)?,row.get(1)?))).unwrap();
+        let original: (Vec<u8>, Vec<u8>) = db
+            .query_row("SELECT link_nonce,link_sealed FROM jobs WHERE id='job-old'", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
         assert!(super::validate_migration_key(&db, "different-mail-key-that-is-not-original").is_err());
         super::validate_migration_key(&db, "mail-key-for-migration-checks-0123456789").unwrap();
-        let after: (Vec<u8>, Vec<u8>) = db.query_row("SELECT link_nonce,link_sealed FROM jobs WHERE id='job-old'", [], |row| Ok((row.get(0)?,row.get(1)?))).unwrap();
+        let after: (Vec<u8>, Vec<u8>) = db
+            .query_row("SELECT link_nonce,link_sealed FROM jobs WHERE id='job-old'", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
         assert_eq!(after, original, "preflight validates the queued ciphertext without rewriting it");
     }
 
@@ -1439,12 +1615,19 @@ mod tests {
         unsafe { std::env::set_var("KONAE_MAIL_LIMIT_CREATOR_PER_DAY", "5") };
         let message = super::Limits::from_env().unwrap_err().to_string();
         unsafe { std::env::remove_var("KONAE_MAIL_LIMIT_CREATOR_PER_DAY") };
-        assert_eq!(message, "KONAE_MAIL_LIMIT_CREATOR_PER_DAY is now KONAE_MAIL_LIMIT_OWNER_PER_DAY. Set KONAE_MAIL_LIMIT_OWNER_PER_DAY to the same value and remove KONAE_MAIL_LIMIT_CREATOR_PER_DAY.");
+        assert_eq!(
+            message,
+            "KONAE_MAIL_LIMIT_CREATOR_PER_DAY is now KONAE_MAIL_LIMIT_OWNER_PER_DAY. Set KONAE_MAIL_LIMIT_OWNER_PER_DAY to the same value and remove KONAE_MAIL_LIMIT_CREATOR_PER_DAY."
+        );
     }
 
     use super::*;
     use ring::hmac;
-    use std::{ collections::VecDeque, net::Ipv4Addr, sync::atomic::{AtomicU16, Ordering}, };
+    use std::{
+        collections::VecDeque,
+        net::Ipv4Addr,
+        sync::atomic::{AtomicU16, Ordering},
+    };
 
     const SECRET: &str = "a mail secret that is long enough for tests";
     const CLIENT: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7));
@@ -1547,12 +1730,23 @@ mod tests {
             sign_in_methods: default_sign_in_methods(),
             contact_email: Some("owner@example.test".into()),
             modules: crate::modules::auth_enabled_defaults(),
-            released_schema: String::new(), server: None,
+            released_schema: String::new(),
+            server: None,
         }
     }
 
     fn queue_in(root: &Path, transport: Arc<dyn Transport>, limits: Limits) -> Arc<MailQueue> {
-        Arc::new(MailQueue::open(root, transport, "Konae <no-reply@mail.example.test>", SECRET, limits, Duration::from_millis(50)).unwrap())
+        Arc::new(
+            MailQueue::open(
+                root,
+                transport,
+                "Konae <no-reply@mail.example.test>",
+                SECRET,
+                limits,
+                Duration::from_millis(50),
+            )
+            .unwrap(),
+        )
     }
 
     async fn fixture_with(transport: Arc<dyn Transport>, limits: Limits) -> Fixture {
@@ -1575,7 +1769,8 @@ mod tests {
                 queue: Some(queue),
                 google: Arc::new(crate::google::Google::real()),
             },
-..AppState::for_test(&root) };
+            ..AppState::for_test(&root)
+        };
         Fixture { state, root, app, other }
     }
 
@@ -1643,14 +1838,26 @@ mod tests {
         assert_eq!(sent.len(), 1);
         let token = token_of(&sent[0]);
         assert!(!raw.windows(token.len()).any(|window| window == token.as_bytes()), "the token is not stored in clear");
-        assert!(sent[0].account.as_ref().unwrap().link.starts_with("http://tasks.localhost/_konae/account#verification="));
+        assert!(
+            sent[0].account.as_ref().unwrap().link.starts_with("http://tasks.localhost/_konae/account#verification=")
+        );
         assert_eq!(sent[0].id, jobs[0].0, "the job ID is the idempotency key");
         assert_eq!(sent[0].subject, "Confirm your email for Tasks <b>& co</b>");
         assert!(sent[0].html.contains("Tasks &lt;b&gt;&amp; co&lt;/b&gt;") && !sent[0].html.contains("<b>"));
         let jobs = fixture.jobs();
-        assert_eq!((jobs[0].1.as_str(), jobs[0].3.clone(), jobs[0].5), ("accepted", Some(format!("provider-{}", jobs[0].0)), false));
+        assert_eq!(
+            (jobs[0].1.as_str(), jobs[0].3.clone(), jobs[0].5),
+            ("accepted", Some(format!("provider-{}", jobs[0].0)), false)
+        );
         // The link from the email verifies the account.
-        let session = accounts::complete_app(&fixture.state, &fixture.app, Purpose::Verification, &token, "correct horse battery").await;
+        let session = accounts::complete_app(
+            &fixture.state,
+            &fixture.app,
+            Purpose::Verification,
+            &token,
+            "correct horse battery",
+        )
+        .await;
         assert!(session.is_ok());
         assert_eq!(fixture.queue().run_once().await.unwrap(), 0, "an accepted job is not sent again");
     }
@@ -1698,7 +1905,13 @@ mod tests {
         assert_eq!(fixture.queue().run_once().await.unwrap(), 1, "only the other app's job leaves");
         assert_eq!(transport.sent()[0].scope, format!("deployment:{}", fixture.other.id));
         let attempts: i64 = fixture
-.db().query_row("SELECT attempts FROM jobs WHERE scope = ?1", [format!("deployment:{}", fixture.app.id)], |row| row.get(0)).unwrap();
+            .db()
+            .query_row(
+                "SELECT attempts FROM jobs WHERE scope = ?1",
+                [format!("deployment:{}", fixture.app.id)],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert_eq!(attempts, 0, "a held job keeps its attempts");
         crate::maintenance::pause_for_test(&fixture.root, &fixture.app.id, false);
         fixture.due_now();
@@ -1764,11 +1977,18 @@ mod tests {
         transport.then(SendOutcome::Retry("Resend 503 service_unavailable".into()));
         fixture.queue().run_once().await.unwrap();
         let (_, state, attempts, _, kind, sealed) = fixture.jobs()[0].clone();
-        assert_eq!((state.as_str(), attempts, kind.as_deref(), sealed), ("pending", 1, Some("provider-unavailable"), true));
+        assert_eq!(
+            (state.as_str(), attempts, kind.as_deref(), sealed),
+            ("pending", 1, Some("provider-unavailable"), true)
+        );
         let next: i64 = fixture.db().query_row("SELECT next_attempt_at FROM jobs", [], |row| row.get(0)).unwrap();
         assert!(next > now() + FIRST_BACKOFF_MS - 5_000, "the retry waits");
         assert_eq!(fixture.queue().run_once().await.unwrap(), 0, "not before its time");
-        assert_eq!(fixture.account_state(&fixture.app, "person@example.test").as_deref(), Some("pending"), "no one is activated");
+        assert_eq!(
+            fixture.account_state(&fixture.app, "person@example.test").as_deref(),
+            Some("pending"),
+            "no one is activated"
+        );
         fixture.due_now();
         assert_eq!(fixture.queue().run_once().await.unwrap(), 1);
         assert_eq!(fixture.jobs()[0].1, "accepted");
@@ -1780,7 +2000,10 @@ mod tests {
             fixture.queue().run_once().await.unwrap();
         }
         let last = fixture.jobs()[1].clone();
-        assert_eq!((last.1.as_str(), last.2, last.4.as_deref(), last.5), ("failed", MAX_ATTEMPTS, Some("provider-unavailable"), false));
+        assert_eq!(
+            (last.1.as_str(), last.2, last.4.as_deref(), last.5),
+            ("failed", MAX_ATTEMPTS, Some("provider-unavailable"), false)
+        );
         let health = fixture.queue().health();
         assert_eq!(health["lastFailure"]["kind"], "provider-unavailable");
         assert!(!health.to_string().contains("example.test"), "health names no address: {health}");
@@ -1789,7 +2012,8 @@ mod tests {
     #[tokio::test]
     async fn an_unverified_sender_stops_sending_and_enqueues_nothing() {
         let transport = Scripted::new();
-        *transport.preflight.lock().unwrap() = PreflightResult::Refused("The sender domain mail.example.test is pending in Resend.".into());
+        *transport.preflight.lock().unwrap() =
+            PreflightResult::Refused("The sender domain mail.example.test is pending in Resend.".into());
         let fixture = fixture(transport.clone()).await;
         let refused = fixture.signup(&fixture.app, "person@example.test").await;
         assert!(matches!(refused, Err(AuthError::MailBlocked(_))), "{refused:?}");
@@ -1824,7 +2048,10 @@ mod tests {
         accounts::recover_app(&fixture.state, &fixture.app, "person@example.test", CLIENT).await.unwrap();
         let jobs = fixture.jobs().len();
         let refused = fixture.signup(&fixture.app, "Person@Example.test").await;
-        assert!(matches!(&refused, Err(AuthError::MailLimit(message)) if message.contains("this address")), "{refused:?}");
+        assert!(
+            matches!(&refused, Err(AuthError::MailLimit(message)) if message.contains("this address")),
+            "{refused:?}"
+        );
         assert_eq!(fixture.jobs().len(), jobs, "a refusal enqueues nothing");
         for _ in 0..3 {
             accounts::recover_app(&fixture.state, &fixture.app, "nobody@example.test", CLIENT).await.unwrap();
@@ -1851,7 +2078,8 @@ mod tests {
         }
         let distinct = ["a@example.test", "b@example.test", "c@example.test", "d@example.test"];
         let base = Limits { recipient_per_minute: 100, ..Limits::default() };
-        let (at, message) = refused_at(Limits { recipient_per_day: 2, ..base.clone() }, &["same@example.test"; 4], false).await;
+        let (at, message) =
+            refused_at(Limits { recipient_per_day: 2, ..base.clone() }, &["same@example.test"; 4], false).await;
         assert_eq!(at, 2);
         assert!(message.contains("today"), "{message}");
         let (at, message) = refused_at(Limits { app_per_day: 2, ..base.clone() }, &distinct, false).await;
@@ -1880,11 +2108,17 @@ mod tests {
         fixture.signup(&fixture.other, "victim@example.test").await.unwrap();
         assert_eq!(fixture.jobs().len(), 1);
 
-        let limited = fixture_with(Scripted::new(), Limits { recipient_per_minute: 100, client_per_hour: 2, ..Limits::default() }).await;
+        let limited = fixture_with(
+            Scripted::new(),
+            Limits { recipient_per_minute: 100, client_per_hour: 2, ..Limits::default() },
+        )
+        .await;
         let mut refused = None;
         for index in 0..3u16 {
             let client = IpAddr::V6(std::net::Ipv6Addr::new(0x2001, 0xdb8, 1, 2, 0, 0, 0, index + 1));
-            if let Err(error_value) = accounts::signup_app(&limited.state, &limited.app, &format!("p{index}@example.test"), client).await {
+            if let Err(error_value) =
+                accounts::signup_app(&limited.state, &limited.app, &format!("p{index}@example.test"), client).await
+            {
                 refused = Some((index, error_value.to_string()));
                 break;
             }
@@ -1934,7 +2168,6 @@ mod tests {
         assert_eq!(fixture.jobs()[0].1, "accepted");
     }
 
-
     fn sign(secret: &[u8], id: &str, timestamp: i64, body: &str) -> String {
         use base64::Engine;
         let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
@@ -1942,8 +2175,15 @@ mod tests {
         format!("v1,{}", base64::engine::general_purpose::STANDARD.encode(tag.as_ref()))
     }
 
-    async fn event(fixture: &Fixture, id: &str, kind: &str, email_id: &str, signature: Option<String>) -> (StatusCode, Value) {
-        let body = json!({"type": kind, "created_at": "2026-11-06T10:00:00.000Z", "data": {"email_id": email_id}}).to_string();
+    async fn event(
+        fixture: &Fixture,
+        id: &str,
+        kind: &str,
+        email_id: &str,
+        signature: Option<String>,
+    ) -> (StatusCode, Value) {
+        let body =
+            json!({"type": kind, "created_at": "2026-11-06T10:00:00.000Z", "data": {"email_id": email_id}}).to_string();
         let timestamp = now() / 1000;
         let mut headers = HeaderMap::new();
         headers.insert("svix-id", HeaderValue::from_str(id).unwrap());
@@ -1962,15 +2202,28 @@ mod tests {
         let body = br#"{"type":"email.delivered"}"#;
         let good = sign(secret, "msg_1", 1_000_000, std::str::from_utf8(body).unwrap());
         assert!(verify_svix(secret, "msg_1", "1000000", &good, body, 1_000_000));
-        assert!(verify_svix(secret, "msg_1", "1000000", &format!("v1,AAAA {good}"), body, 1_000_010), "any listed signature may match");
+        assert!(
+            verify_svix(secret, "msg_1", "1000000", &format!("v1,AAAA {good}"), body, 1_000_010),
+            "any listed signature may match"
+        );
         assert!(!verify_svix(b"another secret!!", "msg_1", "1000000", &good, body, 1_000_000), "wrong secret");
         assert!(!verify_svix(secret, "msg_2", "1000000", &good, body, 1_000_000), "another message ID");
-        assert!(!verify_svix(secret, "msg_1", "1000000", &good, br#"{"type":"email.bounced"}"#, 1_000_000), "altered body");
-        assert!(!verify_svix(secret, "msg_1", "1000000", &good, body, 1_000_000 + WEBHOOK_TOLERANCE_SECONDS + 1), "too old");
-        assert!(!verify_svix(secret, "msg_1", "1000000", &good.replace("v1,", "v2,"), body, 1_000_000), "unknown version");
+        assert!(
+            !verify_svix(secret, "msg_1", "1000000", &good, br#"{"type":"email.bounced"}"#, 1_000_000),
+            "altered body"
+        );
+        assert!(
+            !verify_svix(secret, "msg_1", "1000000", &good, body, 1_000_000 + WEBHOOK_TOLERANCE_SECONDS + 1),
+            "too old"
+        );
+        assert!(
+            !verify_svix(secret, "msg_1", "1000000", &good.replace("v1,", "v2,"), body, 1_000_000),
+            "unknown version"
+        );
         assert!(!verify_svix(secret, "msg_1", "1000000", "", body, 1_000_000), "unsigned");
         use base64::Engine;
-        let decoded = webhook_key(&format!("whsec_{}", base64::engine::general_purpose::STANDARD.encode(secret))).unwrap();
+        let decoded =
+            webhook_key(&format!("whsec_{}", base64::engine::general_purpose::STANDARD.encode(secret))).unwrap();
         assert_eq!(decoded, secret);
     }
 
@@ -1985,7 +2238,10 @@ mod tests {
         let (status, _) = event(&fixture, "msg_unsigned", "email.delivered", &provider_id, Some(String::new())).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         let forged = sign(b"not the secret", "msg_forged", now() / 1000, "{}");
-        assert_eq!(event(&fixture, "msg_forged", "email.delivered", &provider_id, Some(forged)).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            event(&fixture, "msg_forged", "email.delivered", &provider_id, Some(forged)).await.0,
+            StatusCode::UNAUTHORIZED
+        );
         assert_eq!(fixture.jobs()[0].1, "accepted", "a rejected event changes nothing");
 
         let (status, body) = event(&fixture, "msg_1", "email.delivered", &provider_id, None).await;
@@ -2020,7 +2276,6 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
-
     #[derive(Clone, Default)]
     struct FakeResend {
         requests: Arc<SyncMutex<Vec<(String, Value)>>>,
@@ -2044,11 +2299,19 @@ mod tests {
                     let status = fake.fail.load(Ordering::SeqCst);
                     if status != 0 {
                         let name = if status == 403 { "validation_error" } else { "service_unavailable" };
-                        return (StatusCode::from_u16(status).unwrap(), Json(json!({"statusCode": status, "name": name, "message": "The mail.example.test domain is not verified."})));
+                        return (
+                            StatusCode::from_u16(status).unwrap(),
+                            Json(
+                                json!({"statusCode": status, "name": name, "message": "The mail.example.test domain is not verified."}),
+                            ),
+                        );
                     }
                     let mut emails = fake.emails.lock().unwrap();
                     let id = emails.entry(key).or_insert_with(|| Uuid::new_v4().to_string()).clone();
-                    (StatusCode::OK, Json(json!({"id": id}))) } }) };
+                    (StatusCode::OK, Json(json!({"id": id})))
+                }
+            })
+        };
         let domains = {
             let fake = fake.clone();
             get(move || {
@@ -2059,9 +2322,15 @@ mod tests {
                         return (StatusCode::from_u16(auth).unwrap(), Json(json!({"name": "restricted_api_key"})));
                     }
                     let status = fake.domain_status.lock().unwrap().clone();
-                    (StatusCode::OK, Json(json!({"object": "list", "has_more": false, "data": [{"id": "d1", "name": "mail.example.test", "status": status}]})))
+                    (
+                        StatusCode::OK,
+                        Json(
+                            json!({"object": "list", "has_more": false, "data": [{"id": "d1", "name": "mail.example.test", "status": status}]}),
+                        ),
+                    )
                 }
-            }) };
+            })
+        };
         let router = Router::new().route("/emails", emails).route("/domains", domains);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -2072,7 +2341,8 @@ mod tests {
     #[tokio::test]
     async fn resend_sends_with_the_job_id_as_idempotency_key_and_dedupes_a_restart() {
         let (fake, url) = fake_resend().await;
-        let transport = Arc::new(ResendTransport::new(&url, "re_test_key", None, Some(b"webhook test secret".to_vec())).unwrap());
+        let transport =
+            Arc::new(ResendTransport::new(&url, "re_test_key", None, Some(b"webhook test secret".to_vec())).unwrap());
         let fixture = fixture(transport.clone()).await;
         assert_eq!(fixture.queue().preflight().state, "ready");
         fixture.signup(&fixture.app, "person@example.test").await.unwrap();
@@ -2084,13 +2354,20 @@ mod tests {
         assert_eq!(requests[0].0, id);
         assert_eq!(requests[0].1["to"], json!(["person@example.test"]));
         assert_eq!(requests[0].1["from"], "Konae <no-reply@mail.example.test>");
-        assert!(requests[0].1["text"].as_str().unwrap().contains("http://tasks.localhost/_konae/account#verification="));
+        assert!(
+            requests[0].1["text"].as_str().unwrap().contains("http://tasks.localhost/_konae/account#verification=")
+        );
         assert_eq!(provider_id.as_deref(), fake.emails.lock().unwrap().get(&id).map(String::as_str));
 
-        let (nonce, sealed) = fixture.queue().key.seal(&id, "http://tasks.localhost/_konae/account#verification=x").unwrap();
+        let (nonce, sealed) =
+            fixture.queue().key.seal(&id, "http://tasks.localhost/_konae/account#verification=x").unwrap();
         fixture
             .db()
-.execute("UPDATE jobs SET state = 'pending', provider_id = NULL, link_nonce = ?1, link_sealed = ?2", params![nonce, sealed]).unwrap();
+            .execute(
+                "UPDATE jobs SET state = 'pending', provider_id = NULL, link_nonce = ?1, link_sealed = ?2",
+                params![nonce, sealed],
+            )
+            .unwrap();
         let restarted = queue_in(&fixture.root, transport, Limits::default());
         restarted.run_preflight().await;
         assert_eq!(restarted.run_once().await.unwrap(), 1);
@@ -2109,10 +2386,14 @@ mod tests {
         *fake.domain_status.lock().unwrap() = "pending".into();
         let pending = transport.preflight("no-reply@mail.example.test").await;
         assert!(matches!(&pending, PreflightResult::Refused(reason) if reason.contains("is pending")), "{pending:?}");
-        assert!(matches!(transport.preflight("no-reply@other.example.test").await, PreflightResult::Refused(reason) if reason.contains("not a domain")));
+        assert!(
+            matches!(transport.preflight("no-reply@other.example.test").await, PreflightResult::Refused(reason) if reason.contains("not a domain"))
+        );
         *fake.domain_status.lock().unwrap() = "verified".into();
         fake.domains_auth.store(401, Ordering::SeqCst);
-        assert!(matches!(transport.preflight("no-reply@mail.example.test").await, PreflightResult::Refused(reason) if reason.contains("KONAE_RESEND_DOMAINS_KEY")));
+        assert!(
+            matches!(transport.preflight("no-reply@mail.example.test").await, PreflightResult::Refused(reason) if reason.contains("KONAE_RESEND_DOMAINS_KEY"))
+        );
         let unreachable = ResendTransport::new("http://127.0.0.1:9", "re_test_key", None, None).unwrap();
         assert!(matches!(unreachable.preflight("no-reply@mail.example.test").await, PreflightResult::Refused(_)));
     }
@@ -2129,7 +2410,13 @@ mod tests {
             html: "h".into(),
             to: "p@example.test".into(),
             scope: "installation".into(),
-            account: Some(AccountMessage { to: "p@example.test".into(), purpose: Purpose::Recovery, scope: "installation".into(), link: "l".into(), expires_at: 1 }),
+            account: Some(AccountMessage {
+                to: "p@example.test".into(),
+                purpose: Purpose::Recovery,
+                scope: "installation".into(),
+                link: "l".into(),
+                expires_at: 1,
+            }),
             action: None,
         };
         fake.fail.store(503, Ordering::SeqCst);
@@ -2137,13 +2424,17 @@ mod tests {
         fake.fail.store(429, Ordering::SeqCst);
         assert!(matches!(transport.send(&email).await, SendOutcome::Retry(_)));
         fake.fail.store(403, Ordering::SeqCst);
-        assert!(matches!(transport.send(&email).await, SendOutcome::SenderRefused(reason) if reason.contains("not verified")));
+        assert!(
+            matches!(transport.send(&email).await, SendOutcome::SenderRefused(reason) if reason.contains("not verified"))
+        );
         fake.fail.store(422, Ordering::SeqCst);
         assert!(matches!(transport.send(&email).await, SendOutcome::Rejected(_)));
         fake.fail.store(0, Ordering::SeqCst);
-        assert!(matches!(transport.send(&email).await, SendOutcome::Accepted { provider_id: Some(_), delivered: false }));
+        assert!(matches!(
+            transport.send(&email).await,
+            SendOutcome::Accepted { provider_id: Some(_), delivered: false }
+        ));
     }
-
 
     async fn fake_smtp() -> (Arc<SyncMutex<Vec<String>>>, u16) {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -2173,10 +2464,16 @@ mod tests {
                         }
                         let upper = line.to_ascii_uppercase();
                         let reply: &[u8] = if upper.starts_with("EHLO") {
-                            b"250-fake\r\n250 8BITMIME\r\n" } else if upper.starts_with("DATA") { data = Some(String::new());
-                            b"354 go ahead\r\n" } else if upper.starts_with("QUIT") { write.write_all(b"221 bye\r\n").await.unwrap();
+                            b"250-fake\r\n250 8BITMIME\r\n"
+                        } else if upper.starts_with("DATA") {
+                            data = Some(String::new());
+                            b"354 go ahead\r\n"
+                        } else if upper.starts_with("QUIT") {
+                            write.write_all(b"221 bye\r\n").await.unwrap();
                             return;
-                        } else { b"250 ok\r\n" };
+                        } else {
+                            b"250 ok\r\n"
+                        };
                         write.write_all(reply).await.unwrap();
                     }
                 });
@@ -2204,10 +2501,14 @@ mod tests {
         assert!(matches!(closed.preflight("no-reply@mail.example.test").await, PreflightResult::Refused(_)));
     }
 
-
     #[test]
     fn templates_escape_the_app_name_and_strip_line_breaks() {
-        let (subject, text, html) = render(Purpose::Invitation, "Evil\r\nBcc: x@example.test <img src=x>", None, "http://app.localhost/_konae/account#invitation=abc");
+        let (subject, text, html) = render(
+            Purpose::Invitation,
+            "Evil\r\nBcc: x@example.test <img src=x>",
+            None,
+            "http://app.localhost/_konae/account#invitation=abc",
+        );
         assert_eq!(subject, "You are invited to Evil Bcc: x@example.test <img src=x>");
         assert!(!subject.contains(['\r', '\n']));
         assert!(text.contains("http://app.localhost/_konae/account#invitation=abc"));
@@ -2230,7 +2531,8 @@ mod tests {
 ).unwrap();
         install(&db).unwrap();
         install(&db).unwrap();
-        let inviter: Option<String> = db.query_row("SELECT inviter FROM jobs WHERE id = 'old'", [], |row| row.get(0)).unwrap();
+        let inviter: Option<String> =
+            db.query_row("SELECT inviter FROM jobs WHERE id = 'old'", [], |row| row.get(0)).unwrap();
         assert_eq!(inviter, None, "a job queued before the column renders without an inviter");
     }
 
@@ -2241,11 +2543,14 @@ mod tests {
         assert_eq!(subject, "owner@example.test invited you to Tasks");
         assert_eq!(
             text,
-            format!("owner@example.test invited you to join Tasks with this email address.\n\nAccept the invitation:\n{link}\n\nThe link works once and expires in 7 days.\n\nIf you do not expect this invitation, ignore this email.\n")
+            format!(
+                "owner@example.test invited you to join Tasks with this email address.\n\nAccept the invitation:\n{link}\n\nThe link works once and expires in 7 days.\n\nIf you do not expect this invitation, ignore this email.\n"
+            )
         );
         assert!(html.contains("<p>owner@example.test invited you to join Tasks with this email address.</p>"));
 
-        let (subject, text, html) = render(Purpose::Invitation, "Tasks", Some("Eve\r\nBcc: x@example.test <img src=x> & \"co\""), link);
+        let (subject, text, html) =
+            render(Purpose::Invitation, "Tasks", Some("Eve\r\nBcc: x@example.test <img src=x> & \"co\""), link);
         assert_eq!(subject, "Eve Bcc: x@example.test <img src=x> & \"co\" invited you to Tasks");
         assert!(!subject.contains(['\r', '\n']) && !text.starts_with("Eve\r"));
         assert!(html.contains("Eve Bcc: x@example.test &lt;img src=x&gt; &amp; &quot;co&quot; invited you"));
@@ -2290,7 +2595,9 @@ mod tests {
                 .uri("/_konae/auth/signup")
                 .header(header::HOST, "tasks.localhost")
                 .header(header::CONTENT_TYPE, "application/json")
-.body(Body::from(json!({"email": email, "password": "correct horse battery"}).to_string())).unwrap() };
+                .body(Body::from(json!({"email": email, "password": "correct horse battery"}).to_string()))
+                .unwrap()
+        };
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_static("tasks.localhost"));
         let first = signup(State(fixture.state.clone()), headers.clone(), request("person@example.test")).await;
@@ -2306,14 +2613,21 @@ mod tests {
         fixture.signup(&fixture.app, "reset@example.test").await.unwrap();
         fixture.signup(&fixture.other, "keep@example.test").await.unwrap();
         fixture.signup(&fixture.app, "delivered@example.test").await.unwrap();
-        fixture.db().execute("UPDATE jobs SET state = 'delivered' WHERE recipient = 'delivered@example.test'", []).unwrap();
+        fixture
+            .db()
+            .execute("UPDATE jobs SET state = 'delivered' WHERE recipient = 'delivered@example.test'", [])
+            .unwrap();
         let database = fixture.root.join(MAIL_DATABASE);
         assert_eq!(end_pending_for_local_reset(&database, &fixture.app.id).unwrap(), 1);
         assert_eq!(end_pending_for_local_reset(&database, &fixture.app.id).unwrap(), 0);
-        let entries: Vec<(String, String, Option<String>, bool)> = fixture.db()
+        let entries: Vec<(String, String, Option<String>, bool)> = fixture
+            .db()
             .prepare("SELECT recipient, state, error_kind, link_sealed IS NOT NULL FROM jobs ORDER BY recipient")
             .unwrap()
-.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
         assert_eq!(entries.len(), 3);
         assert_eq!(entries[0].1, "delivered");
         assert_eq!(entries[1].1, "pending");
@@ -2329,7 +2643,6 @@ mod tests {
         let job = fixture.jobs()[0].clone();
         assert_eq!((job.1.as_str(), job.4.as_deref(), job.5), ("failed", Some("restored"), false));
     }
-
 
     fn notice_accounts(fixture: &Fixture) {
         Connection::open(crate::layout::identity(&fixture.root, &fixture.app.id))
@@ -2359,14 +2672,21 @@ mod tests {
         let program = notice_program();
         let caller = crate::notify::Caller { account, actor_id: account };
         let changed = crate::notify::Changed { count: 1, rows: &[], now: 0 };
-        crate::notify::record(&fixture.state, &fixture.app, name, &program.actions[name], &input, caller, changed).await;
+        crate::notify::record(&fixture.state, &fixture.app, name, &program.actions[name], &input, caller, changed)
+            .await;
     }
 
     fn notice_usage(fixture: &Fixture) -> Vec<(String, i64)> {
         crate::usage::flush();
         let db = Connection::open(crate::layout::usage(&fixture.root, &fixture.app.id)).unwrap();
-        let mut statement = db.prepare("SELECT name, SUM(count) FROM usage_daily WHERE kind = 'notify' GROUP BY name ORDER BY name").unwrap();
-        statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+        let mut statement = db
+            .prepare("SELECT name, SUM(count) FROM usage_daily WHERE kind = 'notify' GROUP BY name ORDER BY name")
+            .unwrap();
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
     }
 
     #[tokio::test]
@@ -2379,7 +2699,8 @@ mod tests {
         let jobs = fixture.jobs();
         assert_eq!(jobs.len(), 2);
         assert!(jobs.iter().all(|job| job.1 == "pending" && job.5), "a queued notice keeps its text sealed");
-        let sealed: Vec<u8> = fixture.db().query_row("SELECT link_sealed FROM jobs LIMIT 1", [], |row| row.get(0)).unwrap();
+        let sealed: Vec<u8> =
+            fixture.db().query_row("SELECT link_sealed FROM jobs LIMIT 1", [], |row| row.get(0)).unwrap();
         assert!(!String::from_utf8_lossy(&sealed).contains("Disk"), "the text is not stored in clear");
         fixture.queue().run_once().await.unwrap();
         let sent = transport.sent();
@@ -2391,15 +2712,31 @@ mod tests {
         let actor = sent.iter().find(|email| email.to == "ana@example.test").unwrap();
         assert!(actor.text.starts_with("You booked Oak as ana."));
         assert_eq!(actor.scope, format!("deployment:{}", fixture.app.id));
-        assert!(fixture.jobs().iter().all(|job| job.1 == "accepted" && !job.5), "the text is dropped once the provider takes it");
+        assert!(
+            fixture.jobs().iter().all(|job| job.1 == "accepted" && !job.5),
+            "the text is dropped once the provider takes it"
+        );
         let status = fixture.queue().status().unwrap();
         assert_eq!(status["queue"]["notices"]["accepted"], 2);
-        assert_eq!(notice_usage(&fixture), vec![("alerts.raise: queued".into(), 1), ("bookings.create: queued".into(), 1)]);
+        assert_eq!(
+            notice_usage(&fixture),
+            vec![("alerts.raise: queued".into(), 1), ("bookings.create: queued".into(), 1)]
+        );
     }
 
     fn intent_notice<'a>(recipient: &'a str, intent_id: &'a str, account_id: Option<&'a str>) -> Notice<'a> {
-        Notice { recipient, scope: "deployment:portable-app", creator: "creator-a", app_name: "Tasks", action: "tasks.changed",
-            subject: "Changed", text: "A row changed", html: "<p>A row changed</p>", account_id, intent_id: Some(intent_id) }
+        Notice {
+            recipient,
+            scope: "deployment:portable-app",
+            creator: "creator-a",
+            app_name: "Tasks",
+            action: "tasks.changed",
+            subject: "Changed",
+            text: "A row changed",
+            html: "<p>A row changed</p>",
+            account_id,
+            intent_id: Some(intent_id),
+        }
     }
 
     #[tokio::test]
@@ -2412,8 +2749,17 @@ mod tests {
         let other = intent_notice("owner@example.test", "intent-2", None);
         assert_eq!(queue.record_notice_intent(&other).unwrap(), NoticeOutcome::Refused("app-limit"));
         assert_eq!(queue.record_notice_intent(&other).unwrap(), NoticeOutcome::Refused("app-limit"));
-        assert_eq!(fixture.db().query_row("SELECT COUNT(*) FROM jobs WHERE purpose='notify'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
-        assert_eq!(fixture.db().query_row("SELECT COUNT(*) FROM notice_receipts", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
+        assert_eq!(
+            fixture
+                .db()
+                .query_row("SELECT COUNT(*) FROM jobs WHERE purpose='notify'", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            fixture.db().query_row("SELECT COUNT(*) FROM notice_receipts", [], |row| row.get::<_, i64>(0)).unwrap(),
+            2
+        );
     }
 
     #[tokio::test]
@@ -2427,10 +2773,13 @@ mod tests {
                 "statement": "UPDATE tasks SET reminded = 1 WHERE reminded = 0", "bindings": [],
                 "notify": {"to": "owner", "subject": "Tasks due", "body": "Check the task list."}
             }
-        }}).to_string();
+        }})
+        .to_string();
         fixture.state.deployments.write().await.insert(fixture.app.hostname.clone(), fixture.app.clone());
-        Connection::open(crate::layout::database(&fixture.root, &fixture.app.id)).unwrap()
-            .execute_batch("CREATE TABLE tasks(reminded INTEGER); INSERT INTO tasks VALUES (0);").unwrap();
+        Connection::open(crate::layout::database(&fixture.root, &fixture.app.id))
+            .unwrap()
+            .execute_batch("CREATE TABLE tasks(reminded INTEGER); INSERT INTO tasks VALUES (0);")
+            .unwrap();
 
         for changes in [1, 0] {
             let run = crate::schedule::run_manually(&fixture.state, &fixture.app, "tasks.remind").await.unwrap();
@@ -2454,14 +2803,21 @@ mod tests {
         fixture.state.deployments.write().await.insert(fixture.app.hostname.clone(), fixture.app.clone());
         let database = crate::layout::database(&fixture.root, &fixture.app.id);
         let app_db = Connection::open(&database).unwrap();
-        app_db.execute_batch(
-            "CREATE TABLE __konae_notify_intents (id TEXT PRIMARY KEY, payload_json TEXT NOT NULL,
+        app_db
+            .execute_batch(
+                "CREATE TABLE __konae_notify_intents (id TEXT PRIMARY KEY, payload_json TEXT NOT NULL,
                state TEXT NOT NULL CHECK(state IN ('pending','handed_off')), created_at INTEGER NOT NULL);",
-        ).unwrap();
+            )
+            .unwrap();
         let payload = json!({"app": fixture.app.id, "release":"v1", "action":"alerts.raise",
             "declaration": json!({"to":"owner","subject":"Alert: {input.title}","body":"Raised: {input.title}{input.detail}"}), "input":{"title":"Recovered"},
             "account":null, "actor_id":null, "count":1, "rows":[], "at":1});
-        app_db.execute("INSERT INTO __konae_notify_intents VALUES ('intent-recovery', ?1, 'pending', 1)", [payload.to_string()]).unwrap();
+        app_db
+            .execute(
+                "INSERT INTO __konae_notify_intents VALUES ('intent-recovery', ?1, 'pending', 1)",
+                [payload.to_string()],
+            )
+            .unwrap();
         drop(app_db);
         crate::notify::wake_pending(&fixture.state).await;
         assert_eq!(fixture.state.dispatcher.next(crate::execution::WorkResource::Notices).await, fixture.app.id);
@@ -2470,10 +2826,21 @@ mod tests {
         assert!(fixture.state.accounts.queue.is_some());
         crate::maintenance::set(&fixture.root, &fixture.app.id, true).unwrap();
         crate::notify::handle_intent(&fixture.state, &newer_release.id, "intent-recovery").await.unwrap_err();
-        assert_eq!(Connection::open(&database).unwrap().query_row(
-            "SELECT state FROM __konae_notify_intents WHERE id='intent-recovery'", [], |row| row.get::<_, String>(0),
-        ).unwrap(), "pending");
-        assert_eq!(fixture.db().query_row("SELECT COUNT(*) FROM jobs WHERE purpose='notify'", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(
+            Connection::open(&database)
+                .unwrap()
+                .query_row("SELECT state FROM __konae_notify_intents WHERE id='intent-recovery'", [], |row| row
+                    .get::<_, String>(0),)
+                .unwrap(),
+            "pending"
+        );
+        assert_eq!(
+            fixture
+                .db()
+                .query_row("SELECT COUNT(*) FROM jobs WHERE purpose='notify'", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
         crate::maintenance::set(&fixture.root, &fixture.app.id, false).unwrap();
         let publication = crate::AppLock::Publication.acquire(&fixture.state, &fixture.app.id, true).await;
         let delivery = crate::notify::handle_intent(&fixture.state, &newer_release.id, "intent-recovery");
@@ -2483,8 +2850,21 @@ mod tests {
         drop(publication);
         delivery.await.unwrap();
         crate::notify::handle_intent(&fixture.state, &newer_release.id, "intent-recovery").await.unwrap();
-        assert_eq!(fixture.db().query_row("SELECT COUNT(*) FROM jobs WHERE purpose='notify'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
-        assert_eq!(Connection::open(&database).unwrap().query_row("SELECT state FROM __konae_notify_intents WHERE id='intent-recovery'", [], |row| row.get::<_, String>(0)).unwrap(), "handed_off");
+        assert_eq!(
+            fixture
+                .db()
+                .query_row("SELECT COUNT(*) FROM jobs WHERE purpose='notify'", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            Connection::open(&database)
+                .unwrap()
+                .query_row("SELECT state FROM __konae_notify_intents WHERE id='intent-recovery'", [], |row| row
+                    .get::<_, String>(0))
+                .unwrap(),
+            "handed_off"
+        );
         fixture.queue().run_once().await.unwrap();
         assert_eq!(transport.sent().len(), 1);
         assert_eq!(transport.sent()[0].to, "updated@example.test");
@@ -2503,11 +2883,16 @@ mod tests {
             db.execute_batch(
                 "CREATE TABLE __konae_notify_intents (id TEXT PRIMARY KEY, payload_json TEXT NOT NULL,
                   state TEXT NOT NULL, created_at INTEGER NOT NULL);",
-            ).unwrap();
+            )
+            .unwrap();
             let payload = json!({"app":app.id,"release":"v1","action":"alerts.raise",
                 "declaration":{"to":"owner","subject":"Notice","body":"A row changed."},
                 "input":{},"account":null,"actor_id":null,"count":1,"rows":[],"at":1});
-            db.execute("INSERT INTO __konae_notify_intents VALUES (?1, ?2, 'pending', 1)", params![app.id, payload.to_string()]).unwrap();
+            db.execute(
+                "INSERT INTO __konae_notify_intents VALUES (?1, ?2, 'pending', 1)",
+                params![app.id, payload.to_string()],
+            )
+            .unwrap();
             fixture.state.dispatcher.wake(resource, app.id.clone());
         }
         let blocked = crate::AppLock::Publication.acquire(&fixture.state, &fixture.app.id, true).await;
@@ -2515,11 +2900,18 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             let expected = crate::auth::deployment_scope(&fixture.other.id);
             loop {
-                let ready: bool = fixture.db().query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE scope=?1)", [&expected], |row| row.get(0)).unwrap();
-                if ready { break; }
+                let ready: bool = fixture
+                    .db()
+                    .query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE scope=?1)", [&expected], |row| row.get(0))
+                    .unwrap();
+                if ready {
+                    break;
+                }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert_eq!(fixture.jobs().len(), 1);
         drop(blocked);
     }
@@ -2535,18 +2927,27 @@ mod tests {
         std::fs::write(&identity, b"unreadable identity fixture").unwrap();
         let path = crate::layout::database(&fixture.root, &fixture.app.id);
         let app_db = Connection::open(&path).unwrap();
-        app_db.execute_batch(
-            "CREATE TABLE __konae_notify_intents (id TEXT PRIMARY KEY, payload_json TEXT NOT NULL,
+        app_db
+            .execute_batch(
+                "CREATE TABLE __konae_notify_intents (id TEXT PRIMARY KEY, payload_json TEXT NOT NULL,
               state TEXT NOT NULL CHECK(state IN ('pending','handed_off')), created_at INTEGER NOT NULL);",
-        ).unwrap();
+            )
+            .unwrap();
         let payload = json!({"app":fixture.app.id,"release":"v1","action":"bookings.create",
             "declaration":{"to":"actor","subject":"Booking confirmed","body":"Your booking is ready."},
             "input":{},"account":"ana","actor_id":"ana","count":1,"rows":[],"at":1});
-        app_db.execute("INSERT INTO __konae_notify_intents VALUES ('retry-identity', ?1, 'pending', 1)", [payload.to_string()]).unwrap();
+        app_db
+            .execute(
+                "INSERT INTO __konae_notify_intents VALUES ('retry-identity', ?1, 'pending', 1)",
+                [payload.to_string()],
+            )
+            .unwrap();
         crate::notify::handle_intent(&fixture.state, &fixture.app.id, "retry-identity").await.unwrap_err();
-        let saved: (String, String) = app_db.query_row(
-            "SELECT state,payload_json FROM __konae_notify_intents WHERE id='retry-identity'", [], |row| Ok((row.get(0)?, row.get(1)?)),
-        ).unwrap();
+        let saved: (String, String) = app_db
+            .query_row("SELECT state,payload_json FROM __konae_notify_intents WHERE id='retry-identity'", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
         assert_eq!(saved, ("pending".to_owned(), payload.to_string()));
         assert!(fixture.jobs().is_empty());
 
@@ -2565,15 +2966,33 @@ mod tests {
         let fixture = fixture(transport.clone()).await;
         notice_accounts(&fixture);
         let scope = format!("deployment:{}", fixture.app.id);
-        let notice = Notice { recipient: "ana@example.test", scope: &scope, creator: "creator-a", app_name: "Tasks", action: "tasks.changed",
-            subject: "Changed", text: "A row changed", html: "<p>A row changed</p>", account_id: Some("ana"), intent_id: Some("intent-revoke") };
+        let notice = Notice {
+            recipient: "ana@example.test",
+            scope: &scope,
+            creator: "creator-a",
+            app_name: "Tasks",
+            action: "tasks.changed",
+            subject: "Changed",
+            text: "A row changed",
+            html: "<p>A row changed</p>",
+            account_id: Some("ana"),
+            intent_id: Some("intent-revoke"),
+        };
         fixture.queue().record_notice_intent(&notice).unwrap();
-        Connection::open(crate::layout::identity(&fixture.root, &fixture.app.id)).unwrap()
-            .execute("UPDATE app_users SET state='suspended' WHERE id='ana'", []).unwrap();
+        Connection::open(crate::layout::identity(&fixture.root, &fixture.app.id))
+            .unwrap()
+            .execute("UPDATE app_users SET state='suspended' WHERE id='ana'", [])
+            .unwrap();
         fixture.queue().run_once().await.unwrap();
         assert!(transport.sent().is_empty());
         assert_eq!(fixture.jobs()[0].1, "failed");
-        assert_eq!(fixture.db().query_row("SELECT error_kind FROM jobs WHERE purpose='notify'", [], |row| row.get::<_, String>(0)).unwrap(), "recipient-revoked");
+        assert_eq!(
+            fixture
+                .db()
+                .query_row("SELECT error_kind FROM jobs WHERE purpose='notify'", [], |row| row.get::<_, String>(0))
+                .unwrap(),
+            "recipient-revoked"
+        );
     }
 
     #[tokio::test]
@@ -2585,15 +3004,41 @@ mod tests {
         let app_db = Connection::open(&database).unwrap();
         app_db.execute_batch("CREATE TABLE __konae_notify_intents (id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL);")
             .unwrap();
-        app_db.execute("INSERT INTO __konae_notify_intents VALUES ('intent-uncertain', '{\"results\":{}}', 'handed_off', 1)", []).unwrap();
+        app_db
+            .execute(
+                "INSERT INTO __konae_notify_intents VALUES ('intent-uncertain', '{\"results\":{}}', 'handed_off', 1)",
+                [],
+            )
+            .unwrap();
         let scope = format!("deployment:{}", fixture.app.id);
-        let notice = Notice { recipient: "owner@example.test", scope: &scope, creator: "creator-a", app_name: "Tasks", action: "tasks.changed",
-            subject: "Changed", text: "A row changed", html: "<p>A row changed</p>", account_id: None, intent_id: Some("intent-uncertain") };
+        let notice = Notice {
+            recipient: "owner@example.test",
+            scope: &scope,
+            creator: "creator-a",
+            app_name: "Tasks",
+            action: "tasks.changed",
+            subject: "Changed",
+            text: "A row changed",
+            html: "<p>A row changed</p>",
+            account_id: None,
+            intent_id: Some("intent-uncertain"),
+        };
         fixture.queue().record_notice_intent(&notice).unwrap();
         fixture.queue().run_once().await.unwrap();
-        let payload: String = Connection::open(&database).unwrap().query_row("SELECT payload_json FROM __konae_notify_intents WHERE id='intent-uncertain'", [], |row| row.get(0)).unwrap();
+        let payload: String = Connection::open(&database)
+            .unwrap()
+            .query_row("SELECT payload_json FROM __konae_notify_intents WHERE id='intent-uncertain'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
         assert_eq!(serde_json::from_str::<Value>(&payload).unwrap()["results"]["owner@example.test"], "uncertain");
-        assert_eq!(fixture.db().query_row("SELECT error_kind FROM jobs WHERE purpose='notify'", [], |row| row.get::<_, String>(0)).unwrap(), "delivery-uncertain");
+        assert_eq!(
+            fixture
+                .db()
+                .query_row("SELECT error_kind FROM jobs WHERE purpose='notify'", [], |row| row.get::<_, String>(0))
+                .unwrap(),
+            "delivery-uncertain"
+        );
     }
 
     #[tokio::test]
@@ -2614,18 +3059,32 @@ mod tests {
         crate::maintenance::set(&fixture.root, &fixture.app.id, false).unwrap();
         let database = live.join("database.sqlite");
         let app_db = Connection::open(&database).unwrap();
-        app_db.execute_batch(
-            "CREATE TABLE __konae_notify_intents (id TEXT PRIMARY KEY, payload_json TEXT NOT NULL,
+        app_db
+            .execute_batch(
+                "CREATE TABLE __konae_notify_intents (id TEXT PRIMARY KEY, payload_json TEXT NOT NULL,
                state TEXT NOT NULL CHECK(state IN ('pending','handed_off','paused')), created_at INTEGER NOT NULL);",
-        ).unwrap();
-        app_db.execute(
-            "INSERT INTO __konae_notify_intents VALUES ('intent-transfer', ?1, 'handed_off', 1)",
-            [json!({"results":{}}).to_string()],
-        ).unwrap();
+            )
+            .unwrap();
+        app_db
+            .execute(
+                "INSERT INTO __konae_notify_intents VALUES ('intent-transfer', ?1, 'handed_off', 1)",
+                [json!({"results":{}}).to_string()],
+            )
+            .unwrap();
         drop(app_db);
 
-        let notice = Notice { recipient: "owner@example.test", scope: &scope, creator: "creator-a", app_name: "Tasks", action: "tasks.changed",
-            subject: "Changed", text: "A row changed", html: "<p>A row changed</p>", account_id: None, intent_id: Some("intent-transfer") };
+        let notice = Notice {
+            recipient: "owner@example.test",
+            scope: &scope,
+            creator: "creator-a",
+            app_name: "Tasks",
+            action: "tasks.changed",
+            subject: "Changed",
+            text: "A row changed",
+            html: "<p>A row changed</p>",
+            account_id: None,
+            intent_id: Some("intent-transfer"),
+        };
         fixture.queue().record_notice_intent(&notice).unwrap();
         let blocked = crate::notify::prepare_transfer(&fixture.state, &fixture.app.id).unwrap_err();
         assert!(blocked.to_string().contains("remain pending in mail.sqlite"), "{blocked}");
@@ -2639,9 +3098,12 @@ mod tests {
         fixture.queue().run_once().await.unwrap();
         assert_eq!(fixture.jobs()[0].1, "failed");
         assert_eq!(fixture.jobs()[0].4.as_deref(), Some("delivery-uncertain"));
-        let reflected: Option<String> = fixture.db().query_row(
-            "SELECT reflected_result FROM notice_receipts WHERE intent_id='intent-transfer'", [], |row| row.get(0),
-        ).unwrap();
+        let reflected: Option<String> = fixture
+            .db()
+            .query_row("SELECT reflected_result FROM notice_receipts WHERE intent_id='intent-transfer'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
         assert_eq!(reflected.as_deref(), Some("uncertain"));
         let observed_app_db = Connection::open(&database).unwrap();
         let before_idle_tick: i64 = observed_app_db.query_row("PRAGMA data_version", [], |row| row.get(0)).unwrap();
@@ -2652,7 +3114,8 @@ mod tests {
 
         let snapshot = fixture.root.join("transfer-snapshot");
         let blobs = crate::file_store::BlockingFiles::new(
-            Arc::new(crate::file_store::LocalFolder::new(&fixture.root)), &fixture.app.id,
+            Arc::new(crate::file_store::LocalFolder::new(&fixture.root)),
+            &fixture.app.id,
         );
         crate::app_folders::package::snapshot(&live, &snapshot, &blobs, &fixture.app.modules).unwrap();
         crate::notify::validate_imported_intents(&snapshot.join("database.sqlite"), &fixture.app.id).unwrap();
@@ -2662,10 +3125,11 @@ mod tests {
         crate::notify::resume_imported_intents(&restored, &fixture.app.id).unwrap();
 
         let restored_db = Connection::open(&restored).unwrap();
-        let (state, payload): (String, String) = restored_db.query_row(
-            "SELECT state,payload_json FROM __konae_notify_intents WHERE id='intent-transfer'", [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).unwrap();
+        let (state, payload): (String, String) = restored_db
+            .query_row("SELECT state,payload_json FROM __konae_notify_intents WHERE id='intent-transfer'", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
         assert_eq!(state, "handed_off");
         assert_eq!(serde_json::from_str::<Value>(&payload).unwrap()["results"]["owner@example.test"], "uncertain");
         fixture.queue().run_once().await.unwrap();
@@ -2686,30 +3150,60 @@ mod tests {
                    state TEXT NOT NULL CHECK(state IN ('pending','handed_off','paused')), created_at INTEGER NOT NULL);",
             ).unwrap();
             if let Some(intent) = intent {
-                db.execute("INSERT INTO __konae_notify_intents VALUES (?1, '{\"results\":{}}', 'handed_off', 1)", [intent]).unwrap();
+                db.execute(
+                    "INSERT INTO __konae_notify_intents VALUES (?1, '{\"results\":{}}', 'handed_off', 1)",
+                    [intent],
+                )
+                .unwrap();
             }
         };
         make_app_db(&fixture.app, None);
         make_app_db(&fixture.other, Some("healthy-intent"));
 
         let broken_scope = format!("deployment:{}", fixture.app.id);
-        let broken = Notice { recipient: "owner@example.test", scope: &broken_scope, creator: "creator-a", app_name: "Tasks", action: "tasks.changed",
-            subject: "Broken app", text: "Still send", html: "<p>Still send</p>", account_id: None, intent_id: Some("missing-intent") };
+        let broken = Notice {
+            recipient: "owner@example.test",
+            scope: &broken_scope,
+            creator: "creator-a",
+            app_name: "Tasks",
+            action: "tasks.changed",
+            subject: "Broken app",
+            text: "Still send",
+            html: "<p>Still send</p>",
+            account_id: None,
+            intent_id: Some("missing-intent"),
+        };
         fixture.queue().record_notice_intent(&broken).unwrap();
         let healthy_scope = format!("deployment:{}", fixture.other.id);
-        let healthy = Notice { recipient: "other@example.test", scope: &healthy_scope, creator: "creator-a", app_name: "Notes", action: "notes.changed",
-            subject: "Healthy app", text: "Send too", html: "<p>Send too</p>", account_id: None, intent_id: Some("healthy-intent") };
+        let healthy = Notice {
+            recipient: "other@example.test",
+            scope: &healthy_scope,
+            creator: "creator-a",
+            app_name: "Notes",
+            action: "notes.changed",
+            subject: "Healthy app",
+            text: "Send too",
+            html: "<p>Send too</p>",
+            account_id: None,
+            intent_id: Some("healthy-intent"),
+        };
         fixture.queue().record_notice_intent(&healthy).unwrap();
 
         assert_eq!(fixture.queue().run_once().await.unwrap(), 2);
         assert_eq!(transport.sent().len(), 2, "receipt failure for one app must not halt the queue");
-        let reflected: Option<String> = fixture.db().query_row(
-            "SELECT reflected_result FROM notice_receipts WHERE intent_id='healthy-intent'", [], |row| row.get(0),
-        ).unwrap();
+        let reflected: Option<String> = fixture
+            .db()
+            .query_row("SELECT reflected_result FROM notice_receipts WHERE intent_id='healthy-intent'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
         assert_eq!(reflected.as_deref(), Some("accepted"));
-        let missing_reflection: Option<String> = fixture.db().query_row(
-            "SELECT reflected_result FROM notice_receipts WHERE intent_id='missing-intent'", [], |row| row.get(0),
-        ).unwrap();
+        let missing_reflection: Option<String> = fixture
+            .db()
+            .query_row("SELECT reflected_result FROM notice_receipts WHERE intent_id='missing-intent'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
         assert_eq!(missing_reflection, None, "a failed app mirror must remain recoverable");
     }
 
@@ -2756,8 +3250,16 @@ mod tests {
         let fixture = fixture(scripted_as(transport.clone(), "smtp")).await;
         for intent in ["first", "second"] {
             fixture.queue().record_notice_intent(&Notice {
-                recipient: "owner@example.test", scope: &format!("deployment:{}", fixture.app.id), creator: "creator-a", app_name: "Tasks", action: "tasks.changed",
-                subject: "Changed", text: "A row changed", html: "<p>A row changed</p>", account_id: None, intent_id: Some(intent),
+                recipient: "owner@example.test",
+                scope: &format!("deployment:{}", fixture.app.id),
+                creator: "creator-a",
+                app_name: "Tasks",
+                action: "tasks.changed",
+                subject: "Changed",
+                text: "A row changed",
+                html: "<p>A row changed</p>",
+                account_id: None,
+                intent_id: Some(intent),
             })?;
         }
         transport.then(SendOutcome::SenderRefused("the sender is not verified".into()));
@@ -2843,14 +3345,29 @@ mod tests {
         let transport = Scripted::new();
         let fixture = fixture_with(scripted_as(transport.clone(), "smtp"), Limits::default()).await;
         let scope = format!("deployment:{}", fixture.app.id);
-        let notice = Notice { recipient: "owner@example.test", scope: &scope, creator: "creator-a", app_name: "Tasks", action: "tasks.changed",
-            subject: "Changed", text: "A row changed", html: "<p>A row changed</p>", account_id: None, intent_id: Some("intent-crashed-send") };
+        let notice = Notice {
+            recipient: "owner@example.test",
+            scope: &scope,
+            creator: "creator-a",
+            app_name: "Tasks",
+            action: "tasks.changed",
+            subject: "Changed",
+            text: "A row changed",
+            html: "<p>A row changed</p>",
+            account_id: None,
+            intent_id: Some("intent-crashed-send"),
+        };
         fixture.queue().record_notice_intent(&notice).unwrap();
         assert!(fixture.queue().claim("[]").unwrap().is_some(), "the first worker acquired the job before stopping");
         fixture.db().execute("UPDATE jobs SET leased_until=1 WHERE purpose='notify'", []).unwrap();
         assert_eq!(fixture.queue().run_once().await.unwrap(), 0);
         assert!(transport.sent().is_empty(), "the restarted SMTP worker must not resend an unacknowledged message");
-        let result: (String, String) = fixture.db().query_row("SELECT state,error_kind FROM jobs WHERE purpose='notify'", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        let result: (String, String) = fixture
+            .db()
+            .query_row("SELECT state,error_kind FROM jobs WHERE purpose='notify'", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
         assert_eq!(result, ("failed".into(), "delivery-uncertain".into()));
     }
 
@@ -2860,7 +3377,17 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let mailbox = root.join(TEST_MAILBOX_FILE);
         let transport: Arc<dyn Transport> = Arc::new(DevelopmentTransport(DevelopmentMailbox::new(mailbox.clone())));
-        let queue = Arc::new(MailQueue::open(&root, transport, "Konae <konae@localhost>", SECRET, Limits::default(), Duration::from_millis(50)).unwrap());
+        let queue = Arc::new(
+            MailQueue::open(
+                &root,
+                transport,
+                "Konae <konae@localhost>",
+                SECRET,
+                Limits::default(),
+                Duration::from_millis(50),
+            )
+            .unwrap(),
+        );
         queue.run_preflight().await;
         let notice = intent_notice("owner@example.test", "intent-testbox", None);
         queue.record_notice_intent(&notice).unwrap();
@@ -2877,11 +3404,22 @@ mod tests {
                 "bindings": [{"source": "kernel", "field": "now"}],
                 "notify": {"to": {"column": "assignee"}, "changes": ["title"],
                     "subject": "{changes.count} due", "body": "Due at {kernel.now}:\n{changes}"}}
-        }})).unwrap();
-        let rows: Vec<serde_json::Map<String, Value>> = rows.iter().map(|row| row.as_object().unwrap().clone()).collect();
+        }}))
+        .unwrap();
+        let rows: Vec<serde_json::Map<String, Value>> =
+            rows.iter().map(|row| row.as_object().unwrap().clone()).collect();
         let caller = crate::notify::Caller { account: None, actor_id: None };
         let changed = crate::notify::Changed { count: rows.len() as u64, rows: &rows, now: 1_793_948_400_000 };
-        crate::notify::record(&fixture.state, &fixture.app, "tasks.remind", &program.actions["tasks.remind"], &json!({}), caller, changed).await;
+        crate::notify::record(
+            &fixture.state,
+            &fixture.app,
+            "tasks.remind",
+            &program.actions["tasks.remind"],
+            &json!({}),
+            caller,
+            changed,
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -2889,36 +3427,45 @@ mod tests {
         let transport = Scripted::new();
         let fixture = fixture(transport.clone()).await;
         notice_accounts(&fixture);
-        notify_rows(&fixture, &[
-            json!({"title": "Water plants", "assignee": "ana"}),
-            json!({"title": "File taxes", "assignee": "ben"}),
-            json!({"title": "Call mum", "assignee": "ana"}),
-            json!({"title": "Fix bike", "assignee": "cy"}),
-            json!({"title": "Pay rent", "assignee": "eve@example.test"}),
-            json!({"title": "Nobody's", "assignee": null}),
-        ]).await;
+        notify_rows(
+            &fixture,
+            &[
+                json!({"title": "Water plants", "assignee": "ana"}),
+                json!({"title": "File taxes", "assignee": "ben"}),
+                json!({"title": "Call mum", "assignee": "ana"}),
+                json!({"title": "Fix bike", "assignee": "cy"}),
+                json!({"title": "Pay rent", "assignee": "eve@example.test"}),
+                json!({"title": "Nobody's", "assignee": null}),
+            ],
+        )
+        .await;
         fixture.queue().run_once().await.unwrap();
         let sent = transport.sent();
         assert_eq!(sent.iter().map(|email| email.to.as_str()).collect::<Vec<_>>(), vec!["ana@example.test"]);
         assert_eq!(sent[0].subject, "2 due");
-        assert!(sent[0].text.starts_with("Due at 2026-11-06 07:00 UTC:\n- Water plants\n- Call mum\n"), "{}", sent[0].text);
+        assert!(
+            sent[0].text.starts_with("Due at 2026-11-06 07:00 UTC:\n- Water plants\n- Call mum\n"),
+            "{}",
+            sent[0].text
+        );
         assert!(!sent[0].text.contains("File taxes") && !sent[0].text.contains("Pay rent"));
-        assert_eq!(notice_usage(&fixture), vec![
-            ("tasks.remind: not-a-verified-account".into(), 3),
-            ("tasks.remind: queued".into(), 1),
-        ]);
+        assert_eq!(
+            notice_usage(&fixture),
+            vec![("tasks.remind: not-a-verified-account".into(), 3), ("tasks.remind: queued".into(), 1),]
+        );
     }
 
     #[tokio::test]
     async fn a_run_writes_to_at_most_fifty_accounts_and_counts_the_rest() {
         let fixture = fixture(Scripted::new()).await;
         notice_accounts(&fixture);
-        let rows: Vec<Value> = (0..52).map(|index| json!({"title": "t", "assignee": format!("member-{index:02}")})).collect();
+        let rows: Vec<Value> =
+            (0..52).map(|index| json!({"title": "t", "assignee": format!("member-{index:02}")})).collect();
         notify_rows(&fixture, &rows).await;
-        assert_eq!(notice_usage(&fixture), vec![
-            ("tasks.remind: not-a-verified-account".into(), 50),
-            ("tasks.remind: recipient-cap".into(), 2),
-        ]);
+        assert_eq!(
+            notice_usage(&fixture),
+            vec![("tasks.remind: not-a-verified-account".into(), 50), ("tasks.remind: recipient-cap".into(), 2),]
+        );
     }
 
     #[tokio::test]
@@ -2928,23 +3475,39 @@ mod tests {
         notify(&fixture, "alerts.raise", json!({"title": "First"}), None).await;
         notify(&fixture, "bookings.create", json!({"room": "Oak"}), Some("ana")).await;
         let read = |deployment: &Deployment, cursor: Option<&str>| {
-            let a = match cursor { Some(c) => json!({"cursor": c}), None => json!({}) };
+            let a = match cursor {
+                Some(c) => json!({"cursor": c}),
+                None => json!({}),
+            };
             let (state, deployment) = (&fixture.state, deployment.clone());
             async move { notices_tool(state, &deployment, &a).await }
         };
         let page = read(&fixture.app, None).await.unwrap();
         let notices = page["notices"].as_array().unwrap();
-        assert_eq!(notices.iter().map(|n| n["action"].as_str().unwrap()).collect::<Vec<_>>(), ["bookings.create", "alerts.raise"]);
-        assert!(notices.iter().all(|n| n["state"] == "pending" && n["attempts"] == 0 && n["errorKind"].is_null() && n["nextAttemptAt"].is_i64()));
+        assert_eq!(
+            notices.iter().map(|n| n["action"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["bookings.create", "alerts.raise"]
+        );
+        assert!(notices.iter().all(|n| n["state"] == "pending"
+            && n["attempts"] == 0
+            && n["errorKind"].is_null()
+            && n["nextAttemptAt"].is_i64()));
         assert!(!page.to_string().contains("@example.test"), "the read names no recipient");
         assert!(page["nextCursor"].is_null());
         assert_eq!(read(&fixture.other, None).await.unwrap()["notices"], json!([]), "another app's notices stay out");
         assert_eq!(
             read(&fixture.app, Some("x")).await.unwrap_err().to_string(),
-            "Invalid cursor. Pass back the nextCursor of an earlier page.");
+            "Invalid cursor. Pass back the nextCursor of an earlier page."
+        );
         fixture.queue().run_once().await.unwrap();
         let sent = read(&fixture.app, None).await.unwrap();
-        assert!(sent["notices"].as_array().unwrap().iter().all(|n| n["state"] == "accepted" && n["nextAttemptAt"].is_null()));
+        assert!(
+            sent["notices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|n| n["state"] == "accepted" && n["nextAttemptAt"].is_null())
+        );
     }
 
     #[tokio::test]
@@ -2954,7 +3517,16 @@ mod tests {
         let without = Deployment { contact_email: None, ..fixture.app.clone() };
         let changed = crate::notify::Changed { count: 1, rows: &[], now: 0 };
         let caller = crate::notify::Caller { account: None, actor_id: None };
-        crate::notify::record(&fixture.state, &without, "alerts.raise", &program.actions["alerts.raise"], &json!({"title": "No owner email yet"}), caller, changed).await;
+        crate::notify::record(
+            &fixture.state,
+            &without,
+            "alerts.raise",
+            &program.actions["alerts.raise"],
+            &json!({"title": "No owner email yet"}),
+            caller,
+            changed,
+        )
+        .await;
         notice_accounts(&fixture);
         notify(&fixture, "bookings.create", json!({"room": "Oak"}), Some("ben")).await;
         notify(&fixture, "bookings.create", json!({"room": "Oak"}), Some("cy")).await;
@@ -2966,7 +3538,8 @@ mod tests {
                 ("alerts.raise: owner-has-no-email".into(), 1),
                 ("bookings.create: no-account".into(), 1),
                 ("bookings.create: unverified-email".into(), 2),
-            ]);
+            ]
+        );
     }
 
     #[tokio::test]
@@ -2996,7 +3569,8 @@ mod tests {
             app_per_day: 2,
             notify_app_per_day: 3,
             notify_recipient_per_day: 2,
-..Limits::default() };
+            ..Limits::default()
+        };
         let fixture = fixture_with(Scripted::new(), limits).await;
         notice_accounts(&fixture);
         for _ in 0..3 {
@@ -3016,7 +3590,8 @@ mod tests {
                 ("alerts.raise: queued".into(), 1),
                 ("bookings.create: queued".into(), 2),
                 ("bookings.create: recipient-limit".into(), 1),
-            ]);
+            ]
+        );
 
         let creator = fixture_with(Scripted::new(), Limits { notify_owner_per_day: 1, ..Limits::default() }).await;
         notice_accounts(&creator);
@@ -3026,7 +3601,10 @@ mod tests {
         notice_accounts(&installation);
         installation.signup(&installation.other, "someone@example.test").await.unwrap();
         notify(&installation, "alerts.raise", json!({"title": "x"}), None).await;
-        assert_eq!(notice_usage(&creator), vec![("alerts.raise: creator-limit".into(), 1), ("alerts.raise: queued".into(), 1)]);
+        assert_eq!(
+            notice_usage(&creator),
+            vec![("alerts.raise: creator-limit".into(), 1), ("alerts.raise: queued".into(), 1)]
+        );
         assert_eq!(notice_usage(&installation), vec![("alerts.raise: installation-limit".into(), 1)]);
     }
 
@@ -3069,12 +3647,19 @@ mod tests {
         assert!(db.execute("INSERT INTO jobs (id, purpose, recipient, scope, app_name, token_hash, link_expires_at, state, next_attempt_at, created_at, updated_at) VALUES ('n', 'notify', 'a', 's', 'T', '', 1, 'pending', 1, 1, 1)", []).is_err());
         install(&db).unwrap();
         install(&db).unwrap();
-        let kept: (String, String, String) =
-            db.query_row("SELECT purpose, inviter, provider_id FROM jobs WHERE id = 'old'", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap();
+        let kept: (String, String, String) = db
+            .query_row("SELECT purpose, inviter, provider_id FROM jobs WHERE id = 'old'", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap();
         assert_eq!(kept, ("invitation".into(), "o@example.test".into(), "p-1".into()));
         db.execute("INSERT INTO jobs (id, purpose, recipient, scope, app_name, token_hash, link_expires_at, state, next_attempt_at, created_at, updated_at, action) VALUES ('n', 'notify', 'a', 's', 'T', '', 1, 'pending', 1, 1, 1, 'alerts.raise')", []).unwrap();
         assert!(db.execute("INSERT INTO jobs (id, purpose, recipient, scope, app_name, token_hash, link_expires_at, state, next_attempt_at, created_at, updated_at) VALUES ('x', 'marketing', 'a', 's', 'T', '', 1, 'pending', 1, 1, 1)", []).is_err());
-        let indexes: i64 = db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name LIKE 'jobs_%'", [], |row| row.get(0)).unwrap();
+        let indexes: i64 = db
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name LIKE 'jobs_%'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
         assert_eq!(indexes, 4);
     }
 }

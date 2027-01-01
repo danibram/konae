@@ -1,14 +1,16 @@
-
 use std::collections::HashMap;
 
 use axum::{
     body::Body,
-    http::{header, HeaderValue, StatusCode},
+    http::{HeaderValue, StatusCode, header},
     response::Response,
 };
 use serde_json::Value;
 
-use crate::{ActionProgram, BuildArtifact, refusal::{Refusal, refuse}};
+use crate::{
+    ActionProgram, BuildArtifact,
+    refusal::{Refusal, refuse},
+};
 
 pub const ROUTING_MESSAGE: &str = "Routing must be \"pages\" or \"spa\".";
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,11 +41,16 @@ pub fn routing(manifest: &Value) -> Routing {
 pub(crate) fn check_entry(artifact: &BuildArtifact) -> anyhow::Result<()> {
     anyhow::ensure!(
         artifact.version == 1 && artifact.entrypoint == "index.html" && artifact.files.contains_key("index.html"),
-        "Invalid Build Artifact.");
+        "Invalid Build Artifact."
+    );
     Ok(())
 }
 
-pub(crate) fn check_paths(artifact: &BuildArtifact, sources: &HashMap<String, String>, reserved: impl Fn(&str) -> bool) -> anyhow::Result<()> {
+pub(crate) fn check_paths(
+    artifact: &BuildArtifact,
+    sources: &HashMap<String, String>,
+    reserved: impl Fn(&str) -> bool,
+) -> anyhow::Result<()> {
     anyhow::ensure!(artifact.files.len() <= 1000, "Artifact has too many files.");
     for path in artifact.files.keys() {
         anyhow::ensure!(
@@ -55,17 +62,22 @@ pub(crate) fn check_paths(artifact: &BuildArtifact, sources: &HashMap<String, St
                 && (path != crate::app_data::search::FILE || !sources.contains_key(path))
                 && (path != "crons.json" || !sources.contains_key(path))
                 && (path != crate::files::DECLARATION_FILE || !sources.contains_key(path)),
-            "Invalid or reserved artifact path.");
+            "Invalid or reserved artifact path."
+        );
     }
     Ok(())
 }
 
 pub(crate) fn check_page_files<T>(program: &ActionProgram, files: &HashMap<String, T>) -> Result<(), Refusal> {
     for (name, action) in &program.actions {
-        let Some(file) = action.page.as_ref().and_then(|page| page.get("file")).and_then(Value::as_str) else { continue };
+        let Some(file) = action.page.as_ref().and_then(|page| page.get("file")).and_then(Value::as_str) else {
+            continue;
+        };
         if !files.contains_key(file) {
-            return Err(refuse("page.file-missing", format!(
-                "Action {name} names {file} as its page file, but the Build Artifact does not contain it.")));
+            return Err(refuse(
+                "page.file-missing",
+                format!("Action {name} names {file} as its page file, but the Build Artifact does not contain it."),
+            ));
         }
     }
     Ok(())
@@ -75,13 +87,17 @@ pub fn decode(artifact: &BuildArtifact) -> Result<HashMap<String, Vec<u8>>, Stri
     use crate::sources::{EncodingError, decode_files};
     decode_files(&artifact.files, &artifact.encodings).map_err(|error| match error {
         EncodingError::Missing(path) => format!("The artifact names an encoding for {path}, which it does not hold."),
-        EncodingError::Unsupported(path, encoding) => format!("The artifact encodes {path} as {encoding}. The only encoding is base64."),
+        EncodingError::Unsupported(path, encoding) => {
+            format!("The artifact encodes {path} as {encoding}. The only encoding is base64.")
+        }
         EncodingError::Base64(path) => format!("Artifact file {path} is marked base64 but is not valid base64."),
     })
 }
 
 pub fn kernel_path(path: &str) -> bool {
-    ["_konae", "server", "functions", ".konae"].iter().any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")))
+    ["_konae", "server", "functions", ".konae"]
+        .iter()
+        .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")))
 }
 
 pub fn candidates(path: &str, routing: Routing) -> Vec<String> {
@@ -95,11 +111,7 @@ pub fn candidates(path: &str, routing: Routing) -> Vec<String> {
         return if directory.is_empty() { vec!["index.html".into()] } else { vec![format!("{directory}/index.html")] };
     }
     let name = path.rsplit('/').next().unwrap_or(path);
-    if name.contains('.') {
-        vec![path.to_owned()]
-    } else {
-        vec![path.to_owned(), format!("{path}.html")]
-    }
+    if name.contains('.') { vec![path.to_owned()] } else { vec![path.to_owned(), format!("{path}.html")] }
 }
 
 pub fn not_found_page() -> Response {
@@ -110,8 +122,13 @@ pub fn not_found_page() -> Response {
 }
 
 pub fn no_app(headers: &axum::http::HeaderMap) -> Response {
-    let navigation = headers.get(header::ACCEPT).and_then(|value| value.to_str().ok()).is_some_and(|accept| accept.contains("text/html"));
-    if !navigation { return crate::error(StatusCode::NOT_FOUND, "Konae deployment not found."); }
+    let navigation = headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|accept| accept.contains("text/html"));
+    if !navigation {
+        return crate::error(StatusCode::NOT_FOUND, "Konae deployment not found.");
+    }
     own_not_found(crate::own_page::inline_stylesheet!(
         r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>No app here</title>"#,
         r#"<link rel="icon" href="data:,"><main><h1>No app here</h1><p>There is no app at this address. Check the link, or ask the person who sent it.</p></main></html>"#
@@ -135,14 +152,23 @@ mod tests {
     fn a_browser_gets_a_page_and_a_program_gets_json_where_there_is_no_app() {
         let mut headers = axum::http::HeaderMap::new();
         let answer = no_app(&headers);
-        assert_eq!((answer.status(), &answer.headers()[header::CONTENT_TYPE]), (StatusCode::NOT_FOUND, &HeaderValue::from_static("application/json")));
+        assert_eq!(
+            (answer.status(), &answer.headers()[header::CONTENT_TYPE]),
+            (StatusCode::NOT_FOUND, &HeaderValue::from_static("application/json"))
+        );
         headers.insert(header::ACCEPT, HeaderValue::from_static("text/html,application/xhtml+xml"));
         let answer = no_app(&headers);
-        assert_eq!((answer.status(), &answer.headers()[header::CONTENT_TYPE]), (StatusCode::NOT_FOUND, &HeaderValue::from_static("text/html; charset=utf-8")));
+        assert_eq!(
+            (answer.status(), &answer.headers()[header::CONTENT_TYPE]),
+            (StatusCode::NOT_FOUND, &HeaderValue::from_static("text/html; charset=utf-8"))
+        );
     }
 
     fn artifact(files: Value, encodings: Value) -> BuildArtifact {
-        serde_json::from_value(json!({"version": 1, "entrypoint": "index.html", "files": files, "encodings": encodings})).unwrap()
+        serde_json::from_value(
+            json!({"version": 1, "entrypoint": "index.html", "files": files, "encodings": encodings}),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -161,13 +187,20 @@ mod tests {
 
     #[test]
     fn an_artifact_without_encodings_still_parses_as_text() {
-        let parsed: BuildArtifact = serde_json::from_value(json!({"version": 1, "entrypoint": "index.html", "files": {"index.html": "<p>hi</p>"}})).unwrap();
+        let parsed: BuildArtifact = serde_json::from_value(
+            json!({"version": 1, "entrypoint": "index.html", "files": {"index.html": "<p>hi</p>"}}),
+        )
+        .unwrap();
         assert_eq!(decode(&parsed).unwrap()["index.html"], b"<p>hi</p>");
     }
 
     #[test]
     fn base64_files_decode_to_their_bytes() {
-        let decoded = decode(&artifact(json!({"index.html": "<p>hi</p>", "logo.png": "iVBORw0KGgo="}), json!({"logo.png": "base64"}))).unwrap();
+        let decoded = decode(&artifact(
+            json!({"index.html": "<p>hi</p>", "logo.png": "iVBORw0KGgo="}),
+            json!({"logo.png": "base64"}),
+        ))
+        .unwrap();
         assert_eq!(decoded["logo.png"], [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n']);
         assert_eq!(decoded["index.html"], b"<p>hi</p>");
     }
@@ -176,13 +209,17 @@ mod tests {
     fn a_bad_encoding_is_refused_with_the_path() {
         assert_eq!(
             decode(&artifact(json!({"index.html": "x"}), json!({"logo.png": "base64"}))).unwrap_err(),
-            "The artifact names an encoding for logo.png, which it does not hold.");
+            "The artifact names an encoding for logo.png, which it does not hold."
+        );
         assert_eq!(
             decode(&artifact(json!({"index.html": "x", "logo.png": "AAAA"}), json!({"logo.png": "hex"}))).unwrap_err(),
-            "The artifact encodes logo.png as hex. The only encoding is base64.");
+            "The artifact encodes logo.png as hex. The only encoding is base64."
+        );
         assert_eq!(
-            decode(&artifact(json!({"index.html": "x", "logo.png": "not base64!"}), json!({"logo.png": "base64"}))).unwrap_err(),
-            "Artifact file logo.png is marked base64 but is not valid base64.");
+            decode(&artifact(json!({"index.html": "x", "logo.png": "not base64!"}), json!({"logo.png": "base64"})))
+                .unwrap_err(),
+            "Artifact file logo.png is marked base64 but is not valid base64."
+        );
     }
 
     #[test]

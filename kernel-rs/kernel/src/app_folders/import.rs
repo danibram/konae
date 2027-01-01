@@ -2,11 +2,13 @@
 mod durable;
 #[path = "import_local.rs"]
 mod local;
-pub(crate) use local::{LocalImport, in_progress as local_import_in_progress, recover_local_imports, require_local_imports_resolved};
-pub use durable::{has_pending, materialize_backup, resume_pending};
 pub(crate) use durable::{
     DurableBackup, adopt_backups, backup_catalogue, backup_reference, backup_references_match, delete_app,
     materialize_backups, prepare_backups_for_copy, restore_backup_records, seal_local_backups,
+};
+pub use durable::{has_pending, materialize_backup, resume_pending};
+pub(crate) use local::{
+    LocalImport, in_progress as local_import_in_progress, recover_local_imports, require_local_imports_resolved,
 };
 use std::path::{Path, PathBuf};
 
@@ -40,7 +42,10 @@ impl Target {
             sql: source("schema.sql").unwrap_or_default().into(),
             program: read_actions(source("actions.json"))?,
             schema_transforms: source("schema-transforms.json").map(str::to_owned),
-            search: crate::app_data::search::Search::parse(source(crate::app_data::search::FILE), crate::modules::is_on(modules, "search"))?,
+            search: crate::app_data::search::Search::parse(
+                source(crate::app_data::search::FILE),
+                crate::modules::is_on(modules, "search"),
+            )?,
         })
     }
 
@@ -79,8 +84,7 @@ impl Target {
 }
 
 fn read_actions(source: Option<&str>) -> Result<ActionProgram> {
-    serde_json::from_str(source.unwrap_or(r#"{"version":1,"actions":{}}"#))
-        .context("The app's actions cannot be read.")
+    serde_json::from_str(source.unwrap_or(r#"{"version":1,"actions":{}}"#)).context("The app's actions cannot be read.")
 }
 
 fn read_optional_transform_document(path: &Path) -> Result<Option<String>> {
@@ -101,42 +105,26 @@ struct Incoming {
 }
 
 impl Incoming {
-    fn from_package(
-        state: &AppState,
-        package: &VerifiedPackage<'_>,
-        deployment: &Deployment,
-    ) -> Result<Self> {
+    fn from_package(state: &AppState, package: &VerifiedPackage<'_>, deployment: &Deployment) -> Result<Self> {
         let uploads = package.uploads(state, &deployment.project_id)?;
-        if uploads.iter().any(|(content,_)| content.name == "identity") {
-            ensure!(package.uses_passkeys() == crate::app_accounts::policy::passkeys(deployment),
-                "Imported accounts require the same sign-in method.");
+        if uploads.iter().any(|(content, _)| content.name == "identity") {
+            ensure!(
+                package.uses_passkeys() == crate::app_accounts::policy::passkeys(deployment),
+                "Imported accounts require the same sign-in method."
+            );
         }
-        let find = |name| {
-            uploads.iter().find(|(content, _)| content.name == name).map(|(_, path)| path.clone()) };
-        Ok(Self {
-            database: find("database"),
-            identity: find("identity"),
-            files: find("files"),
-            usage: find("usage"),
-        })
+        let find = |name| uploads.iter().find(|(content, _)| content.name == name).map(|(_, path)| path.clone());
+        Ok(Self { database: find("database"), identity: find("identity"), files: find("files"), usage: find("usage") })
     }
 
     fn components(&self) -> impl Iterator<Item = (&'static str, &Path)> {
-        [
-            ("database", &self.database),
-            ("identity", &self.identity),
-            ("files", &self.files),
-            ("usage", &self.usage),
-        ]
-        .into_iter()
-        .filter_map(|(name, path)| path.as_deref().map(|path| (name, path)))
+        [("database", &self.database), ("identity", &self.identity), ("files", &self.files), ("usage", &self.usage)]
+            .into_iter()
+            .filter_map(|(name, path)| path.as_deref().map(|path| (name, path)))
     }
 
     fn size(&self) -> u64 {
-        self.components()
-            .filter_map(|(_, path)| std::fs::metadata(path).ok())
-            .map(|metadata| metadata.len())
-            .sum()
+        self.components().filter_map(|(_, path)| std::fs::metadata(path).ok()).map(|metadata| metadata.len()).sum()
     }
 
     fn from_backup_folder(folder: &Path) -> Self {
@@ -151,10 +139,12 @@ impl Incoming {
 }
 
 fn copy_component(source: Option<&Path>, destination: PathBuf) -> Result<Option<PathBuf>> {
-    source.map(|source| {
-        std::fs::copy(source, &destination)?;
-        Ok(destination)
-    }).transpose()
+    source
+        .map(|source| {
+            std::fs::copy(source, &destination)?;
+            Ok(destination)
+        })
+        .transpose()
 }
 
 fn stage_database(
@@ -164,14 +154,17 @@ fn stage_database(
     published: Option<&Deployment>,
 ) -> Result<(Option<PathBuf>, Change)> {
     let database = copy_component(source, destination)?;
-    let Some(path) = database.as_deref() else { return Ok((None, Change::default())); };
+    let Some(path) = database.as_deref() else {
+        return Ok((None, Change::default()));
+    };
     let change = if let Some((target, confirmation)) = schema {
         schema_change::apply_target(path, target.schema(), Mode::Apply(confirmation))?
     } else {
         if let Some(deployment) = published {
             crate::app_data::search::restore_projection(path, deployment)?;
         }
-        Change::default() };
+        Change::default()
+    };
     Ok((database, change))
 }
 
@@ -191,40 +184,40 @@ impl FileImport<'_> {
         store: std::sync::Arc<dyn file_store::FileStore>,
         purpose: RestorePurpose,
     ) -> Result<()> {
-        let accounts = if purpose == RestorePurpose::Requested {
-            crate::app_db::read_optional(self.identity)? } else { None };
+        let accounts =
+            if purpose == RestorePurpose::Requested { crate::app_db::read_optional(self.identity)? } else { None };
         let archive = archive.to_owned();
         let database = self.database.to_owned();
         let scratch = self.scratch.to_owned();
         let limits = state.files.limits;
         let files = self.destination;
-        let history = match crate::app_recovery::StorageConfig::from_env()?.filter(crate::app_recovery::StorageConfig::has_points) {
+        let history = match crate::app_recovery::StorageConfig::from_env()?
+            .filter(crate::app_recovery::StorageConfig::has_points)
+        {
             Some(config) => Some(config.app_repository(&state.data_root, crate::app_recovery::Store::App(id))?),
             None => None,
         };
         file_store::BlockingFiles::run(store, id, move |blobs| {
             let blobs = blobs.beside_history(history);
-            let policy = (purpose == RestorePurpose::Requested).then_some(package::ImportFiles {
-                accounts: accounts.as_deref(), limits: &limits,
-            });
+            let policy = (purpose == RestorePurpose::Requested)
+                .then_some(package::ImportFiles { accounts: accounts.as_deref(), limits: &limits });
             package::materialize_archive(&archive, Some(&database), &scratch, Some((&files, &blobs)), policy)
-        }).await??;
+        })
+        .await??;
         Ok(())
     }
 }
 
 fn idempotent_create_sql(sql: &str) -> Option<String> {
-    ["CREATE TABLE", "CREATE UNIQUE INDEX", "CREATE INDEX"]
-        .iter()
-        .find_map(|keyword| {
-            let head = sql.get(..keyword.len()).filter(|head| head.eq_ignore_ascii_case(keyword))?;
-            let rest = &sql[head.len()..];
-            Some(if rest.trim_start().get(..13).is_some_and(|word| word.eq_ignore_ascii_case("IF NOT EXISTS")) {
-                sql.to_owned()
-            } else {
-                format!("{keyword} IF NOT EXISTS{rest}")
-            })
+    ["CREATE TABLE", "CREATE UNIQUE INDEX", "CREATE INDEX"].iter().find_map(|keyword| {
+        let head = sql.get(..keyword.len()).filter(|head| head.eq_ignore_ascii_case(keyword))?;
+        let rest = &sql[head.len()..];
+        Some(if rest.trim_start().get(..13).is_some_and(|word| word.eq_ignore_ascii_case("IF NOT EXISTS")) {
+            sql.to_owned()
+        } else {
+            format!("{keyword} IF NOT EXISTS{rest}")
         })
+    })
 }
 
 pub fn live_schema(path: &Path) -> Result<String> {
@@ -236,8 +229,10 @@ pub fn live_schema(path: &Path) -> Result<String> {
     let mut schema = String::new();
     for sql in rows {
         let sql = sql?;
-        schema.push_str(&idempotent_create_sql(&sql).with_context(|| {
-            format!("The live database holds a statement the Kernel cannot read back: {sql}") })?);
+        schema.push_str(
+            &idempotent_create_sql(&sql)
+                .with_context(|| format!("The live database holds a statement the Kernel cannot read back: {sql}"))?,
+        );
         schema.push_str(";\n");
     }
     connection.verified_read(schema)
@@ -271,10 +266,12 @@ pub async fn import_data(
     let target = match release {
         Some(input) => {
             locks.check_release(input)?;
-            Target::release(input, &deployment.modules)? } None => Target::live(state, deployment)?, };
+            Target::release(input, &deployment.modules)?
+        }
+        None => Target::live(state, deployment)?,
+    };
     let incoming = Incoming::from_package(state, package, deployment)?;
-    let holds: &[&str] = if release.is_some() {
-        &[HOLDS_DATA, HOLDS_SOURCES] } else { &[HOLDS_DATA] };
+    let holds: &[&str] = if release.is_some() { &[HOLDS_DATA, HOLDS_SOURCES] } else { &[HOLDS_DATA] };
     import_incoming(state, deployment, incoming, &target, confirmation, holds).await
 }
 
@@ -293,16 +290,17 @@ pub struct ProjectImport<'a> {
 
 impl<'a> ProjectImport<'a> {
     pub async fn lock(state: &'a AppState, observed: &Deployment) -> Result<Self> {
-        let publication = crate::AppLock::lock_project_publication(state, &observed.project_id, &observed.id, true).await;
-        let deployment = state.deployments.read().await
+        let publication =
+            crate::AppLock::lock_project_publication(state, &observed.project_id, &observed.id, true).await;
+        let deployment = state
+            .deployments
+            .read()
+            .await
             .values()
             .find(|app| app.id == observed.id && app.project_id == observed.project_id)
-.cloned().context("Deployment not found.")?;
-        Ok(Self {
-            state,
-            deployment,
-            _publication: publication,
-        })
+            .cloned()
+            .context("Deployment not found.")?;
+        Ok(Self { state, deployment, _publication: publication })
     }
 
     fn check_release(&self, input: &DeployInput) -> Result<()> {
@@ -318,7 +316,8 @@ impl<'a> ProjectImport<'a> {
     async fn restore_before_import_held(&self, backup_id: &str) -> Result<Value> {
         let path = layout::backups(&self.state.data_root, &self.deployment.id).join(format!("{backup_id}.json"));
         let record = serde_json::from_slice(&tokio::fs::read(path).await?)?;
-        let publication = prepare_source_restore(self.state, &self.deployment.id, &record, RestorePurpose::Rollback).await?;
+        let publication =
+            prepare_source_restore(self.state, &self.deployment.id, &record, RestorePurpose::Rollback).await?;
         restore_backup_held(self.state, &self.deployment, &record, publication, RestorePurpose::Rollback, None).await
     }
 }
@@ -342,18 +341,14 @@ pub async fn import_publication(
     };
     let switch = crate::app_data::lock_release_switch(state, &deployment.id).await;
     let protected = state.app_recovery.protects(&deployment.id);
-    let hold = protected
-.then(|| crate::notify::TransferHold::begin(&state.data_root, &deployment.id)).transpose()?;
-    let preparation = (!protected)
-.then(|| local::Preparation::begin(&state.data_root, &deployment.id)).transpose()?;
+    let hold = protected.then(|| crate::notify::TransferHold::begin(&state.data_root, &deployment.id)).transpose()?;
+    let preparation = (!protected).then(|| local::Preparation::begin(&state.data_root, &deployment.id)).transpose()?;
     if protected || package.is_some() {
         crate::files::reconcile_ftps_uploads(state, deployment).await?;
         crate::modules::prepare_transfer(state, &deployment.id)?;
     }
-    let holds: &[&str] = if package.is_some() {
-        &[HOLDS_DATA, HOLDS_SOURCES] } else { &[HOLDS_SOURCES] };
-    let identity = if protected { None } else {
-        Some(local::Identity::acquire(state, &deployment.id).await) };
+    let holds: &[&str] = if package.is_some() { &[HOLDS_DATA, HOLDS_SOURCES] } else { &[HOLDS_SOURCES] };
+    let identity = if protected { None } else { Some(local::Identity::acquire(state, &deployment.id).await) };
     let backup = capture_backup(state, deployment, "Before import", holds, identity.as_ref()).await?;
     if let Some(preparation) = preparation {
         let identity = identity.as_ref().expect("local import holds the identity lock");
@@ -362,7 +357,15 @@ pub async fn import_publication(
         let activation = Box::pin(async {
             if let Some(target) = &target {
                 let confirmation = release.input.schema_confirmation.as_deref();
-                Box::pin(replace_held_with_access(state, deployment, incoming, Some((target, confirmation)), RestorePurpose::Requested, Some(identity))).await?;
+                Box::pin(replace_held_with_access(
+                    state,
+                    deployment,
+                    incoming,
+                    Some((target, confirmation)),
+                    RestorePurpose::Requested,
+                    Some(identity),
+                ))
+                .await?;
             }
             Box::pin(crate::deployments::deploy_import_in_switch(state, release, &switch, &journal)).await?;
             Ok(())
@@ -371,7 +374,8 @@ pub async fn import_publication(
             return Ok(ImportPublication::RestoredAfterRefusal(failure));
         }
     } else {
-        durable::replace(state, deployment, incoming, durable::Replacement::Publication(release), hold.as_ref()).await?;
+        durable::replace(state, deployment, incoming, durable::Replacement::Publication(release), hold.as_ref())
+            .await?;
     }
     let published = crate::deployment_by_id(state, &deployment.id).await.context("Imported deployment is missing.")?;
     crate::modules::wake_durable_work(state, &deployment.id);
@@ -415,45 +419,55 @@ pub async fn import_folder(
     ensure!(
         database.is_file() || !crate::modules::is_on(&deployment.modules, "actions"),
         "{} holds no database.sqlite to import while actions is on.",
-        data.display());
-    let stage = crate::temporary::TemporaryDirectory::create_with_parents(&state.data_root.join("transfers"), ".import-folder-")?;
+        data.display()
+    );
+    let stage = crate::temporary::TemporaryDirectory::create_with_parents(
+        &state.data_root.join("transfers"),
+        ".import-folder-",
+    )?;
     let result = async {
         let present = |name: &str| Some(data.join(name)).filter(|path| path.is_file());
         let references = crate::modules::blob_references_in_data_dir(&data)?;
         let files = if data.join("files").is_dir() || !references.is_empty() {
             let archive = stage.0.join("files.tar");
             package::folder_files_tar_with_references(&data.join("files"), &archive, &references)?;
-            Some(archive) } else { None };
+            Some(archive)
+        } else {
+            None
+        };
         let database = if let Some(source) = present("database.sqlite") {
             let database = stage.0.join("database.sqlite");
             copies::vacuum_into(&source, &database)?;
             if crate::app_data::search::has_indexes(&Connection::open(&database)?)? {
-                let declaration = read_optional_transform_document(&folder.join("app").join(crate::app_data::search::FILE))?;
-                crate::app_data::search::Search::parse(declaration.as_deref(), false)?.discard_declared_indexes(&database)?;
+                let declaration =
+                    read_optional_transform_document(&folder.join("app").join(crate::app_data::search::FILE))?;
+                crate::app_data::search::Search::parse(declaration.as_deref(), false)?
+                    .discard_declared_indexes(&database)?;
             }
-            Some(database) } else { None };
-        let incoming = Incoming {
-            database,
-            identity: present("identity.sqlite"),
-            files,
-            usage: present(usage::USAGE_DATABASE),
+            Some(database)
+        } else {
+            None
         };
+        let incoming =
+            Incoming { database, identity: present("identity.sqlite"), files, usage: present(usage::USAGE_DATABASE) };
         package::require_volume_space(&state.data_root, incoming.size() * 2, "import this folder")?;
-        let components = incoming.components()
-.map(|(name, path)| (name.to_owned(), path.to_owned())).collect::<Vec<_>>();
+        let components =
+            incoming.components().map(|(name, path)| (name.to_owned(), path.to_owned())).collect::<Vec<_>>();
         let limits = state.files.limits;
         let actions_on = crate::modules::is_on(&deployment.modules, "actions");
-        tokio::task::spawn_blocking(move || {
-            package::check_components_for_modules(&components, &limits, actions_on) }).await??;
-        import_incoming(state, deployment, incoming, target, confirmation, &[HOLDS_DATA]).await }.await;
+        tokio::task::spawn_blocking(move || package::check_components_for_modules(&components, &limits, actions_on))
+            .await??;
+        import_incoming(state, deployment, incoming, target, confirmation, &[HOLDS_DATA]).await
+    }
+    .await;
     drop(stage);
     let outcome = result?;
     if matches!(outcome, Outcome::Imported { .. }) && !state.app_recovery.protects(&deployment.id) {
-        if let Some(modules) = crate::folder::decide_app_modules(
-            &state.data_root,
-            &deployment.id,
-            crate::folder::ModuleSource::Installed,
-).await? { let mut deployments = state.deployments.write().await;
+        if let Some(modules) =
+            crate::folder::decide_app_modules(&state.data_root, &deployment.id, crate::folder::ModuleSource::Installed)
+                .await?
+        {
+            let mut deployments = state.deployments.write().await;
             deployments.set_modules(&deployment.id, modules);
         }
     }
@@ -475,12 +489,14 @@ async fn import_incoming(
     );
     let transfer_hold = crate::notify::TransferHold::begin(&state.data_root, &deployment.id)?;
     let change = plan(state, incoming.database.as_deref(), target)?;
-    if change
-        .confirmation()
-.is_some_and(|expected| confirmation != Some(expected.as_str())) { return Ok(Outcome::NeedsConfirmation(change));
+    if change.confirmation().is_some_and(|expected| confirmation != Some(expected.as_str())) {
+        return Ok(Outcome::NeedsConfirmation(change));
     }
     let _serve = if state.app_recovery.protects(&deployment.id) {
-        Some(crate::AppLock::Serving.acquire(state, &deployment.id, true).await) } else { None };
+        Some(crate::AppLock::Serving.acquire(state, &deployment.id, true).await)
+    } else {
+        None
+    };
     let _data = database_lock(state, &deployment.id).await;
     crate::files::reconcile_ftps_uploads(state, deployment).await?;
     crate::modules::prepare_transfer(state, &deployment.id)?;
@@ -510,20 +526,11 @@ pub async fn backup_sources(locks: &ProjectImport<'_>) -> Result<Value> {
     backup_held(state, deployment, "Before import", &[HOLDS_SOURCES]).await
 }
 
-pub async fn backup_data_held(
-    state: &AppState,
-    deployment: &Deployment,
-    label: &str,
-) -> Result<Value> {
+pub async fn backup_data_held(state: &AppState, deployment: &Deployment, label: &str) -> Result<Value> {
     backup_held(state, deployment, label, &[HOLDS_DATA]).await
 }
 
-async fn backup_held(
-    state: &AppState,
-    deployment: &Deployment,
-    label: &str,
-    holds: &[&str],
-) -> Result<Value> {
+async fn backup_held(state: &AppState, deployment: &Deployment, label: &str, holds: &[&str]) -> Result<Value> {
     Ok(capture_backup(state, deployment, label, holds, None).await?.view())
 }
 
@@ -550,7 +557,10 @@ async fn capture_backup(
                 if local {
                     package::snapshot_local_import(&data, &target, &blobs)
                 } else {
-                    package::snapshot(&data, &target, &blobs, &modules) } }).await??;
+                    package::snapshot(&data, &target, &blobs, &modules)
+                }
+            })
+            .await??;
         } else if local_identity.is_some() {
             let database = layout::database(&state.data_root, &deployment.id);
             if database.try_exists()? {
@@ -562,16 +572,22 @@ async fn capture_backup(
             let saved = sources::read(&state.data_root, &deployment.id).await?;
             tokio::fs::write(folder.join(SOURCES_FILE), serde_json::to_vec(&saved.unwrap_or(Value::Null))?).await?;
             let portable = crate::app_recovery::build::portable_build(state, deployment).await?;
-            let dist = portable.as_ref().map(|tmp| tmp.0.join("dist"))
+            let dist = portable
+                .as_ref()
+                .map(|tmp| tmp.0.join("dist"))
                 .unwrap_or_else(|| layout::dist(&state.data_root, &deployment.id));
             let artifact = BuildArtifact::from_dist(crate::folder::read_dist(&dist)?);
             let server = crate::functions::read_artifact(&layout::server(&state.data_root, &deployment.id))?;
             let settings = Settings::read(&state.data_root, &deployment.id)?;
-            let installed: Installed = serde_json::from_slice(&tokio::fs::read(layout::record(&state.data_root, &deployment.id)).await?)?;
-            let release = json!({"settings":settings,"installed":installed,"serverArtifact":server,"artifact":artifact});
+            let installed: Installed =
+                serde_json::from_slice(&tokio::fs::read(layout::record(&state.data_root, &deployment.id)).await?)?;
+            let release =
+                json!({"settings":settings,"installed":installed,"serverArtifact":server,"artifact":artifact});
             tokio::fs::write(folder.join(RELEASE_FILE), serde_json::to_vec(&release)?).await?;
         }
-        Ok::<_, anyhow::Error>(()) }.await;
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
     if let Err(error_value) = written {
         let _ = tokio::fs::remove_dir_all(&folder).await;
         return Err(error_value.context("The backup before the import failed, so nothing changed"));
@@ -589,7 +605,8 @@ async fn capture_backup(
         durable::save_backup(state, &deployment.id, &folder, &record).await?;
         write_atomic(&backups.join(format!("{id}.json")), &serde_json::to_vec(&record)?).await?;
         Ok::<_, anyhow::Error>(())
-    }.await;
+    }
+    .await;
     if let Err(error) = listed {
         let _ = tokio::fs::remove_dir_all(&folder).await;
         return Err(error.context("The backup could not be listed, so nothing changed"));
@@ -625,8 +642,7 @@ pub(crate) async fn prepare_source_restore(
         return Ok(None);
     }
     let release: Value = serde_json::from_slice(&tokio::fs::read(path).await?)?;
-    let server: Option<crate::functions::ServerArtifact> =
-        serde_json::from_value(release["serverArtifact"].clone())?;
+    let server: Option<crate::functions::ServerArtifact> = serde_json::from_value(release["serverArtifact"].clone())?;
     let functions = match purpose {
         RestorePurpose::Requested => crate::functions::prepare_artifact(state, server.as_ref()).await?,
         RestorePurpose::Rollback => crate::functions::prepare_artifact_for(&state.functions, server.as_ref()).await?,
@@ -661,16 +677,18 @@ async fn restore_backup_held(
         state.app_recovery.allow_store_change(&deployment.id, "restore app data")?;
         ensure!(
             !record.holds.iter().any(|part| part == HOLDS_SOURCES),
-            "Durable source restore requires a matching publication operation.");
+            "Durable source restore requires a matching publication operation."
+        );
         durable::materialize_backup(state, &deployment.id, record).await?;
     }
     let folder = layout::backups(&state.data_root, &deployment.id).join(&record.key);
     ensure!(tokio::fs::try_exists(&folder).await?, "Backup {} has no files.", record.id);
     let holds: Vec<&str> = record.holds.iter().map(String::as_str).collect();
     let saved = if holds.contains(&HOLDS_SOURCES) {
-        Some(serde_json::from_slice::<Value>(
-            &tokio::fs::read(folder.join(SOURCES_FILE)).await?,
-)?) } else { None };
+        Some(serde_json::from_slice::<Value>(&tokio::fs::read(folder.join(SOURCES_FILE)).await?)?)
+    } else {
+        None
+    };
     let incoming = holds.contains(&HOLDS_DATA).then(|| Incoming::from_backup_folder(&folder));
     if let Some(incoming) = &incoming {
         package::require_volume_space(&state.data_root, incoming.size() * 2, "restore this backup")?;
@@ -689,7 +707,10 @@ async fn restore_backup_held(
             crate::app_accounts::policy::validate_app(&app)?;
             crate::path::check_shared_sessions(state, deployment, &app)?;
             Ok::<_, anyhow::Error>(app)
-        }).transpose()? } else { None };
+        }).transpose()?
+    } else {
+        None
+    };
     let replaces_both = incoming.is_some() && saved.is_some();
     let contents = BackupContents { incoming, restore_rules, saved, publication, folder };
     let before = match purpose {
@@ -782,14 +803,17 @@ async fn restore_source_release(
         if crate::is_private(current) {
             restored.manifest["visibility"] = json!("private");
             "private".clone_into(&mut settings.visibility);
-            if let Some(snapshot) = settings.released.as_mut() { "private".clone_into(&mut snapshot.visibility); }
+            if let Some(snapshot) = settings.released.as_mut() {
+                "private".clone_into(&mut snapshot.visibility);
+            }
         }
         if let Some(snapshot) = settings.released.as_mut() {
             snapshot.signup_policy = current.signup_policy.clone();
             snapshot.sign_in_methods = current.sign_in_methods.clone();
             snapshot.contact_email = current.contact_email.clone();
         }
-        restored };
+        restored
+    };
     crate::app_accounts::policy::validate_app(&restored)?;
     let snapshot = match purpose {
         RestorePurpose::Rollback => installed.released.as_ref().or(settings.released.as_ref()),
@@ -799,18 +823,20 @@ async fn restore_source_release(
         ensure!(
             (snapshot.artifact_digest.is_none() && purpose == RestorePurpose::Rollback)
                 || snapshot.artifact_digest.as_deref() == Some(crate::folder::version_of(&files).as_str()),
-            "The backup static artifact does not match its snapshot.");
+            "The backup static artifact does not match its snapshot."
+        );
         ensure!(
             snapshot.server
-                == crate::functions::validate_artifact(
-                    server.as_ref().map(|a| &a.manifest),
-                    server.as_ref())?, "The backup server artifact does not match its snapshot.");
+                == crate::functions::validate_artifact(server.as_ref().map(|a| &a.manifest), server.as_ref())?,
+            "The backup server artifact does not match its snapshot."
+        );
     }
     let version = format!("restore-{}", Uuid::new_v4().simple());
     let sources = sources::decode(
         &serde_json::from_value(saved.get("files").cloned().unwrap_or(json!({})))?,
         &serde_json::from_value(saved.get("encodings").cloned().unwrap_or(json!({})))?,
-).map_err(anyhow::Error::msg)?;
+    )
+    .map_err(anyhow::Error::msg)?;
     let directories = saved["directories"].as_array().into_iter().flatten().filter_map(Value::as_str);
     let recorded = Recorded::read(&state.data_root, &current.id).await?;
     let staged = sources::stage_release(&state.data_root, &current.id, &sources, directories).await?;
@@ -821,12 +847,15 @@ async fn restore_source_release(
         crate::functions::stage(&staged_server(state, &current.id, &version), server.as_ref()).await?;
         if purpose == RestorePurpose::Rollback {
             settings.write(&state.data_root).await?;
-            write_atomic(&layout::record(&state.data_root, &current.id), &serde_json::to_vec_pretty(&installed)?).await?;
+            write_atomic(&layout::record(&state.data_root, &current.id), &serde_json::to_vec_pretty(&installed)?)
+                .await?;
         } else {
             let snapshot = settings.released.clone().context("The backup has no published snapshot.")?;
             persist_settings_and_record(&state.data_root, &restored, settings, snapshot).await?;
         }
-        Ok::<_, anyhow::Error>(()) }.await;
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
     if let Err(error) = result {
         recorded.put_back().await;
         staged.discard().await;
@@ -847,7 +876,8 @@ async fn restore_source_release(
             crate::app_data::search::restore_projection(&database, &restored)?;
         }
         switch_dist(state, &current.id, &version).await?;
-        Ok::<_, anyhow::Error>(()) };
+        Ok::<_, anyhow::Error>(())
+    };
     if let Err(error) = activate.await {
         recorded.put_back().await;
         installed.put_back().await;
@@ -895,7 +925,10 @@ async fn replace_held_with_access(
         let live = layout::data(&state.data_root, &deployment.id);
         let requested = purpose == RestorePurpose::Requested;
         let (database, change) = stage_database(
-            incoming.database.as_deref(), stage.join("database.sqlite"), schema, requested.then_some(deployment),
+            incoming.database.as_deref(),
+            stage.join("database.sqlite"),
+            schema,
+            requested.then_some(deployment),
         )?;
         if requested && let Some(database) = &database {
             crate::notify::validate_imported_intents(database, &deployment.id)?;
@@ -907,7 +940,8 @@ async fn replace_held_with_access(
         let usage = copy_component(incoming.usage.as_deref(), stage.join(usage::USAGE_DATABASE))?;
         anyhow::ensure!(
             tokio::task::spawn_blocking(usage::flush_status).await?,
-            "Could not drain Usage before replacing it.");
+            "Could not drain Usage before replacing it."
+        );
         let _identity = local::identity_if_needed(state, &deployment.id, local_identity).await;
         if let Some(staged) = &identity {
             let path = live.join("identity.sqlite");
@@ -929,7 +963,9 @@ async fn replace_held_with_access(
                 database: database.as_deref().unwrap_or(&live.join("database.sqlite")),
                 scratch: &stage,
                 destination: staged_files.clone(),
-            }.stage(state, &deployment.id, archive, state.files.store.clone(), purpose).await?;
+            }
+            .stage(state, &deployment.id, archive, state.files.store.clone(), purpose)
+            .await?;
         }
         if let Some(database) = database {
             if requested {
@@ -950,7 +986,9 @@ async fn replace_held_with_access(
             forget_unlisted(state, deployment).await?;
         }
         pending.finish()?;
-        Ok::<_, anyhow::Error>(change) }.await;
+        Ok::<_, anyhow::Error>(change)
+    }
+    .await;
     let _ = tokio::fs::remove_dir_all(&stage).await;
     result
 }
@@ -973,9 +1011,13 @@ fn carry_access(incoming: &Path, live: &Path) -> Result<()> {
     let mismatch: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM main.app_users incoming JOIN live.app_users current USING (id)
                        WHERE incoming.email IS NOT current.email COLLATE NOCASE)",
-        [], |row| row.get(0),
+        [],
+        |row| row.get(0),
     )?;
-    anyhow::ensure!(!mismatch, "An account ID belongs to a different email in this app. Check the source of the import.");
+    anyhow::ensure!(
+        !mismatch,
+        "An account ID belongs to a different email in this app. Check the source of the import."
+    );
     crate::ensure_table_columns(&connection, "app_users", &[("owner_verified_at", "INTEGER")])?;
     let owner_proof = if crate::table_has_column(&live_fence, "app_users", "owner_verified_at")? {
         "current.owner_verified_at"
@@ -983,10 +1025,13 @@ fn carry_access(incoming: &Path, live: &Path) -> Result<()> {
         "NULL"
     };
     connection.execute(
-        &format!("UPDATE main.app_users AS incoming SET
+        &format!(
+            "UPDATE main.app_users AS incoming SET
            password_hash=current.password_hash, verified_at=current.verified_at, owner_verified_at={owner_proof},
            state=CASE WHEN incoming.state='suspended' THEN 'suspended' ELSE current.state END
-         FROM live.app_users AS current WHERE current.id=incoming.id"), [],
+         FROM live.app_users AS current WHERE current.id=incoming.id"
+        ),
+        [],
     )?;
     connection.execute("DELETE FROM main.passkeys WHERE user_id IN (SELECT id FROM live.app_users)", [])?;
     if crate::table_exists(&live_fence, "passkeys")? {
@@ -1001,25 +1046,30 @@ fn carry_access(incoming: &Path, live: &Path) -> Result<()> {
     crate::passkeys::carry_restrictions(&connection, &live_fence)?;
     let skip_live_keys = if crate::table_exists(&live_fence, "passkeys")? {
         " AND user_id NOT IN (SELECT user_id FROM live.passkeys)"
-    } else { "" };
+    } else {
+        ""
+    };
     connection.execute(
-        &format!("INSERT INTO main.app_sessions (token_hash, user_id, expires_at, entered_by)
+        &format!(
+            "INSERT INTO main.app_sessions (token_hash, user_id, expires_at, entered_by)
          SELECT token_hash, user_id, expires_at, entered_by FROM live.app_sessions
          WHERE user_id IN (SELECT id FROM main.app_users WHERE state = 'active' AND email IS NOT NULL)
-           AND user_id NOT IN (SELECT user_id FROM main.passkeys){skip_live_keys}"),
+           AND user_id NOT IN (SELECT user_id FROM main.passkeys){skip_live_keys}"
+        ),
         [],
     )?;
     if live_has_keys {
-        let live_keys = crate::query_rows(&connection,
-            "SELECT name FROM pragma_table_info('api_keys', 'live')", [], |row| row.get::<_, String>(0))?;
+        let live_keys =
+            crate::query_rows(&connection, "SELECT name FROM pragma_table_info('api_keys', 'live')", [], |row| {
+                row.get::<_, String>(0)
+            })?;
         let shared = crate::http::API_KEY_COLUMNS
             .iter()
             .filter(|name| live_keys.iter().any(|live| live.eq_ignore_ascii_case(name)))
-.map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(", ");
-        connection.execute(
-            &format!("INSERT INTO main.api_keys ({shared}) SELECT {shared} FROM live.api_keys"),
-            [],
-        )?;
+            .map(|name| format!("\"{name}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        connection.execute(&format!("INSERT INTO main.api_keys ({shared}) SELECT {shared} FROM live.api_keys"), [])?;
     }
     connection.execute("DETACH DATABASE live", [])?;
     live_fence.verify_read()?;
@@ -1027,9 +1077,12 @@ fn carry_access(incoming: &Path, live: &Path) -> Result<()> {
 }
 
 async fn forget_unlisted(state: &AppState, deployment: &Deployment) -> Result<()> {
-    let listed: std::collections::HashSet<String> =
-        file_store::indexed_files(&state.data_root, &deployment.id)
-.await?.unwrap_or_default().into_iter().map(|(id, _)| id).collect();
+    let listed: std::collections::HashSet<String> = file_store::indexed_files(&state.data_root, &deployment.id)
+        .await?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
     // The S3 endpoint resolver can exhaust the worker stack inside a nested import.
     let store = state.files.store.clone();
     let app = deployment.id.clone();
@@ -1053,17 +1106,22 @@ mod tests {
         let live = root.join("live.sqlite");
         let incoming = root.join("incoming.sqlite");
         for path in [&live, &incoming] {
-            crate::auth::AuthService::open_in(path, &crate::auth::deployment_scope("shop"), crate::auth::Verification::Required)?;
+            crate::auth::AuthService::open_in(
+                path,
+                &crate::auth::deployment_scope("shop"),
+                crate::auth::Verification::Required,
+            )?;
             Connection::open(path)?.execute_batch(
                 "INSERT INTO app_users (id,email,password_hash,state,created_at)
-                 VALUES ('u','ana@example.test','unset','pending',0);"
+                 VALUES ('u','ana@example.test','unset','pending',0);",
             )?;
         }
         Connection::open(&incoming)?.execute_batch("ALTER TABLE app_users DROP COLUMN owner_verified_at")?;
         Connection::open(&live)?.execute_batch("UPDATE app_users SET owner_verified_at=456, state='active'")?;
         carry_access(&incoming, &live)?;
         let proof: (String, i64, Option<i64>) = Connection::open(&incoming)?.query_row(
-            "SELECT state,owner_verified_at,verified_at FROM app_users", [],
+            "SELECT state,owner_verified_at,verified_at FROM app_users",
+            [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
         assert_eq!(proof, ("active".into(), 456, None));
@@ -1080,13 +1138,19 @@ mod tests {
     }
 
     fn empty_target() -> Target {
-        Target { sql: String::new(), program: serde_json::from_str(r#"{"version":1,"actions":{}}"#).unwrap(), schema_transforms: None, search: Default::default() }
+        Target {
+            sql: String::new(),
+            program: serde_json::from_str(r#"{"version":1,"actions":{}}"#).unwrap(),
+            schema_transforms: None,
+            search: Default::default(),
+        }
     }
 
     fn register_deployment(state: &mut AppState, deployment: &Deployment) {
-        state.deployments = Arc::new(tokio::sync::RwLock::new(crate::deployments::LiveDeployments::from([
-            (deployment.hostname.clone(), deployment.clone()),
-        ])));
+        state.deployments = Arc::new(tokio::sync::RwLock::new(crate::deployments::LiveDeployments::from([(
+            deployment.hostname.clone(),
+            deployment.clone(),
+        )])));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1115,16 +1179,19 @@ mod tests {
         let deployed = crate::functions::tests::publish(&state, &payload).await;
         let db_path = layout::database(&root, &deployed.id);
         Connection::open(&db_path)?.execute("INSERT INTO rows VALUES ('before')", [])?;
-        let backup = capture_backup(&state, &deployed, "Before failed import", &[HOLDS_DATA, HOLDS_SOURCES], None).await?;
+        let backup =
+            capture_backup(&state, &deployed, "Before failed import", &[HOLDS_DATA, HOLDS_SOURCES], None).await?;
         let record_path = layout::record(&root, &deployed.id);
         let original_record = std::fs::read(&record_path)?;
 
         state.ocr = Arc::new(konae_processing::sidecar::UnixOcr::new(root.join("offline.sock"), "eng".into()));
         payload.as_object_mut().unwrap().remove("initialModules");
         payload["artifact"]["files"]["index.html"] = json!("<p>replacement</p>");
-        let error = crate::deployments::stage_import_release(
-            &root, &deployed, &state, serde_json::from_value(payload)?,
-        ).await.err().context("staging must refuse the unavailable OCR adapter")?;
+        let error =
+            crate::deployments::stage_import_release(&root, &deployed, &state, serde_json::from_value(payload)?)
+                .await
+                .err()
+                .context("staging must refuse the unavailable OCR adapter")?;
         assert!(error.to_string().contains("ocr.scan/1"), "{error:#}");
         assert_eq!(std::fs::read(&record_path)?, original_record);
         assert!(prepare_source_restore(&state, &deployed.id, &backup, RestorePurpose::Requested).await.is_err());
@@ -1147,7 +1214,9 @@ mod tests {
         let publish = async |page: &str| {
             let mut body = crate::tests::release_body("restore_both", schema, json!({}), page, None);
             body["initialModules"] = json!({"actions":{"on":true},"auth":{"on":true}});
-            if page != "<p>saved</p>" { body.as_object_mut().unwrap().remove("initialModules"); }
+            if page != "<p>saved</p>" {
+                body.as_object_mut().unwrap().remove("initialModules");
+            }
             let response = crate::deployments::deploy(&state, body.to_string().as_bytes()).await;
             assert_eq!(response.status(), axum::http::StatusCode::OK, "{:?}", response.into_body());
         };
@@ -1155,7 +1224,8 @@ mod tests {
         let id = state.deployments.read().await.values().next().unwrap().id.clone();
         let deployed = crate::deployment_by_id(&state, &id).await.unwrap();
         let database = layout::database(&root, &id);
-        let value = || Connection::open(&database)?.query_row("SELECT value FROM rows", [], |row| row.get::<_, String>(0));
+        let value =
+            || Connection::open(&database)?.query_row("SELECT value FROM rows", [], |row| row.get::<_, String>(0));
         let page = || std::fs::read_to_string(layout::dist(&root, &id).join("index.html"));
         Connection::open(&database)?.execute("INSERT INTO rows VALUES ('saved')", [])?;
         let backup = capture_backup(&state, &deployed, "Saved", &[HOLDS_DATA, HOLDS_SOURCES], None).await?;
@@ -1166,8 +1236,8 @@ mod tests {
         let release = layout::backups(&root, &id).join(&backup.key).join(RELEASE_FILE);
         let good = std::fs::read(&release)?;
         use base64::{Engine as _, engine::general_purpose::STANDARD};
-        let damaged = std::str::from_utf8(&good)?
-            .replace(&STANDARD.encode("<p>saved</p>"), &STANDARD.encode("<p>sAved</p>"));
+        let damaged =
+            std::str::from_utf8(&good)?.replace(&STANDARD.encode("<p>saved</p>"), &STANDARD.encode("<p>sAved</p>"));
         assert!(damaged.as_bytes() != good);
         std::fs::write(&release, damaged)?;
         let failure = crate::app_data::restore_backup(&state, &id, &backup.id).await.unwrap_err();
@@ -1182,7 +1252,8 @@ mod tests {
         let refused = crate::admin_database_with(&state, &id, request.as_bytes(), || {
             assert_eq!(page()?, live_page);
             anyhow::bail!("The source revision could not move.")
-        }).await;
+        })
+        .await;
         assert_eq!(refused.status(), axum::http::StatusCode::BAD_REQUEST);
         assert_eq!(value()?, "live");
         assert_eq!(page()?, live_page);
@@ -1223,7 +1294,8 @@ mod tests {
                 "before": format!("sha256:{}", "0".repeat(64)),
                 "after": crate::schema_transform::fingerprint_schema(schema).unwrap(),
                 "maxRows": 10,
-                "statements": ["CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL)"] }] }).to_string();
+                "statements": ["CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL)"] }] })
+        .to_string();
         let definition = crate::schema_transform::parse(&document).unwrap();
         let db = Connection::open(&incoming).unwrap();
         let tx = db.unchecked_transaction().unwrap();
@@ -1240,7 +1312,7 @@ mod tests {
         let deployment = stub_deployment("notes_app", "Notes", "notes", "notes.localhost");
         let files = layout::data(&root, &deployment.id);
         std::fs::create_dir_all(&files).unwrap();
-        let incoming_files = Incoming { database: Some(incoming), identity: None, files: None, usage: None, };
+        let incoming_files = Incoming { database: Some(incoming), identity: None, files: None, usage: None };
         replace_held(&state, &deployment, incoming_files, Some((&target, None))).await.unwrap();
         let live = Connection::open(layout::database(&root, &deployment.id)).unwrap();
         let body: String = live.query_row("SELECT body FROM notes", [], |row| row.get(0)).unwrap();
@@ -1276,13 +1348,15 @@ mod tests {
         std::fs::copy(
             fixture.join("files-018f2b2c-4a10-7a01-8000-000000000001.blob"),
             files.join("018f2b2c-4a10-7a01-8000-000000000001.blob"),
-).unwrap();
+        )
+        .unwrap();
         let incoming_db = data.join("database.sqlite");
         std::fs::create_dir_all(&data).unwrap();
         initialize_database(&incoming_db).unwrap();
-        Connection::open(&incoming_db).unwrap().execute_batch(
-            "CREATE TABLE obsolete(text TEXT); INSERT INTO obsolete VALUES('before confirmation');",
-        ).unwrap();
+        Connection::open(&incoming_db)
+            .unwrap()
+            .execute_batch("CREATE TABLE obsolete(text TEXT); INSERT INTO obsolete VALUES('before confirmation');")
+            .unwrap();
         let target = empty_target();
         let settings_path = layout::settings(&root, id);
         let mut settings: Value = serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
@@ -1361,12 +1435,19 @@ mod tests {
              CREATE TABLE __konae_schema_history(id TEXT);
              CREATE TABLE __konae_calls(id TEXT PRIMARY KEY);
              CREATE INDEX __konae_calls_due ON __konae_calls(id);",
-).unwrap();
+        )
+        .unwrap();
         let schema = live_schema(&path).unwrap();
         assert!(schema.starts_with("CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY"), "{schema}");
         assert!(schema.contains("CREATE UNIQUE INDEX IF NOT EXISTS tags_name on tags(name);"), "{schema}");
-        assert!(!schema.contains("__konae_schema_"), "internal journal tables belong in the database file, not schema.sql: {schema}");
-        assert!(!schema.contains("__konae_calls"), "indexes owned by reserved module tables stay out of the app schema: {schema}");
+        assert!(
+            !schema.contains("__konae_schema_"),
+            "internal journal tables belong in the database file, not schema.sql: {schema}"
+        );
+        assert!(
+            !schema.contains("__konae_calls"),
+            "indexes owned by reserved module tables stay out of the app schema: {schema}"
+        );
         let copy = Connection::open_in_memory().unwrap();
         copy.execute_batch(&schema).unwrap();
         copy.execute_batch(&schema).unwrap();
@@ -1399,9 +1480,11 @@ mod tests {
         replace_held(
             &state,
             &deployment,
-            Incoming { database: None, identity: Some(incoming), files: None, usage: None, },
+            Incoming { database: None, identity: Some(incoming), files: None, usage: None },
             None,
-).await.unwrap();
+        )
+        .await
+        .unwrap();
         assert!(lookup().await.unwrap().is_none(), "the old account was removed by the import");
         crate::app_db::forget(&layout::identity(&root, &deployment.id));
         std::fs::remove_dir_all(root).unwrap();
@@ -1451,7 +1534,9 @@ mod tests {
             let db = Connection::open(&incoming)?;
             assert!(crate::auth::is_suspended(&db, "blocked")?);
             assert!(!crate::auth::is_suspended(&db, "other")?);
-            assert!(db.query_row("SELECT revoked IS NOT NULL FROM passkeys WHERE id='lost'", [], |r| r.get::<_, bool>(0))?);
+            assert!(
+                db.query_row("SELECT revoked IS NOT NULL FROM passkeys WHERE id='lost'", [], |r| r.get::<_, bool>(0))?
+            );
             assert!(!crate::passkeys::revoked(&db, "kept")?);
         }
         let email = root.join("email.sqlite");
@@ -1512,12 +1597,15 @@ mod tests {
         carry_access(&restored, &missing)?;
         for path in [live, incoming, restored] {
             let db = Connection::open(path)?;
-            assert!(db.query_row("SELECT revoked IS NOT NULL FROM passkeys WHERE id='lost'", [], |row| row.get::<_, bool>(0))?);
+            assert!(db.query_row("SELECT revoked IS NOT NULL FROM passkeys WHERE id='lost'", [], |row| {
+                row.get::<_, bool>(0)
+            })?);
             assert!(!crate::passkeys::revoked(&db, "kept")?);
             let safe: bool = db.query_row(
                 "SELECT state='suspended' AND NOT EXISTS(SELECT 1 FROM app_sessions)
                  AND NOT EXISTS(SELECT 1 FROM passkey_challenges) FROM app_users WHERE id='b'",
-                [], |row| row.get(0),
+                [],
+                |row| row.get(0),
             )?;
             assert!(safe);
         }
@@ -1536,20 +1624,21 @@ mod tests {
             Connection::open(path)?.execute_batch(
                 "INSERT INTO app_users (id,email,password_hash,state,created_at)
                  VALUES ('u','ana@example.test','old','pending',0);
-                 INSERT INTO passkeys VALUES ('k','u','shop.example','{}',1,NULL,NULL);"
+                 INSERT INTO passkeys VALUES ('k','u','shop.example','{}',1,NULL,NULL);",
             )?;
         }
         Connection::open(&live)?.execute_batch(
             "UPDATE app_users SET password_hash='current', verified_at=123, state='active';
-             DROP TABLE passkeys;"
+             DROP TABLE passkeys;",
         )?;
         carry_access(&incoming, &live)?;
         let db = Connection::open(&incoming)?;
-        let after: (String,String,i64,i64) = db.query_row(
+        let after: (String, String, i64, i64) = db.query_row(
             "SELECT state,password_hash,verified_at,(SELECT count(*) FROM passkeys) FROM app_users",
-            [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
-        assert_eq!(after, ("active".into(),"current".into(),123,0));
+        assert_eq!(after, ("active".into(), "current".into(), 123, 0));
         db.execute("UPDATE app_users SET email='someone-else@example.test'", [])?;
         drop(db);
         assert!(carry_access(&incoming, &live).unwrap_err().to_string().contains("different email"));
@@ -1582,8 +1671,10 @@ mod tests {
         assert!(after.authenticate(Some(&bo.token)).unwrap().is_none(), "Bo is not in the new data");
         let revoked: Option<i64> = after
             .read(|db| {
-                db.query_row("SELECT revoked_at FROM api_keys WHERE id='k1'", [], |row| {
-                    row.get(0) }).map_err(AuthError::Storage) }).unwrap();
+                db.query_row("SELECT revoked_at FROM api_keys WHERE id='k1'", [], |row| row.get(0))
+                    .map_err(AuthError::Storage)
+            })
+            .unwrap();
         assert_eq!(revoked, None, "the live key keeps working");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1601,7 +1692,9 @@ mod tests {
         AuthService::open(&incoming_path).unwrap();
         carry_access(&incoming_path, &root.join("live.sqlite")).unwrap();
         let name: String = Connection::open(&incoming_path)
-.unwrap().query_row("SELECT name FROM api_keys WHERE id='k1'", [], |row| { row.get(0) }).unwrap();
+            .unwrap()
+            .query_row("SELECT name FROM api_keys WHERE id='k1'", [], |row| row.get(0))
+            .unwrap();
         assert_eq!(name, "live key");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1611,7 +1704,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!("konae-import-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let victim = root.join("victim.sqlite");
-        Connection::open(&victim).unwrap().execute_batch("CREATE TABLE t(v TEXT); INSERT INTO t VALUES('kept');").unwrap();
+        Connection::open(&victim)
+            .unwrap()
+            .execute_batch("CREATE TABLE t(v TEXT); INSERT INTO t VALUES('kept');")
+            .unwrap();
         let live_path = root.join("live.sqlite");
         AuthService::open(&live_path).unwrap();
         {
@@ -1620,30 +1716,29 @@ mod tests {
             db.execute_batch("INSERT INTO api_keys(id, token_hash, name, actions, files, created_at) VALUES('k1', 'h1', 'live key', '[]', '[]', 1);").unwrap();
             let evil = format!("; ATTACH DATABASE '{}' AS o; UPDATE o.t SET v = 'changed'", victim.display());
             db.execute_batch("PRAGMA writable_schema=ON;").unwrap();
-            db.execute("UPDATE sqlite_master SET sql = sql || ?1 WHERE type='table' AND name='api_keys'", [evil]).unwrap();
+            db.execute("UPDATE sqlite_master SET sql = sql || ?1 WHERE type='table' AND name='api_keys'", [evil])
+                .unwrap();
             db.execute_batch("PRAGMA writable_schema=OFF;").unwrap();
         }
         let incoming_path = root.join("incoming.sqlite");
         AuthService::open(&incoming_path).unwrap();
         carry_access(&incoming_path, &live_path).unwrap();
-        let value: String = Connection::open(&victim).unwrap().query_row("SELECT v FROM t", [], |row| row.get(0)).unwrap();
+        let value: String =
+            Connection::open(&victim).unwrap().query_row("SELECT v FROM t", [], |row| row.get(0)).unwrap();
         assert_eq!(value, "kept", "text from the live file ran as SQL");
         let incoming = Connection::open(&incoming_path).unwrap();
         let columns: Vec<String> = incoming
             .prepare("SELECT name FROM pragma_table_info('api_keys') ORDER BY cid")
-.unwrap().query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
         assert_eq!(
             columns,
-            [
-                "id",
-                "token_hash",
-                "name",
-                "actions",
-                "files",
-                "created_at",
-                "revoked_at",
-                "revoked_reason" ]);
-        let name: String = incoming.query_row("SELECT name FROM api_keys WHERE id='k1'", [], |row| { row.get(0) }).unwrap();
+            ["id", "token_hash", "name", "actions", "files", "created_at", "revoked_at", "revoked_reason"]
+        );
+        let name: String = incoming.query_row("SELECT name FROM api_keys WHERE id='k1'", [], |row| row.get(0)).unwrap();
         assert_eq!(name, "live key");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1670,13 +1765,18 @@ mod tests {
         AuthService::open(&incoming_path).unwrap();
         let incoming = Connection::open(&incoming_path).unwrap();
         crate::http::keys_table(&incoming).unwrap();
-        incoming.execute_batch(&format!("INSERT INTO api_keys {KEY_ROW} ('uploader', 'uploader-hash', 'Uploader', '[]', '[]', 1, NULL);")).unwrap();
+        incoming
+            .execute_batch(&format!(
+                "INSERT INTO api_keys {KEY_ROW} ('uploader', 'uploader-hash', 'Uploader', '[]', '[]', 1, NULL);"
+            ))
+            .unwrap();
         drop(incoming);
         carry_access(&incoming_path, &root.join("live.sqlite")).unwrap();
         assert_eq!(
             keys_of(&incoming_path),
             Vec::<(String, Option<i64>)>::new(),
-            "the uploader's key does not reach the importer's app");
+            "the uploader's key does not reach the importer's app"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1701,7 +1801,7 @@ mod tests {
                    actions TEXT NOT NULL, files TEXT NOT NULL, created_at INTEGER NOT NULL, REVOKED_AT INTEGER, revoked_reason TEXT)",
 ).unwrap();
         carry_access(&incoming_path, &live_path).unwrap();
-        assert_eq!(keys_of(&incoming_path), [ ("k-live".to_owned(), None), ("k-revoked".to_owned(), Some(5)) ]);
+        assert_eq!(keys_of(&incoming_path), [("k-live".to_owned(), None), ("k-revoked".to_owned(), Some(5))]);
         let _ = std::fs::remove_dir_all(root);
     }
 

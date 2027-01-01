@@ -41,19 +41,10 @@ fn valid_key(key: &str) -> bool {
     crate::safe_relative_path(key)
         && key.len() <= 512
         && key.split('/').count() <= 32
-        && !key
-            .chars()
-            .any(|c| c.is_control() || matches!(c, ':' | '?' | '#' | '%'))
-        && key
-            .split('/')
-            .all(|part| !part.starts_with('.') && part.len() <= 255)
+        && !key.chars().any(|c| c.is_control() || matches!(c, ':' | '?' | '#' | '%'))
+        && key.split('/').all(|part| !part.starts_with('.') && part.len() <= 255)
         && !matches!(
-            Path::new(key)
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase()
-                .as_str(),
+            Path::new(key).extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase().as_str(),
             "html" | "htm" | "js" | "mjs" | "cjs" | "css" | "wasm" | "xhtml"
         )
 }
@@ -61,22 +52,12 @@ fn valid_key(key: &str) -> bool {
 fn checked_file(root: &Path, key: &str) -> Result<PathBuf> {
     ensure!(valid_key(key), "Invalid asset path.");
     let mut path = root.to_owned();
-    ensure!(
-        path.symlink_metadata()?.is_dir(),
-        "Expected an assets directory."
-    );
+    ensure!(path.symlink_metadata()?.is_dir(), "Expected an assets directory.");
     let mut parts = key.split('/').peekable();
     while let Some(part) = parts.next() {
         path.push(part);
         let meta = path.symlink_metadata()?;
-        ensure!(
-            if parts.peek().is_some() {
-                meta.is_dir()
-            } else {
-                meta.is_file()
-            },
-            "Invalid asset file."
-        );
+        ensure!(if parts.peek().is_some() { meta.is_dir() } else { meta.is_file() }, "Invalid asset file.");
     }
     Ok(path)
 }
@@ -87,10 +68,7 @@ pub async fn inventory(root: PathBuf) -> Result<BTreeMap<String, String>> {
         if !root.try_exists()? {
             return Ok(files);
         }
-        ensure!(
-            root.symlink_metadata()?.is_dir(),
-            "Expected an assets directory."
-        );
+        ensure!(root.symlink_metadata()?.is_dir(), "Expected an assets directory.");
         let mut dirs = vec![root.clone()];
         while let Some(dir) = dirs.pop() {
             for entry in fs::read_dir(dir)? {
@@ -123,10 +101,7 @@ pub async fn copy_tree(source: PathBuf, target: PathBuf) -> Result<()> {
         if !source.try_exists()? {
             return Ok(());
         }
-        ensure!(
-            source.symlink_metadata()?.is_dir(),
-            "Expected an assets directory."
-        );
+        ensure!(source.symlink_metadata()?.is_dir(), "Expected an assets directory.");
         konae_backup::copy_tree_with(&source, &target, &mut |entry, to| {
             let kind = entry.file_type()?;
             if kind.is_dir() {
@@ -180,14 +155,8 @@ pub(crate) async fn restore(backup: &Path, staged: PathBuf) -> Result<()> {
 }
 
 impl Upload {
-    pub fn from_transfer(
-        state: &crate::AppState,
-        principal: &str,
-        project: &str,
-        id: &str,
-    ) -> Result<Self> {
-        let record =
-            crate::transfers::transfer(state, principal, &serde_json::json!({"transferId":id}))?;
+    pub fn from_transfer(state: &crate::AppState, principal: &str, project: &str, id: &str) -> Result<Self> {
+        let record = crate::transfers::transfer(state, principal, &serde_json::json!({"transferId":id}))?;
         ensure!(
             record["direction"] == "upload"
                 && record["complete"] == true
@@ -197,10 +166,7 @@ impl Upload {
         );
         Ok(Self {
             file: crate::transfers::transfer_path(state, id)?,
-            sha256: record["sha256"]
-                .as_str()
-                .context("Missing assets checksum.")?
-                .to_owned(),
+            sha256: record["sha256"].as_str().context("Missing assets checksum.")?.to_owned(),
         })
     }
 
@@ -218,17 +184,13 @@ impl Upload {
 
     pub fn retained(directory: &Path, sha256: &str) -> Result<Self> {
         ensure!(crate::is_lower_sha256(sha256), "Invalid assets checksum.");
-        Ok(Self {
-            file: directory.join(sha256),
-            sha256: sha256.to_owned(),
-        })
+        Ok(Self { file: directory.join(sha256), sha256: sha256.to_owned() })
     }
 
     pub async fn check(&self, live: PathBuf, dist: HashSet<String>) -> Result<serde_json::Value> {
         let upload = self.clone();
         let (files, bytes, digest) =
-            tokio::task::spawn_blocking(move || process(&upload.file, Some(&live), None, &dist))
-                .await??;
+            tokio::task::spawn_blocking(move || process(&upload.file, Some(&live), None, &dist)).await??;
         Ok(serde_json::json!({"files":files,"bytes":bytes,"sha256":self.sha256,"digest":digest}))
     }
 
@@ -254,23 +216,16 @@ fn process(
     let mut seen = HashSet::new();
     for entry in &entries {
         let key = &entry.path;
-        ensure!(
-            valid_key(key) && crate::is_lower_sha256(&entry.sha256),
-            "Invalid assets/{key} path or SHA-256."
-        );
+        ensure!(valid_key(key) && crate::is_lower_sha256(&entry.sha256), "Invalid assets/{key} path or SHA-256.");
         ensure!(seen.insert(key.to_lowercase()), "Duplicate assets/{key}.");
-        ensure!(
-            !dist.contains(&format!("assets/{key}")),
-            "assets/{key} also exists in dist/."
-        );
+        ensure!(!dist.contains(&format!("assets/{key}")), "assets/{key} also exists in dist/.");
         ensure!(entry.size <= MAX_BYTES - total, "assets/ exceeds 256 MiB.");
         total += entry.size;
     }
     for entry in &entries {
         let key = &entry.path;
         ensure!(
-            !key.match_indices('/')
-                .any(|(i, _)| seen.contains(&key[..i].to_lowercase())),
+            !key.match_indices('/').any(|(i, _)| seen.contains(&key[..i].to_lowercase())),
             "A parent of assets/{key} is a file."
         );
         let reader: Box<dyn Read + '_> = if entry.reuse {
@@ -289,22 +244,12 @@ fn process(
             Box::new(io::sink())
         };
         let (size, hash) = konae_backup::checksum_copy(reader, output)?;
-        ensure!(
-            entry.size == size && entry.sha256 == hash,
-            "Size or SHA-256 mismatch for assets/{key}."
-        );
+        ensure!(entry.size == size && entry.sha256 == hash, "Size or SHA-256 mismatch for assets/{key}.");
     }
-    ensure!(
-        input.fill_buf()?.is_empty(),
-        "Unexpected bytes after the last asset."
-    );
+    ensure!(input.fill_buf()?.is_empty(), "Unexpected bytes after the last asset.");
     let mut ordered = entries;
     ordered.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-    Ok((
-        ordered.len(),
-        total,
-        crate::digest(&serde_json::to_vec(&ordered)?),
-    ))
+    Ok((ordered.len(), total, crate::digest(&serde_json::to_vec(&ordered)?)))
 }
 
 pub(crate) async fn serve(root: &Path, key: &str, headers: &HeaderMap) -> Response {
@@ -322,10 +267,7 @@ pub(crate) async fn serve(root: &Path, key: &str, headers: &HeaderMap) -> Respon
     let range = match crate::files::requested_range(headers, size) {
         Ok(range) => range,
         Err(()) => {
-            return (
-                StatusCode::RANGE_NOT_SATISFIABLE,
-                [(header::CONTENT_RANGE, format!("bytes */{size}"))],
-            )
+            return (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{size}"))])
                 .into_response();
         }
     };
@@ -338,12 +280,8 @@ pub(crate) async fn serve(root: &Path, key: &str, headers: &HeaderMap) -> Respon
         }
         length = range.end - range.start;
         status = StatusCode::PARTIAL_CONTENT;
-        response_headers.insert(
-            header::CONTENT_RANGE,
-            format!("bytes {}-{}/{size}", range.start, range.end - 1)
-                .parse()
-                .unwrap(),
-        );
+        response_headers
+            .insert(header::CONTENT_RANGE, format!("bytes {}-{}/{size}", range.start, range.end - 1).parse().unwrap());
     }
     let mime = crate::content_type(key);
     response_headers.insert(header::CONTENT_TYPE, mime.parse().unwrap());
@@ -351,33 +289,15 @@ pub(crate) async fn serve(root: &Path, key: &str, headers: &HeaderMap) -> Respon
     response_headers.insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
     response_headers.insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
     response_headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
-    response_headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        "default-src 'none'; sandbox".parse().unwrap(),
-    );
-    (
-        status,
-        response_headers,
-        Body::from_stream(tokio_util::io::ReaderStream::new(file.take(length))),
-    )
-        .into_response()
+    response_headers.insert(header::CONTENT_SECURITY_POLICY, "default-src 'none'; sandbox".parse().unwrap());
+    (status, response_headers, Body::from_stream(tokio_util::io::ReaderStream::new(file.take(length)))).into_response()
 }
 
 fn read_index(mut input: impl BufRead) -> Result<Vec<Entry>> {
     let mut header = Vec::new();
-    input
-        .by_ref()
-        .take(MAX_INDEX)
-        .read_until(b'\n', &mut header)?;
-    ensure!(
-        header.last() == Some(&b'\n'),
-        "Expected an assets JSON index ending in a newline."
-    );
-    let entries: Vec<Entry> =
-        serde_json::from_slice(&header).context("Invalid assets JSON index.")?;
-    ensure!(
-        entries.len() <= MAX_FILES,
-        "assets/ exceeds {MAX_FILES} files."
-    );
+    input.by_ref().take(MAX_INDEX).read_until(b'\n', &mut header)?;
+    ensure!(header.last() == Some(&b'\n'), "Expected an assets JSON index ending in a newline.");
+    let entries: Vec<Entry> = serde_json::from_slice(&header).context("Invalid assets JSON index.")?;
+    ensure!(entries.len() <= MAX_FILES, "assets/ exceeds {MAX_FILES} files.");
     Ok(entries)
 }

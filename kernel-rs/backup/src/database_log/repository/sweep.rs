@@ -12,7 +12,8 @@ use std::{
 use tokio::sync::{RwLock, RwLockReadGuard};
 
 const POINTS: &str = "points/";
-const MANAGED: [&str; 8] = ["segments/", "snapshots/", "app-cuts/", APP_DATA, "sources/", UPLOADS, POINTS, conditions::PROBES];
+const MANAGED: [&str; 8] =
+    ["segments/", "snapshots/", "app-cuts/", APP_DATA, "sources/", UPLOADS, POINTS, conditions::PROBES];
 const DELETE_BATCH: usize = 256;
 
 /// A source is named after its content and an upload keeps its ID, so a save, an import
@@ -27,8 +28,7 @@ pub async fn spare_from_sweep(object: String) {
 }
 
 fn mark_rewritten(object: String) {
-    REWRITTEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(object, now_ms().unwrap_or(u64::MAX));
+    REWRITTEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(object, now_ms().unwrap_or(u64::MAX));
 }
 
 struct Stored {
@@ -113,8 +113,10 @@ impl Repository {
         self.ensure_layout_2()?;
         let key = point_key(name)?;
         if let Err(failure) = self.prepare_conditional_put(&key, bytes.clone(), None)?.send().boxed().await {
-            ensure!(self.read_point(name).await?.as_ref() == Some(&bytes),
-                "Could not write restore point {name}: {failure}");
+            ensure!(
+                self.read_point(name).await?.as_ref() == Some(&bytes),
+                "Could not write restore point {name}: {failure}"
+            );
         }
         Ok(())
     }
@@ -132,7 +134,10 @@ impl Repository {
 
     /// Point names from oldest to newest.
     pub async fn points(&self) -> Result<Vec<String>> {
-        Ok(self.stored(POINTS).await?.into_iter()
+        Ok(self
+            .stored(POINTS)
+            .await?
+            .into_iter()
             .filter_map(|object| Some(object.key.strip_prefix(POINTS)?.to_owned()))
             .filter(|name| point_key(name).is_ok())
             .collect())
@@ -148,8 +153,11 @@ impl Repository {
             heads.push(captured.head.clone());
         }
         let mut keys = HashSet::from(["head".to_owned()]);
-        let snapshots = heads.iter().map(|head| &head.snapshot.manifest)
-            .map(|object| (&object.key, &object.sha256)).collect::<BTreeMap<_, _>>();
+        let snapshots = heads
+            .iter()
+            .map(|head| &head.snapshot.manifest)
+            .map(|object| (&object.key, &object.sha256))
+            .collect::<BTreeMap<_, _>>();
         for (key, sha256) in snapshots {
             let snapshot: SnapshotManifest =
                 serde_json::from_slice(&self.get_verified(key, sha256, MANIFEST_BYTES).await?)?;
@@ -157,8 +165,11 @@ impl Repository {
             keys.insert(key.clone());
         }
         let (mut cuts, mut uploads) = (Vec::new(), HashSet::new());
-        let references = heads.iter().filter_map(|head| head.app_cut.as_ref())
-            .map(|cut| (&cut.key, cut)).collect::<BTreeMap<_, _>>();
+        let references = heads
+            .iter()
+            .filter_map(|head| head.app_cut.as_ref())
+            .map(|cut| (&cut.key, cut))
+            .collect::<BTreeMap<_, _>>();
         for (key, reference) in references {
             let package: AppCutPackage = serde_json::from_slice(&self.read_app_cut(reference).await?)?;
             keys.extend(package.object_keys());
@@ -194,7 +205,13 @@ impl Repository {
             return Ok(());
         }
         self.claim().await?;
-        self.client.delete_object().bucket(&self.bucket).key(self.object_name("head")).send().boxed().await
+        self.client
+            .delete_object()
+            .bucket(&self.bucket)
+            .key(self.object_name("head"))
+            .send()
+            .boxed()
+            .await
             .with_context(|| format!("Could not retire the head of {}.", self.scope))?;
         Ok(())
     }
@@ -216,7 +233,11 @@ impl Repository {
     /// Read `roots` first. Then the listing holds every object they name, and a
     /// missing one stops the sweep before it removes anything.
     pub async fn sweep(
-        &self, roots: &Roots, condemned: &BTreeSet<String>, quiet: Duration, still_owner: StillOwner<'_>,
+        &self,
+        roots: &Roots,
+        condemned: &BTreeSet<String>,
+        quiet: Duration,
+        still_owner: StillOwner<'_>,
     ) -> Result<Swept> {
         let mut stored = self.stored("").await?;
         stored.extend(self.stored_uploads().await?);
@@ -229,9 +250,11 @@ impl Repository {
             let through = chain.external.as_ref().map_or(chain.snapshot, |tail| tail.last);
             let needed = chain.count;
             let found = segments.iter().filter(|last| chain.snapshot < **last && **last <= through).count();
-            ensure!(found >= needed as usize,
+            ensure!(
+                found >= needed as usize,
                 "{} needs {needed} log segments up to commit {through} and the bucket holds {found}. The sweep removed nothing.",
-                self.scope);
+                self.scope
+            );
         }
         let oldest_write = roots.read_at_ms.saturating_sub(u64::try_from(quiet.as_millis())?);
         let mut swept = Swept::default();
@@ -245,7 +268,11 @@ impl Repository {
                     && segment_end(&object.key).is_none_or(|last| roots.replays(last));
             if !live && condemned.contains(&object.key) {
                 let rewrite = ["sources/", UPLOADS].iter().any(|group| object.key.starts_with(group));
-                if rewrite { rewritable.push(object) } else { others.push(object) }
+                if rewrite {
+                    rewritable.push(object)
+                } else {
+                    others.push(object)
+                }
                 continue;
             }
             swept.kept += 1;
@@ -291,9 +318,12 @@ impl Repository {
                     bail!("{} needs {key} and the bucket does not hold it. The sweep removed nothing.", self.scope);
                 };
                 ensure!(
-                    remaining > 0 && remaining as usize <= MAX_CHAIN
-                        && reference.first > chain.snapshot && reference.first <= last
-                        && reference.last == last && segment_end(key) == Some(last),
+                    remaining > 0
+                        && remaining as usize <= MAX_CHAIN
+                        && reference.first > chain.snapshot
+                        && reference.first <= last
+                        && reference.last == last
+                        && segment_end(key) == Some(last),
                     "Invalid WAL sequence at {key}. The sweep removed nothing."
                 );
                 if let Some((prior, base, count)) = verified.get(key) {
@@ -303,14 +333,17 @@ impl Repository {
                     );
                     continue 'heads;
                 }
-                next = self.get_segment(&reference).await
-                    .with_context(|| format!("Cannot verify {key}. The sweep removed nothing."))?.0.prev;
+                next = self
+                    .get_segment(&reference)
+                    .await
+                    .with_context(|| format!("Cannot verify {key}. The sweep removed nothing."))?
+                    .0
+                    .prev;
                 last = reference.first - 1;
                 verified.insert(listed, (reference, chain.snapshot, remaining));
                 remaining -= 1;
             }
-            ensure!(remaining == 0 && last == chain.snapshot,
-                "Incomplete WAL chain. The sweep removed nothing.");
+            ensure!(remaining == 0 && last == chain.snapshot, "Incomplete WAL chain. The sweep removed nothing.");
         }
         Ok(())
     }
@@ -319,7 +352,13 @@ impl Repository {
         let names = objects.map(|object| (self.object_name(&object.key), object.bytes)).collect::<Vec<_>>();
         let mut removals = futures_util::stream::iter(names)
             .map(|(name, bytes)| async move {
-                self.client.delete_object().bucket(&self.bucket).key(&name).send().boxed().await
+                self.client
+                    .delete_object()
+                    .bucket(&self.bucket)
+                    .key(&name)
+                    .send()
+                    .boxed()
+                    .await
                     .with_context(|| format!("Could not remove {name}."))?;
                 Ok::<_, anyhow::Error>(bytes)
             })
@@ -370,21 +409,30 @@ impl Repository {
     async fn stored_uploads(&self) -> Result<Vec<Stored>> {
         let Some(folder) = self.uploads_folder() else { return Ok(Vec::new()) };
         let mut stored = self.list(&folder, &folder, UPLOADS).await?;
-        stored.retain(|object| object.key.len() == UPLOADS.len() + 36
-            && object.key[UPLOADS.len()..].bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-'));
+        stored.retain(|object| {
+            object.key.len() == UPLOADS.len() + 36
+                && object.key[UPLOADS.len()..].bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+        });
         Ok(stored)
     }
 
     async fn list(&self, prefix: &str, folder: &str, group: &str) -> Result<Vec<Stored>> {
-        crate::s3::list_s3_objects(&self.client, &self.bucket, prefix).await?.into_iter()
+        crate::s3::list_s3_objects(&self.client, &self.bucket, prefix)
+            .await?
+            .into_iter()
             .map(|object| {
-                let key = object.key().and_then(|key| key.strip_prefix(folder))
+                let key = object
+                    .key()
+                    .and_then(|key| key.strip_prefix(folder))
                     .context("The bucket listed an unexpected key.")?;
                 Ok(Stored {
                     key: format!("{group}{key}"),
                     bytes: object.size().unwrap_or_default().try_into()?,
-                    modified_ms: object.last_modified().context("The bucket listed an object without a date.")?
-                        .to_millis()?.try_into()?,
+                    modified_ms: object
+                        .last_modified()
+                        .context("The bucket listed an object without a date.")?
+                        .to_millis()?
+                        .try_into()?,
                 })
             })
             .collect()

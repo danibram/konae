@@ -58,28 +58,17 @@ fn mount(target: &Path, kind: Option<&str>, flags: libc::c_ulong, options: &str)
     let filesystem = kind.as_ref().map_or(std::ptr::null(), |name| name.as_ptr());
     let options = CString::new(options)?;
     // The syscall only reads the C strings for the duration of this call.
-    if unsafe {
-        libc::mount(
-            filesystem,
-            path.as_ptr(),
-            filesystem,
-            flags,
-            options.as_ptr().cast(),
-) } != 0 { return Err(io::Error::last_os_error()).context(format!("Mount {}", target.display()));
+    if unsafe { libc::mount(filesystem, path.as_ptr(), filesystem, flags, options.as_ptr().cast()) } != 0 {
+        return Err(io::Error::last_os_error()).context(format!("Mount {}", target.display()));
     }
     Ok(())
 }
 
 fn make_private(path: &Path) -> Result<()> {
     let target = path_arg(path)?;
-    if unsafe {
-        libc::mount(
-            target.as_ptr(),
-            target.as_ptr(),
-            std::ptr::null(),
-            libc::MS_BIND,
-            std::ptr::null(),
-) } != 0 { return Err(io::Error::last_os_error()).context("Bind the worker scratch directory");
+    if unsafe { libc::mount(target.as_ptr(), target.as_ptr(), std::ptr::null(), libc::MS_BIND, std::ptr::null()) } != 0
+    {
+        return Err(io::Error::last_os_error()).context("Bind the worker scratch directory");
     }
     mount(path, None, libc::MS_PRIVATE, "")
 }
@@ -102,7 +91,11 @@ fn private_dir(path: &Path) -> Result<()> {
 
 pub(super) fn lock(root: &Path) -> Result<File> {
     let file = kernel::private_file_options()
-.create(true).write(true).truncate(false).custom_flags(libc::O_NOFOLLOW).open(root.join("builds/worker.lock"))?;
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(root.join("builds/worker.lock"))?;
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(io::Error::last_os_error()).context("The build store already has a worker");
     }
@@ -118,11 +111,10 @@ fn configured_path(key: &str) -> Result<PathBuf> {
 fn owned_directory(path: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     ensure!(
-        metadata.is_dir()
-            && metadata.mode() & 0o777 == 0o700
-            && metadata.uid() == unsafe { libc::geteuid() },
+        metadata.is_dir() && metadata.mode() & 0o777 == 0o700 && metadata.uid() == unsafe { libc::geteuid() },
         "{} must be a private directory owned by the worker.",
-        path.display());
+        path.display()
+    );
     Ok(())
 }
 
@@ -131,7 +123,8 @@ fn delegated_cgroup() -> Result<PathBuf> {
     let relative = member
         .lines()
         .find_map(|line| line.strip_prefix("0::/"))
-.filter(|value| !value.is_empty()).context("The worker requires a dedicated cgroup v2 subtree.")?;
+        .filter(|value| !value.is_empty())
+        .context("The worker requires a dedicated cgroup v2 subtree.")?;
     let mut group = Path::new(CGROUP_ROOT).join(relative);
     if group.file_name() == Some(OsStr::new("konae-supervisor")) {
         group.pop();
@@ -142,8 +135,9 @@ fn delegated_cgroup() -> Result<PathBuf> {
     }
     ensure!(group != Path::new(CGROUP_ROOT), "The cgroup root cannot be delegated to the worker.");
     ensure!(
-        fs::read_to_string(group.join("cgroup.procs"))?
-.trim().is_empty(), "The worker cgroup contains other processes.");
+        fs::read_to_string(group.join("cgroup.procs"))?.trim().is_empty(),
+        "The worker cgroup contains other processes."
+    );
     fs::write(group.join("cgroup.subtree_control"), "+cpu +memory +pids")?;
     Ok(group)
 }
@@ -158,13 +152,7 @@ impl Sandbox {
         ensure!(cli.is_file() && toolchain.is_dir(), "The CLI or toolchain path is invalid.");
         make_private(&scratch)?;
         let cgroups = delegated_cgroup()?;
-        Ok(Self {
-            scratch,
-            cgroups,
-            cli,
-            toolchain,
-            _lock: lock,
-        })
+        Ok(Self { scratch, cgroups, cli, toolchain, _lock: lock })
     }
 
     pub(super) async fn reset(&self) -> Result<()> {
@@ -179,7 +167,8 @@ impl Sandbox {
             let entry = entry?;
             ensure!(
                 entry.file_type()?.is_dir() && job_name(&entry.file_name()),
-                "Unexpected file in the dedicated worker scratch directory.");
+                "Unexpected file in the dedicated worker scratch directory."
+            );
             unmount(&entry.path())?;
             fs::remove_dir(entry.path())?;
         }
@@ -193,31 +182,20 @@ impl Sandbox {
         let sources = target.join("snapshot");
         let work = target.join("work");
         fs::create_dir(&cgroup)?;
-        let sandbox = JobSandbox {
-            mount: target,
-            work,
-            sources,
-            cgroup,
-            sandbox: self,
-        };
+        let sandbox = JobSandbox { mount: target, work, sources, cgroup, sandbox: self };
         sandbox.configure()?;
         Ok(sandbox)
     }
 }
 
 fn job_name(name: &OsStr) -> bool {
-    name.to_str()
-        .and_then(|name| name.strip_prefix("job-"))
-        .is_some_and(|id| Uuid::parse_str(id).is_ok())
+    name.to_str().and_then(|name| name.strip_prefix("job-")).is_some_and(|id| Uuid::parse_str(id).is_ok())
 }
 
 async fn stop_group(cgroup: &Path) -> Result<()> {
     fs::write(cgroup.join("cgroup.kill"), "1")?;
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !fs::read_to_string(cgroup.join("cgroup.events"))?
-        .lines()
-        .any(|line| line == "populated 0")
-    {
+    while !fs::read_to_string(cgroup.join("cgroup.events"))?.lines().any(|line| line == "populated 0") {
         ensure!(Instant::now() < deadline, "Build cgroup still holds processes after termination.");
         sleep(Duration::from_millis(25)).await;
     }
@@ -249,7 +227,8 @@ impl JobSandbox<'_> {
             i128::from(stats.f_type) == i128::from(libc::TMPFS_MAGIC)
                 && stats.f_blocks * stats.f_bsize as u64 == WORKSPACE_BYTES
                 && stats.f_files == WORKSPACE_INODES,
-            "The build filesystem did not apply its quotas.");
+            "The build filesystem did not apply its quotas."
+        );
         private_dir(&self.sources)?;
         private_dir(&self.work)?;
         for name in ["tmp", "home", "npm"] {
@@ -298,11 +277,20 @@ impl JobSandbox<'_> {
             .arg("/cli/konae")
             .arg("--ro-bind")
             .arg(&self.sandbox.toolchain)
-.arg("/toolchain").arg("--bind").arg(&self.work).arg("/work").arg("--bind").arg(self.work.join("tmp")).arg("/tmp");
+            .arg("/toolchain")
+            .arg("--bind")
+            .arg(&self.work)
+            .arg("/work")
+            .arg("--bind")
+            .arg(self.work.join("tmp"))
+            .arg("/tmp");
         if self.sources.join("app").is_dir() {
             cmd.arg("--ro-bind")
                 .arg(self.sources.join("app"))
-.arg("/work/app").arg("--ro-bind").arg(self.sources.join("konae.json")).arg("/work/konae.json");
+                .arg("/work/app")
+                .arg("--ro-bind")
+                .arg(self.sources.join("konae.json"))
+                .arg("/work/konae.json");
         }
         cmd.args([
             "--remount-ro",
@@ -333,7 +321,8 @@ impl JobSandbox<'_> {
             "/work/npm.sock",
             "--",
             "/cli/konae",
-        ]).args(args);
+        ])
+        .args(args);
         let procs = OpenOptions::new().write(true).open(self.cgroup.join("cgroup.procs"))?;
         // Join the limited cgroup before bubblewrap or any sandbox code can run.
         unsafe {
@@ -341,22 +330,17 @@ impl JobSandbox<'_> {
                 if libc::write(procs.as_raw_fd(), c"0".as_ptr().cast(), 1) != 1 {
                     return Err(io::Error::last_os_error());
                 }
-                if libc::prctl(
-                    libc::PR_CAP_AMBIENT,
-                    libc::PR_CAP_AMBIENT_CLEAR_ALL,
-                    0,
-                    0,
-                    0,
-) != 0 || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 { return Err(io::Error::last_os_error());
+                if libc::prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0
+                    || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                {
+                    return Err(io::Error::last_os_error());
                 }
-                let core = libc::rlimit {
-                    rlim_cur: 0,
-                    rlim_max: 0,
-                };
+                let core = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
                 if libc::setrlimit(libc::RLIMIT_CORE, &core) != 0 {
                     return Err(io::Error::last_os_error());
                 }
-                Ok(()) });
+                Ok(())
+            });
         }
         Ok(cmd)
     }

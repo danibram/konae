@@ -10,10 +10,12 @@ async fn profile_direct_upload() -> anyhow::Result<()> {
             std::fs::create_dir(&path)?;
             let state = AppState::for_test(&path);
             let db = transfers::store(&state)?;
-            db.execute("WITH RECURSIVE seq(i) AS (SELECT 0 WHERE ?1>0 UNION ALL SELECT i+1 FROM seq WHERE i+1<?1)
+            db.execute(
+                "WITH RECURSIVE seq(i) AS (SELECT 0 WHERE ?1>0 UNION ALL SELECT i+1 FROM seq WHERE i+1<?1)
                 INSERT INTO transfers(id,principal,body,expires)
                 SELECT i,'runtime:app'||(i/10)||':user-'||(i%10),'{}',?2 FROM seq",
-                rusqlite::params![rows,crate::now_ms()+600_000])?;
+                rusqlite::params![rows, crate::now_ms() + 600_000],
+            )?;
             drop(db);
             crate::installation::database::transaction(&state, |tx| {
                 let journal: String = tx.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
@@ -44,18 +46,19 @@ async fn profile_direct_upload() -> anyhow::Result<()> {
                     cycles.push(elapsed);
                 }
                 let db = transfers::store(&state)?;
-                assert_eq!(db.execute("DELETE FROM file_receipts WHERE transfer_id=?1 AND principal=?2 AND body=?3",
-                    [id,owner,&receipt.to_string()])?,1);
                 assert_eq!(
-                    db.query_row("SELECT count(*) FROM transfers", [], |r| r
-                        .get::<_, usize>(0))?,
+                    db.execute(
+                        "DELETE FROM file_receipts WHERE transfer_id=?1 AND principal=?2 AND body=?3",
+                        [id, owner, &receipt.to_string()]
+                    )?,
+                    1
+                );
+                assert_eq!(
+                    db.query_row("SELECT count(*) FROM transfers", [], |r| r.get::<_, usize>(0))?,
                     rows as usize
                 );
             }
-            let name = format!(
-                "upload/{rows}/{}",
-                if keep_open { "held" } else { "closed" }
-            );
+            let name = format!("upload/{rows}/{}", if keep_open { "held" } else { "closed" });
             crate::perf_samples(&name, "first_ns", &[first]);
             crate::perf_samples(&name, "admit_ns", &admission);
             crate::perf_samples(&name, "cycle_ns", &cycles);

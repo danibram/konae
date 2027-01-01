@@ -44,9 +44,7 @@ impl Expression {
 
     pub fn matches(&self, time: OffsetDateTime) -> bool {
         let [minutes, hours, ..] = self.0.masks;
-        self.matches_date(time.date())
-            && hours & (1 << time.hour()) != 0
-            && minutes & (1 << time.minute()) != 0
+        self.matches_date(time.date()) && hours & (1 << time.hour()) != 0 && minutes & (1 << time.minute()) != 0
     }
 
     fn matches_date(&self, date: time::Date) -> bool {
@@ -86,7 +84,6 @@ impl Expression {
         }
         None
     }
-
 }
 
 impl TryFrom<String> for Expression {
@@ -105,18 +102,15 @@ impl From<Expression> for String {
 
 type Declarations = BTreeMap<String, Cron>;
 
-pub fn read(
-    source: &str,
-    functions: Option<&BTreeMap<String, Function>>,
-) -> Result<Declarations, Refusal> {
-    let invalid = || {
-        refuse("cron.invalid", "crons.json must be a JSON object with version 1 and a crons object.") };
+pub fn read(source: &str, functions: Option<&BTreeMap<String, Function>>) -> Result<Declarations, Refusal> {
+    let invalid = || refuse("cron.invalid", "crons.json must be a JSON object with version 1 and a crons object.");
     let source: Value = serde_json::from_str(source).map_err(|_| invalid())?;
     let entries = source["crons"]
         .as_object()
         .filter(|_| {
-            source["version"].as_f64() == Some(1.0)
-                && source.as_object().is_some_and(|object| object.len() == 2) }).ok_or_else(invalid)?;
+            source["version"].as_f64() == Some(1.0) && source.as_object().is_some_and(|object| object.len() == 2)
+        })
+        .ok_or_else(invalid)?;
     if entries.len() > 32 {
         return Err(refuse("cron.count-over", "crons.json may declare at most 32 jobs."));
     }
@@ -154,15 +148,13 @@ pub(crate) fn released_before_slot(deployment: &Deployment, at: u64) -> bool {
 }
 
 pub(crate) fn declarations(deployment: &Deployment) -> Option<&Declarations> {
-    deployment
-        .server
-        .as_ref()
-        .map(|server| server.manifest.crons.as_ref())
-        .filter(|crons| !crons.is_empty())
+    deployment.server.as_ref().map(|server| server.manifest.crons.as_ref()).filter(|crons| !crons.is_empty())
 }
 
 pub(crate) fn next_after(deployment: &Deployment, time: OffsetDateTime) -> Option<u64> {
-    declarations(deployment)?.values().filter_map(|job| job.cron.next_after(time))
+    declarations(deployment)?
+        .values()
+        .filter_map(|job| job.cron.next_after(time))
         .filter_map(|next| u64::try_from(next.unix_timestamp()).ok())
         .map(|seconds| seconds * 1_000)
         .min()
@@ -208,32 +200,27 @@ pub(crate) async fn run(
     let _app_handle = state.open_app(&deployment.id).await?;
     state.app_recovery.allow_store_change(&deployment.id, "run cron function")?;
     let cron = declarations(deployment)
-.and_then(|crons| crons.get(id)).ok_or_else(|| anyhow::anyhow!("Cron {id} is not declared."))?;
+        .and_then(|crons| crons.get(id))
+        .ok_or_else(|| anyhow::anyhow!("Cron {id} is not declared."))?;
     let claimed_slot = (!manual).then(|| slot(at));
     let scheduled_at = if manual { at } else { at - at % MINUTE_MS };
-    let key = if manual {
-        format!("cron:{id}:test:{}", uuid::Uuid::new_v4()) } else { format!("cron:{id}:{}", slot(at)) };
+    let key =
+        if manual { format!("cron:{id}:test:{}", uuid::Uuid::new_v4()) } else { format!("cron:{id}:{}", slot(at)) };
     let mut request = Request::builder()
         .method("POST")
-.uri(format!("/?cron={id}&scheduledAt={scheduled_at}")).header("idempotency-key", key).body(Body::empty())?;
+        .uri(format!("/?cron={id}&scheduledAt={scheduled_at}"))
+        .header("idempotency-key", key)
+        .body(Body::empty())?;
     let operation = Operation(Arc::new(state.copies.operations.clone().read_owned().await));
     request.extensions_mut().insert(operation.clone());
-    let response = invoke(
-        state,
-        deployment,
-        cron.function.clone(),
-        request,
-        Trigger::Cron { id, at, manual },
-).await.map_err(|_| anyhow::anyhow!("Cron {id} could not select a Function."))?;
+    let response = invoke(state, deployment, cron.function.clone(), request, Trigger::Cron { id, at, manual })
+        .await
+        .map_err(|_| anyhow::anyhow!("Cron {id} could not select a Function."))?;
     if response.extensions().get::<CronSkipped>().is_some() {
         anyhow::ensure!(!manual, "Cron {id} could not run while the Deployment changed or was paused.");
         return Ok(json!({"ran": false}));
     }
-    if response
-        .extensions()
-        .get::<ResponseCode>()
-        .is_some_and(|code| code.0 == "cron.claim-failed")
-    {
+    if response.extensions().get::<ResponseCode>().is_some_and(|code| code.0 == "cron.claim-failed") {
         anyhow::bail!("The Kernel could not record the cron attempt.");
     }
     let status = response.status().as_u16();
@@ -249,14 +236,11 @@ pub(crate) async fn run(
         let _operation = operation;
         usage::record_cron(
             &folder,
-            &usage::Run {
-                action: &name,
-                at,
-                changes: recorded_error.is_none().then_some(0),
-                error: recorded_error,
-            },
+            &usage::Run { action: &name, at, changes: recorded_error.is_none().then_some(0), error: recorded_error },
             claimed_slot,
-) }).await??;
+        )
+    })
+    .await??;
     if let Some(error) = error {
         anyhow::bail!("{error}");
     }

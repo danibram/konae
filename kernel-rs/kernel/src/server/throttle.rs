@@ -74,10 +74,7 @@ impl RateLimiter {
         if !buckets.contains_key(key) && buckets.len() >= self.max_keys {
             self.evict(&mut buckets, now);
         }
-        let bucket = buckets.entry(key.to_owned()).or_insert(Bucket {
-            tokens: self.capacity,
-            updated: now,
-        });
+        let bucket = buckets.entry(key.to_owned()).or_insert(Bucket { tokens: self.capacity, updated: now });
         bucket.tokens = self.refilled(bucket, now);
         bucket.updated = now;
         self.require_units(bucket.tokens, units)?;
@@ -97,11 +94,7 @@ impl RateLimiter {
 
     fn require_units(&self, tokens: f64, units: u32) -> Result<(), Duration> {
         let needed = f64::from(units);
-        if tokens >= needed {
-            Ok(())
-        } else {
-            Err(Duration::from_secs_f64((needed - tokens) / self.per_second))
-        }
+        if tokens >= needed { Ok(()) } else { Err(Duration::from_secs_f64((needed - tokens) / self.per_second)) }
     }
 
     fn refilled(&self, bucket: &Bucket, now: Instant) -> f64 {
@@ -115,7 +108,9 @@ impl RateLimiter {
             return;
         }
         let count = self.max_keys.div_ceil(4);
-        if count == 0 { return; }
+        if count == 0 {
+            return;
+        }
         let (cutoff, last_key) = {
             let mut ages = buckets.iter().map(|(key, bucket)| (bucket.updated, key.as_str())).collect::<Vec<_>>();
             let (_, (updated, key), _) = ages.select_nth_unstable(count - 1);
@@ -161,7 +156,10 @@ pub(crate) fn action_principal(app: &str, user: &str) -> String {
 
 impl Guards {
     pub(crate) fn check_action(
-        &self, app: &str, user: Option<&str>, client: impl FnOnce() -> IpAddr,
+        &self,
+        app: &str,
+        user: Option<&str>,
+        client: impl FnOnce() -> IpAddr,
     ) -> Result<(), Duration> {
         match user {
             Some(user) => self.signed_in_actions.check(&action_principal(app, user)),
@@ -171,46 +169,18 @@ impl Guards {
     pub fn new(trusted_proxies: Vec<IpAddr>) -> Self {
         Self {
             action_commits: Default::default(),
-            anonymous_actions: RateLimiter::new(
-                ANONYMOUS_ACTIONS,
-                ANONYMOUS_ACTIONS_PERIOD,
-                MAX_TRACKED_CLIENTS,
-            ),
-            signed_in_actions: RateLimiter::new(
-                SIGNED_IN_ACTIONS,
-                SIGNED_IN_ACTIONS_PERIOD,
-                MAX_TRACKED_CLIENTS,
-            ),
-            registrations: RateLimiter::new(
-                REGISTRATIONS,
-                REGISTRATIONS_PERIOD,
-                MAX_TRACKED_CLIENTS,
-            ),
-            auth_clients: RateLimiter::new(
-                AUTH_CLIENT_ATTEMPTS,
-                AUTH_ATTEMPTS_PERIOD,
-                MAX_TRACKED_CLIENTS,
-            ),
-            auth_client_emails: RateLimiter::new(
-                AUTH_EMAIL_ATTEMPTS,
-                AUTH_ATTEMPTS_PERIOD,
-                MAX_TRACKED_CLIENTS,
-            ),
-            auth_email_failures: RateLimiter::new(
-                AUTH_EMAIL_FAILURES,
-                AUTH_FAILURES_PERIOD,
-                MAX_TRACKED_CLIENTS,
-            ),
+            anonymous_actions: RateLimiter::new(ANONYMOUS_ACTIONS, ANONYMOUS_ACTIONS_PERIOD, MAX_TRACKED_CLIENTS),
+            signed_in_actions: RateLimiter::new(SIGNED_IN_ACTIONS, SIGNED_IN_ACTIONS_PERIOD, MAX_TRACKED_CLIENTS),
+            registrations: RateLimiter::new(REGISTRATIONS, REGISTRATIONS_PERIOD, MAX_TRACKED_CLIENTS),
+            auth_clients: RateLimiter::new(AUTH_CLIENT_ATTEMPTS, AUTH_ATTEMPTS_PERIOD, MAX_TRACKED_CLIENTS),
+            auth_client_emails: RateLimiter::new(AUTH_EMAIL_ATTEMPTS, AUTH_ATTEMPTS_PERIOD, MAX_TRACKED_CLIENTS),
+            auth_email_failures: RateLimiter::new(AUTH_EMAIL_FAILURES, AUTH_FAILURES_PERIOD, MAX_TRACKED_CLIENTS),
             auth_client_email_failures: RateLimiter::new(
                 AUTH_CLIENT_EMAIL_FAILURES,
                 AUTH_FAILURES_PERIOD,
                 MAX_TRACKED_CLIENTS,
             ),
-            api_key_failures: RateLimiter::new(
-                API_KEY_FAILURES,
-                API_KEY_FAILURES_PERIOD,
-                MAX_TRACKED_CLIENTS,
-            ),
+            api_key_failures: RateLimiter::new(API_KEY_FAILURES, API_KEY_FAILURES_PERIOD, MAX_TRACKED_CLIENTS),
             trusted_proxies,
             statement_wait: STATEMENT_WAIT,
             statements: Mutex::new(HashMap::new()),
@@ -246,7 +216,9 @@ impl Guards {
 
     fn function_write_slots(&self, deployment: &str, cap: usize) -> Arc<Semaphore> {
         let mut slots = self.function_write_slots.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(existing) = slots.get(deployment) { return existing.clone(); }
+        if let Some(existing) = slots.get(deployment) {
+            return existing.clone();
+        }
         if slots.len() >= MAX_TRACKED_DEPLOYMENTS {
             slots.retain(|_, semaphore| Arc::strong_count(semaphore) > 1);
         }
@@ -265,7 +237,8 @@ impl Guards {
         };
         let deadline = tokio::time::Instant::now() + self.statement_wait;
         let local = tokio::time::timeout_at(deadline, slots.acquire_owned()).await.ok()?.ok()?;
-        let global = tokio::time::timeout_at(deadline, self.installation_downloads.clone().acquire_owned()).await.ok()?.ok()?;
+        let global =
+            tokio::time::timeout_at(deadline, self.installation_downloads.clone().acquire_owned()).await.ok()?.ok()?;
         Some((local, global))
     }
 
@@ -273,20 +246,21 @@ impl Guards {
         let slots = self.statement_slots(deployment);
         let deadline = tokio::time::Instant::now() + self.statement_wait;
         let deployment = tokio::time::timeout_at(deadline, slots.acquire_owned())
-.await.map_err(|_| self.statement_wait)?.map_err(|_| self.statement_wait)?;
-        let installation = tokio::time::timeout_at(
-            deadline,
-            self.installation_statements.clone().acquire_owned(),
-).await.map_err(|_| self.statement_wait)?.map_err(|_| self.statement_wait)?;
-        Ok(StatementPermit {
-            _deployment: deployment,
-            _installation: installation,
-        })
+            .await
+            .map_err(|_| self.statement_wait)?
+            .map_err(|_| self.statement_wait)?;
+        let installation = tokio::time::timeout_at(deadline, self.installation_statements.clone().acquire_owned())
+            .await
+            .map_err(|_| self.statement_wait)?
+            .map_err(|_| self.statement_wait)?;
+        Ok(StatementPermit { _deployment: deployment, _installation: installation })
     }
 
     fn statement_slots(&self, deployment: &str) -> Arc<Semaphore> {
         let mut slots = self.statements.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(existing) = slots.get(deployment) { return existing.clone(); }
+        if let Some(existing) = slots.get(deployment) {
+            return existing.clone();
+        }
         if slots.len() >= MAX_TRACKED_DEPLOYMENTS {
             slots.retain(|_, semaphore| Arc::strong_count(semaphore) > 1);
         }
@@ -305,19 +279,12 @@ impl Guards {
         self.auth_attempt_at(scope, client, email, Instant::now())
     }
 
-    fn auth_attempt_at(
-        &self,
-        scope: &str,
-        client: IpAddr,
-        email: &str,
-        now: Instant,
-    ) -> Result<(), Duration> {
+    fn auth_attempt_at(&self, scope: &str, client: IpAddr, email: &str, now: Instant) -> Result<(), Duration> {
         let client = client_key(client);
         let email = email_key(email);
         self.auth_clients.check_at(&format!("{scope}|{client}"), now)?;
         self.auth_client_emails.check_at(&format!("{scope}|{email}|{client}"), now)?;
-        self.auth_email_failures
-            .peek_at(&format!("{scope}|{email}"), now)
+        self.auth_email_failures.peek_at(&format!("{scope}|{email}"), now)
     }
 
     pub fn auth_failed(&self, scope: &str, client: IpAddr, email: &str) {
@@ -327,15 +294,13 @@ impl Guards {
     fn auth_failed_at(&self, scope: &str, client: IpAddr, email: &str, now: Instant) {
         let email = email_key(email);
         let share = format!("{scope}|{email}|{}", client_key(client));
-        if self
-            .auth_client_email_failures
-.check_at(&share, now).is_ok() { let _ = self.auth_email_failures.check_at(&format!("{scope}|{email}"), now);
+        if self.auth_client_email_failures.check_at(&share, now).is_ok() {
+            let _ = self.auth_email_failures.check_at(&format!("{scope}|{email}"), now);
         }
     }
 
     pub fn key_attempt(&self, scope: &str, client: IpAddr) -> Result<(), Duration> {
-        self.api_key_failures
-            .peek_at(&format!("{scope}|{}", client_key(client)), Instant::now())
+        self.api_key_failures.peek_at(&format!("{scope}|{}", client_key(client)), Instant::now())
     }
 
     pub fn key_failed(&self, scope: &str, client: IpAddr) {
@@ -350,10 +315,14 @@ impl Guards {
         let forwarded = headers
             .get_all("x-forwarded-for")
             .iter()
-.filter_map(|value| value.to_str().ok()).flat_map(|value| value.split(',')).map(str::trim).collect::<Vec<_>>();
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .map(str::trim)
+            .collect::<Vec<_>>();
         let mut client = peer;
         for entry in forwarded.into_iter().rev() {
-            let Ok(address) = entry.parse::<IpAddr>().map(|address| address.to_canonical()) else { break;
+            let Ok(address) = entry.parse::<IpAddr>().map(|address| address.to_canonical()) else {
+                break;
             };
             client = address;
             if !self.trusted_proxies.contains(&address) {
@@ -402,9 +371,7 @@ pub fn trusted_proxies(value: &str) -> anyhow::Result<Vec<IpAddr>> {
             entry
                 .parse::<IpAddr>()
                 .map(|address| address.to_canonical())
-                .map_err(|_| {
-                    anyhow::anyhow!("KONAE_TRUSTED_PROXIES entry {entry} is not an IP address.")
-                })
+                .map_err(|_| anyhow::anyhow!("KONAE_TRUSTED_PROXIES entry {entry} is not an IP address."))
         })
         .collect()
 }
@@ -513,7 +480,9 @@ mod tests {
                 assert_eq!(limiter.len(), if expired { 1 } else { limit - limit.div_ceil(4) + 1 });
                 assert!(limiter.peek_at(&keys[0], now).is_ok());
                 assert_eq!(limiter.peek_at(keys.last().unwrap(), now).is_ok(), expired);
-                if run >= 5 { samples.push(elapsed); }
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
             }
             samples.sort_unstable();
             eprintln!("throttle case={case} n=51 p50={} p95={} ns", samples[25], samples[48]);
@@ -539,7 +508,10 @@ mod tests {
         assert_eq!(guards.client_ip(Some(proxy), &headers), proxy.ip());
         assert_eq!(guards.client_ip(Some(proxy), &HeaderMap::new()), proxy.ip());
         assert!(trusted_proxies("10.0.0.0/8").is_err());
-        assert_eq!(client_key("2001:db8:1:2:aaaa::1".parse().unwrap()), client_key("2001:db8:1:2:bbbb::9".parse().unwrap()));
+        assert_eq!(
+            client_key("2001:db8:1:2:aaaa::1".parse().unwrap()),
+            client_key("2001:db8:1:2:bbbb::9".parse().unwrap())
+        );
     }
 
     #[test]
@@ -565,9 +537,15 @@ mod tests {
         for _ in 0..AUTH_EMAIL_ATTEMPTS {
             assert!(guards.auth_attempt("app", other, "Victim@Example.test").is_ok());
         }
-        assert!(guards.auth_attempt("app", other, " victim@example.test").is_err(), "one email from one client shares a bucket");
+        assert!(
+            guards.auth_attempt("app", other, " victim@example.test").is_err(),
+            "one email from one client shares a bucket"
+        );
         let fresh: IpAddr = "203.0.113.1".parse().unwrap();
-        assert!(guards.auth_attempt("app", fresh, "victim@example.test").is_ok(), "another client keeps its own bucket");
+        assert!(
+            guards.auth_attempt("app", fresh, "victim@example.test").is_ok(),
+            "another client keeps its own bucket"
+        );
     }
 
     #[test]
@@ -588,7 +566,10 @@ mod tests {
         assert!(refused > 0, "the attacker is throttled");
         let later = start + Duration::from_secs(2 * 60 * 60);
         for _ in 0..AUTH_EMAIL_ATTEMPTS {
-            assert!(guards.auth_attempt_at("owner", victim, email, later).is_ok(), "the victim signs in from its own address");
+            assert!(
+                guards.auth_attempt_at("owner", victim, email, later).is_ok(),
+                "the victim signs in from its own address"
+            );
         }
     }
 
@@ -610,7 +591,10 @@ mod tests {
         let fresh: IpAddr = "203.0.113.9".parse().unwrap();
         let wait = guards.auth_attempt_at("app", fresh, email, now).unwrap_err();
         assert!(wait > Duration::ZERO && wait <= AUTH_FAILURES_PERIOD);
-        assert!(guards.auth_attempt_at("app", fresh, "someone@example.test", now).is_ok(), "other emails are unaffected");
+        assert!(
+            guards.auth_attempt_at("app", fresh, "someone@example.test", now).is_ok(),
+            "other emails are unaffected"
+        );
         assert!(guards.auth_attempt_at("owner", fresh, email, now).is_ok(), "each scope counts separately");
         let later = now + AUTH_FAILURES_PERIOD / AUTH_EMAIL_FAILURES + Duration::from_millis(10);
         assert!(guards.auth_attempt_at("app", fresh, email, later).is_ok(), "the count refills over time");
@@ -636,7 +620,10 @@ mod tests {
         }
         let wait = guards.key_attempt("app", client).unwrap_err();
         assert!(wait > Duration::ZERO && wait <= API_KEY_FAILURES_PERIOD);
-        assert!(guards.key_attempt("app", "198.51.100.8".parse().unwrap()).is_ok(), "another client keeps its own bucket");
+        assert!(
+            guards.key_attempt("app", "198.51.100.8".parse().unwrap()).is_ok(),
+            "another client keeps its own bucket"
+        );
         assert!(guards.key_attempt("other-app", client).is_ok(), "each Deployment counts separately");
         let busy: IpAddr = "198.51.100.9".parse().unwrap();
         for _ in 0..1000 {
@@ -709,9 +696,9 @@ mod tests {
             held.push(guards.statement_permit("busy").await.unwrap());
         }
         assert!(
-            guards
-                .with_statement_wait(Duration::from_millis(10))
-.statement_permit("busy").await.is_err(), "a Deployment with statements running keeps its slots");
+            guards.with_statement_wait(Duration::from_millis(10)).statement_permit("busy").await.is_err(),
+            "a Deployment with statements running keeps its slots"
+        );
     }
 
     #[test]
@@ -731,19 +718,22 @@ mod tests {
         let deadline = tokio::time::Instant::now() + Duration::from_millis(40);
         let first = guards.function_write_worker_permit("app", 4, deadline).await.unwrap();
         let second = guards.function_write_worker_permit("app", 4, deadline).await.unwrap();
-        let blocked = guards.function_write_worker_permit("app", 4, tokio::time::Instant::now() + Duration::from_millis(25)).await;
+        let blocked = guards
+            .function_write_worker_permit("app", 4, tokio::time::Instant::now() + Duration::from_millis(25))
+            .await;
         assert_eq!(blocked.unwrap_err(), "deadline_exceeded");
         assert!(
-            guards
-.function_write_worker_permit("other-app", 4, deadline).await.is_ok(), "another Deployment has its own write-worker gate");
+            guards.function_write_worker_permit("other-app", 4, deadline).await.is_ok(),
+            "another Deployment has its own write-worker gate"
+        );
         drop(first);
         assert!(
             guards
-                .function_write_worker_permit(
-                    "app",
-                    4,
-                    tokio::time::Instant::now() + Duration::from_millis(40),
-).await.is_ok(), "releasing a write permit wakes the next mutating Function");
+                .function_write_worker_permit("app", 4, tokio::time::Instant::now() + Duration::from_millis(40),)
+                .await
+                .is_ok(),
+            "releasing a write permit wakes the next mutating Function"
+        );
         drop(second);
     }
 }

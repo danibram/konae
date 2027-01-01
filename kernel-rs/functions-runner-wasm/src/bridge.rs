@@ -1,7 +1,5 @@
 use konae_functions_executor::protocol::ResourceRequest;
-use konae_functions_executor::protocol::{
-    self, BODY_CHUNK_BYTES, Capability, ChildMessage, ParentMessage,
-};
+use konae_functions_executor::protocol::{self, BODY_CHUNK_BYTES, Capability, ChildMessage, ParentMessage};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -24,10 +22,7 @@ pub struct Request {
 
 impl Request {
     pub fn new(capability: Capability) -> Self {
-        Self {
-            capability,
-            cancelled: AtomicBool::new(false),
-        }
+        Self { capability, cancelled: AtomicBool::new(false) }
     }
 
     pub fn cancel(&self) {
@@ -86,11 +81,7 @@ impl Bridge {
     }
 
     pub fn check(&self) -> Result<()> {
-        if self
-            .request
-            .as_ref()
-            .is_some_and(|active| active.cancelled.load(Ordering::Acquire))
-        {
+        if self.request.as_ref().is_some_and(|active| active.cancelled.load(Ordering::Acquire)) {
             return Err(konae_functions_executor::WorkerError::new("cancelled").into());
         }
         if Instant::now() >= self.watchdog_deadline {
@@ -115,19 +106,14 @@ impl Bridge {
 
     pub(crate) fn add_pollable(&mut self, deadline: Instant) -> Result<u32> {
         let id = self.next_pollable;
-        self.next_pollable = self
-            .next_pollable
-            .checked_add(1)
-            .ok_or_else(|| wasmtime::format_err!("pollable id overflow"))?;
+        self.next_pollable =
+            self.next_pollable.checked_add(1).ok_or_else(|| wasmtime::format_err!("pollable id overflow"))?;
         self.pollables.insert(id, deadline);
         Ok(id)
     }
 
     pub(crate) fn pollable_deadline(&self, id: u32) -> Result<Instant> {
-        self.pollables
-            .get(&id)
-            .copied()
-            .ok_or_else(|| wasmtime::format_err!("expired pollable"))
+        self.pollables.get(&id).copied().ok_or_else(|| wasmtime::format_err!("expired pollable"))
     }
 
     pub(crate) fn remove_pollable(&mut self, id: u32) {
@@ -170,8 +156,8 @@ impl Bridge {
                         self.check()?;
                         return Ok(message);
                     }
-                    if received.generation != capability.generation
-                        || received.request >= capability.request { bail!("worker_protocol_error");
+                    if received.generation != capability.generation || received.request >= capability.request {
+                        bail!("worker_protocol_error");
                     }
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -192,14 +178,14 @@ impl Bridge {
         if !protocol::operation_fits(operation, &args) {
             self.failure("operation_too_large");
         }
-        if let Some(code) = &self.failure { return Ok(serde_json::to_vec(&Err::<Value, _>(code))?); }
-        let message = ChildMessage::Operation {
-            capability: capability.clone(),
-            sequence,
-            operation: operation.into(),
-            args,
-        };
-        let result = self.exchange(message, &capability)?.operation_result(&capability, sequence)
+        if let Some(code) = &self.failure {
+            return Ok(serde_json::to_vec(&Err::<Value, _>(code))?);
+        }
+        let message =
+            ChildMessage::Operation { capability: capability.clone(), sequence, operation: operation.into(), args };
+        let result = self
+            .exchange(message, &capability)?
+            .operation_result(&capability, sequence)
             .ok_or_else(|| wasmtime::format_err!("worker_protocol_error"))?;
         if let Err(code) = &result {
             self.failure(code.clone());
@@ -214,12 +200,9 @@ impl Bridge {
         }
         self.body_reads += 1;
         let sequence = self.body_reads;
-        let message = ChildMessage::BodyRead {
-            capability: capability.clone(),
-            sequence,
-            maximum,
-        };
-        self.exchange(message, &capability)?.body_reply(&capability, sequence, maximum)
+        let message = ChildMessage::BodyRead { capability: capability.clone(), sequence, maximum };
+        self.exchange(message, &capability)?
+            .body_reply(&capability, sequence, maximum)
             .filter(|(_, chunk)| chunk.done || !chunk.bytes.is_empty())
             .map(|(_, chunk)| chunk)
             .ok_or_else(|| wasmtime::format_err!("worker_protocol_error"))
@@ -227,8 +210,7 @@ impl Bridge {
 
     pub(crate) fn response_chunk(&mut self, bytes: Vec<u8>) -> Result<bool> {
         self.check()?;
-        if bytes.len() > BODY_CHUNK_BYTES
-            || self.response_bytes.len().saturating_add(bytes.len()) > self.response_limit
+        if bytes.len() > BODY_CHUNK_BYTES || self.response_bytes.len().saturating_add(bytes.len()) > self.response_limit
         {
             self.failure("response_too_large");
             return Ok(false);
@@ -253,14 +235,9 @@ impl Bridge {
         }
         self.resource_sequence += 1;
         let sequence = self.resource_sequence;
-        let message = ChildMessage::Resource {
-            capability: capability.clone(),
-            sequence,
-            handle,
-            request,
-            bytes,
-        };
-        self.exchange(message, &capability)?.resource_reply(&capability, sequence, handle, request)
+        let message = ChildMessage::Resource { capability: capability.clone(), sequence, handle, request, bytes };
+        self.exchange(message, &capability)?
+            .resource_reply(&capability, sequence, handle, request)
             .ok_or_else(|| wasmtime::format_err!("worker_protocol_error"))
     }
 
@@ -268,5 +245,3 @@ impl Bridge {
         std::mem::take(&mut self.response_bytes)
     }
 }
-
-

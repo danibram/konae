@@ -22,10 +22,7 @@ pub fn validate_references<'a>(
     let dist: HashMap<_, _> = files.into_iter().collect();
     let index = upload
         .map(|upload| -> Result<HashSet<String>> {
-            Ok(read_index(BufReader::new(File::open(&upload.file)?))?
-                .into_iter()
-                .map(|e| e.path)
-                .collect())
+            Ok(read_index(BufReader::new(File::open(&upload.file)?))?.into_iter().map(|e| e.path).collect())
         })
         .transpose()?;
     let present = |key: &str| match &index {
@@ -99,10 +96,7 @@ impl TokenSink for Html {
                 }
                 return TokenSinkResult::Continue;
             }
-            let media = matches!(
-                name,
-                "img" | "source" | "audio" | "video" | "track" | "embed"
-            );
+            let media = matches!(name, "img" | "source" | "audio" | "video" | "track" | "embed");
             let link = name == "link"
                 && tag.attrs.iter().any(|a| {
                     &*a.name.local == "rel"
@@ -127,9 +121,9 @@ impl TokenSink for Html {
                     "src" if media || name == "script" => urls.push(value.to_string()),
                     "poster" if name == "video" => urls.push(value.to_string()),
                     "href" if link => urls.push(value.to_string()),
-                    "srcset" if media => urls.extend(value.split(',').filter_map(|item| {
-                        item.split_ascii_whitespace().next().map(str::to_owned)
-                    })),
+                    "srcset" if media => urls.extend(
+                        value.split(',').filter_map(|item| item.split_ascii_whitespace().next().map(str::to_owned)),
+                    ),
                     _ => {}
                 }
             }
@@ -158,16 +152,11 @@ fn css(text: &str, urls: &mut Vec<String>) {
                     }
                 }
                 Css::Function(name) if name.eq_ignore_ascii_case("url") => {
-                    if let Ok(url) =
-                        parser.parse_nested_block::<_, _, ()>(|p| Ok(p.expect_string_cloned()?))
-                    {
+                    if let Ok(url) = parser.parse_nested_block::<_, _, ()>(|p| Ok(p.expect_string_cloned()?)) {
                         urls.push(url.to_string());
                     }
                 }
-                Css::Function(_)
-                | Css::CurlyBracketBlock
-                | Css::ParenthesisBlock
-                | Css::SquareBracketBlock
+                Css::Function(_) | Css::CurlyBracketBlock | Css::ParenthesisBlock | Css::SquareBracketBlock
                     if depth < 64 =>
                 {
                     let _ = parser.parse_nested_block::<_, _, ()>(|p| {

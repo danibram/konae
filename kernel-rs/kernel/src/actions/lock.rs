@@ -1,4 +1,7 @@
-use std::{path::{Path, PathBuf}, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use crate::{AppState, NamedLockGuard, named_lock};
 
@@ -29,10 +32,6 @@ pub async fn action_lock(state: &AppState, id: &str, kind: &str) -> ActionLock {
     };
     let write = if query { None } else { Some(named_lock(state, &format!("write:{id}"), true).await) };
     ActionLock {
-        _held: Arc::new(HeldLocks {
-            path: crate::database_path(state, id),
-            _write: write,
-            _database: database,
-        }),
+        _held: Arc::new(HeldLocks { path: crate::database_path(state, id), _write: write, _database: database }),
     }
 }

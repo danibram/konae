@@ -13,7 +13,10 @@ impl Repository {
             eprintln!("Could not remove {name} from bucket {}: {:#}", self.bucket, anyhow::Error::from(failure));
         }
         ensure!(
-            enforced.with_context(|| format!("Could not check whether bucket {} enforces conditional writes.", self.bucket))?,
+            enforced.with_context(|| format!(
+                "Could not check whether bucket {} enforces conditional writes.",
+                self.bucket
+            ))?,
             "The S3 store of bucket {} accepted a conditional write that it had to reject. Two Kernels could overwrite each other's confirmed saves there. Use a store that enforces If-Match and If-None-Match.",
             self.bucket
         );
@@ -26,7 +29,8 @@ impl Repository {
         let recreated = self.accepts(key, "created again", None).await?;
         self.accepts(key, "replaced", Some(&first)).await?;
         let seen_by_rivals = join_all((0..RIVAL_WRITERS).map(|_| self.probe_etag(key))).await;
-        let current = seen_by_rivals.into_iter().flatten().next().context("The S3 store did not return the replaced object.")?;
+        let current =
+            seen_by_rivals.into_iter().flatten().next().context("The S3 store did not return the replaced object.")?;
         ensure!(current != first, "The S3 store did not replace an object whose ETag matched.");
         let replaced_late = self.accepts(key, "replaced late", Some(&first)).await?;
         if recreated || replaced_late {
@@ -43,7 +47,8 @@ impl Repository {
     }
 
     async fn probe_etag(&self, key: &str) -> Result<String> {
-        let stored = self.client.head_object().bucket(&self.bucket).key(format!("{}/{key}", self.scope)).send().boxed().await?;
+        let stored =
+            self.client.head_object().bucket(&self.bucket).key(format!("{}/{key}", self.scope)).send().boxed().await?;
         Ok(stored.e_tag().context("The S3 store returned no ETag.")?.to_owned())
     }
 

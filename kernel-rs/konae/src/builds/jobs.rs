@@ -8,9 +8,7 @@ use crate::{digest, now_ms};
 mod events;
 mod leases;
 
-pub(crate) use leases::{
-    Lease, LeaseLost, append, claim, finish, finish_verified, recover, recover_except, renew,
-};
+pub(crate) use leases::{Lease, LeaseLost, append, claim, finish, finish_verified, recover, recover_except, renew};
 
 #[cfg(test)]
 mod tests;
@@ -144,10 +142,7 @@ pub(crate) fn initialize(db: &Connection) -> Result<()> {
 }
 
 fn write(db: &Connection) -> Result<Transaction<'_>> {
-    Ok(Transaction::new_unchecked(
-        db,
-        TransactionBehavior::Immediate,
-    )?)
+    Ok(Transaction::new_unchecked(db, TransactionBehavior::Immediate)?)
 }
 
 pub(crate) fn expire(db: &Connection) -> Result<usize> {
@@ -155,10 +150,7 @@ pub(crate) fn expire(db: &Connection) -> Result<usize> {
 }
 
 pub(crate) fn forget_project(tx: &Transaction<'_>, owner: &str, project: &str) -> Result<()> {
-    tx.execute(
-        "DELETE FROM build_jobs WHERE owner=?1 AND project=?2 AND state<>'running'",
-        params![owner, project],
-    )?;
+    tx.execute("DELETE FROM build_jobs WHERE owner=?1 AND project=?2 AND state<>'running'", params![owner, project])?;
     tx.execute(
         "UPDATE build_jobs SET forgotten=1, cancel_requested=1
          WHERE owner=?1 AND project=?2 AND state='running'",
@@ -179,14 +171,15 @@ fn read_retained<T>(
         "SELECT {columns} FROM build_jobs WHERE owner=?1 AND project=?2 AND id=?3 AND forgotten=0
            AND (expires_at IS NULL OR expires_at>?4)"
     );
-    db.query_row(&sql, params![owner, project, id, now_ms()], decode)
-        .optional()?
-        .context(NOT_FOUND)
+    db.query_row(&sql, params![owner, project, id, now_ms()], decode).optional()?.context(NOT_FOUND)
 }
 
 fn lookup(db: &Connection, owner: &str, project: &str, id: &str) -> Result<Job> {
     read_retained(
-        db, owner, project, id,
+        db,
+        owner,
+        project,
+        id,
         "id, project, candidate_digest, input_digest, state, base_revision,
          operation, cancel_requested, last_seq, result",
         Job::from_row,
@@ -207,11 +200,10 @@ pub(crate) fn replay(
              FROM build_jobs WHERE owner=?1 AND project=?2 AND request_id=?3 AND forgotten=0",
             params![owner, project, request_id],
             |row| {
-                Ok((
-                    Job::from_row(row)?,
-                    row.get::<_, String>("signature")?,
-                    row.get::<_, Option<u64>>("expires_at")?,
-)) }).optional()?;
+                Ok((Job::from_row(row)?, row.get::<_, String>("signature")?, row.get::<_, Option<u64>>("expires_at")?))
+            },
+        )
+        .optional()?;
     let Some((job, saved_signature, expires_at)) = previous else {
         return Ok(None);
     };
@@ -226,20 +218,10 @@ pub(crate) fn admit(db: &Connection, input: &Admission<'_>) -> Result<Value> {
     admit_with_budget(db, input, RETAINED)
 }
 
-fn admit_with_budget(
-    db: &Connection,
-    input: &Admission<'_>,
-    retained: [(u64, u64); 3],
-) -> Result<Value> {
+fn admit_with_budget(db: &Connection, input: &Admission<'_>, retained: [(u64, u64); 3]) -> Result<Value> {
     let tx = write(db)?;
     expire(&tx)?;
-    if let Some(previous) = replay(
-        &tx,
-        input.owner,
-        input.project,
-        input.request_id,
-        input.signature,
-    )? {
+    if let Some(previous) = replay(&tx, input.owner, input.project, input.request_id, input.signature)? {
         tx.commit()?;
         return Ok(previous);
     }
@@ -258,8 +240,8 @@ fn admit_with_budget(
     let snapshot = input.snapshot.to_string();
     let modules = input.modules.to_string();
     let operation = input.operation.to_string();
-    let mut retained_bytes = snapshot.len()
-        + modules.len() + operation.len() + events::LOG_BYTES + 2 * events::RESULT_BYTES;
+    let mut retained_bytes =
+        snapshot.len() + modules.len() + operation.len() + events::LOG_BYTES + 2 * events::RESULT_BYTES;
     if input.operation["kind"] == "dependencies" {
         retained_bytes += MAX_DIFF_BYTES;
     }
@@ -290,20 +272,13 @@ fn admit_with_budget(
     )?;
     let job = lookup(&tx, input.owner, input.project, &id)?;
     let response = job.admission()?;
-    ensure!(
-        serde_json::to_vec(&response)?.len() <= events::SUMMARY_BYTES,
-        "Build metadata exceeds the size limit.");
+    ensure!(serde_json::to_vec(&response)?.len() <= events::SUMMARY_BYTES, "Build metadata exceeds the size limit.");
     events::insert(&tx, &job.id, &job.candidate_digest, 1, json!({"kind":"phase", "phase":"queued"}))?;
     tx.commit()?;
     Ok(response)
 }
 
-fn check_retained(
-    db: &Connection,
-    input: &Admission<'_>,
-    limits: [(u64, u64); 3],
-    required: u64,
-) -> Result<()> {
+fn check_retained(db: &Connection, input: &Admission<'_>, limits: [(u64, u64); 3], required: u64) -> Result<()> {
     let usage: [(u64, u64); 3] = db.query_row(
         "SELECT count(*), coalesce(sum(retained_bytes), 0),
                 count(*) FILTER(WHERE owner=?1),
@@ -312,27 +287,20 @@ fn check_retained(
                 coalesce(sum(retained_bytes) FILTER(WHERE owner=?1 AND project=?2), 0)
          FROM build_jobs",
         params![input.owner, input.project],
-        |row| {
-            Ok([ (row.get(0)?, row.get(1)?), (row.get(2)?, row.get(3)?), (row.get(4)?, row.get(5)?), ]) })?;
+        |row| Ok([(row.get(0)?, row.get(1)?), (row.get(2)?, row.get(3)?), (row.get(4)?, row.get(5)?)]),
+    )?;
     for (((count, bytes), (max_count, max_bytes)), scope) in
-        usage
-            .into_iter()
-            .zip(limits)
-            .zip(["installation", "owner", "project"])
+        usage.into_iter().zip(limits).zip(["installation", "owner", "project"])
     {
         ensure!(
             count < max_count && bytes + required <= max_bytes,
-            "Build retention is full for this {scope}. Retry after retained builds expire.");
+            "Build retention is full for this {scope}. Retry after retained builds expire."
+        );
     }
     Ok(())
 }
 
-pub(crate) fn find_by_request(
-    db: &Connection,
-    owner: &str,
-    project: &str,
-    request_id: &str,
-) -> Result<String> {
+pub(crate) fn find_by_request(db: &Connection, owner: &str, project: &str, request_id: &str) -> Result<String> {
     db.query_row(
         "SELECT id FROM build_jobs WHERE owner=?1 AND project=?2 AND request_id=?3 AND forgotten=0
            AND (expires_at IS NULL OR expires_at>?4)",
@@ -348,23 +316,12 @@ pub(crate) fn snapshot(db: &Connection, owner: &str, project: &str, id: &str) ->
     Ok(serde_json::from_str(&snapshot)?)
 }
 
-pub(crate) fn dependency_diff(
-    db: &Connection,
-    owner: &str,
-    project: &str,
-    id: &str,
-) -> Result<Vec<u8>> {
+pub(crate) fn dependency_diff(db: &Connection, owner: &str, project: &str, id: &str) -> Result<Vec<u8>> {
     let diff: Option<Vec<u8>> = read_retained(db, owner, project, id, "dependency_diff", |row| row.get(0))?;
     diff.context("This job has no dependency diff.")
 }
 
-pub(crate) fn read(
-    db: &Connection,
-    owner: &str,
-    project: &str,
-    id: &str,
-    after: u64,
-) -> Result<Value> {
+pub(crate) fn read(db: &Connection, owner: &str, project: &str, id: &str, after: u64) -> Result<Value> {
     let tx = db.unchecked_transaction()?;
     let job = lookup(&tx, owner, project, id)?;
     let mut response = job.summary_with_result()?;
@@ -427,11 +384,7 @@ fn terminal(
         "UPDATE build_jobs SET state=?2, result=?3, dependency_diff=?4,
                               expires_at=?5, lease_until=NULL
          WHERE id=?1",
-        params![
-            job.id,
-            status,
-            result_json,
-            dependency_diff,
-            now_ms() + RETENTION_MS ])?;
+        params![job.id, status, result_json, dependency_diff, now_ms() + RETENTION_MS],
+    )?;
     Ok(())
 }

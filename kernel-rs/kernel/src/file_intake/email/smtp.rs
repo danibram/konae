@@ -7,7 +7,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use smtp_proto::{MAIL_BODY_7BIT, MAIL_BODY_8BITMIME, Request, request::receiver::{DataReceiver, DummyDataReceiver}};
+use smtp_proto::{
+    MAIL_BODY_7BIT, MAIL_BODY_8BITMIME, Request,
+    request::receiver::{DataReceiver, DummyDataReceiver},
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
@@ -78,15 +81,17 @@ struct Listener {
 pub(super) async fn start(state: &AppState, config: config::Smtp) -> Result<Runtime> {
     ensure!(
         !state.execution_mode.is_test() || config.bind.ip().is_loopback(),
-        "SMTP in test mode must bind to a loopback address.");
+        "SMTP in test mode must bind to a loopback address."
+    );
     let tls = config
         .certificate
         .as_ref()
         .zip(config.private_key.as_ref())
         .map(|(cert, key)| crate::server::tls::load(&state.data_root, cert, key, "SMTP"))
-.transpose()?.map(TlsAcceptor::from);
-    let listener = TcpListener::bind(config.bind)
-.await.with_context(|| format!("Could not bind SMTP at {}.", config.bind))?;
+        .transpose()?
+        .map(TlsAcceptor::from);
+    let listener =
+        TcpListener::bind(config.bind).await.with_context(|| format!("Could not bind SMTP at {}.", config.bind))?;
     let address = listener.local_addr()?;
     let server = Arc::new(Listener {
         state: state.clone(),
@@ -138,7 +143,9 @@ impl Listener {
             };
             let permit = self.connections.clone().try_acquire_owned();
             if let Ok(permit) = permit
-                && self.ip_rate.check(&peer.ip().to_canonical().to_string()).is_ok() { let server = self.clone();
+                && self.ip_rate.check(&peer.ip().to_canonical().to_string()).is_ok()
+            {
+                let server = self.clone();
                 connections.spawn(async move {
                     let _permit = permit;
                     let _ = timeout(CONNECTION_TIMEOUT, server.connection(stream)).await;
@@ -147,7 +154,8 @@ impl Listener {
                 let _ = timeout(
                     Duration::from_millis(100),
                     reply(&mut stream, "421 4.3.2 Too many connections. Retry later"),
-).await;
+                )
+                .await;
             }
         }
     }
@@ -179,12 +187,9 @@ impl Listener {
                 Ok(Request::Ehlo { .. }) => {
                     greeted = true;
                     transaction = None;
-                    let tls = if can_start_tls {
-                        "\r\n250-STARTTLS" } else { "" };
-                    let response = format!(
-                        "250-{}\r\n250-8BITMIME{tls}\r\n250 SIZE {}",
-                        self.hostname, self.max_message_bytes,
-                    );
+                    let tls = if can_start_tls { "\r\n250-STARTTLS" } else { "" };
+                    let response =
+                        format!("250-{}\r\n250-8BITMIME{tls}\r\n250 SIZE {}", self.hostname, self.max_message_bytes,);
                     reply(stream, &response).await?;
                     continue;
                 }
@@ -197,27 +202,17 @@ impl Listener {
                 Ok(Request::Mail { from }) if greeted && transaction.is_none() => {
                     if from.size > self.max_message_bytes {
                         OVERSIZE
-                    } else if from.flags & !(MAIL_BODY_7BIT | MAIL_BODY_8BITMIME) != 0
-                        || from.auth.is_some()
-                    {
+                    } else if from.flags & !(MAIL_BODY_7BIT | MAIL_BODY_8BITMIME) != 0 || from.auth.is_some() {
                         UNSUPPORTED_PARAMETER
                     } else {
-                        transaction = Some(Transaction {
-                            from: from.address.into_owned(),
-                            recipients: Vec::new(),
-                        });
+                        transaction = Some(Transaction { from: from.address.into_owned(), recipients: Vec::new() });
                         OK
                     }
                 }
                 Ok(Request::Rcpt { to }) if transaction.is_some() => {
-                    self.recipient(&mut transaction.as_mut().unwrap().recipients, to)
-                        .await
+                    self.recipient(&mut transaction.as_mut().unwrap().recipients, to).await
                 }
-                Ok(Request::Data)
-                    if transaction
-                        .as_ref()
-                        .is_some_and(|tx| !tx.recipients.is_empty()) =>
-                {
+                Ok(Request::Data) if transaction.as_ref().is_some_and(|tx| !tx.recipients.is_empty()) => {
                     let (response, close) = self.data(stream, transaction.take().unwrap()).await?;
                     reply(stream, response).await?;
                     if close {
@@ -275,8 +270,7 @@ impl Listener {
             let Some(deployment) = apps.by_id(&recipient.app_id) else {
                 return UNAVAILABLE;
             };
-            let Ok((definition, _)) =
-                crate::file_intake::accept::declared_source(deployment, &recipient.source_id)
+            let Ok((definition, _)) = crate::file_intake::accept::declared_source(deployment, &recipient.source_id)
             else {
                 return UNAVAILABLE;
             };
@@ -291,24 +285,20 @@ impl Listener {
             let Some((alias, app_id)) = local.rsplit_once('.') else {
                 return "550 5.1.1 Recipient unavailable";
             };
-            if !self.domains.iter().any(|known| known == domain) || !config::valid_address(&address)
-            {
+            if !self.domains.iter().any(|known| known == domain) || !config::valid_address(&address) {
                 return "550 5.1.1 Recipient unavailable";
             }
             let Some(app) = apps.by_id(app_id) else {
                 return "550 5.1.1 Recipient unavailable";
             };
-            let source =
-                crate::file_intake::accept::declaration(app)
-                    .ok()
-                    .and_then(|declaration| {
-                        declaration.sources.into_iter().find(|source| source.email.as_deref() == Some(alias)) });
-            let Some(source) =
-                source.filter(|_| crate::modules::is_on(&app.modules, "file-intake"))
-            else {
+            let source = crate::file_intake::accept::declaration(app).ok().and_then(|declaration| {
+                declaration.sources.into_iter().find(|source| source.email.as_deref() == Some(alias))
+            });
+            let Some(source) = source.filter(|_| crate::modules::is_on(&app.modules, "file-intake")) else {
                 return "550 5.1.1 Recipient unavailable";
             };
-            (app, source.id) };
+            (app, source.id)
+        };
         let app_id = deployment.id.clone();
         let release_id = deployment.artifact_version.clone();
         drop(apps);
@@ -319,23 +309,12 @@ impl Listener {
                 Err(_) => return UNAVAILABLE,
             },
         };
-        if self
-            .state
-            .app_recovery
-            .ensure_available(&app_id)
-            .is_err()
+        if self.state.app_recovery.ensure_available(&app_id).is_err()
             || crate::maintenance::pause(&self.state.data_root, &app_id).is_some()
         {
             return UNAVAILABLE;
         }
-        deliveries.push(Delivery {
-            address,
-            bound,
-            app_id,
-            release_id,
-            source,
-            _app_handle: app_handle,
-        });
+        deliveries.push(Delivery { address, bound, app_id, release_id, source, _app_handle: app_handle });
         OK
     }
 
@@ -367,10 +346,7 @@ impl Listener {
         };
         match self.deliver(&raw, transaction).await {
             Ok(true) => Ok(("250 2.0.0 Email accepted", false)),
-            Ok(false) => Ok((
-                "554 5.6.0 Invalid MIME or attachment limits exceeded",
-                false,
-            )),
+            Ok(false) => Ok(("554 5.6.0 Invalid MIME or attachment limits exceeded", false)),
             Err(failure) if failure.is::<EventTooLarge>() => Ok((OVERSIZE, false)),
             Err(failure) => {
                 eprintln!("SMTP intake could not confirm delivery: {failure:#}");
@@ -394,14 +370,18 @@ impl Listener {
     }
 
     async fn deliver(&self, raw: &[u8], transaction: Transaction<'_>) -> Result<bool> {
-        let Some(message) =
-            StagedMessage::parse(&self.state, raw, self.max_message_bytes, true).await? else { return Ok(false);
+        let Some(message) = StagedMessage::parse(&self.state, raw, self.max_message_bytes, true).await? else {
+            return Ok(false);
         };
         let messages = transaction
             .recipients
-.into_iter().map(|delivery| { let envelope = Envelope { from: &transaction.from, to: &delivery.address, };
+            .into_iter()
+            .map(|delivery| {
+                let envelope = Envelope { from: &transaction.from, to: &delivery.address };
                 let prepared = message.prepare_email(&envelope, &self.state.files.limits)?;
-                Ok::<_, anyhow::Error>((delivery, prepared)) }).collect::<Result<Vec<_>>>()?;
+                Ok::<_, anyhow::Error>((delivery, prepared))
+            })
+            .collect::<Result<Vec<_>>>()?;
         for (delivery, message) in messages {
             let _app_handle = delivery._app_handle;
             let deployment = self
@@ -410,9 +390,9 @@ impl Listener {
                 .read()
                 .await
                 .values()
-                .find(|app| {
-                    app.id == delivery.app_id && app.artifact_version == delivery.release_id
-                }).cloned().context("The email recipient's publication changed.")?;
+                .find(|app| app.id == delivery.app_id && app.artifact_version == delivery.release_id)
+                .cloned()
+                .context("The email recipient's publication changed.")?;
             message.accept(&self.state, &deployment, &delivery.source, None).await?;
         }
         Ok(true)
@@ -442,8 +422,9 @@ impl Delivery<'_> {
 fn command_error(error: smtp_proto::Error) -> &'static str {
     match error {
         smtp_proto::Error::UnknownCommand => "500 5.5.1 Unknown command",
-        smtp_proto::Error::InvalidParameter { .. }
-        | smtp_proto::Error::UnsupportedParameter { .. } => UNSUPPORTED_PARAMETER,
+        smtp_proto::Error::InvalidParameter { .. } | smtp_proto::Error::UnsupportedParameter { .. } => {
+            UNSUPPORTED_PARAMETER
+        }
         _ => SYNTAX,
     }
 }
@@ -454,10 +435,7 @@ async fn reply(stream: &mut (impl AsyncWrite + Unpin), response: &str) -> io::Re
     stream.flush().await
 }
 
-async fn read_command(
-    stream: &mut (impl tokio::io::AsyncBufRead + Unpin),
-    line: &mut Vec<u8>,
-) -> io::Result<bool> {
+async fn read_command(stream: &mut (impl tokio::io::AsyncBufRead + Unpin), line: &mut Vec<u8>) -> io::Result<bool> {
     line.clear();
     loop {
         let chunk = stream.fill_buf().await?;
@@ -477,10 +455,7 @@ async fn read_command(
     }
 }
 
-async fn read_data(
-    stream: &mut (impl tokio::io::AsyncBufRead + Unpin),
-    maximum: usize,
-) -> io::Result<Option<Vec<u8>>> {
+async fn read_data(stream: &mut (impl tokio::io::AsyncBufRead + Unpin), maximum: usize) -> io::Result<Option<Vec<u8>>> {
     let mut receiver = DataReceiver::new();
     let mut raw = Vec::new();
     receiver.ingest(&mut b"\r\n".iter(), &mut raw);

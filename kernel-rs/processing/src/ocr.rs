@@ -12,9 +12,7 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
-use crate::{
-    Adapter, Operation, ProcessingError as Error, ProcessingFuture, child::Child, scratch::Scratch,
-};
+use crate::{Adapter, Operation, ProcessingError as Error, ProcessingFuture, child::Child, scratch::Scratch};
 
 pub const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_TEXT_BYTES: usize = 512 * 1024;
@@ -45,9 +43,7 @@ pub fn default_language() -> String {
 }
 
 pub(crate) fn supports_language(installed: &[String], language: &str) -> bool {
-    language
-        .split('+')
-        .all(|tag| installed.iter().any(|model| model == tag))
+    language.split('+').all(|tag| installed.iter().any(|model| model == tag))
 }
 
 pub async fn check_tools(language: &str) -> Result<Vec<String>, Error> {
@@ -61,13 +57,9 @@ pub async fn check_tools(language: &str) -> Result<Vec<String>, Error> {
     let mut process = command(TESSERACT, directory);
     process.arg("--list-langs");
     let available = text(process, deadline).await?;
-    let installed = available
-.lines().skip(1).map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect::<Vec<_>>();
-    if supports_language(&installed, language) {
-        Ok(installed)
-    } else {
-        Err(Error::Unavailable)
-    }
+    let installed =
+        available.lines().skip(1).map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+    if supports_language(&installed, language) { Ok(installed) } else { Err(Error::Unavailable) }
 }
 
 pub struct Scan;
@@ -92,10 +84,12 @@ impl ScanInput {
             return Err(Error::Limit);
         }
         if self.language.len() > 64
-            || !self.language.split('+').all(|tag| {
-                !tag.is_empty()
-                    && tag
-.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') }) { return Err(Error::Invalid);
+            || !self
+                .language
+                .split('+')
+                .all(|tag| !tag.is_empty() && tag.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'))
+        {
+            return Err(Error::Invalid);
         }
         match self.content_type.as_str() {
             "application/pdf" => Ok("pdf"),
@@ -115,10 +109,7 @@ pub struct LocalOcr {
 
 impl LocalOcr {
     pub fn new(root: PathBuf) -> Self {
-        Self {
-            root,
-            slots: Semaphore::new(2),
-        }
+        Self { root, slots: Semaphore::new(2) }
     }
 
     async fn scan(&self, input: ScanInput, deadline: Instant) -> Result<String, Error> {
@@ -127,8 +118,8 @@ impl LocalOcr {
         let scratch = Scratch::create(&self.root).await.map_err(|_| Error::Unavailable)?;
         let source = scratch.path().join(format!("source.{extension}"));
         let mut output = tokio::fs::File::create(&source).await.map_err(|_| Error::Unavailable)?;
-        let received = tokio::io::copy(&mut input.body.take(input.size + 1), &mut output)
-.await.map_err(|_| Error::Unavailable)?;
+        let received =
+            tokio::io::copy(&mut input.body.take(input.size + 1), &mut output).await.map_err(|_| Error::Unavailable)?;
         if received != input.size {
             return Err(Error::Invalid);
         }
@@ -148,18 +139,15 @@ impl Adapter<Scan> for LocalOcr {
     }
 }
 
-async fn pdf_text(
-    directory: &Path,
-    input: &Path,
-    language: &str,
-    deadline: Instant,
-) -> Result<String, Error> {
+async fn pdf_text(directory: &Path, input: &Path, language: &str, deadline: Instant) -> Result<String, Error> {
     let mut info = command(PDF_INFO, directory);
     info.arg(input);
     let info = read_document(info, deadline).await?;
     let pages: u32 = info
         .lines()
-.find_map(|line| line.strip_prefix("Pages:")).and_then(|value| value.trim().parse().ok()).ok_or(Error::Invalid)?;
+        .find_map(|line| line.strip_prefix("Pages:"))
+        .and_then(|value| value.trim().parse().ok())
+        .ok_or(Error::Invalid)?;
     if pages == 0 || pages > MAX_PAGES {
         return Err(Error::Limit);
     }
@@ -178,7 +166,10 @@ async fn pdf_text(
             read_document(render, deadline).await?;
             let recognized = image_text(directory, &image, language, deadline).await?;
             tokio::fs::remove_file(&image).await.map_err(|_| Error::Unavailable)?;
-            recognized } else { extracted };
+            recognized
+        } else {
+            extracted
+        };
         if !result.is_empty() {
             result.push('\n');
         }
@@ -190,17 +181,10 @@ async fn pdf_text(
     Ok(result)
 }
 
-async fn image_text(
-    directory: &Path,
-    input: &Path,
-    language: &str,
-    deadline: Instant,
-) -> Result<String, Error> {
+async fn image_text(directory: &Path, input: &Path, language: &str, deadline: Instant) -> Result<String, Error> {
     let mut recognize = command(TESSERACT, directory);
     recognize.arg(input).args(["stdout", "-l", language]);
-    read_document(recognize, deadline)
-        .await
-        .map(|result| result.trim().to_owned())
+    read_document(recognize, deadline).await.map(|result| result.trim().to_owned())
 }
 
 fn command((variable, executable): (&str, &str), directory: &Path) -> Command {
@@ -214,21 +198,23 @@ fn command((variable, executable): (&str, &str), directory: &Path) -> Command {
                 #[cfg(not(target_os = "macos"))]
                 (libc::RLIMIT_AS, 1536 * 1024 * 1024),
             ] {
-                let limit = libc::rlimit {
-                    rlim_cur: maximum,
-                    rlim_max: maximum,
-                };
+                let limit = libc::rlimit { rlim_cur: maximum, rlim_max: maximum };
                 if libc::setrlimit(resource, &limit) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
             }
-            Ok(()) });
+            Ok(())
+        });
     }
     command
         .current_dir(directory)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-.env("LC_ALL", "C").env("OMP_THREAD_LIMIT", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        .env("LC_ALL", "C")
+        .env("OMP_THREAD_LIMIT", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     command
 }
 
@@ -255,7 +241,8 @@ async fn output(mut command: Command, deadline: Instant) -> Result<Option<String
             Some(_) => Ok(None),
             None => Err(Error::Unavailable),
         }
-    }).await;
+    })
+    .await;
     result.map_err(|_| Error::Deadline)?
 }
 
@@ -287,7 +274,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!("konae-ocr-slots-{}", uuid::Uuid::new_v4()));
         let ocr = LocalOcr::new(root.clone());
         let scan = || ScanInput {
-            body: Box::pin(tokio::io::empty()), size: 1, content_type: "image/png".into(), language: "eng".into(),
+            body: Box::pin(tokio::io::empty()),
+            size: 1,
+            content_type: "image/png".into(),
+            language: "eng".into(),
         };
         let held = ocr.slots.acquire_many(2).await.unwrap();
         assert_eq!(ocr.execute(scan(), Instant::now() + Duration::from_millis(50)).await, Err(Error::Deadline));

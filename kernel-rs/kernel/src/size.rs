@@ -46,13 +46,14 @@ pub(crate) fn bytes_rounded_up(bytes: u64) -> String {
     format!("{}.{} MiB", mib / 10, mib % 10)
 }
 
-pub fn describe_three_largest_files<'a>(
-    files: impl IntoIterator<Item = (&'a str, usize)>,
-) -> String {
+pub fn describe_three_largest_files<'a>(files: impl IntoIterator<Item = (&'a str, usize)>) -> String {
     let mut sorted: Vec<(&str, usize)> = files.into_iter().collect();
     sorted.sort_by_key(|&(path, bytes)| (Reverse(bytes), path));
     let named: Vec<String> = sorted
-.into_iter().take(3).map(|(path, bytes)| format!("{path} ({})", bytes_rounded_up(bytes as u64))).collect();
+        .into_iter()
+        .take(3)
+        .map(|(path, bytes)| format!("{path} ({})", bytes_rounded_up(bytes as u64)))
+        .collect();
     match named.as_slice() {
         [] => String::new(),
         [one] => format!("The largest file is {one}."),
@@ -126,7 +127,11 @@ mod tests {
             let refusal = match case["limit"].as_str().unwrap() {
                 "artifact" => {
                     let files = case["files"]
-.as_object().unwrap().iter().map(|(path, bytes)| { (path.clone(), vec![0; bytes.as_u64().unwrap() as usize]) }).collect();
+                        .as_object()
+                        .unwrap()
+                        .iter()
+                        .map(|(path, bytes)| (path.clone(), vec![0; bytes.as_u64().unwrap() as usize]))
+                        .collect();
                     check_decoded_artifact(&files)
                 }
                 "release" => check_release_json_bytes(case["bytes"].as_u64().unwrap()),
@@ -150,6 +155,7 @@ mod tests {
     fn an_owner_upload_refuses_the_full_unsigned_byte_count() {
         assert_eq!(
             check_owner_upload_bytes(u64::MAX).unwrap_err(),
-            "The upload is 17592186044416.0 MiB. An upload holds 1 byte to 32 MiB.");
+            "The upload is 17592186044416.0 MiB. An upload holds 1 byte to 32 MiB."
+        );
     }
 }

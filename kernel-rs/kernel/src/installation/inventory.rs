@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use serde_json::json;
 
@@ -31,17 +31,7 @@ fn policies(profile: &str) -> Result<Vec<Policy>> {
         ensure!(fields.iter().all(|field| !field.is_empty()), "Incomplete inventory row: {line}");
         ensure!(matches!(binary, "both" | "kernel" | "konae"), "Unknown inventory profile: {binary}");
         if binary == "both" || binary == profile {
-            rows.push(Policy {
-                binary,
-                scope,
-                component,
-                kind,
-                presence,
-                writer,
-                capture,
-                restore,
-                test,
-            });
+            rows.push(Policy { binary, scope, component, kind, presence, writer, capture, restore, test });
         }
     }
     Ok(rows)
@@ -63,7 +53,8 @@ fn check_registry(rows: &[Policy], installation: &Installation) -> Result<()> {
         ensure!(
             installation.holds(account.file),
             "No installation snapshot declared for account store {}.",
-            account.file);
+            account.file
+        );
     }
     check_declarations(rows, "root-db", installation.databases.iter().map(|db| db.file).collect())?;
     check_declarations(rows, "app-db", crate::layout::DEPLOYMENT_DATABASES.into_iter().collect())?;
@@ -81,10 +72,9 @@ fn check_registry(rows: &[Policy], installation: &Installation) -> Result<()> {
 
 fn matches_name(pattern: &str, name: &str) -> bool {
     if pattern == ".{uuid}.import-{uuid}" {
-        return name
-            .strip_prefix('.')
-            .and_then(|n| n.split_once(".import-"))
-            .is_some_and(|(blob, operation)| crate::files::valid_file_id(blob) && crate::files::valid_file_id(operation));
+        return name.strip_prefix('.').and_then(|n| n.split_once(".import-")).is_some_and(|(blob, operation)| {
+            crate::files::valid_file_id(blob) && crate::files::valid_file_id(operation)
+        });
     }
     let Some((prefix, rest)) = pattern.split_once('{') else {
         return name == pattern;
@@ -137,15 +127,16 @@ impl Scan<'_> {
         let mut entries = BTreeMap::new();
         for entry in fs::read_dir(root.join(relative))? {
             let entry = entry?;
-            let name = entry
-.file_name().into_string().map_err(|name| anyhow::anyhow!("Invalid inventory name: {name:?}"))?;
+            let name =
+                entry.file_name().into_string().map_err(|name| anyhow::anyhow!("Invalid inventory name: {name:?}"))?;
             entries.insert(name, entry.file_type()?);
         }
         for row in policies.iter().filter(|row| row.presence == "required") {
             ensure!(
                 entries.contains_key(row.component),
                 "Missing required component {:?}",
-                relative.join(row.component));
+                relative.join(row.component)
+            );
         }
         for (name, ty) in &entries {
             let path = relative.join(name);
@@ -156,7 +147,9 @@ impl Scan<'_> {
                 continue;
             }
             let (row, pattern) = policies
-.iter().find_map(|row| { let directory = row.kind == "tree" || row.kind.starts_with("dir:");
+                .iter()
+                .find_map(|row| {
+                    let directory = row.kind == "tree" || row.kind.starts_with("dir:");
                     if (directory && ty.is_dir()) || (!directory && ty.is_file()) {
                         row.component
                             .split('|')
@@ -165,17 +158,19 @@ impl Scan<'_> {
                     } else {
                         None
                     }
-                }).with_context(|| format!("No inventory policy for {path:?} with this file type"))?;
+                })
+                .with_context(|| format!("No inventory policy for {path:?} with this file type"))?;
             if scope == "backups" {
-                let id = if ty.is_dir() {
-                    name } else { name.rsplit_once('.').unwrap().0 };
+                let id = if ty.is_dir() { name } else { name.rsplit_once('.').unwrap().0 };
                 ensure!(
                     entries.get(&format!("{id}.json")).is_some_and(|t| t.is_file()),
-                    "Missing internal backup record for {path:?}");
+                    "Missing internal backup record for {path:?}"
+                );
                 ensure!(
                     entries.get(id).is_some_and(|t| t.is_dir())
                         || entries.get(&format!("{id}.sqlite")).is_some_and(|t| t.is_file()),
-                    "Missing internal backup payload for {path:?}");
+                    "Missing internal backup payload for {path:?}"
+                );
             }
             *self.counts.entry(format!("{scope}/{pattern}")).or_default() += 1;
             if let Some(child) = row.kind.strip_prefix("dir:") {
@@ -188,10 +183,7 @@ impl Scan<'_> {
 
 fn inspect(rows: &[Policy], root: &Path) -> Result<BTreeMap<String, usize>> {
     ensure!(fs::symlink_metadata(root)?.is_dir(), "Expected an installation data directory");
-    let mut scan = Scan {
-        rows,
-        counts: BTreeMap::new(),
-    };
+    let mut scan = Scan { rows, counts: BTreeMap::new() };
     scan.visit(root, Path::new(""), "root")?;
     Ok(scan.counts)
 }
@@ -238,8 +230,7 @@ mod tests {
         for profile in ["kernel", "konae"] {
             let rows = policies(profile)?;
             assert_eq!(inspect(&rows, &root.0)?["root/.s3-sqlite-cache-v1"], 1);
-            assert!(rows.iter().any(|row| row.kind == "external"
-                && row.component == ".konae/copy-v3-app-points.json"));
+            assert!(rows.iter().any(|row| row.kind == "external" && row.component == ".konae/copy-v3-app-points.json"));
         }
         Ok(())
     }
@@ -263,7 +254,7 @@ mod tests {
             revocation: crate::installation::RevocationStore::PASSWORD,
         });
         assert!(check_registry(&rows, &next_release).unwrap_err().to_string().contains("account store new.sqlite"));
-        next_release.databases.push(crate::installation::RootDatabase { file: "new.sqlite", sign_out: &[], });
+        next_release.databases.push(crate::installation::RootDatabase { file: "new.sqlite", sign_out: &[] });
         assert!(check_registry(&rows, &next_release).unwrap_err().to_string().contains("new.sqlite"));
     }
 }

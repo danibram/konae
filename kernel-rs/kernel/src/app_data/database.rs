@@ -1,7 +1,10 @@
 use std::{collections::HashSet, path::Path, sync::Arc};
 
 use anyhow::Result;
-use rusqlite::{Connection, hooks::{AuthAction, AuthContext, Authorization}};
+use rusqlite::{
+    Connection,
+    hooks::{AuthAction, AuthContext, Authorization},
+};
 
 pub const MAX_LIKE_PATTERN_BYTES: i32 = 500;
 
@@ -20,14 +23,15 @@ pub fn query_rows<T>(
 pub use crate::actions::sql::quote_identifier;
 
 pub(crate) fn table_xinfo<T>(
-    db: &Connection, table: &str, map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    db: &Connection,
+    table: &str,
+    map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
 ) -> rusqlite::Result<Vec<T>> {
     query_rows(db, &format!("PRAGMA table_xinfo({})", quote_identifier(table)), [], map)
 }
 
 pub fn table_column_names(db: &Connection, table: &str) -> rusqlite::Result<HashSet<String>> {
-    db.prepare("SELECT name FROM pragma_table_info(?1)")?
-        .query_map([table], |row| row.get(0))?.collect()
+    db.prepare("SELECT name FROM pragma_table_info(?1)")?.query_map([table], |row| row.get(0))?.collect()
 }
 
 pub(crate) fn table_has_column(db: &Connection, table: &str, name: &str) -> rusqlite::Result<bool> {
@@ -35,7 +39,9 @@ pub(crate) fn table_has_column(db: &Connection, table: &str, name: &str) -> rusq
 }
 
 pub fn ensure_table_columns(
-    db: &Connection, table: &'static str, additions: &[(&'static str, &'static str)],
+    db: &Connection,
+    table: &'static str,
+    additions: &[(&'static str, &'static str)],
 ) -> rusqlite::Result<()> {
     let mut existing = table_column_names(db, table)?;
     for (column, declaration) in additions {
@@ -47,11 +53,7 @@ pub fn ensure_table_columns(
 }
 
 pub fn exact_table_exists(db: &Connection, name: &str) -> rusqlite::Result<bool> {
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-        [name],
-        |row| row.get(0),
-    )
+    db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [name], |row| row.get(0))
 }
 
 pub fn limit_database_size(db: &Connection, max_bytes: u64) -> rusqlite::Result<()> {
@@ -61,7 +63,7 @@ pub fn limit_database_size(db: &Connection, max_bytes: u64) -> rusqlite::Result<
     Ok(())
 }
 
-pub use crate::actions::sql_policy::{denied_function, DENIED_FUNCTIONS};
+pub use crate::actions::sql_policy::{DENIED_FUNCTIONS, denied_function};
 
 pub fn restrict_database(db: &Connection) -> Result<()> {
     restrict_action_database(db, None)
@@ -79,7 +81,10 @@ fn restrict_action_database(db: &Connection, kernel_effects: Option<Arc<std::syn
     Ok(())
 }
 
-pub(crate) fn restrict_function_database(db: &Connection, receipts: Arc<std::sync::atomic::AtomicBool>) -> rusqlite::Result<()> {
+pub(crate) fn restrict_function_database(
+    db: &Connection,
+    receipts: Arc<std::sync::atomic::AtomicBool>,
+) -> rusqlite::Result<()> {
     db.busy_timeout(std::time::Duration::ZERO)?;
     db.pragma_update(None, "foreign_keys", true)?;
     configure_database_limits(db)?;
@@ -95,8 +100,6 @@ fn configure_database_limits(db: &Connection) -> rusqlite::Result<()> {
     db.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, MAX_SQLITE_VALUE_BYTES)?;
     db.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_SQL_LENGTH, 100_000)?;
     db.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0)?;
-
-
 
     db.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LIKE_PATTERN_LENGTH, MAX_LIKE_PATTERN_BYTES)?;
     Ok(())
@@ -121,7 +124,12 @@ enum TransactionScope {
     Snapshot,
 }
 
-fn install_database_authorizer(db: &Connection, receipts: Option<Arc<std::sync::atomic::AtomicBool>>, kernel_effects: Option<Arc<std::sync::atomic::AtomicBool>>, scope: TransactionScope) -> rusqlite::Result<()> {
+fn install_database_authorizer(
+    db: &Connection,
+    receipts: Option<Arc<std::sync::atomic::AtomicBool>>,
+    kernel_effects: Option<Arc<std::sync::atomic::AtomicBool>>,
+    scope: TransactionScope,
+) -> rusqlite::Result<()> {
     let function_connection = receipts.is_some();
     let reserved = move |name: &str, accessor: Option<&str>| {
         crate::modules::is_reserved_name(name)
@@ -132,32 +140,76 @@ fn install_database_authorizer(db: &Connection, receipts: Option<Arc<std::sync::
                 && kernel_effects.as_ref().is_some_and(|allowed| allowed.load(std::sync::atomic::Ordering::SeqCst)))
     };
     db.authorizer(Some(move |context: AuthContext<'_>| {
-        if function_connection && context.accessor.is_some_and(|name| !super::search::permits_trigger_step(name, context.action)) {
+        if function_connection
+            && context.accessor.is_some_and(|name| !super::search::permits_trigger_step(name, context.action))
+        {
             return Authorization::Deny;
         }
         if matches!(scope, TransactionScope::Snapshot)
-            && (context.database_name == Some("temp") || !matches!(context.action,
-                AuthAction::Select | AuthAction::Read { .. } | AuthAction::Recursive
-                | AuthAction::Function { .. } | AuthAction::Pragma { .. }))
+            && (context.database_name == Some("temp")
+                || !matches!(
+                    context.action,
+                    AuthAction::Select
+                        | AuthAction::Read { .. }
+                        | AuthAction::Recursive
+                        | AuthAction::Function { .. }
+                        | AuthAction::Pragma { .. }
+                ))
         {
             return Authorization::Deny;
         }
         match context.action {
-        AuthAction::Transaction { .. } | AuthAction::Savepoint { .. } if matches!(scope, TransactionScope::Managed) => Authorization::Deny,
-        AuthAction::Attach { .. } | AuthAction::Detach { .. }
-        | AuthAction::CreateVtable { .. } | AuthAction::DropVtable { .. }
-        | AuthAction::CreateTrigger { .. } | AuthAction::CreateTempTrigger { .. }
-        | AuthAction::CreateView { .. } | AuthAction::CreateTempView { .. } => Authorization::Deny,
-        AuthAction::CreateTable { table_name, .. } | AuthAction::AlterTable { table_name, .. }
-        | AuthAction::DropTable { table_name } | AuthAction::Read { table_name, .. }
-        | AuthAction::Insert { table_name } | AuthAction::Update { table_name, .. }
-        | AuthAction::Delete { table_name } if reserved(table_name, context.accessor) => Authorization::Deny,
-        AuthAction::CreateIndex { index_name, table_name } | AuthAction::DropIndex { index_name, table_name }
-            if reserved(index_name, context.accessor) || reserved(table_name, context.accessor) => Authorization::Deny,
-        AuthAction::Pragma { pragma_name, pragma_value: None } if pragma_name.eq_ignore_ascii_case("data_version") => Authorization::Allow,
-        AuthAction::Pragma { pragma_name, .. } if !["table_info", "table_xinfo", "index_list", "index_info", "foreign_key_list", "foreign_key_check", "integrity_check", "quick_check"].contains(&pragma_name.to_ascii_lowercase().as_str()) => Authorization::Deny,
-        AuthAction::Function { function_name } if denied_function(function_name) => Authorization::Deny,
-        _ => Authorization::Allow,
+            AuthAction::Transaction { .. } | AuthAction::Savepoint { .. }
+                if matches!(scope, TransactionScope::Managed) =>
+            {
+                Authorization::Deny
+            }
+            AuthAction::Attach { .. }
+            | AuthAction::Detach { .. }
+            | AuthAction::CreateVtable { .. }
+            | AuthAction::DropVtable { .. }
+            | AuthAction::CreateTrigger { .. }
+            | AuthAction::CreateTempTrigger { .. }
+            | AuthAction::CreateView { .. }
+            | AuthAction::CreateTempView { .. } => Authorization::Deny,
+            AuthAction::CreateTable { table_name, .. }
+            | AuthAction::AlterTable { table_name, .. }
+            | AuthAction::DropTable { table_name }
+            | AuthAction::Read { table_name, .. }
+            | AuthAction::Insert { table_name }
+            | AuthAction::Update { table_name, .. }
+            | AuthAction::Delete { table_name }
+                if reserved(table_name, context.accessor) =>
+            {
+                Authorization::Deny
+            }
+            AuthAction::CreateIndex { index_name, table_name } | AuthAction::DropIndex { index_name, table_name }
+                if reserved(index_name, context.accessor) || reserved(table_name, context.accessor) =>
+            {
+                Authorization::Deny
+            }
+            AuthAction::Pragma { pragma_name, pragma_value: None }
+                if pragma_name.eq_ignore_ascii_case("data_version") =>
+            {
+                Authorization::Allow
+            }
+            AuthAction::Pragma { pragma_name, .. }
+                if ![
+                    "table_info",
+                    "table_xinfo",
+                    "index_list",
+                    "index_info",
+                    "foreign_key_list",
+                    "foreign_key_check",
+                    "integrity_check",
+                    "quick_check",
+                ]
+                .contains(&pragma_name.to_ascii_lowercase().as_str()) =>
+            {
+                Authorization::Deny
+            }
+            AuthAction::Function { function_name } if denied_function(function_name) => Authorization::Deny,
+            _ => Authorization::Allow,
         }
     }))?;
     Ok(())
@@ -167,7 +219,10 @@ pub fn arm_deadline(db: &Connection) -> rusqlite::Result<()> {
     arm_cancellable_deadline(db, || false)
 }
 
-pub(crate) fn arm_cancellable_deadline(db: &Connection, cancelled: impl Fn() -> bool + Send + 'static) -> rusqlite::Result<()> {
+pub(crate) fn arm_cancellable_deadline(
+    db: &Connection,
+    cancelled: impl Fn() -> bool + Send + 'static,
+) -> rusqlite::Result<()> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     db.progress_handler(10_000, Some(move || cancelled() || std::time::Instant::now() > deadline))
 }

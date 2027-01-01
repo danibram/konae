@@ -106,42 +106,31 @@ mod linux {
                 std::ptr::null::<RulesetAttr>(),
                 0usize,
                 LANDLOCK_CREATE_RULESET_VERSION,
-) };
+            )
+        };
         if version < LANDLOCK_ABI_WITH_REFER {
             return Err(fail());
         }
-        let attr = RulesetAttr {
-            handled_access_fs: landlock_handled_access_fs(version),
-        };
-        let fd = unsafe {
-            libc::syscall(libc::SYS_landlock_create_ruleset, &attr, mem::size_of::<RulesetAttr>(), 0u32) };
+        let attr = RulesetAttr { handled_access_fs: landlock_handled_access_fs(version) };
+        let fd =
+            unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, &attr, mem::size_of::<RulesetAttr>(), 0u32) };
         if fd < 0 {
             return Err(fail());
         }
         let ruleset = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
         if unsafe { libc::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0
-            || unsafe { libc::syscall(libc::SYS_landlock_restrict_self, ruleset.as_raw_fd(), 0u32) }
-                != 0 { return Err(fail());
+            || unsafe { libc::syscall(libc::SYS_landlock_restrict_self, ruleset.as_raw_fd(), 0u32) } != 0
+        {
+            return Err(fail());
         }
         Ok(())
     }
 
     fn clear_capabilities() -> io::Result<()> {
-        let header = CapHeader {
-            version: CAP_VERSION_3,
-            pid: 0,
-        };
+        let header = CapHeader { version: CAP_VERSION_3, pid: 0 };
         let data = [
-            CapData {
-                effective: 0,
-                permitted: 0,
-                inheritable: 0,
-            },
-            CapData {
-                effective: 0,
-                permitted: 0,
-                inheritable: 0,
-            },
+            CapData { effective: 0, permitted: 0, inheritable: 0 },
+            CapData { effective: 0, permitted: 0, inheritable: 0 },
         ];
         if unsafe { libc::syscall(libc::SYS_capset, &header, data.as_ptr()) } != 0 {
             return Err(io::Error::last_os_error());
@@ -158,12 +147,7 @@ mod linux {
     }
 
     fn stmt(code: u16, k: u32) -> SockFilter {
-        SockFilter {
-            code,
-            jt: 0,
-            jf: 0,
-            k,
-        }
+        SockFilter { code, jt: 0, jf: 0, k }
     }
 
     fn jump(code: u16, k: u32, jt: u8, jf: u8) -> SockFilter {
@@ -220,11 +204,7 @@ mod linux {
             stmt(BPF_RET_K, SECCOMP_RET_ERRNO | libc::EPERM as u32),
             stmt(BPF_LD_W_ABS, 0),
         ]);
-        for syscall in [
-            libc::SYS_io_uring_setup,
-            libc::SYS_io_uring_enter,
-            libc::SYS_io_uring_register,
-        ] {
+        for syscall in [libc::SYS_io_uring_setup, libc::SYS_io_uring_enter, libc::SYS_io_uring_register] {
             deny_syscall(filter, syscall);
         }
     }
@@ -296,10 +276,7 @@ mod linux {
     }
 
     fn install_filter(filter: &[SockFilter]) -> io::Result<()> {
-        let program = SockFprog {
-            len: filter.len() as u16,
-            filter: filter.as_ptr(),
-        };
+        let program = SockFprog { len: filter.len() as u16, filter: filter.as_ptr() };
         if unsafe { libc::prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) } != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -415,15 +392,15 @@ mod linux {
                 return;
             }
             let mut command = Command::new(std::env::current_exe().unwrap());
-            command.env(PROBE, "1").args([
-                "--exact",
-                "sandbox::linux::tests::wasm_network_filter_refuses_socket_creation_after_exec",
-            ]);
+            command
+                .env(PROBE, "1")
+                .args(["--exact", "sandbox::linux::tests::wasm_network_filter_refuses_socket_creation_after_exec"]);
             let filter = network_filter();
             unsafe {
                 command.pre_exec(move || {
                     drop_privileges()?;
-                    filter() });
+                    filter()
+                });
             }
             let output = command.output().unwrap();
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));

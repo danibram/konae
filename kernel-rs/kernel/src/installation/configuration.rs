@@ -53,7 +53,8 @@ fn validate(snapshot: &Snapshot) -> Result<()> {
 fn capture(root: &Path) -> Result<Snapshot> {
     ensure!(
         !root.join("ftps.json").try_exists()?,
-        "Legacy ftps.json must be explicitly renamed or converted to ftp.json before confirming configuration.");
+        "Legacy ftps.json must be explicitly renamed or converted to ftp.json before confirming configuration."
+    );
     let mut files = BTreeMap::new();
     let mut remaining = MAX_BYTES;
     for name in FILES {
@@ -91,11 +92,8 @@ fn confirm_reference(root: &Path, reference: &str) -> Result<()> {
         [reference],
     )?;
     transaction.commit()?;
-    let observed: String = connection.query_row(
-        "SELECT reference FROM installation_configuration WHERE id=1",
-        [],
-        |row| row.get(0),
-    )?;
+    let observed: String =
+        connection.query_row("SELECT reference FROM installation_configuration WHERE id=1", [], |row| row.get(0))?;
     ensure!(observed == reference, "Installation configuration reference was not retained.");
     connection.verify_read()
 }
@@ -103,11 +101,17 @@ fn confirm_reference(root: &Path, reference: &str) -> Result<()> {
 fn saved_reference(root: &Path) -> Result<Option<String>> {
     let connection = database::open_with_flags(database::path(root), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let reference = if crate::table_exists(&connection, "installation_configuration")? {
-        Some(connection.query_row(
-            "SELECT reference FROM installation_configuration WHERE id=1",
-            [],
-            |row| row.get::<_, String>(0),
-).optional()?.context("Installation configuration reference is missing.")?) } else { None };
+        Some(
+            connection
+                .query_row("SELECT reference FROM installation_configuration WHERE id=1", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .optional()?
+                .context("Installation configuration reference is missing.")?,
+        )
+    } else {
+        None
+    };
     connection.verified_read(reference)
 }
 
@@ -119,7 +123,8 @@ async fn load(config: &StorageConfig, reference: &str) -> Result<Snapshot> {
 pub(super) async fn preserve_historical(root: &Path, config: &StorageConfig) -> Result<()> {
     match saved_reference(root)? {
         Some(reference) => {
-            let snapshot = load(config, &reference).await
+            let snapshot = load(config, &reference)
+                .await
                 .context("The historical installation configuration could not be read.")?;
             validate(&snapshot)
         }
@@ -135,13 +140,17 @@ pub(crate) async fn adopt(config: &StorageConfig, current: &Path, staged: &Path)
         return Ok(());
     }
     let reference = saved_reference(current)?.context("This installation has no saved configuration.")?;
-    eprintln!("The bucket no longer has the configuration of this copy. The installation keeps its current {}.", FILES.join(", "));
+    eprintln!(
+        "The bucket no longer has the configuration of this copy. The installation keeps its current {}.",
+        FILES.join(", ")
+    );
     confirm_reference(staged, &reference)
 }
 
 async fn load_saved(root: &Path, config: &StorageConfig) -> Result<Snapshot> {
-    let reference = saved_reference(root)?
-        .context("Installation has no saved configuration snapshot. Capture its configuration explicitly before recovery.")?;
+    let reference = saved_reference(root)?.context(
+        "Installation has no saved configuration snapshot. Capture its configuration explicitly before recovery.",
+    )?;
     load(config, &reference).await
 }
 
@@ -204,7 +213,8 @@ mod tests {
         let root = root();
         fs::write(root.0.join("ftps.json"), b"legacy bytes")?;
         assert!(capture(&root.0).err().unwrap().to_string().contains("ftps.json"));
-        let legacy = Snapshot { version: 1, files: BTreeMap::from([("ftps.json".into(), b"legacy saved bytes".to_vec())]), };
+        let legacy =
+            Snapshot { version: 1, files: BTreeMap::from([("ftps.json".into(), b"legacy saved bytes".to_vec())]) };
         assert!(materialize(&root.0, &legacy).unwrap_err().to_string().contains("Convert it explicitly"));
         assert_eq!(fs::read(root.0.join("ftps.json"))?, b"legacy bytes");
         assert!(!root.0.join("ftp.json").exists());
@@ -228,7 +238,8 @@ mod tests {
         let root = root();
         fs::write(root.0.join("ftp.json"), b"{}")?;
         fs::write(root.0.join("mcp-app-clients.json"), b"{}")?;
-        let snapshot = Snapshot { version: 1, files: BTreeMap::from([("ftp.json".into(), b"{\"bind\":\"saved\"}".to_vec())]), };
+        let snapshot =
+            Snapshot { version: 1, files: BTreeMap::from([("ftp.json".into(), b"{\"bind\":\"saved\"}".to_vec())]) };
         materialize(&root.0, &snapshot)?;
         assert_eq!(fs::read(root.0.join("ftp.json"))?, snapshot.files["ftp.json"]);
         assert!(!root.0.join("mcp-app-clients.json").exists());
@@ -259,7 +270,7 @@ mod tests {
     fn invalid_snapshot_does_not_replace_local_files() -> Result<()> {
         let root = root();
         fs::write(root.0.join("ftp.json"), b"{}")?;
-        let snapshot = Snapshot { version: 1, files: BTreeMap::from([("../escape".into(), b"{}".to_vec())]), };
+        let snapshot = Snapshot { version: 1, files: BTreeMap::from([("../escape".into(), b"{}".to_vec())]) };
         assert!(materialize(&root.0, &snapshot).is_err());
         assert_eq!(fs::read(root.0.join("ftp.json"))?, b"{}");
         Ok(())
@@ -267,12 +278,9 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires isolated loopback S3"]
-    async fn encrypted_configuration_recovers_and_failed_reference_commit_keeps_previous_bytes()
-    -> Result<()> {
+    async fn encrypted_configuration_recovers_and_failed_reference_commit_keeps_previous_bytes() -> Result<()> {
         let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
-        ensure!(
-            endpoint.starts_with("http://127.0.0.1:"),
-            "Test requires loopback S3.");
+        ensure!(endpoint.starts_with("http://127.0.0.1:"), "Test requires loopback S3.");
         let config = StorageConfig {
             bootstrap: true,
             s3: crate::file_store::S3Settings {
@@ -284,9 +292,7 @@ mod tests {
                 access_key: std::env::var("KONAE_TEST_S3_ACCESS_KEY")?,
                 secret_key: std::env::var("KONAE_TEST_S3_SECRET_KEY")?,
             },
-            key: std::sync::Arc::new(konae_backup::CopyKey::derive(
-                "configuration fixture encryption secret",
-            )),
+            key: std::sync::Arc::new(konae_backup::CopyKey::derive("configuration fixture encryption secret")),
             copy_objects: None,
         };
         let original = root();

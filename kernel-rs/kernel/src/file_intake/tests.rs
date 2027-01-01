@@ -50,7 +50,8 @@ pub(super) fn function_release(id: &str, bundle: &str, ocr: bool) -> Value {
     }
     let files = &mut payload["project"]["files"];
     files["functions.json"] = json!(json!({"version":1,"functions":{"orders":function}}).to_string());
-    files["schema.sql"] = json!("CREATE TABLE IF NOT EXISTS received(version_id TEXT PRIMARY KEY, content TEXT NOT NULL);");
+    files["schema.sql"] =
+        json!("CREATE TABLE IF NOT EXISTS received(version_id TEXT PRIMARY KEY, content TEXT NOT NULL);");
     files["actions.json"] = json!(json!({"version":1,"actions":{
         "received.add": {
             "kind":"mutation", "access":"scheduled", "statement":"INSERT INTO received VALUES(?1,?2)",
@@ -62,10 +63,11 @@ pub(super) fn function_release(id: &str, bundle: &str, ocr: bool) -> Value {
             "version":1,"sources":[{"id":"mailbox","version":1}],"consumers":[
                 {"id":"record-mail","source":"mailbox","function":"orders"},
                 {"id":"record-ftps","source":"ftps:scanner","function":"orders"}
-            ] }).to_string());
-    files["ftp.json"] = json!(
-        r#"{"version":1,"destinations":{"scanner":{"kind":"device"},"archive":{"kind":"device"}}}"#
+            ] })
+        .to_string()
     );
+    files["ftp.json"] =
+        json!(r#"{"version":1,"destinations":{"scanner":{"kind":"device"},"archive":{"kind":"device"}}}"#);
     function["mount"] = json!("/");
     function["methods"] = json!(["POST"]);
     payload["serverArtifact"]["manifest"] = json!({"version":1,"functions":{"orders":function}});
@@ -87,7 +89,16 @@ async fn intake_function_keeps_its_version_and_pauses_work_after_interruption_or
     let input = root.join("input.txt");
     tokio::fs::write(&input, b"accepted bytes").await.unwrap();
     let accept = |key| {
-        super::accept_declared_staged(&state, &deployment, "mailbox", &input, "incoming/message.txt", Some(key), async { Ok(()) }) };
+        super::accept_declared_staged(
+            &state,
+            &deployment,
+            "mailbox",
+            &input,
+            "incoming/message.txt",
+            Some(key),
+            async { Ok(()) },
+        )
+    };
     let refused = super::accept_declared_staged(
         &state,
         &deployment,
@@ -96,7 +107,9 @@ async fn intake_function_keeps_its_version_and_pauses_work_after_interruption_or
         "incoming/message.txt",
         Some("denied"),
         async { anyhow::bail!("The binding was revoked.") },
-).await.unwrap_err();
+    )
+    .await
+    .unwrap_err();
     assert_eq!(refused.to_string(), "The binding was revoked.");
 
     let first = accept("first").await.unwrap();
@@ -114,27 +127,27 @@ async fn intake_function_keeps_its_version_and_pauses_work_after_interruption_or
         Connection::open(path).unwrap().query_row(
             "SELECT j.attempts,f.outcome,f.reason FROM __konae_intake_jobs j JOIN __konae_intake_function_jobs f ON f.job_id=j.id WHERE j.version_id=?1",
             [version], |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
-).unwrap() };
+).unwrap()
+    };
     let restarted = crate::AppState::for_test(&root);
     let active = crate::folder::open(&restarted, &deployment.id, None).await.unwrap();
     assert!(!super::worker::run_one(&restarted, &active.id).await.unwrap());
     assert_eq!(
         outcome(&database, &first.version_id),
-        (1, "uncertain".into(), "The Kernel stopped before recording the Function outcome.".into()));
+        (1, "uncertain".into(), "The Kernel stopped before recording the Function outcome.".into())
+    );
 
     Connection::open(&database)
         .unwrap()
         .execute_batch(
             "CREATE TRIGGER refuse_job BEFORE INSERT ON __konae_intake_function_jobs
          BEGIN SELECT RAISE(ABORT,'simulated enqueue failure'); END;",
-).unwrap();
+        )
+        .unwrap();
     assert!(accept("second").await.is_err());
     let db = Connection::open(&database).unwrap();
-    for table in [
-        "__konae_intake_versions",
-        "__konae_intake_jobs",
-        "__konae_intake_deliveries",
-    ] { assert_eq!(db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get::<_, u64>(0)).unwrap(), 1);
+    for table in ["__konae_intake_versions", "__konae_intake_jobs", "__konae_intake_deliveries"] {
+        assert_eq!(db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get::<_, u64>(0)).unwrap(), 1);
     }
     db.execute_batch("DROP TRIGGER refuse_job").unwrap();
     drop(db);
@@ -146,7 +159,8 @@ async fn intake_function_keeps_its_version_and_pauses_work_after_interruption_or
     super::resume_import(&exported).unwrap();
     assert_eq!(
         outcome(&exported, &second.version_id),
-        (0, "paused".into(), "The accepted release is unavailable after transfer.".into()));
+        (0, "paused".into(), "The accepted release is unavailable after transfer.".into())
+    );
     assert_eq!(outcome(&exported, &first.version_id), outcome(&database, &first.version_id));
 
     payload.as_object_mut().unwrap().remove("initialModules");
@@ -210,20 +224,27 @@ async fn ftps_intake_ocr(use_sidecar: bool) {
         assert!(state.deployments.read().await.is_empty());
 
         let listener = listen(&socket).await.unwrap();
-        Some(tokio::spawn(serve(listener, root.join("worker"), vec!["eng".into()]))) } else { None };
+        Some(tokio::spawn(serve(listener, root.join("worker"), vec!["eng".into()])))
+    } else {
+        None
+    };
     let previous = crate::functions::tests::publish(&state, &payload).await;
     payload.as_object_mut().unwrap().remove("initialModules");
     let deployment = crate::functions::tests::publish(&state, &payload).await;
     assert_ne!(previous.artifact_version, deployment.artifact_version);
-    let pdf = state.documents.execute(
-        crate::documents::RenderInput {
-            template: "Konae Intake fixture.".into(),
-            resources: Default::default(),
-            snapshot: json!({}),
-            typst_version: crate::documents::DEFAULT_TYPST_VERSION.into(),
-        },
-        tokio::time::Instant::now() + crate::documents::RENDER_TIMEOUT,
-).await.unwrap();
+    let pdf = state
+        .documents
+        .execute(
+            crate::documents::RenderInput {
+                template: "Konae Intake fixture.".into(),
+                resources: Default::default(),
+                snapshot: json!({}),
+                typst_version: crate::documents::DEFAULT_TYPST_VERSION.into(),
+            },
+            tokio::time::Instant::now() + crate::documents::RENDER_TIMEOUT,
+        )
+        .await
+        .unwrap();
     let foreign = super::accept_ftps_staged(
         &state,
         &deployment,
@@ -232,38 +253,38 @@ async fn ftps_intake_ocr(use_sidecar: bool) {
         "incoming/archive.pdf",
         "archive-upload-1",
         async { Ok(()) },
-).await.unwrap();
+    )
+    .await
+    .unwrap();
     let path = format!("incoming/{}/fixture.pdf", foreign.version_id);
-    let accepted = super::accept_ftps_staged(
-        &state,
-        &deployment,
-        "scanner",
-        pdf.path(),
-        &path,
-        "device-upload-1",
-        async { Ok(()) },
-).await.unwrap();
-    let replay = super::accept_ftps_staged(
-        &state,
-        &deployment,
-        "scanner",
-        pdf.path(),
-        &path,
-        "device-upload-1",
-        async { Ok(()) },
-).await.unwrap();
+    let accepted =
+        super::accept_ftps_staged(&state, &deployment, "scanner", pdf.path(), &path, "device-upload-1", async {
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let replay =
+        super::accept_ftps_staged(&state, &deployment, "scanner", pdf.path(), &path, "device-upload-1", async {
+            Ok(())
+        })
+        .await
+        .unwrap();
     assert_eq!(replay.version_id, accepted.version_id);
     assert!(!replay.created);
     assert!(super::worker::run_one(&state, &previous.id).await.unwrap());
     assert!(!super::worker::run_one(&state, &deployment.id).await.unwrap());
     let database = rusqlite::Connection::open(crate::layout::database(&root, &deployment.id)).unwrap();
     let received: (String, String) = database
-        .query_row("SELECT version_id,content FROM received", [], |row| {
-            Ok((row.get(0)?, row.get(1)?)) }).unwrap();
+        .query_row("SELECT version_id,content FROM received", [], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap();
     assert_eq!(received, (accepted.version_id, "Konae Intake fixture.".into()));
     assert_eq!(
         database
-.query_row("SELECT status FROM __konae_intake_function_jobs WHERE outcome='done'", [], |row| row.get::<_, u16>(0)).unwrap(), 204);
+            .query_row("SELECT status FROM __konae_intake_function_jobs WHERE outcome='done'", [], |row| row
+                .get::<_, u16>(0))
+            .unwrap(),
+        204
+    );
     drop(database);
     if let Some(worker) = sidecar {
         worker.abort();
@@ -298,15 +319,11 @@ async fn a_device_destination_accepts_distinct_deliveries_without_actions_or_int
     tokio::fs::write(&staged, b"meter,102").await.unwrap();
 
     let accept = |upload_id, authorized| {
-        super::accept_ftps_staged(
-            &state,
-            &deployment,
-            "meter",
-            &staged,
-            "incoming/test.csv",
-            upload_id,
-            async move { anyhow::ensure!(authorized, "The credential was revoked."); Ok(()) },
-) };
+        super::accept_ftps_staged(&state, &deployment, "meter", &staged, "incoming/test.csv", upload_id, async move {
+            anyhow::ensure!(authorized, "The credential was revoked.");
+            Ok(())
+        })
+    };
     let denied = accept("revoked", false).await.unwrap_err();
     assert!(format!("{denied:#}").contains("The credential was revoked."));
     assert!(crate::modules::blob_references(&root, &deployment.id).unwrap().is_empty());
@@ -351,7 +368,9 @@ async fn accept_replays_replacements_and_commits_one_action_effect_per_version()
     tokio::fs::write(
         draft_sources.join("file-intake.json"),
         r#"{"version":1,"sources":[{"id":"draft-only","version":1}],"consumers":[]}"#,
-).await.unwrap();
+    )
+    .await
+    .unwrap();
     state.deployments.write().await.insert(deployment.hostname.clone(), deployment.clone());
     let database = database_path(&state, &deployment.id);
     let connection = Connection::open(&database).unwrap();
@@ -362,7 +381,8 @@ async fn accept_replays_replacements_and_commits_one_action_effect_per_version()
     staged.write_all(b"first bytes").unwrap();
     drop(staged);
 
-    let live_refusal = super::accept_staged(&state, &deployment, "camera", &scratch, "incoming/photo.jpg", None).await.unwrap_err();
+    let live_refusal =
+        super::accept_staged(&state, &deployment, "camera", &scratch, "incoming/photo.jpg", None).await.unwrap_err();
     assert_eq!(live_refusal.to_string(), "Kernel test controls require KONAE_EXECUTION_MODE=test.");
     assert!(crate::modules::blob_references(&root, &deployment.id).unwrap().is_empty());
     state.execution_mode = crate::execution::ExecutionMode::Test;
@@ -370,16 +390,12 @@ async fn accept_replays_replacements_and_commits_one_action_effect_per_version()
     let mut foreign = deployment.clone();
     foreign.id = "another-app".into();
     assert!(
-        super::accept::accept_staged(
-            &state,
-            &foreign,
-            "camera",
-            &scratch,
-            "incoming/photo.jpg",
-            None).await.is_err());
+        super::accept::accept_staged(&state, &foreign, "camera", &scratch, "incoming/photo.jpg", None).await.is_err()
+    );
 
     crate::maintenance::pause_for_test(&root, &deployment.id, true);
-    let paused = super::accept_staged(&state, &deployment, "camera", &scratch, "incoming/photo.jpg", None).await.unwrap_err();
+    let paused =
+        super::accept_staged(&state, &deployment, "camera", &scratch, "incoming/photo.jpg", None).await.unwrap_err();
     assert!(paused.to_string().contains("maintenance"));
     crate::maintenance::pause_for_test(&root, &deployment.id, false);
 
@@ -389,94 +405,81 @@ async fn accept_replays_replacements_and_commits_one_action_effect_per_version()
         .execute_batch(
             "CREATE TRIGGER refuse_intake BEFORE INSERT ON __konae_intake_jobs
          BEGIN SELECT RAISE(ABORT, 'forced refusal'); END;",
-).unwrap();
-    let refused = super::accept_staged(&state, &deployment, "camera", &scratch, "incoming/photo.jpg", None).await.unwrap_err();
+        )
+        .unwrap();
+    let refused =
+        super::accept_staged(&state, &deployment, "camera", &scratch, "incoming/photo.jpg", None).await.unwrap_err();
     assert!(refused.to_string().contains("could not be committed"));
     assert!(state.files.store.list(&deployment.id).await.unwrap().is_empty());
     connection.execute_batch("DROP TRIGGER refuse_intake;").unwrap();
     drop(connection);
 
-    let first = super::accept::accept_staged(
-        &state,
-        &deployment,
-        "camera",
-        &scratch,
-        "incoming/photo.jpg",
-        Some("transfer-1"),
-).await.unwrap();
-    let replay = super::accept::accept_staged(
-        &state,
-        &deployment,
-        "camera",
-        &scratch,
-        "incoming/photo.jpg",
-        Some("transfer-1"),
-).await.unwrap();
+    let first =
+        super::accept::accept_staged(&state, &deployment, "camera", &scratch, "incoming/photo.jpg", Some("transfer-1"))
+            .await
+            .unwrap();
+    let replay =
+        super::accept::accept_staged(&state, &deployment, "camera", &scratch, "incoming/photo.jpg", Some("transfer-1"))
+            .await
+            .unwrap();
     assert_eq!(replay, AcceptOutcome { version_id: first.version_id.clone(), created: false });
     std::fs::write(&scratch, b"replacement bytes").unwrap();
     assert!(
-        super::accept::accept_staged(
-            &state,
-            &deployment,
-            "camera",
-            &scratch,
-            "incoming/photo.jpg",
-            Some("transfer-1")).await.is_err());
-    let replacement = super::accept::accept_staged(
-        &state,
-        &deployment,
-        "camera",
-        &scratch,
-        "incoming/photo.jpg",
-        Some("transfer-2"),
-).await.unwrap();
+        super::accept::accept_staged(&state, &deployment, "camera", &scratch, "incoming/photo.jpg", Some("transfer-1"))
+            .await
+            .is_err()
+    );
+    let replacement =
+        super::accept::accept_staged(&state, &deployment, "camera", &scratch, "incoming/photo.jpg", Some("transfer-2"))
+            .await
+            .unwrap();
     assert_ne!(replacement.version_id, first.version_id);
 
     std::fs::write(&scratch, b"fallback current").unwrap();
-    let fallback_first = super::accept::accept_staged(
-        &state,
-        &deployment,
-        "camera",
-        &scratch,
-        "incoming/fallback.jpg",
-        None,
-).await.unwrap();
-    let fallback_retry = super::accept::accept_staged(
-        &state,
-        &deployment,
-        "camera",
-        &scratch,
-        "incoming/fallback.jpg",
-        None,
-).await.unwrap();
+    let fallback_first =
+        super::accept::accept_staged(&state, &deployment, "camera", &scratch, "incoming/fallback.jpg", None)
+            .await
+            .unwrap();
+    let fallback_retry =
+        super::accept::accept_staged(&state, &deployment, "camera", &scratch, "incoming/fallback.jpg", None)
+            .await
+            .unwrap();
     assert_eq!(fallback_retry.version_id, fallback_first.version_id);
     std::fs::write(&scratch, b"fallback replacement").unwrap();
-    let fallback_replacement = super::accept::accept_staged(
-        &state,
-        &deployment,
-        "camera",
-        &scratch,
-        "incoming/fallback.jpg",
-        None,
-).await.unwrap();
+    let fallback_replacement =
+        super::accept::accept_staged(&state, &deployment, "camera", &scratch, "incoming/fallback.jpg", None)
+            .await
+            .unwrap();
     std::fs::write(&scratch, b"fallback current").unwrap();
-    let old_content_again = super::accept::accept_staged(
-        &state,
-        &deployment,
-        "camera",
-        &scratch,
-        "incoming/fallback.jpg",
-        None,
-).await.unwrap();
+    let old_content_again =
+        super::accept::accept_staged(&state, &deployment, "camera", &scratch, "incoming/fallback.jpg", None)
+            .await
+            .unwrap();
     assert_ne!(fallback_first.version_id, fallback_replacement.version_id);
     assert_ne!(fallback_replacement.version_id, old_content_again.version_id);
 
     let connection = Connection::open(&database).unwrap();
-    assert_eq!(connection.query_row("SELECT count(*) FROM __konae_intake_versions", [], |row| { row.get::<_, i64>(0) }).unwrap(), 5);
-    assert_eq!(connection.query_row("SELECT count(*) FROM __konae_intake_deliveries", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
-    assert_eq!(connection.query_row("SELECT count(*) FROM __konae_intake_jobs", [], |row| row.get::<_, i64>(0)).unwrap(), 5);
+    assert_eq!(
+        connection
+            .query_row("SELECT count(*) FROM __konae_intake_versions", [], |row| { row.get::<_, i64>(0) })
+            .unwrap(),
+        5
+    );
+    assert_eq!(
+        connection.query_row("SELECT count(*) FROM __konae_intake_deliveries", [], |row| row.get::<_, i64>(0)).unwrap(),
+        2
+    );
+    assert_eq!(
+        connection.query_row("SELECT count(*) FROM __konae_intake_jobs", [], |row| row.get::<_, i64>(0)).unwrap(),
+        5
+    );
     assert!(crate::files::valid_file_id(&first.version_id));
-    connection.execute("UPDATE __konae_intake_jobs SET state='leased',leased_until=9223372036854775807 WHERE version_id=?1", [&first.version_id]).unwrap();
+    connection
+        .execute(
+            "UPDATE __konae_intake_jobs SET state='leased',leased_until=9223372036854775807 WHERE version_id=?1",
+            [&first.version_id],
+        )
+        .unwrap();
     connection.execute_batch("CREATE TRIGGER fail_intake_effect BEFORE INSERT ON __konae_intake_effects BEGIN SELECT RAISE(ABORT,'simulated interrupted consumer'); END;").unwrap();
     drop(connection);
     super::worker::resume_import(&database).unwrap();
@@ -491,7 +494,10 @@ async fn accept_replays_replacements_and_commits_one_action_effect_per_version()
     }
     let connection = Connection::open(&database).unwrap();
     assert_eq!(connection.query_row("SELECT count(*) FROM received", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
-    assert_eq!(connection.query_row("SELECT count(*) FROM __konae_intake_effects", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
+    assert_eq!(
+        connection.query_row("SELECT count(*) FROM __konae_intake_effects", [], |row| row.get::<_, i64>(0)).unwrap(),
+        2
+    );
     drop(connection);
     let references = crate::modules::blob_references(&root, &deployment.id).unwrap();
     assert_eq!(references.len(), 5);
@@ -511,7 +517,8 @@ async fn accept_replays_replacements_and_commits_one_action_effect_per_version()
             &package_root,
             &crate::file_store::BlockingFiles::new(source_store, &app_id),
             &modules,
-).unwrap();
+        )
+        .unwrap();
         assert!(components.iter().any(|(name, _)| *name == "database"));
         let archive = components.iter().find(|(name, _)| *name == "files").unwrap().1.clone();
         let exported_database = components.iter().find(|(name, _)| *name == "database").unwrap().1.clone();
@@ -522,7 +529,8 @@ async fn accept_replays_replacements_and_commits_one_action_effect_per_version()
             &archive,
             Some(&exported_database),
             &package_data_root.join("import-stage"),
-).unwrap();
+        )
+        .unwrap();
         let moved_store: std::sync::Arc<dyn crate::file_store::FileStore> =
             std::sync::Arc::new(crate::file_store::LocalFolder::new(&moved_root));
         let moved_blobs = crate::file_store::BlockingFiles::new(moved_store.clone(), "moved-app");
@@ -532,8 +540,12 @@ async fn accept_replays_replacements_and_commits_one_action_effect_per_version()
             Some((&moved_root.join("apps/moved-app/data/files"), &moved_blobs)),
             &limits,
             &imported_refs,
-).unwrap();
-        (imported_refs, moved_store, moved_database) }).await.unwrap();
+        )
+        .unwrap();
+        (imported_refs, moved_store, moved_database)
+    })
+    .await
+    .unwrap();
     assert_eq!(imported_refs.len(), 5);
     for reference in &imported_refs {
         let old = crate::file_store::read_all(state.files.store.as_ref(), &deployment.id, &reference.id).await.unwrap();
@@ -552,9 +564,18 @@ async fn accept_replays_replacements_and_commits_one_action_effect_per_version()
     assert!(!super::worker::run_one(&moved_state, &moved_deployment.id).await.unwrap());
     let moved_connection = Connection::open(&moved_database).unwrap();
     assert_eq!(
-        moved_connection.query_row("SELECT count(*) FROM __konae_intake_versions", [], |row| { row.get::<_, i64>(0) }).unwrap(), 5);
+        moved_connection
+            .query_row("SELECT count(*) FROM __konae_intake_versions", [], |row| { row.get::<_, i64>(0) })
+            .unwrap(),
+        5
+    );
     assert_eq!(moved_connection.query_row("SELECT count(*) FROM received", [], |row| row.get::<_, i64>(0)).unwrap(), 5);
-    assert_eq!(moved_connection.query_row("SELECT count(*) FROM __konae_intake_effects", [], |row| row.get::<_, i64>(0)).unwrap(), 5);
+    assert_eq!(
+        moved_connection
+            .query_row("SELECT count(*) FROM __konae_intake_effects", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        5
+    );
     let _ = tokio::fs::remove_dir_all(root).await;
 }
 
@@ -581,10 +602,12 @@ async fn a_failing_action_job_waits_longer_each_time_and_lets_the_next_job_run()
         super::accept_staged(&state, &deployment, "camera", &staged, path, Some(path)).await.unwrap();
     }
     database.execute("UPDATE __konae_intake_jobs SET created_at=CASE WHEN version_id=(SELECT id FROM __konae_intake_versions WHERE path='bad.jpg') THEN 1 ELSE 2 END, next_attempt_at=0", []).unwrap();
-    let bad_job = || database.query_row(
+    let bad_job = || {
+        database.query_row(
         "SELECT j.state,j.attempts,j.next_attempt_at FROM __konae_intake_jobs j JOIN __konae_intake_versions v ON v.id=j.version_id WHERE v.path='bad.jpg'",
         [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
-    ).unwrap();
+    ).unwrap()
+    };
 
     let mut waits = Vec::new();
     for attempt in 1..=3 {
@@ -601,7 +624,10 @@ async fn a_failing_action_job_waits_longer_each_time_and_lets_the_next_job_run()
     }
 
     assert!(waits[0] >= 5_000 && waits[1] >= 10_000 && waits[2] >= 20_000, "{waits:?}");
-    assert_eq!(database.query_row("SELECT group_concat(path) FROM received", [], |row| row.get::<_, String>(0)).unwrap(), "good.jpg");
+    assert_eq!(
+        database.query_row("SELECT group_concat(path) FROM received", [], |row| row.get::<_, String>(0)).unwrap(),
+        "good.jpg"
+    );
 }
 
 #[tokio::test]
@@ -614,13 +640,20 @@ async fn a_function_job_that_could_not_start_waits_and_then_fails() {
     let deployment = crate::functions::tests::publish(&state, &payload).await;
     let input = root.join("input.txt");
     tokio::fs::write(&input, b"accepted bytes").await.unwrap();
-    let accepted = super::accept_declared_staged(&state, &deployment, "mailbox", &input, "incoming/message.txt", None, async { Ok(()) }).await.unwrap();
+    let accepted =
+        super::accept_declared_staged(&state, &deployment, "mailbox", &input, "incoming/message.txt", None, async {
+            Ok(())
+        })
+        .await
+        .unwrap();
     state.files.store.delete(&deployment.id, &accepted.version_id).await.unwrap();
     let database = Connection::open(database_path(&state, &deployment.id)).unwrap();
-    let job = || database.query_row(
+    let job = || {
+        database.query_row(
         "SELECT j.state,j.attempts,j.next_attempt_at,f.outcome FROM __konae_intake_jobs j JOIN __konae_intake_function_jobs f ON f.job_id=j.id",
         [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, Option<String>>(3)?)),
-    ).unwrap();
+    ).unwrap()
+    };
 
     assert!(super::worker::run_one(&state, &deployment.id).await.unwrap());
     let (waiting, attempts, next, _) = job();

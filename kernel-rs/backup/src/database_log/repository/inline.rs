@@ -62,17 +62,11 @@ impl InlineWal {
     fn suffix(&self, tail: &SegmentRef) -> Result<Vec<u8>> {
         let start = format!("segments/{:020}-", tail.last);
         let valid = |obj: &Object| {
-            obj.key
-                .strip_prefix(&start)
-                .is_some_and(|id| hex_lower(id, 32))
-                && hex_lower(&obj.sha256, 64)
+            obj.key.strip_prefix(&start).is_some_and(|id| hex_lower(id, 32)) && hex_lower(&obj.sha256, 64)
         };
         ensure!(valid(&tail.object), "Invalid inline WAL key.");
         let compressed = STANDARD.decode(&self.suffix)?;
-        ensure!(
-            compressed.len() <= MAX_COMPRESSED,
-            "Oversized compressed WAL."
-        );
+        ensure!(compressed.len() <= MAX_COMPRESSED, "Oversized compressed WAL.");
         let suffix = zstd::bulk::decompress(&compressed, MAX_PAYLOAD)?;
         if let Some(prefix) = &self.prefix {
             ensure!(
@@ -80,10 +74,7 @@ impl InlineWal {
                 "Invalid inline WAL prefix."
             );
         } else {
-            ensure!(
-                hex::encode(Sha256::digest(&suffix)) == tail.object.sha256,
-                "Inline WAL checksum differs."
-            );
+            ensure!(hex::encode(Sha256::digest(&suffix)) == tail.object.sha256, "Inline WAL checksum differs.");
         }
         Ok(suffix)
     }
@@ -120,9 +111,7 @@ impl Head {
         let (metadata, segment) = open_segment(tail, payload)?;
         let bytes = segment.encoded_len() as u64;
         let valid = match &metadata.prev {
-            None => {
-                self.segments == 1 && tail.first - 1 == self.snapshot.at && bytes == self.wal_bytes
-            }
+            None => self.segments == 1 && tail.first - 1 == self.snapshot.at && bytes == self.wal_bytes,
             Some(prev) => {
                 self.segments > 1
                     && tail.first - 1 == prev.last
@@ -137,24 +126,14 @@ impl Head {
         Ok((metadata, segment))
     }
 
-    pub(super) fn remove_inline_prefix(
-        &self,
-        metadata: &SegmentMetadata,
-        segment: &mut Segment,
-    ) -> Result<()> {
-        let inline = self
-            .inline
-            .as_ref()
-            .context("Cached immutable WAL segment changed.")?;
+    pub(super) fn remove_inline_prefix(&self, metadata: &SegmentMetadata, segment: &mut Segment) -> Result<()> {
+        let inline = self.inline.as_ref().context("Cached immutable WAL segment changed.")?;
         let tail = self.tail.as_ref().context("Missing cached WAL tail.")?;
         ensure!(
             tail.first == metadata.first && tail.last == self.sequence && tail.first <= tail.last,
             "Cached WAL sequence differs."
         );
-        ensure!(
-            inline.prefix.is_none(),
-            "A split WAL tail cannot be extended."
-        );
+        ensure!(inline.prefix.is_none(), "A split WAL tail cannot be extended.");
         let (old, prefix) = self.open_tail(tail, &inline.suffix(tail)?)?;
         ensure!(old.prev == metadata.prev, "Cached WAL ancestry differs.");
         segment.remove_prefix(&prefix)
@@ -163,10 +142,7 @@ impl Head {
 
 fn envelope(first: u64, last: u64, prev: Option<SegmentRef>, bytes: &[u8]) -> Result<Vec<u8>> {
     let metadata = serde_json::to_vec(&SegmentMetadata { first, last, prev })?;
-    ensure!(
-        metadata.len() <= SEGMENT_METADATA_BYTES,
-        "WAL segment metadata too large."
-    );
+    ensure!(metadata.len() <= SEGMENT_METADATA_BYTES, "WAL segment metadata too large.");
     let mut payload = Vec::with_capacity(4 + metadata.len() + bytes.len());
     payload.extend((metadata.len() as u32).to_be_bytes());
     payload.extend(metadata);
@@ -183,19 +159,11 @@ impl Repository {
     ) -> Result<(SegmentMetadata, Segment, Vec<u8>)> {
         let suffix = inline.suffix(tail)?;
         let payload = if let Some(prefix) = &inline.prefix {
-            let mut payload = self
-                .get_verified(
-                    &prefix.key,
-                    &prefix.sha256,
-                    SEGMENT_OBJECT_BYTES - SUFFIX_BYTES,
-                )
-                .await?;
+            let mut payload =
+                self.get_verified(&prefix.key, &prefix.sha256, SEGMENT_OBJECT_BYTES - SUFFIX_BYTES).await?;
             ensure!(!payload.is_empty(), "Empty inline WAL prefix.");
             payload.extend(suffix);
-            ensure!(
-                hex::encode(Sha256::digest(&payload)) == tail.object.sha256,
-                "Inline WAL checksum differs."
-            );
+            ensure!(hex::encode(Sha256::digest(&payload)) == tail.object.sha256, "Inline WAL checksum differs.");
             payload
         } else {
             suffix
@@ -234,23 +202,13 @@ impl Repository {
                 let first = head.sequence + 1;
                 let bytes = segment.encode();
                 head.segments += 1;
-                ensure!(
-                    head.segments as usize <= MAX_CHAIN,
-                    "Durable WAL chain needs a snapshot."
-                );
+                ensure!(head.segments as usize <= MAX_CHAIN, "Durable WAL chain needs a snapshot.");
                 let payload = envelope(first, last, head.tail.take(), &bytes)?;
-                let packed = if business {
-                    InlineWal::pack(&payload)?
-                } else {
-                    None
-                };
+                let packed = if business { InlineWal::pack(&payload)? } else { None };
                 (first, bytes.len(), payload, packed)
             }
         };
-        head.wal_bytes = head
-            .wal_bytes
-            .checked_add(size as u64)
-            .context("Durable WAL length overflow.")?;
+        head.wal_bytes = head.wal_bytes.checked_add(size as u64).context("Durable WAL length overflow.")?;
         let object = if business {
             let (prefix, suffix) = if let Some(suffix) = packed {
                 (None, suffix)
@@ -258,17 +216,11 @@ impl Repository {
                 let (prefix, suffix) = payload.split_at(payload.len() - SUFFIX_BYTES);
                 let (object, upload) = SegmentUpload::new(format!("segments/{last:020}-{}", id()), prefix.to_vec());
                 uploads.push(upload);
-                (
-                    Some(object),
-                    STANDARD.encode(zstd::bulk::compress(suffix, 1)?),
-                )
+                (Some(object), STANDARD.encode(zstd::bulk::compress(suffix, 1)?))
             };
             head.inline = Some(InlineWal { suffix, prefix });
             head.format = INLINE_FORMAT;
-            Object {
-                key,
-                sha256: hex::encode(Sha256::digest(&payload)),
-            }
+            Object { key, sha256: hex::encode(Sha256::digest(&payload)) }
         } else {
             head.format = FORMAT;
             let (object, upload) = SegmentUpload::new(key, payload);
@@ -276,11 +228,7 @@ impl Repository {
             object
         };
         head.sequence = last;
-        head.tail = Some(SegmentRef {
-            first,
-            last,
-            object,
-        });
+        head.tail = Some(SegmentRef { first, last, object });
         Ok(if uploads.is_empty() {
             PlannedHead::Embedded(EmbeddedHead(head))
         } else {
@@ -306,20 +254,12 @@ impl Repository {
 
     /// Prepare the captured head for inventory without changing the live head.
     pub async fn materialize_for_copy(&self, captured: &mut ConfirmedHead) -> Result<()> {
-        ensure!(
-            captured.scope == self.scope,
-            "Confirmed head belongs to another encryption scope."
-        );
+        ensure!(captured.scope == self.scope, "Confirmed head belongs to another encryption scope.");
         let head = &mut captured.head;
         if let Some(inline) = &head.inline {
             let tail = head.tail.as_ref().context("Missing inline WAL tail.")?;
-            if let Some((_, payload, _)) =
-                self.cached_envelope(&tail.object.key, SEGMENT_OBJECT_BYTES)?
-            {
-                ensure!(
-                    hex::encode(Sha256::digest(&payload)) == tail.object.sha256,
-                    "Cached WAL checksum differs."
-                );
+            if let Some((_, payload, _)) = self.cached_envelope(&tail.object.key, SEGMENT_OBJECT_BYTES)? {
+                ensure!(hex::encode(Sha256::digest(&payload)) == tail.object.sha256, "Cached WAL checksum differs.");
                 head.open_tail(tail, &payload)?;
             } else {
                 let (_, _, payload) = self.open_inline(head, inline, tail).await?;
@@ -334,10 +274,7 @@ impl Repository {
     /// Moves the WAL tail of a closed database from its head to the bucket.
     /// The confirmed history, owner and epoch stay the same.
     pub async fn seal_tail(&self) -> Result<()> {
-        ensure!(
-            self.saved.is_none() && self.copy_objects.is_none(),
-            "Only a live repository can seal a WAL tail."
-        );
+        ensure!(self.saved.is_none() && self.copy_objects.is_none(), "Only a live repository can seal a WAL tail.");
         let Some(VersionedHead { head, etag }) = self.read_head().await? else {
             return Ok(());
         };
@@ -378,16 +315,10 @@ mod tests {
         let mut tail = SegmentRef {
             first: 1,
             last: 1,
-            object: Object {
-                key: format!("segments/{:020}-{}", 1, id()),
-                sha256: hex::encode(Sha256::digest(&bytes)),
-            },
+            object: Object { key: format!("segments/{:020}-{}", 1, id()), sha256: hex::encode(Sha256::digest(&bytes)) },
         };
         let suffix = InlineWal::pack(&bytes)?.unwrap();
-        let inline = InlineWal {
-            suffix,
-            prefix: None,
-        };
+        let inline = InlineWal { suffix, prefix: None };
         assert_eq!(inline.suffix(&tail)?, bytes);
         let mut invalid = tail.clone();
         invalid.object.key = format!("segments/{:020}-{}", 2, id());
@@ -398,15 +329,9 @@ mod tests {
         assert!(InlineWal::pack(&bytes)?.is_none());
         tail.object.sha256 = hex::encode(Sha256::digest(&bytes));
         assert!(inline.suffix(&tail).is_err());
-        let oversized = InlineWal {
-            suffix: STANDARD.encode(zstd::bulk::compress(&bytes, 1)?),
-            prefix: None,
-        };
+        let oversized = InlineWal { suffix: STANDARD.encode(zstd::bulk::compress(&bytes, 1)?), prefix: None };
         assert!(oversized.suffix(&tail).is_err());
-        let compressed = InlineWal {
-            suffix: STANDARD.encode(vec![0; MAX_COMPRESSED + 1]),
-            prefix: None,
-        };
+        let compressed = InlineWal { suffix: STANDARD.encode(vec![0; MAX_COMPRESSED + 1]), prefix: None };
         assert!(compressed.suffix(&tail).is_err());
         Ok(())
     }

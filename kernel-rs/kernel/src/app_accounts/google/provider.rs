@@ -1,4 +1,7 @@
-use std::{sync::Mutex, time::{Duration, Instant}};
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use axum::http::header;
@@ -6,8 +9,8 @@ use ring::signature::{RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::auth::{self, VerifiedIdentity};
 use super::{CHECKS, NOT_AUTHORITATIVE, UNVERIFIED};
+use crate::auth::{self, VerifiedIdentity};
 
 const MAX_JWKS_BYTES: usize = 64 * 1024;
 const REFETCH_COOLDOWN: Duration = Duration::from_secs(60);
@@ -84,7 +87,9 @@ impl Google {
     pub fn from_env(public_origin: &str) -> Result<Self> {
         for retired in ["KONAE_GOOGLE_CLIENT_ID", "KONAE_GOOGLE_CLIENT_SECRET"] {
             if std::env::var(retired).is_ok_and(|value| !value.is_empty()) {
-                eprintln!("{retired} is no longer read. Each app's owner sets the app's own Google client in Settings > Access > Users.");
+                eprintln!(
+                    "{retired} is no longer read. Each app's owner sets the app's own Google client in Settings > Access > Users."
+                );
             }
         }
         let Some(base) = std::env::var("KONAE_GOOGLE_TEST_ISSUER").ok().filter(|v| !v.is_empty()) else {
@@ -95,13 +100,17 @@ impl Google {
         }
         ensure!(
             local_http(public_origin) && local_http(&base),
-            "KONAE_GOOGLE_TEST_ISSUER needs a local HTTP public origin and a local HTTP issuer.");
+            "KONAE_GOOGLE_TEST_ISSUER needs a local HTTP public origin and a local HTTP issuer."
+        );
         Ok(Self::with(Endpoints::fake(&base)))
     }
 
     fn with(endpoints: Endpoints) -> Self {
         let http = reqwest::Client::builder()
-.redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(10)).build().expect("an HTTP client");
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("an HTTP client");
         Self { endpoints, http, keys: Mutex::new(None) }
     }
 
@@ -130,13 +139,21 @@ impl Google {
         }
     }
 
-    pub(super) async fn verify(&self, token: &str, client_id: &str, nonce: &str, now: i64) -> std::result::Result<VerifiedIdentity, &'static str> {
+    pub(super) async fn verify(
+        &self,
+        token: &str,
+        client_id: &str,
+        nonce: &str,
+        now: i64,
+    ) -> std::result::Result<VerifiedIdentity, &'static str> {
         if token.len() > 16384 {
             return Err(CHECKS);
         }
         let mut parts = token.split('.');
         let (Some(header), Some(claims), Some(signature), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next()) else { return Err(CHECKS);
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(CHECKS);
         };
         #[derive(Deserialize)]
         struct Header {
@@ -145,20 +162,22 @@ impl Google {
             #[serde(default)]
             crit: Vec<String>,
         }
-        let decoded: Header = crate::base64url(header)
-.ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).ok_or(CHECKS)?;
+        let decoded: Header =
+            crate::base64url(header).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).ok_or(CHECKS)?;
         if decoded.alg != "RS256" || !decoded.crit.is_empty() {
             return Err(CHECKS);
         }
         let key = self.key(&decoded.kid).await.ok_or(CHECKS)?;
-        let (n, e, signature) = match (crate::base64url(&key.n), crate::base64url(&key.e), crate::base64url(signature)) {
+        let (n, e, signature) = match (crate::base64url(&key.n), crate::base64url(&key.e), crate::base64url(signature))
+        {
             (Ok(n), Ok(e), Ok(signature)) => (n, e, signature),
             _ => return Err(CHECKS),
         };
         RsaPublicKeyComponents { n, e }
-.verify(&RSA_PKCS1_2048_8192_SHA256, format!("{header}.{claims}").as_bytes(), &signature).map_err(|_| CHECKS)?;
-        let claims: Value = crate::base64url(claims)
-.ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).ok_or(CHECKS)?;
+            .verify(&RSA_PKCS1_2048_8192_SHA256, format!("{header}.{claims}").as_bytes(), &signature)
+            .map_err(|_| CHECKS)?;
+        let claims: Value =
+            crate::base64url(claims).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).ok_or(CHECKS)?;
         let issuer = claims["iss"].as_str().unwrap_or("");
         let audience_ok = match &claims["aud"] {
             Value::String(aud) => aud == client_id,
@@ -171,7 +190,11 @@ impl Google {
         let iat = claims["iat"].as_i64().unwrap_or(i64::MAX);
         if !self.endpoints.issuers.iter().any(|allowed| allowed == issuer)
             || !audience_ok
-            || exp <= now || iat > now + 300 || claims["nonce"].as_str() != Some(nonce) { return Err(CHECKS);
+            || exp <= now
+            || iat > now + 300
+            || claims["nonce"].as_str() != Some(nonce)
+        {
+            return Err(CHECKS);
         }
         let verified = claims["email_verified"] == Value::Bool(true) || claims["email_verified"] == "true";
         let email = claims["email"].as_str().unwrap_or("");
@@ -188,7 +211,9 @@ impl Google {
         {
             let cache = self.keys.lock().unwrap();
             if let Some(cache) = cache.as_ref().filter(|cache| cache.fresh_until > Instant::now()) {
-                if let Some(key) = cache.keys.iter().find(|key| key.kid == kid) { return Some(key.clone()); }
+                if let Some(key) = cache.keys.iter().find(|key| key.kid == kid) {
+                    return Some(key.clone());
+                }
                 if cache.fetched_at.elapsed() < REFETCH_COOLDOWN {
                     return None;
                 }
@@ -209,7 +234,9 @@ impl Google {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| {
                 value.split(',').find_map(|part| part.trim().strip_prefix("max-age=")?.parse::<u64>().ok())
-            }).unwrap_or(3600).clamp(60, 24 * 3600);
+            })
+            .unwrap_or(3600)
+            .clamp(60, 24 * 3600);
         let bytes = read_capped(response, MAX_JWKS_BYTES).await?;
         #[derive(Deserialize)]
         struct Jwks {
@@ -221,12 +248,21 @@ impl Google {
             .filter(|key| {
                 key.kty == "RSA"
                     && key.alg.as_deref().is_none_or(|alg| alg == "RS256")
-                    && key.usage.as_deref().is_none_or(|usage| usage == "sig") }).take(16).collect();
+                    && key.usage.as_deref().is_none_or(|usage| usage == "sig")
+            })
+            .take(16)
+            .collect();
         let fetched_at = Instant::now();
         Ok(KeyCache { keys, fetched_at, fresh_until: fetched_at + Duration::from_secs(max_age) })
     }
 
-    pub(super) async fn exchange(&self, client: &Client, code: &str, verifier: &str, redirect_uri: &str) -> Result<String> {
+    pub(super) async fn exchange(
+        &self,
+        client: &Client,
+        code: &str,
+        verifier: &str,
+        redirect_uri: &str,
+    ) -> Result<String> {
         let response = self
             .http
             .post(&self.endpoints.token)
@@ -237,7 +273,9 @@ impl Google {
                 ("client_secret", client.secret.as_str()),
                 ("redirect_uri", redirect_uri),
                 ("code_verifier", verifier),
-            ]).send().await?;
+            ])
+            .send()
+            .await?;
         ensure!(response.status().is_success(), "Google's token endpoint answered {}.", response.status());
         let body: Value = serde_json::from_slice(&read_capped(response, MAX_TOKEN_RESPONSE_BYTES).await?)?;
         body["id_token"].as_str().map(str::to_owned).context("Google answered without an ID token.")
@@ -261,6 +299,8 @@ async fn read_capped(mut response: reqwest::Response, cap: usize) -> Result<Vec<
 pub(super) fn local_http(origin: &str) -> bool {
     url::Url::parse(origin).is_ok_and(|url| {
         url.scheme() == "http"
-            && url.host_str().is_some_and(|host| host == "localhost" || host == "127.0.0.1" || host == "[::1]" || host.ends_with(".localhost"))
+            && url.host_str().is_some_and(|host| {
+                host == "localhost" || host == "127.0.0.1" || host == "[::1]" || host.ends_with(".localhost")
+            })
     })
 }

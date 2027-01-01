@@ -39,11 +39,7 @@ impl Lease {
         fn document(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Value> {
             let text: String = row.get(column)?;
             serde_json::from_str(&text).map_err(|error| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    column,
-                    rusqlite::types::Type::Text,
-                    Box::new(error),
-                )
+                rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(error))
             })
         }
         Ok(Self {
@@ -83,15 +79,10 @@ pub(crate) fn claim(db: &Connection) -> Result<Option<Lease>> {
                        base_revision, snapshot, modules, operation, recovery",
             params![now_ms() + LEASE_MS, RUNNING_INSTALLATION],
             Lease::from_row,
-).optional()?;
+        )
+        .optional()?;
     if let Some(lease) = &lease {
-        events::insert(
-            &tx,
-            &lease.build_id,
-            &lease.candidate_digest,
-            2,
-            json!({"kind":"phase", "phase":"running"}),
-        )?;
+        events::insert(&tx, &lease.build_id, &lease.candidate_digest, 2, json!({"kind":"phase", "phase":"running"}))?;
     }
     tx.commit()?;
     Ok(lease)
@@ -117,7 +108,8 @@ pub(crate) fn recover_except(db: &Connection, active_ids: &[&str]) -> Result<Opt
                        base_revision, snapshot, modules, operation, recovery",
             params![now, now + LEASE_MS, active_ids.first(), active_ids.get(1)],
             Lease::from_row,
-).optional()?;
+        )
+        .optional()?;
     tx.commit()?;
     Ok(lease)
 }
@@ -132,7 +124,9 @@ pub(crate) fn renew(db: &Connection, lease: &Lease) -> Result<bool> {
          RETURNING cancel_requested",
             params![lease.build_id, lease.generation, now, now + LEASE_MS],
             |row| row.get(0),
-).optional()?.context(LeaseLost)?;
+        )
+        .optional()?
+        .context(LeaseLost)?;
     tx.commit()?;
     Ok(cancel_requested)
 }
@@ -143,13 +137,7 @@ fn current(tx: &Transaction<'_>, lease: &Lease) -> Result<(Job, bool, bool)> {
                 operation, cancel_requested, last_seq, result, forgotten, recovery
          FROM build_jobs WHERE id=?1 AND generation=?2 AND state='running' AND lease_until>?3",
         params![lease.build_id, lease.generation, now_ms()],
-        |row| {
-            Ok((
-                Job::from_row(row)?,
-                row.get("forgotten")?,
-                row.get("recovery")?,
-            ))
-        },
+        |row| Ok((Job::from_row(row)?, row.get("forgotten")?, row.get("recovery")?)),
     )
     .optional()?
     .context(LeaseLost)
@@ -164,13 +152,7 @@ pub(crate) fn append(db: &Connection, lease: &Lease, event: &Value) -> Result<()
     Ok(())
 }
 
-pub(crate) fn finish(
-    db: &Connection,
-    lease: &Lease,
-    status: &str,
-    cause: &str,
-    details: &Value,
-) -> Result<()> {
+pub(crate) fn finish(db: &Connection, lease: &Lease, status: &str, cause: &str, details: &Value) -> Result<()> {
     complete(db, lease, status, cause, |_| {
         let mut result = result_fields(details)?;
         let diff = if status == "succeeded" {
@@ -181,7 +163,10 @@ pub(crate) fn finish(
             let bytes = serde_json::to_vec(&value)?;
             ensure!(bytes.len() <= MAX_DIFF_BYTES, "Dependency diff exceeds the transfer limit.");
             result["dependencyDiff"] = value;
-            Some(bytes) } else { None };
+            Some(bytes)
+        } else {
+            None
+        };
         Ok((result, diff))
     })
 }
@@ -198,7 +183,8 @@ pub(crate) fn finish_verified(
             ["buildRef", "artifactDigest"]
                 .iter()
                 .all(|field| { result[*field].as_str().is_some_and(|text| !text.is_empty()) }),
-            "Missing verified build result.");
+            "Missing verified build result."
+        );
         current(tx, lease)?;
         Ok((result, None))
     })
@@ -235,13 +221,11 @@ fn complete(
     } else {
         ensure!(matches!(status, "succeeded" | "failed" | "cancelled"), "Invalid terminal build status.");
         let (details, diff) = prepare(&tx)?;
-        (status, cause, details, diff) };
+        (status, cause, details, diff)
+    };
     if details.get("diagnostics").is_none() {
-        let stored: String = tx.query_row(
-            "SELECT diagnostics FROM build_jobs WHERE id=?1",
-            [&job.id],
-            |row| row.get(0),
-        )?;
+        let stored: String =
+            tx.query_row("SELECT diagnostics FROM build_jobs WHERE id=?1", [&job.id], |row| row.get(0))?;
         details["diagnostics"] = serde_json::from_str(&stored)?;
     }
     terminal(&tx, &job, status, cause, details, diff)?;

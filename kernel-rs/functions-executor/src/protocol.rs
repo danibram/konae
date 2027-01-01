@@ -41,7 +41,8 @@ pub const OCR_SCAN: &str = "ocr.scan";
 pub const DOCUMENTS_RENDER: &str = "documents.render";
 
 pub fn worker_function_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 64
+    !name.is_empty()
+        && name.len() <= 64
         && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
@@ -87,8 +88,7 @@ pub fn validate_worker_init(
 }
 
 pub fn operation_fits(operation: &str, args: &Value) -> bool {
-    operation.len() <= 128
-        && serde_json::to_vec(args).is_ok_and(|bytes| bytes.len() <= MAX_OPERATION_BYTES)
+    operation.len() <= 128 && serde_json::to_vec(args).is_ok_and(|bytes| bytes.len() <= MAX_OPERATION_BYTES)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -235,35 +235,22 @@ impl ParentMessage {
         }
     }
 
-    pub fn operation_result(
-        self,
-        expected: &Capability,
-        sequence: u64,
-    ) -> Option<Result<Value, String>> {
+    pub fn operation_result(self, expected: &Capability, sequence: u64) -> Option<Result<Value, String>> {
         match self {
-            Self::OperationResult {
-                capability,
-                sequence: received,
-                result,
-            } if &capability == expected && received == sequence => Some(result),
+            Self::OperationResult { capability, sequence: received, result }
+                if &capability == expected && received == sequence =>
+            {
+                Some(result)
+            }
             _ => None,
         }
     }
 
-    pub fn body_reply(
-        self,
-        expected: &Capability,
-        sequence: u64,
-        maximum: usize,
-    ) -> Option<(usize, BodyChunk)> {
+    pub fn body_reply(self, expected: &Capability, sequence: u64, maximum: usize) -> Option<(usize, BodyChunk)> {
         match self {
-            Self::BodyChunk {
-                capability,
-                sequence: received,
-                body_len,
-                bytes,
-                done,
-            } if &capability == expected && received == sequence && bytes.len() <= maximum => {
+            Self::BodyChunk { capability, sequence: received, body_len, bytes, done }
+                if &capability == expected && received == sequence && bytes.len() <= maximum =>
+            {
                 Some((body_len, BodyChunk { bytes, done }))
             }
             _ => None,
@@ -278,17 +265,11 @@ impl ParentMessage {
         request: ResourceRequest,
     ) -> Option<BodyChunk> {
         match self {
-            Self::ResourceChunk {
-                capability,
-                sequence: received,
-                handle: received_handle,
-                bytes,
-                done,
-                ..
-            } if &capability == expected
-                && received == sequence
-                && received_handle == handle
-                && request.validates_reply(&bytes, done) =>
+            Self::ResourceChunk { capability, sequence: received, handle: received_handle, bytes, done, .. }
+                if &capability == expected
+                    && received == sequence
+                    && received_handle == handle
+                    && request.validates_reply(&bytes, done) =>
             {
                 Some(BodyChunk { bytes, done })
             }
@@ -310,18 +291,13 @@ pub fn dispatch_worker_messages(
 ) {
     while let Ok(message) = read_parent(input) {
         let delivered = match &message {
-            ParentMessage::OperationResult {
-                capability, result, ..
-            } => {
-                if matches!(result, Err(code) if code == "cancelled" || code == "deadline_exceeded")
-                {
+            ParentMessage::OperationResult { capability, result, .. } => {
+                if matches!(result, Err(code) if code == "cancelled" || code == "deadline_exceeded") {
                     interrupt(capability, WorkerInterrupt::OperationInterrupted);
                 }
                 replies.try_send(message).is_ok()
             }
-            ParentMessage::BodyChunk { .. } | ParentMessage::ResourceChunk { .. } => {
-                replies.try_send(message).is_ok()
-            }
+            ParentMessage::BodyChunk { .. } | ParentMessage::ResourceChunk { .. } => replies.try_send(message).is_ok(),
             ParentMessage::Cancel { capability } => {
                 interrupt(capability, WorkerInterrupt::Cancel);
                 true
@@ -386,8 +362,8 @@ impl ChildMessage {
             outcome => {
                 let error = outcome.err();
                 let worker_error = error.as_ref().and_then(|cause| cause.downcast_ref::<crate::WorkerError>());
-                let code = refusal.unwrap_or_else(|| {
-                    worker_error.map_or(fallback, crate::WorkerError::code).to_owned() });
+                let code =
+                    refusal.unwrap_or_else(|| worker_error.map_or(fallback, crate::WorkerError::code).to_owned());
                 Self::Failure {
                     capability: Some(capability),
                     code,
@@ -432,8 +408,9 @@ enum BinaryKind {
 pub fn encode_parent(message: &ParentMessage) -> io::Result<Vec<u8>> {
     let (capability, sequence, body_len, bytes, done) = match message {
         ParentMessage::BodyChunk { capability, sequence, body_len, bytes, done }
-        | ParentMessage::ResourceChunk { capability, sequence, body_len, bytes, done, .. } =>
-            (capability, sequence, body_len, bytes, done),
+        | ParentMessage::ResourceChunk { capability, sequence, body_len, bytes, done, .. } => {
+            (capability, sequence, body_len, bytes, done)
+        }
         _ => return encode(message),
     };
     let (kind, handle) = match message {
@@ -441,14 +418,7 @@ pub fn encode_parent(message: &ParentMessage) -> io::Result<Vec<u8>> {
         _ => (BinaryKind::BodyChunk, None),
     };
     encode_binary(
-        BinaryHeader {
-            kind,
-            capability,
-            sequence: *sequence,
-            handle,
-            body_len: *body_len,
-            done: Some(*done),
-        },
+        BinaryHeader { kind, capability, sequence: *sequence, handle, body_len: *body_len, done: Some(*done) },
         bytes,
     )
 }
@@ -523,15 +493,13 @@ pub fn read_parent<R: Read>(reader: &mut R) -> io::Result<ParentMessage> {
         read_frame(reader)?,
         |message| matches!(message, ParentMessage::ResourceChunk { .. }),
         |header, bytes| match (header.kind, header.handle, header.done) {
-            (BinaryKind::BodyChunk, None, Some(done)) => {
-                Some(ParentMessage::BodyChunk {
-                    capability: header.capability,
-                    sequence: header.sequence,
-                    body_len: header.body_len,
-                    bytes,
-                    done,
-                })
-            }
+            (BinaryKind::BodyChunk, None, Some(done)) => Some(ParentMessage::BodyChunk {
+                capability: header.capability,
+                sequence: header.sequence,
+                body_len: header.body_len,
+                bytes,
+                done,
+            }),
             (BinaryKind::ResourceChunk, Some(handle), Some(done)) if done || !bytes.is_empty() => {
                 Some(ParentMessage::ResourceChunk {
                     capability: header.capability,
@@ -574,8 +542,7 @@ fn decode_binary(mut frame: Vec<u8>) -> io::Result<(BinaryHeader<Capability>, Ve
         return Err(invalid_binary_frame());
     }
     let header_end = 5 + header_len;
-    let header: BinaryHeader<Capability> =
-        serde_json::from_slice(&frame[5..header_end]).map_err(io::Error::other)?;
+    let header: BinaryHeader<Capability> = serde_json::from_slice(&frame[5..header_end]).map_err(io::Error::other)?;
     let bytes = frame.split_off(header_end);
     if header.body_len != bytes.len() || bytes.len() > BODY_CHUNK_BYTES {
         return Err(invalid_binary_frame());
@@ -592,28 +559,22 @@ pub(crate) fn decode_child(frame: Vec<u8>) -> io::Result<ChildMessage> {
         frame,
         |message| matches!(message, ChildMessage::Resource { request: ResourceRequest::Write, .. }),
         |header, bytes| match (header.kind, header.handle, header.done) {
-            (BinaryKind::ResourceWrite, Some(handle), None) if !bytes.is_empty() => {
-                Some(ChildMessage::Resource {
-                    capability: header.capability,
-                    sequence: header.sequence,
-                    handle,
-                    request: ResourceRequest::Write,
-                    bytes,
-                })
-            }
+            (BinaryKind::ResourceWrite, Some(handle), None) if !bytes.is_empty() => Some(ChildMessage::Resource {
+                capability: header.capability,
+                sequence: header.sequence,
+                handle,
+                request: ResourceRequest::Write,
+                bytes,
+            }),
             _ => None,
         },
     )
 }
 
 pub fn write_child(writer: &mut impl Write, message: &ChildMessage) -> io::Result<()> {
-    if let ChildMessage::Resource {
-        capability,
-        sequence,
-        handle,
-        request: ResourceRequest::Write,
-        bytes,
-    } = message { if bytes.is_empty() { return Err(invalid_binary_frame());
+    if let ChildMessage::Resource { capability, sequence, handle, request: ResourceRequest::Write, bytes } = message {
+        if bytes.is_empty() {
+            return Err(invalid_binary_frame());
         }
         let header = BinaryHeader {
             kind: BinaryKind::ResourceWrite,
@@ -672,7 +633,7 @@ mod tests {
         assert_eq!(serde_json::to_value(init).unwrap(), serde_json::to_value(decoded).unwrap());
 
         let invoke = ParentMessage::Invoke {
-            capability: Capability { generation: "generation".into(), request: 1, token: "token".into(), },
+            capability: Capability { generation: "generation".into(), request: 1, token: "token".into() },
             function: "users".into(),
             input: Input {
                 url: "http://example.test".into(),
@@ -685,7 +646,9 @@ mod tests {
             },
         };
         let decoded: ParentMessage = read(&mut Cursor::new(encode(&invoke).unwrap())).unwrap();
-        let ParentMessage::Invoke { input,.. } = &decoded else { panic!("unexpected message"); };
+        let ParentMessage::Invoke { input, .. } = &decoded else {
+            panic!("unexpected message");
+        };
         assert!(input.operations.is_empty());
         assert!(serde_json::to_value(input).unwrap().get("operations").is_none());
         assert_eq!(serde_json::to_value(invoke).unwrap(), serde_json::to_value(decoded).unwrap());
@@ -701,26 +664,43 @@ mod tests {
 
     #[test]
     fn worker_routes_replies_and_interrupts_before_accepting_more_commands() {
-        let capability = Capability { generation: "g".into(), request: 1, token: "t".into(), };
+        let capability = Capability { generation: "g".into(), request: 1, token: "t".into() };
         let messages = [
-            ParentMessage::Spin { capability: capability.clone(), },
-            ParentMessage::OperationResult { capability: capability.clone(), sequence: 1, result: Err("deadline_exceeded".into()), },
-            ParentMessage::Cancel { capability: capability.clone(), },
-            ParentMessage::BodyChunk { capability: capability.clone(), sequence: 2, body_len: 1, bytes: vec![42], done: false, },
+            ParentMessage::Spin { capability: capability.clone() },
+            ParentMessage::OperationResult {
+                capability: capability.clone(),
+                sequence: 1,
+                result: Err("deadline_exceeded".into()),
+            },
+            ParentMessage::Cancel { capability: capability.clone() },
+            ParentMessage::BodyChunk {
+                capability: capability.clone(),
+                sequence: 2,
+                body_len: 1,
+                bytes: vec![42],
+                done: false,
+            },
             ParentMessage::Init {
                 abi: ABI.into(),
                 bundles: BTreeMap::new(),
                 generation: "g".into(),
                 limits: WorkerLimits::default(),
             },
-            ParentMessage::Spin { capability: capability.clone(), },
+            ParentMessage::Spin { capability: capability.clone() },
         ];
         let bytes: Vec<u8> = messages.iter().flat_map(|message| encode_parent(message).unwrap()).collect();
         let (replies, read_reply) = std::sync::mpsc::sync_channel(2);
         let events = std::cell::RefCell::new(Vec::new());
-        dispatch_worker_messages(&mut Cursor::new(bytes), &replies, |command| { assert!(matches!(command, ParentMessage::Spin {.. }));
+        dispatch_worker_messages(
+            &mut Cursor::new(bytes),
+            &replies,
+            |command| {
+                assert!(matches!(command, ParentMessage::Spin { .. }));
                 events.borrow_mut().push("spin");
-                true }, |received, reason| { assert_eq!(received, &capability);
+                true
+            },
+            |received, reason| {
+                assert_eq!(received, &capability);
                 match reason {
                     WorkerInterrupt::OperationInterrupted => {
                         assert!(read_reply.try_recv().is_err());
@@ -731,7 +711,10 @@ mod tests {
             },
         );
         assert_eq!(events.into_inner(), ["spin", "operation interrupted", "cancel"]);
-        assert_eq!(read_reply.try_recv().unwrap().operation_result(&capability, 1), Some(Err("deadline_exceeded".into())));
+        assert_eq!(
+            read_reply.try_recv().unwrap().operation_result(&capability, 1),
+            Some(Err("deadline_exceeded".into()))
+        );
         let (length, chunk) = read_reply.try_recv().unwrap().body_reply(&capability, 2, 1).unwrap();
         assert_eq!((length, chunk.bytes, chunk.done), (1, vec![42], false));
     }
@@ -756,7 +739,7 @@ mod tests {
 
     #[test]
     fn preserves_operation_error_and_capability_on_roundtrip() {
-        let capability = Capability { generation: "worker-1".into(), request: 2, token: "request-2".into(), };
+        let capability = Capability { generation: "worker-1".into(), request: 2, token: "request-2".into() };
         let message = ParentMessage::OperationResult {
             capability: capability.clone(),
             sequence: 3,
@@ -764,11 +747,7 @@ mod tests {
         };
         let decoded: ParentMessage = read(&mut Cursor::new(encode(&message).unwrap())).unwrap();
         match decoded {
-            ParentMessage::OperationResult {
-                capability: actual,
-                sequence,
-                result,
-            } => {
+            ParentMessage::OperationResult { capability: actual, sequence, result } => {
                 assert_eq!(actual, capability);
                 assert_eq!(sequence, 3);
                 assert_eq!(result.unwrap_err(), "idempotency_conflict");
@@ -780,7 +759,7 @@ mod tests {
     #[test]
     fn body_chunk_uses_bounded_binary_payload_and_rejects_malformed_length() {
         let message = ParentMessage::BodyChunk {
-            capability: Capability { generation: "worker-1".into(), request: 1, token: "token".into(), },
+            capability: Capability { generation: "worker-1".into(), request: 1, token: "token".into() },
             sequence: 1,
             body_len: BODY_CHUNK_BYTES,
             bytes: vec![0xff; BODY_CHUNK_BYTES],
@@ -790,19 +769,20 @@ mod tests {
         assert_eq!(frame[4], 0xff);
         let decoded = read_parent(&mut Cursor::new(frame)).unwrap();
         match decoded {
-            ParentMessage::BodyChunk {
-                body_len, bytes,.. } => { assert_eq!(body_len, BODY_CHUNK_BYTES);
+            ParentMessage::BodyChunk { body_len, bytes, .. } => {
+                assert_eq!(body_len, BODY_CHUNK_BYTES);
                 assert_eq!(bytes, vec![0xff; BODY_CHUNK_BYTES]);
             }
             _ => panic!("unexpected message"),
         }
         let malformed = encode_parent(&ParentMessage::BodyChunk {
-            capability: Capability { generation: "worker-1".into(), request: 1, token: "token".into(), },
+            capability: Capability { generation: "worker-1".into(), request: 1, token: "token".into() },
             sequence: 1,
             body_len: 1,
             bytes: vec![0],
             done: false,
-        }).unwrap();
+        })
+        .unwrap();
         let mut malformed = malformed;
         let header_len = u32::from_be_bytes(malformed[5..9].try_into().unwrap()) as usize;
         let header_end = 9 + header_len;
@@ -815,7 +795,7 @@ mod tests {
 
     #[test]
     fn body_chunk_may_finish_with_bytes_and_still_refuses_an_oversized_frame() {
-        let capability = Capability { generation: "worker-1".into(), request: 1, token: "token".into(), };
+        let capability = Capability { generation: "worker-1".into(), request: 1, token: "token".into() };
         let message = ParentMessage::BodyChunk {
             capability: capability.clone(),
             sequence: 4,
@@ -824,7 +804,9 @@ mod tests {
             done: true,
         };
         let decoded = read_parent(&mut Cursor::new(encode_parent(&message).unwrap())).unwrap();
-        let ParentMessage::BodyChunk { sequence, bytes, done,.. } = decoded else { panic!("unexpected message"); };
+        let ParentMessage::BodyChunk { sequence, bytes, done, .. } = decoded else {
+            panic!("unexpected message");
+        };
         assert_eq!(sequence, 4);
         assert_eq!(bytes, [1, 2, 3]);
         assert!(done);
@@ -835,12 +817,14 @@ mod tests {
                 body_len: BODY_CHUNK_BYTES + 1,
                 bytes: vec![0; BODY_CHUNK_BYTES + 1],
                 done: true,
-            }).is_err());
+            })
+            .is_err()
+        );
     }
 
     #[test]
     fn resource_final_chunk_carries_bytes_and_handle_in_a_binary_frame() {
-        let capability = Capability { generation: "worker-1".into(), request: 1, token: "token".into(), };
+        let capability = Capability { generation: "worker-1".into(), request: 1, token: "token".into() };
         let message = ParentMessage::ResourceChunk {
             capability: capability.clone(),
             sequence: 2,
@@ -853,14 +837,9 @@ mod tests {
         assert_eq!(frame[4], 0xff);
         assert_eq!(&frame[frame.len() - 3..], &[0, 0xff, 0x80]);
         let decoded = read_parent(&mut Cursor::new(frame)).unwrap();
-        let ParentMessage::ResourceChunk {
-            capability: received,
-            sequence,
-            handle,
-            body_len,
-            bytes,
-            done,
-        } = decoded else { panic!("unexpected message");
+        let ParentMessage::ResourceChunk { capability: received, sequence, handle, body_len, bytes, done } = decoded
+        else {
+            panic!("unexpected message");
         };
         assert_eq!((received, sequence, handle, body_len), (capability, 2, 7, 3));
         assert_eq!(bytes, [0, 0xff, 0x80]);
@@ -870,7 +849,7 @@ mod tests {
 
     #[test]
     fn worker_writes_use_the_binary_transport_and_obey_the_chunk_limit() {
-        let capability = Capability { generation: "worker-1".into(), request: 1, token: "token".into(), };
+        let capability = Capability { generation: "worker-1".into(), request: 1, token: "token".into() };
         let bytes = vec![0xff; BODY_CHUNK_BYTES];
         let message = |bytes| ChildMessage::Resource {
             capability: capability.clone(),
@@ -891,7 +870,9 @@ mod tests {
             handle: 7,
             request: ResourceRequest::Write,
             bytes: received_bytes,
-        } = read_child(&mut Cursor::new(frame)).unwrap() else { panic!("unexpected message");
+        } = read_child(&mut Cursor::new(frame)).unwrap()
+        else {
+            panic!("unexpected message");
         };
         assert_eq!(received, capability);
         assert_eq!(received_bytes, bytes);

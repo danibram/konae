@@ -19,10 +19,7 @@ pub(crate) async fn public_asset(
         || !installation::app_catalog::enabled(state)
         || !state.app_recovery.dormant(&app.id)
         || !build::public_static(app)
-        || headers
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .and_then(|s| s.split(':').next())
+        || headers.get(header::HOST).and_then(|h| h.to_str().ok()).and_then(|s| s.split(':').next())
             != Some(app.hostname.as_str())
     {
         return Ok(None);
@@ -35,23 +32,16 @@ pub(crate) async fn public_asset(
     }
     let candidates = artifact::candidates(path, artifact::routing(&app.manifest));
     let navigation = is_document_navigation(headers);
-    if candidates
-        .iter()
-        .any(|name| !crate::safe_relative_path(name))
+    if candidates.iter().any(|name| !crate::safe_relative_path(name))
         || !candidates.iter().any(|name| supported(name))
-        || (navigation
-            && headers.contains_key(header::COOKIE)
-            && candidates.iter().any(|name| is_html_file(name)))
+        || (navigation && headers.contains_key(header::COOKIE) && candidates.iter().any(|name| is_html_file(name)))
     {
         return Ok(None);
     }
 
     let _guard = crate::AppLock::Serving.acquire(state, &app.id, false).await;
     let Some(_permits) = state.guards.asset_permit(&app.id).await else {
-        return Ok(Some(crate::error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Asset capacity reached.",
-        )));
+        return Ok(Some(crate::error(StatusCode::SERVICE_UNAVAILABLE, "Asset capacity reached.")));
     };
     let Some(file) = build::public_file(state, app, candidates).await? else {
         return Ok(None);
@@ -81,9 +71,7 @@ pub(crate) async fn public_asset(
         && let Some(size) = file.size
     {
         let mut response = cache.respond(headers, Vec::new(), &file.path);
-        response
-            .headers_mut()
-            .insert(header::CONTENT_LENGTH, size.into());
+        response.headers_mut().insert(header::CONTENT_LENGTH, size.into());
         response
     } else {
         cache.respond(headers, file.read().await?, &file.path)
@@ -96,18 +84,11 @@ pub(crate) async fn public_asset(
     } else if html && navigation && !super::serving::prefetch(headers) {
         state.pending_views.record(state, &app.id, file.path);
     }
-    response
-        .extensions_mut()
-        .insert(crate::security::PublicationHeaders::from_deployment(
-            state, app,
-        ));
+    response.extensions_mut().insert(crate::security::PublicationHeaders::from_deployment(state, app));
     Ok(Some(response))
 }
 
 fn supported(name: &str) -> bool {
     is_html_file(name)
-        || matches!(
-            name.rsplit_once('.').map(|(_, ext)| ext),
-            Some("css" | "js" | "png" | "jpg" | "webp" | "woff2")
-        )
+        || matches!(name.rsplit_once('.').map(|(_, ext)| ext), Some("css" | "js" | "png" | "jpg" | "webp" | "woff2"))
 }

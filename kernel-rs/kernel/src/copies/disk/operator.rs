@@ -33,9 +33,7 @@ pub(crate) async fn command(installation: &Installation) -> Result<()> {
     }
     let _lock = file_store::hold_kernel_lock(root)?;
     match words.as_slice() {
-        ["to-disk", dir, scope] => {
-            migrate(&startup, installation, Path::new(dir), Some(scope)).await?
-        }
+        ["to-disk", dir, scope] => migrate(&startup, installation, Path::new(dir), Some(scope)).await?,
         ["stage-s3", dir] => match StorageConfig::from_env()? {
             Some(config) => stage_bucket(root, installation, &config, Path::new(dir)).await?,
             None => migrate(&startup, installation, Path::new(dir), None).await?,
@@ -50,20 +48,11 @@ pub(crate) async fn command(installation: &Installation) -> Result<()> {
             println!("{id}");
         }
         ["inspect", id, point] => inspect(installation, id, point).await?,
-        ["extract", id, point, folder] => {
-            extract(installation, id, point, Path::new(folder)).await?
-        }
+        ["extract", id, point, folder] => extract(installation, id, point, Path::new(folder)).await?,
         ["points", id] => {
             let c = Config::read()?;
             let source = c.source(id)?;
-            println!(
-                "{}",
-                json!(
-                    Repository::new(&source, id, &c.remote.key)?
-                        .points()
-                        .await?
-                )
-            );
+            println!("{}", json!(Repository::new(&source, id, &c.remote.key)?.points().await?));
         }
         ["sync"] => {
             ensure!(recovery::hold(root).is_none(), "Reconcile before syncing.");
@@ -89,10 +78,7 @@ pub(crate) async fn command(installation: &Installation) -> Result<()> {
 }
 
 fn validate(stage: &Path, installation: &Installation) -> Result<()> {
-    ensure!(
-        crate::installation::database::path(stage).is_file(),
-        "Missing installation database."
-    );
+    ensure!(crate::installation::database::path(stage).is_file(), "Missing installation database.");
     check_databases(stage, installation)?;
     validation::check_restored_cut(stage, installation, &Default::default())
 }
@@ -111,8 +97,11 @@ fn close_databases(stage: &Path) -> Result<()> {
     }
     for path in databases.iter().filter(|path| path.is_file()) {
         Connection::open(path)?.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
-        ensure!(!konae_backup::sqlite_files::sidecars(path).any(|file| file.exists()),
-            "Another process has {} open.", path.display());
+        ensure!(
+            !konae_backup::sqlite_files::sidecars(path).any(|file| file.exists()),
+            "Another process has {} open.",
+            path.display()
+        );
     }
     Ok(())
 }
@@ -149,9 +138,13 @@ fn clear_remote_bindings(stage: &Path, purpose: Purpose) -> Result<()> {
     if purpose == Purpose::ServeFromDisk {
         crate::app_data::clear_existing_tables(&tx, &["source_versions"])?;
         if crate::exact_table_exists(&tx, "installation_deleted_projects")?
-            && crate::exact_table_exists(&tx, "installation_app_import_backups")? {
-            tx.execute("DELETE FROM installation_app_import_backups
-                        WHERE app_id IN (SELECT app FROM installation_deleted_projects)", [])?;
+            && crate::exact_table_exists(&tx, "installation_app_import_backups")?
+        {
+            tx.execute(
+                "DELETE FROM installation_app_import_backups
+                        WHERE app_id IN (SELECT app FROM installation_deleted_projects)",
+                [],
+            )?;
         }
     }
     tx.commit()?;
@@ -161,17 +154,11 @@ fn clear_remote_bindings(stage: &Path, purpose: Purpose) -> Result<()> {
 fn open_destination(root: &Path, destination: &Path) -> Result<(file_store::StoppedVolume, PathBuf, Staging)> {
     let resolved = blocks::resolve_existing_ancestors(&std::path::absolute(destination)?)?;
     let origin = root.canonicalize()?;
-    ensure!(
-        !resolved.starts_with(&origin) && !origin.starts_with(&resolved),
-        "Use a separate destination."
-    );
+    ensure!(!resolved.starts_with(&origin) && !origin.starts_with(&resolved), "Use a separate destination.");
     let target = file_store::hold_while_stopped(destination, "storage-migrate")?;
     ensure_empty(destination)?;
     let dest = destination.canonicalize()?;
-    ensure!(
-        !dest.starts_with(&origin) && !origin.starts_with(&dest),
-        "Use a separate destination."
-    );
+    ensure!(!dest.starts_with(&origin) && !origin.starts_with(&dest), "Use a separate destination.");
     let stage = Staging(dest.join(format!(".restore-{}", uuid::Uuid::new_v4())));
     Ok((target, dest, stage))
 }
@@ -179,7 +166,10 @@ fn open_destination(root: &Path, destination: &Path) -> Result<(file_store::Stop
 /// Stages an installation whose bucket is on layout 1. It reads the bucket
 /// and never writes to it.
 async fn stage_bucket(
-    root: &Path, installation: &Installation, config: &StorageConfig, destination: &Path,
+    root: &Path,
+    installation: &Installation,
+    config: &StorageConfig,
+    destination: &Path,
 ) -> Result<()> {
     use konae_backup::database_log::BucketLayout;
     match crate::app_recovery::storage::enrolled_layout(root)? {
@@ -187,8 +177,10 @@ async fn stage_bucket(
         Some(BucketLayout::V2) => bail!("This installation is already on layout 2. There is nothing to stage."),
         _ => bail!("Expected a confirmed S3 installation without bootstrap. Start Konae on this volume first."),
     }
-    ensure!(!config.moved().await?,
-        "This installation already moved to one folder per app. To convert this volume again, first delete installation/ and apps/ from the bucket.");
+    ensure!(
+        !config.moved().await?,
+        "This installation already moved to one folder per app. To convert this volume again, first delete installation/ and apps/ from the bucket."
+    );
     crate::app_recovery::storage::validate_admission(root, Some(config))?;
     ensure!(recovery::hold(root).is_none(), "Reconcile the source before migration.");
     let (_target, dest, stage) = open_destination(root, destination)?;
@@ -204,10 +196,13 @@ async fn stage_bucket(
     install_stage(stage, &dest)?;
     validation::check_materialized(&dest, &manifest.files)?;
     let deleted = deleted_projects::names(&layout::apps(&deleted_projects::volume(&dest)))?.len();
-    println!("{}", json!({"repository":null,"files":manifest.files.len(),
+    println!(
+        "{}",
+        json!({"repository":null,"files":manifest.files.len(),
         "openedApps":conversion.apps().len() - deleted,"deletedApps":deleted,
         "skippedProjects":deleted_projects::skipped(&dest)?,
-        "localOnly":local.carried,"leftBehind":local.left_behind}));
+        "localOnly":local.carried,"leftBehind":local.left_behind})
+    );
     Ok(())
 }
 
@@ -221,53 +216,31 @@ async fn migrate(
     let storage = StorageConfig::from_env()?;
     let target = match to_disk {
         Some(scope) => {
-            let remote = storage
-                .as_ref()
-                .context("Use the existing synchronous storage settings.")?;
+            let remote = storage.as_ref().context("Use the existing synchronous storage settings.")?;
             ensure!(
                 !remote.bootstrap && root.join(".s3-storage-enrollment").is_file(),
                 "Expected a confirmed S3 installation without bootstrap."
             );
-            ensure!(
-                matches!(scope, "databases" | "assets" | "all"),
-                "Expected databases, assets or all."
-            );
-            Some(Config {
-                remote: remote.clone(),
-                scope: scope.into(),
-                interval: 60,
-            })
+            ensure!(matches!(scope, "databases" | "assets" | "all"), "Expected databases, assets or all.");
+            Some(Config { remote: remote.clone(), scope: scope.into(), interval: 60 })
         }
         None => {
             Config::read()?.check(root)?;
             None
         }
     };
-    ensure!(
-        recovery::hold(root).is_none(),
-        "Reconcile the source before migration."
-    );
+    ensure!(recovery::hold(root).is_none(), "Reconcile the source before migration.");
     let (_target, dest, stage) = open_destination(root, destination)?;
-    let state = crate::state_from_env(
-        startup,
-        installation.clone(),
-        &crate::operator::mail_key(root)?,
-        Vec::new(),
-        None,
-    )
-    .await?
-    .0;
+    let state =
+        crate::state_from_env(startup, installation.clone(), &crate::operator::mail_key(root)?, Vec::new(), None)
+            .await?
+            .0;
     let mut handles = Vec::new();
     let mut heads = Vec::new();
     if let Some(remote) = &storage {
         let apps = crate::app_recovery::storage::confirmed_apps_for_copy(root)?;
         for id in &apps {
-            handles.push(
-                state
-                    .open_app(id)
-                    .await?
-                    .context("Missing app enrollment.")?,
-            );
+            handles.push(state.open_app(id).await?.context("Missing app enrollment.")?);
             state.app_recovery.verify_available(id).await?;
         }
         let stores = std::iter::once(Store::Installation).chain(apps.iter().flat_map(|app| Store::of_app(app)));
@@ -284,20 +257,11 @@ async fn migrate(
         .await?;
     }
     crate::private_dir_builder().create(&stage.0)?;
-    let (_, files) = cut::stage_with_storage(
-        &state,
-        &stage.0,
-        &HashMap::new(),
-        &mut cut::SourceCache::default(),
-        None,
-        true,
-    )
-    .await?;
+    let (_, files) =
+        cut::stage_with_storage(&state, &stage.0, &HashMap::new(), &mut cut::SourceCache::default(), None, true)
+            .await?;
     for file in files {
-        ensure!(
-            checksum_file(&stage.0.join(&file.path))? == (file.size, file.digest),
-            "Incorrect staged blob."
-        );
+        ensure!(checksum_file(&stage.0.join(&file.path))? == (file.size, file.digest), "Incorrect staged blob.");
     }
 
     if let Some(remote) = storage {
@@ -328,19 +292,12 @@ async fn migrate(
             "An S3 writer or its data changed during migration. Keep the source offline and stage again."
         );
     }
-    let _grant = if target.is_some() {
-        Some(authority::lock(&dest)?)
-    } else {
-        None
-    };
+    let _grant = if target.is_some() { Some(authority::lock(&dest)?) } else { None };
     let repository = if let Some(c) = &target {
         let id = uuid::Uuid::new_v4().simple().to_string();
         authority::initialize(&dest, c, &id)?;
         if c.scope == "all" {
-            authority::capture(
-                &stage.0,
-                &authority::position(&authority::check(&dest, c, &id)?),
-            )?;
+            authority::capture(&stage.0, &authority::position(&authority::check(&dest, c, &id)?))?;
         }
         Some(id)
     } else {
@@ -356,19 +313,13 @@ async fn migrate(
     }
     install_stage(stage, &dest)?;
     validation::check_materialized(&dest, &manifest.files)?;
-    println!(
-        "{}",
-        json!({"repository":repository,"files":manifest.files.len(),"openedApps":handles.len()})
-    );
+    println!("{}", json!({"repository":repository,"files":manifest.files.len(),"openedApps":handles.len()}));
     Ok(())
 }
 
 async fn restore(root: &Path, installation: &Installation, id: &str, point: &str) -> Result<()> {
     let c = Config::read()?;
-    ensure!(
-        c.scope == "all",
-        "Partial points cannot restore an installation."
-    );
+    ensure!(c.scope == "all", "Partial points cannot restore an installation.");
     ensure_empty(root)?;
     let source = c.source(id)?;
     let repo = Repository::new(&source, id, &c.remote.key)?;
@@ -424,18 +375,15 @@ async fn bootstrap(startup: &crate::Startup, installation: &Installation) -> Res
     use crate::app_recovery::storage;
     let root = &startup.data_root;
     let _lock = file_store::hold_while_stopped(root, "storage-migrate to-s3")?;
-    let config =
-        StorageConfig::from_env()?.context("Set the new synchronous storage configuration.")?;
+    let config = StorageConfig::from_env()?.context("Set the new synchronous storage configuration.")?;
     ensure!(config.bootstrap, "Use KONAE_STORAGE_BOOTSTRAP=1 to create the installation in the bucket.");
     let receipt = root.join(RETURN);
-    let manifest: Manifest = serde_json::from_slice(
-        &fs::read(&receipt).context("Use a new storage-migrate stage-s3 destination.")?,
-    )?;
+    let manifest: Manifest =
+        serde_json::from_slice(&fs::read(&receipt).context("Use a new storage-migrate stage-s3 destination.")?)?;
     refuse_other_stages(root, RETURN)?;
     let enrolled = storage::enrolled_layout(root)?.is_some();
     if config.repository(Store::Installation)?.has_head().await? {
-        ensure!(enrolled,
-            "The bucket already holds an installation. Start Konae on an empty volume to recover it.");
+        ensure!(enrolled, "The bucket already holds an installation. Start Konae on an empty volume to recover it.");
         return finish_bootstrap(root, &config, &receipt).await;
     }
     ensure!(!enrolled && !root.join(MARKER).try_exists()?, RESTAGE);
@@ -443,7 +391,9 @@ async fn bootstrap(startup: &crate::Startup, installation: &Installation) -> Res
     validate(root, installation)?;
     let staged = layout_conversion::Conversion::read(&Connection::open(crate::installation::database::path(root))?)?;
     if staged.as_ref().is_some_and(|conversion| !conversion.is_in(&config.s3)) {
-        eprintln!("Warning: stage-s3 read another bucket, so to-s3 does not check whether the installation wrote to it since.");
+        eprintln!(
+            "Warning: stage-s3 read another bucket, so to-s3 does not check whether the installation wrote to it since."
+        );
     }
     let conversion = staged.filter(|conversion| conversion.is_in(&config.s3));
     if let Some(conversion) = &conversion {
@@ -455,7 +405,11 @@ async fn bootstrap(startup: &crate::Startup, installation: &Installation) -> Res
     deleted_projects::store(&config, root).await?;
     saved_sources::store(&config, root).await?;
     crate::import::seal_local_backups(
-        &config.repository(Store::Installation)?, root, &[root, &deleted_projects::volume(root)]).await?;
+        &config.repository(Store::Installation)?,
+        root,
+        &[root, &deleted_projects::volume(root)],
+    )
+    .await?;
     let state = crate::server::enroll_staged_apps(startup, installation.clone(), &config).await?;
     for app in storage::confirmed_apps_for_copy(root)? {
         state.app_recovery.verify_available(&app).await?;
@@ -545,18 +499,11 @@ async fn activate_disk(root: &Path, installation: &Installation) -> Result<()> {
     manifest.files.retain(|file| scope.allows(&file.path));
     let source = c.source(&id)?;
     let repo = Repository::new(&source, &id, &c.remote.key)?;
-    let stats = repo
-        .publish(root, &manifest, &scope, DEFAULT_PAGES, &HashMap::new())
-        .await?;
+    let stats = repo.publish(root, &manifest, &scope, DEFAULT_PAGES, &HashMap::new()).await?;
     let point = repo.open(&manifest.copy_id, &scope).await?;
     clean_staging(root)?;
-    crate::private_dir_builder()
-        .recursive(true)
-        .create(root.join(".disk-staging"))?;
-    let check = Staging(
-        root.join(".disk-staging")
-            .join(uuid::Uuid::new_v4().to_string()),
-    );
+    crate::private_dir_builder().recursive(true).create(root.join(".disk-staging"))?;
+    let check = Staging(root.join(".disk-staging").join(uuid::Uuid::new_v4().to_string()));
     let result = repo.restore(&point, &check.0).await;
     point.close().await?;
     result?;

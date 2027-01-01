@@ -23,9 +23,11 @@ fn references(db: &Connection) -> Result<Vec<(String, String)>> {
     let mut references = Vec::new();
     for (table, query) in [
         ("source_versions", "SELECT project,reference FROM source_versions"),
-        ("installation_deleted_projects",
+        (
+            "installation_deleted_projects",
             "SELECT project,draft_source FROM installation_deleted_projects WHERE draft_source IS NOT NULL
-             UNION SELECT project,released_source FROM installation_deleted_projects WHERE released_source IS NOT NULL"),
+             UNION SELECT project,released_source FROM installation_deleted_projects WHERE released_source IS NOT NULL",
+        ),
     ] {
         if crate::exact_table_exists(db, table)? {
             references.extend(crate::query_rows(db, query, [], |row| Ok((row.get(0)?, row.get(1)?)))?);
@@ -49,8 +51,10 @@ pub(crate) async fn store(config: &StorageConfig, root: &Path) -> Result<()> {
     }
     for (project, reference) in references(&Connection::open(super::database::path(root))?)? {
         let bytes = fs::read(folder(root).join(&project).join(&reference))?;
-        ensure!(config.sources(&project)?.put_source_object(&bytes).await? == reference,
-            "Source {reference} of project {project} changed in the stage.");
+        ensure!(
+            config.sources(&project)?.put_source_object(&bytes).await? == reference,
+            "Source {reference} of project {project} changed in the stage."
+        );
     }
     Ok(())
 }

@@ -14,10 +14,7 @@ pub(super) struct Console {
 }
 
 impl Console {
-    pub(super) async fn next(
-        &mut self,
-        reader: &mut (impl AsyncBufRead + Unpin),
-    ) -> Result<Option<Value>> {
+    pub(super) async fn next(&mut self, reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Option<Value>> {
         loop {
             let buffer = reader.fill_buf().await?;
             if buffer.is_empty() {
@@ -41,7 +38,8 @@ impl Console {
         self.seq += 1;
         ensure!(
             message["v"] == 1 && message["seq"] == self.seq && self.result.is_none(),
-            "The CLI JSONL sequence is invalid.");
+            "The CLI JSONL sequence is invalid."
+        );
         let id = string(&message, "buildId", 128)?;
         ensure!(self.id.get_or_insert_with(|| id.to_owned()) == id, "The CLI changed its build ID.");
         let event = match message["kind"].as_str() {
@@ -59,8 +57,8 @@ impl Console {
                     "severity":string(&message, "severity", 16)?,
                     "message":string(&message, "message", 4096)?,
                 });
-                if let Some(path) = message["path"]
-.as_str().filter(|path| crate::sources::holds(path)) { event["path"] = json!(path);
+                if let Some(path) = message["path"].as_str().filter(|path| crate::sources::holds(path)) {
+                    event["path"] = json!(path);
                     for field in ["line", "column"] {
                         if let Some(value) = message[field].as_u64().filter(|value| *value > 0) {
                             event[field] = json!(value);
@@ -93,10 +91,7 @@ impl Console {
 }
 
 pub(super) fn string<'a>(message: &'a Value, field: &str, max: usize) -> Result<&'a str> {
-    message[field]
-        .as_str()
-        .filter(|value| value.len() <= max)
-        .with_context(|| format!("Invalid CLI field {field}."))
+    message[field].as_str().filter(|value| value.len() <= max).with_context(|| format!("Invalid CLI field {field}."))
 }
 #[cfg(test)]
 mod tests {
