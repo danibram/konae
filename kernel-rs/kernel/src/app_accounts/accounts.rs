@@ -234,8 +234,7 @@ async fn deliver_challenge(
                 })
             })
             .await?;
-            let worker = queue.clone();
-            let issued = blocking(move || {
+            blocking(move || {
                 let outbox = queue.outbox(
                     &delivery.scope,
                     delivery.creator.as_deref(),
@@ -243,11 +242,11 @@ async fn deliver_challenge(
                     delivery.inviter.as_deref(),
                     &delivery.page,
                 );
-                issue(Some(&outbox))
+                let issued = issue(Some(&outbox));
+                queue.wake();
+                issued
             })
-            .await?;
-            worker.wake();
-            Ok(issued)
+            .await
         }
         Outbox::Direct(mail) => {
             let issued = blocking(move || issue(None)).await?;

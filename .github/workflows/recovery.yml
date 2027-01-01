@@ -226,12 +226,26 @@ jobs:
         if: matrix.shard == 'b'
         run: |
           scripts/ci-test.sh backup 2 snapshot::tests::
-          scripts/ci-test.sh kernel 6 --test-threads=1 \
+          scripts/ci-test.sh kernel 20 --test-threads=1 \
             dispatcher_gives_a_ready_app_a_turn_while_another_app_is_saturated \
             direct_upgrade_backfill_schedules_an_overdue_legacy_call \
             test_calls_are_captured_across_restart_and_replies_run_then_once \
             a_pending_job_survives_a_restart_and_a_restarted_worker_does_not_send_twice \
             a_restarted_smtp_worker_keeps_an_expired_inflight_notice_uncertain \
+            mail_deadlines_match_job_and_receipt_eligibility \
+            empty_and_finished_mail_have_no_deadline \
+            a_refused_sender_adds_a_deadline_even_without_mail \
+            idle_mail_waits_for_a_committed_job \
+            the_mail_worker_retries_at_the_stored_time_without_a_wake \
+            the_mail_worker_revisits_protected_scopes_without_a_wake \
+            a_delivery_webhook_wakes_the_idle_worker_to_update_the_app \
+            a_test_kernel_sends_mail_that_another_process_queued \
+            the_mail_worker_tries_again_after_a_failed_pass \
+            the_mail_worker_waits_for_the_next_deadline_or_a_wake \
+            mail_leaves_when_its_commit_lands_but_reports_an_error \
+            mail_leaves_when_an_account_request_stores_it_and_then_fails \
+            a_repeated_notice_wakes_the_worker_for_mail_already_stored \
+            a_repeated_delivery_event_wakes_the_worker_to_update_the_app \
             an_unavailable_runner_still_uses_the_minute_once_across_a_restart
       - name: Restore 129 apps from separate v3 streams within the writer pause limit
         if: matrix.shard == 'e'
