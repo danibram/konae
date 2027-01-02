@@ -176,9 +176,9 @@ export function Radio({ label, className, ...props }: Omit<ComponentProps<"input
   return <label className={classes("ui-check ui-radio", className)}><input {...props} type="radio" /><span>{label}</span></label>;
 }
 
-export function Segmented<T extends string | number>({ value, onChange, options, label }: { value: T; onChange: (next: T) => void; options: { value: T; label: string }[]; label: string }) {
+export function Segmented<T extends string | number>({ value, onChange, options, label, disabled }: { disabled?: boolean; value: T; onChange: (next: T) => void; options: { value: T; label: string }[]; label: string }) {
   return <div role="radiogroup" aria-label={label} className="ui-segmented">
-    {options.map((option) => <button key={option.value} type="button" role="radio" aria-checked={option.value === value} onClick={() => onChange(option.value)}>{option.label}</button>)}
+    {options.map((option) => <button key={option.value} type="button" role="radio" disabled={disabled} aria-checked={option.value === value} onClick={() => onChange(option.value)}>{option.label}</button>)}
   </div>;
 }
 

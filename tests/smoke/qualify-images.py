@@ -9,12 +9,13 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
+TRIALS_PER_SCALE = 5
 
 
 def measure(work, name, test, binary, *args):
     path = work / (name + ".json")
     placement = ["--isolate-cpus"] if test == "operating-capacity.py" else []
-    proc = subprocess.run([sys.executable, HERE / "with-minio.py", *placement, sys.executable, HERE / test,
+    proc = subprocess.run([sys.executable, HERE / "with-rustfs.py", *placement, sys.executable, HERE / test,
                            binary, *args, "--report", path])
     report = json.loads(path.read_text()) if path.exists() else {}
     if proc.returncode:
@@ -45,7 +46,7 @@ def release_failures(report):
         failures.append("a capacity run failed or its load generator was late")
     if any("neighborIdle" in run["budgetFailures"] for run in valid["capacity"]):
         failures.append("the idle latency reached 10 ms")
-    if not valid["capacity"] or len(valid["baseline"]) < 3:
+    if len(valid["capacity"]) < TRIALS_PER_SCALE or len(valid["baseline"]) < 3:
         return [*failures, "too few valid runs to compare"]
     report["latency"] = compare_latency(valid["capacity"], valid["baseline"])
     return failures + [f"{label} is {row['change']:.1%} worse than the reference"
@@ -74,7 +75,7 @@ def qualify(work, upgrade, architecture, release=False, reference=None):
               "traffic": measure(work, "traffic", "traffic-restart.py", binaries["candidate"], "--cycles", "30"),
               "capacity": [], "baseline": [], "inconclusive": []}
     for size in ((1,) if release else (1, 100, 1000)):
-        for index in range(5):
+        for index in range(TRIALS_PER_SCALE):
             for role in (list(binaries) if index % 2 == 0 else list(reversed(binaries))):
                 for attempt in range(2):
                     run = measure(work, f"{role}-{size}-{index}-{attempt}", "operating-capacity.py",

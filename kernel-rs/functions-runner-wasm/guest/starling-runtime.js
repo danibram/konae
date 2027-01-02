@@ -59,6 +59,7 @@ function scheduleTimer(name, callback, delay, ...args) {
 }
 
 function clearAllTimers() {
+  if (!timerRecords.size) return;
   for (const [handle, record] of timerRecords) nativeTimers[record.clear](handle);
   timerRecords.clear();
 }
@@ -131,8 +132,7 @@ Math.random = () => {
   return (high * 67108864 + low) / 9007199254740992;
 };
 
-let bufferedResponse;
-let requestFromHost;
+const webHost = {};
 const runtime = dispatch(opWorkerCall, () => {
   const [bytes, done] = opWorkerBodyRead();
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -145,28 +145,25 @@ const runtime = dispatch(opWorkerCall, () => {
   },
   close: opWorkerResourceClose,
   write: opWorkerResourceWrite,
-}, response => bufferedResponse?.(response), (...args) => requestFromHost(...args));
+}, webHost, () => {
+  handlingRequest = false;
+  clearAllTimers();
+  running = false;
+});
 
-export function hostRuntime(app, readBufferedResponse, fromHost) {
-  bufferedResponse = readBufferedResponse;
-  requestFromHost = fromHost;
+export function hostRuntime(app, host) {
+  Object.assign(webHost, host);
   return {
-    async handle(input, limit) {
+    handle(input, limit, deliver) {
       running = true;
       requestGeneration++;
       randomState = 0;
       if (typeof app.handle !== 'function') {
         opWorkerFailure('function_handle_missing');
-        throw new Error('The bundle must export handle');
+        return Promise.reject(new Error('The bundle must export handle'));
       }
       handlingRequest = true;
-      try {
-        return await runtime.invoke(app.handle, input, limit);
-      } finally {
-        handlingRequest = false;
-        clearAllTimers();
-        running = false;
-      }
+      return runtime.invoke(app.handle, input, limit, deliver);
     },
     spin() { while (true) {} },
   };

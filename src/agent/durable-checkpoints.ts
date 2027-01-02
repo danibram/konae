@@ -1,6 +1,5 @@
 import { encodeBase64, sha256Hex } from "../lib/bytes";
-import { sourceBytes } from "../lib/source-files";
-import type { SourceFiles } from "../lib/source-files";
+import { isEncoded, sourceBytes, type SourceFiles } from "../lib/source-files";
 import type { DurableCheckpoint, DurableCheckpointDraft } from "./durable-storage";
 
 export const DURABLE_CHECKPOINT_FORMAT = 1;
@@ -84,10 +83,10 @@ export async function createCheckpointDraft(input: CheckpointInput): Promise<Dur
 async function encodeFiles(prefix: string, files: CheckpointFiles, blobs: Array<{ key: string; bytes: Uint8Array }>) {
   const manifest: Record<string, { encoding: "utf8" | "base64"; digest: string; byteLength: number; blobKey: string }> = Object.create(null);
   for (const path of Object.keys(files.files).sort()) {
-    const bytes = sourceBytes(files, path as never);
+    const bytes = sourceBytes(files, path);
     const key = `${prefix}:${path}`;
     blobs.push({ key, bytes });
-    manifest[path] = { encoding: files.encodings?.[path as never] === "base64" ? "base64" : "utf8", digest: await sha256Hex(bytes), byteLength: bytes.byteLength, blobKey: key };
+    manifest[path] = { encoding: isEncoded(files, path) ? "base64" : "utf8", digest: await sha256Hex(bytes), byteLength: bytes.byteLength, blobKey: key };
   }
   return { manifest, encodings: files.encodings ?? {} };
 }
@@ -155,8 +154,8 @@ async function sameFiles(left: CheckpointFiles, right: CheckpointFiles) {
   const rightPaths = Object.keys(right.files).sort();
   if (JSON.stringify(leftPaths) !== JSON.stringify(rightPaths)) return false;
   for (const path of leftPaths) {
-    if ((left.encodings?.[path as never] === "base64") !== (right.encodings?.[path as never] === "base64")) return false;
-    if (await sha256Hex(sourceBytes(left, path as never)) !== await sha256Hex(sourceBytes(right, path as never))) return false;
+    if (isEncoded(left, path) !== isEncoded(right, path)) return false;
+    if (await sha256Hex(sourceBytes(left, path)) !== await sha256Hex(sourceBytes(right, path))) return false;
   }
   return true;
 }

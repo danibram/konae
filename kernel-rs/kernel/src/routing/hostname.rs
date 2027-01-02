@@ -1,6 +1,5 @@
-
 use super::records;
-use crate::refusal::{refuse, Refusal};
+use crate::refusal::{Refusal, refuse};
 use crate::*;
 use axum::middleware::Next;
 use std::collections::HashSet;
@@ -23,28 +22,39 @@ pub fn check_name(raw: &str, suffix: &str) -> std::result::Result<String, Refusa
         return Err(refuse("hostname.missing", format!("Name the new hostname, such as notes or notes.{suffix}.")));
     }
     if label.contains('.') {
-        return Err(refuse("hostname.outside-suffix", format!(
-            "{name} is not one name under this installation's app suffix {suffix}. Name one label, such as notes, or add a hostname outside the suffix with domain_set."
-        )));
+        return Err(refuse(
+            "hostname.outside-suffix",
+            format!(
+                "{name} is not one name under this installation's app suffix {suffix}. Name one label, such as notes, or add a hostname outside the suffix with domain_set."
+            ),
+        ));
     }
     if !super::address::is_dns_label(label) {
-        return Err(refuse("hostname.name-invalid", format!(
-            "{label} is not a valid name. Use letters, digits and hyphens, 1 to 63 characters, that do not start or end with a hyphen."
-        )));
+        return Err(refuse(
+            "hostname.name-invalid",
+            format!(
+                "{label} is not a valid name. Use letters, digits and hyphens, 1 to 63 characters, that do not start or end with a hyphen."
+            ),
+        ));
     }
     Ok(format!("{label}.{suffix}"))
 }
 
 pub fn check_free(hostname: &str, installation_host: bool, taken: bool) -> std::result::Result<(), Refusal> {
     if installation_host {
-        return Err(refuse("hostname.installation-host", format!("{hostname} is this installation's own host. Choose another name.")));
+        return Err(refuse(
+            "hostname.installation-host",
+            format!("{hostname} is this installation's own host. Choose another name."),
+        ));
     }
     if taken {
-        return Err(refuse("hostname.taken", format!("{hostname} is another app's address on this installation. Choose another name.")));
+        return Err(refuse(
+            "hostname.taken",
+            format!("{hostname} is another app's address on this installation. Choose another name."),
+        ));
     }
     Ok(())
 }
-
 
 type Index = HashMap<String, String>;
 static RECORDS: records::Store<Record, Index> = records::Store::new(RECORD_FILE, load_index, update_index);
@@ -161,7 +171,8 @@ pub async fn choose(state: &AppState, slug: &str, id: &str) -> (String, Taking) 
     loop {
         let name = names.next().unwrap_or_else(|| {
             let code = Uuid::new_v4().simple().to_string();
-            format!("{}-{}.{}", stem(slug), &code[..6], state.host_suffix) });
+            format!("{}-{}.{}", stem(slug), &code[..6], state.host_suffix)
+        });
         let Some(taking) = take(state, &name) else { continue };
         if free_for(state, &name, id).await {
             return (name, taking);
@@ -174,10 +185,18 @@ pub async fn forget(state: &AppState, id: &str) -> Result<()> {
     write_record(state, id, &Record::default()).await
 }
 
-
-pub async fn admin_call(state: &AppState, deployment: &Deployment, name: &str, a: &Value, can_read: bool) -> Result<Value> {
+pub async fn admin_call(
+    state: &AppState,
+    deployment: &Deployment,
+    name: &str,
+    a: &Value,
+    can_read: bool,
+) -> Result<Value> {
     match name {
-        "hostname_set" => set_expected(state, &deployment.id, a["name"].as_str().unwrap_or_default(), a.get("expected"), can_read).await,
+        "hostname_set" => {
+            set_expected(state, &deployment.id, a["name"].as_str().unwrap_or_default(), a.get("expected"), can_read)
+                .await
+        }
         _ => anyhow::bail!("Unknown tool."),
     }
 }
@@ -197,7 +216,13 @@ pub async fn set(state: &AppState, id: &str, raw: &str) -> Result<Value> {
     set_expected(state, id, raw, None, true).await
 }
 
-async fn set_expected(state: &AppState, id: &str, raw: &str, expected: Option<&Value>, can_read: bool) -> Result<Value> {
+async fn set_expected(
+    state: &AppState,
+    id: &str,
+    raw: &str,
+    expected: Option<&Value>,
+    can_read: bool,
+) -> Result<Value> {
     let hostname = check_name(raw, &state.host_suffix)?;
     let found = deployment_by_id(state, id).await.ok_or_else(|| anyhow::anyhow!("The app {id} is not published."))?;
     let _publication = crate::AppLock::lock_project_publication(state, &found.project_id, &found.id, true).await;
@@ -208,7 +233,11 @@ async fn set_expected(state: &AppState, id: &str, raw: &str, expected: Option<&V
         return Ok(view(state, &current, false));
     }
     let taking = take(state, &hostname);
-    check_free(&hostname, is_installation_host(state, &hostname), taking.is_none() || held_by_other(state, &hostname, &current.id).await)?;
+    check_free(
+        &hostname,
+        is_installation_host(state, &hostname),
+        taking.is_none() || held_by_other(state, &hostname, &current.id).await,
+    )?;
 
     let before = read_record(state, &current.id);
     let mut record = before.clone();
@@ -231,8 +260,7 @@ async fn set_expected(state: &AppState, id: &str, raw: &str, expected: Option<&V
     Ok(view(state, &updated, true))
 }
 
-
-pub async fn redirect(State(state): State<AppState>, request: Request, next: Next) -> Response {
+pub async fn redirect(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
     let Some(host) = super::address::request_dns_host(request.headers()) else { return next.run(request).await };
     if state.deployments.read().await.contains_key(&host) {
         return next.run(request).await;
@@ -297,8 +325,10 @@ mod tests {
         let cases = file["cases"].as_array().unwrap();
         assert!(cases.len() >= 10);
         for case in cases {
-            let outcome = check_name(case["name"].as_str().unwrap(), suffix)
-                .and_then(|hostname| check_free(&hostname, hosts.contains(&hostname), case["taken"].as_bool().unwrap_or(false)).map(|()| hostname));
+            let outcome = check_name(case["name"].as_str().unwrap(), suffix).and_then(|hostname| {
+                check_free(&hostname, hosts.contains(&hostname), case["taken"].as_bool().unwrap_or(false))
+                    .map(|()| hostname)
+            });
             if case["error"].is_null() {
                 assert_eq!(outcome, Ok(case["hostnameOut"].as_str().unwrap().to_owned()), "{}", case["case"]);
             } else {
@@ -353,7 +383,10 @@ mod tests {
 
         let taken = set(&state, &notes.id, "other").await.unwrap_err();
         assert_eq!(crate::refusal::of(&taken).unwrap().code, "hostname.taken");
-        assert_eq!(taken.to_string(), "other.apps.example.com is another app's address on this installation. Choose another name.");
+        assert_eq!(
+            taken.to_string(),
+            "other.apps.example.com is another app's address on this installation. Choose another name."
+        );
 
         let moved = set(&state, &notes.id, "journal").await.unwrap();
         assert_eq!(moved["hostname"], "journal.apps.example.com");
@@ -361,9 +394,15 @@ mod tests {
         assert_eq!(moved["changed"], true);
         assert_eq!(moved["previousHostnames"], json!(["notes.apps.example.com"]));
         assert_eq!(moved["googleCallback"], "https://journal.apps.example.com/_konae/auth/google/callback");
-        assert_eq!(deployment_for(&state, &host("journal.apps.example.com")).await.map(|d| d.id), Some(notes.id.clone()));
+        assert_eq!(
+            deployment_for(&state, &host("journal.apps.example.com")).await.map(|d| d.id),
+            Some(notes.id.clone())
+        );
         assert!(deployment_for(&state, &host("notes.apps.example.com")).await.is_none());
-        assert_eq!(domain::app_url(&state, &deployment_by_id(&state, &notes.id).await.unwrap()), "https://journal.apps.example.com");
+        assert_eq!(
+            domain::app_url(&state, &deployment_by_id(&state, &notes.id).await.unwrap()),
+            "https://journal.apps.example.com"
+        );
 
         assert_eq!(set(&state, &notes.id, "journal.apps.example.com").await.unwrap()["changed"], false);
 
@@ -381,7 +420,11 @@ mod tests {
 
         let app = stack(state.clone(), Router::new());
         let request = Request::builder()
-.method("POST").uri("/_konae/invitation?x=1").header(header::HOST, "notes.apps.example.com").body(Body::empty()).unwrap();
+            .method("POST")
+            .uri("/_konae/invitation?x=1")
+            .header(header::HOST, "notes.apps.example.com")
+            .body(Body::empty())
+            .unwrap();
         let response = tower::ServiceExt::oneshot(app.clone(), request).await.unwrap();
         assert_eq!(response.status(), StatusCode::PERMANENT_REDIRECT);
         assert_eq!(response.headers()[header::LOCATION], "https://journal.apps.example.com/_konae/invitation?x=1");
@@ -415,7 +458,8 @@ mod tests {
         let state = AppState {
             public_origin: "https://editor.apps.example.com".into(),
             own_origins: vec!["https://mcp.apps.example.com".into()],
-..test_state(&root) };
+            ..test_state(&root)
+        };
         let deployment = publish(&state, "notes").await;
 
         let mut legacy = deployment.clone();
@@ -437,16 +481,23 @@ mod tests {
                 moved_deployment.hostname.clone(),
                 moved_deployment,
             )]))),
-..state.clone() };
+            ..state.clone()
+        };
         tokio::fs::create_dir_all(crate::layout::private(&restored_root, &legacy.id)).await.unwrap();
         tokio::fs::write(
             crate::layout::private(&restored_root, &legacy.id).join(RECORD_FILE),
-            serde_json::to_vec(&Record { previous: vec![ "editor.apps.example.com".into(), "mcp.apps.example.com".into(), ],
-            }).unwrap()).await.unwrap();
+            serde_json::to_vec(&Record {
+                previous: vec!["editor.apps.example.com".into(), "mcp.apps.example.com".into()],
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
 
         let app = stack(restored, Router::new());
         for hostname in ["editor.apps.example.com", "mcp.apps.example.com"] {
-            let request = Request::builder().uri("/owner?tab=apps").header(header::HOST, hostname).body(Body::empty()).unwrap();
+            let request =
+                Request::builder().uri("/owner?tab=apps").header(header::HOST, hostname).body(Body::empty()).unwrap();
             let response = tower::ServiceExt::oneshot(app.clone(), request).await.unwrap();
             assert_ne!(response.status(), StatusCode::PERMANENT_REDIRECT, "{hostname} redirected to the moved app");
         }

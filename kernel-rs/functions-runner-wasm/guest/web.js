@@ -26,21 +26,12 @@ function byteStream(bytes) {
   });
 }
 
-function hostChunk(chunk) {
-  if (chunk == null) return { bytes: null, done: true };
-  const raw = chunk.bytes;
-  let bytes = null;
-  if (raw instanceof Uint8Array) bytes = raw;
-  else if (raw != null) bytes = new Uint8Array(raw);
-  return { bytes, done: Boolean(chunk.done) };
-}
-
 function hostStream(source) {
   return new ReadableStream({
-    async pull(controller) {
-      const { bytes, done } = hostChunk(await source.read());
-      if (bytes && bytes.length) controller.enqueue(bytes);
-      if (done || !bytes || !bytes.length) controller.close();
+    pull(controller) {
+      const { bytes, done } = source.read();
+      if (bytes.length) controller.enqueue(bytes);
+      if (done || !bytes.length) controller.close();
     },
   }, { highWaterMark: 0 });
 }
@@ -49,7 +40,16 @@ const TOKEN = new Uint8Array(128);
 for (const c of "!#$%&'*+.^_`|~0123456789abcdefghijklmnopqrstuvwxyz-") TOKEN[c.charCodeAt(0)] = 1;
 const NORMALIZED_METHODS = new Set(['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT']);
 
+const LOWERCASE_NAMES = new Map([
+  'accept', 'authorization', 'cache-control', 'content-disposition', 'content-length', 'content-type', 'cookie',
+  'etag', 'location', 'set-cookie', 'vary',
+].flatMap(name => [
+  [name, name], [name.replace(/(^|-)[a-z]/g, start => start.toUpperCase()), name],
+]));
+
 function headerName(value) {
+  const known = LOWERCASE_NAMES.get(value);
+  if (known !== undefined) return known;
   const name = String(value).toLowerCase();
   if (name.length === 0) throw new TypeError('Invalid header name');
   for (let i = 0; i < name.length; i++) {
@@ -72,39 +72,89 @@ function headerValue(value) {
   return value;
 }
 
-export class Headers {
-  #values = new Map();
+let jsonHeaders;
+let headerEntries;
 
-  constructor(init = []) {
+export class Headers {
+  #names = [];
+  #lists = [];
+
+  constructor(init = undefined) {
+    if (init === undefined) return;
     const entries = init[Symbol.iterator] ? init : Object.entries(init);
-    for (const [name, value] of entries) this.append(name, value);
+    if (Array.isArray(entries)) {
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        if (Array.isArray(entry)) this.append(entry[0], entry[1]);
+        else {
+          const [name, value] = entry;
+          this.append(name, value);
+        }
+      }
+    } else for (const [name, value] of entries) this.append(name, value);
   }
 
   append(name, value) {
     name = headerName(name);
     value = headerValue(value);
-    const values = this.#values.get(name);
-    if (values) values.push(value);
-    else this.#values.set(name, [value]);
+    const index = this.#names.indexOf(name);
+    if (index >= 0) this.#lists[index].push(value);
+    else {
+      this.#names.push(name);
+      this.#lists.push([value]);
+    }
   }
 
   set(name, value) { this.delete(name); this.append(name, value); }
-  delete(name) { this.#values.delete(headerName(name)); }
-  has(name) { return this.#values.has(headerName(name)); }
-  get(name) { return this.#values.get(headerName(name))?.join(', ') ?? null; }
-  getSetCookie() { return [...(this.#values.get('set-cookie') ?? [])]; }
+  delete(name) {
+    const index = this.#names.indexOf(headerName(name));
+    if (index < 0) return;
+    this.#names.splice(index, 1);
+    this.#lists.splice(index, 1);
+  }
+  has(name) { return this.#names.includes(headerName(name)); }
+  get(name) { return this.#lists[this.#names.indexOf(headerName(name))]?.join(', ') ?? null; }
+  getSetCookie() { return [...(this.#lists[this.#names.indexOf('set-cookie')] ?? [])]; }
   *entries() {
-    for (const name of [...this.#values.keys()].sort()) {
-      const values = this.#values.get(name);
-      if (name === 'set-cookie') {
-        for (const value of values) yield [name, value];
-      } else yield [name, values.join(', ')];
-    }
+    const entries = this.#sorted();
+    for (let i = 0; i < entries.length; i++) yield entries[i];
   }
   *keys() { for (const [name] of this) yield name; }
   *values() { for (const [, value] of this) yield value; }
   [Symbol.iterator]() { return this.entries(); }
   forEach(callback, that) { for (const [key, value] of this) callback.call(that, value, key, this); }
+
+  #sorted() {
+    const names = this.#names.length > 1 ? this.#names.slice().sort() : this.#names;
+    const entries = [];
+    for (let i = 0; i < names.length; i++) {
+      const name = names[i];
+      const list = this.#lists[this.#names.indexOf(name)];
+      if (name !== 'set-cookie') entries.push([name, list.length === 1 ? list[0] : list.join(', ')]);
+      else for (let j = 0; j < list.length; j++) entries.push([name, list[j]]);
+    }
+    return entries;
+  }
+
+  static {
+    jsonHeaders = () => {
+      const headers = new Headers();
+      headers.#names.push('content-type');
+      headers.#lists.push(['application/json']);
+      return headers;
+    };
+    headerEntries = headers => #names in headers && Object.getPrototypeOf(headers) === Headers.prototype
+      && pristineHeaders(headers) ? headers.#sorted() : [...headers];
+  }
+}
+
+const defaultAppend = Headers.prototype.append;
+const defaultEntries = Headers.prototype.entries;
+const defaultIterator = Headers.prototype[Symbol.iterator];
+
+function pristineHeaders(headers) {
+  return headers.append === defaultAppend && headers.entries === defaultEntries
+    && headers[Symbol.iterator] === defaultIterator;
 }
 
 export class Blob {
@@ -158,23 +208,31 @@ export class FormData {
 
 let bufferedResponse;
 const ownedHeaders = Symbol();
-const HOST_BODY = Symbol();
-const appendHeader = Headers.prototype.append;
-const headerEntries = Headers.prototype.entries;
-const iterateHeaders = Headers.prototype[Symbol.iterator];
+const HOST_REQUEST = Symbol();
+const JSON_RESPONSE = Symbol();
+const NO_INIT = Object.freeze({});
 
 class Body {
   #stream;
   #buffer;
+  #text;
   #source;
   #used = false;
 
   constructor(value, init, adoptHeaders = false) {
-    this.headers = adoptHeaders ? init.headers : new Headers(init.headers);
-    if (init[HOST_BODY] != null && value == null) {
-      this.#source = init[HOST_BODY];
+    if (init === HOST_REQUEST) {
+      if (value === null) this.#stream = null;
+      else this.#source = value;
       return;
     }
+    if (init === JSON_RESPONSE) {
+      this.headers = jsonHeaders();
+      if (value === undefined) this.#stream = null;
+      else if (pristineStreamMethods()) this.#text = value;
+      else this.#stream = byteStream(encoder.encode(value));
+      return;
+    }
+    this.headers = adoptHeaders ? init.headers : new Headers(init.headers);
     if (value == null) this.#stream = null;
     else if (value instanceof ReadableStream) this.#stream = value;
     else if (value instanceof Blob) {
@@ -197,10 +255,11 @@ class Body {
     } else {
       const type = value instanceof URLSearchParams ? 'application/x-www-form-urlencoded;charset=UTF-8'
         : typeof value === 'string' ? 'text/plain;charset=UTF-8' : null;
-      if (type && !this.headers.has('content-type')) this.headers.set('content-type', type);
-      const bytes = bytesOf(value).slice();
-      if (new.target === Response && pristineStreamMethods()) this.#buffer = bytes;
-      else this.#stream = byteStream(bytes);
+      if (!adoptHeaders && type && !this.headers.has('content-type')) this.headers.set('content-type', type);
+      const buffered = new.target === Response && pristineStreamMethods();
+      if (buffered && typeof value === 'string') this.#text = value;
+      else if (buffered) this.#buffer = bytesOf(value).slice();
+      else this.#stream = byteStream(bytesOf(value).slice());
     }
   }
 
@@ -209,7 +268,10 @@ class Body {
   }
 
   #materialize() {
-    if (this.#buffer !== undefined) {
+    if (this.#text !== undefined) {
+      this.#stream = byteStream(encoder.encode(this.#text));
+      this.#text = undefined;
+    } else if (this.#buffer !== undefined) {
       this.#stream = byteStream(this.#buffer);
       this.#buffer = undefined;
     } else if (this.#source !== undefined && this.#stream === undefined) {
@@ -229,7 +291,7 @@ class Body {
         || Object.getOwnPropertyDescriptor(Response.prototype, 'body')
         || Object.getOwnPropertyDescriptor(Body.prototype, 'body')?.get !== bodyGetter
         || !pristineStreamMethods()) return undefined;
-      return response.#buffer;
+      return response.#text ?? response.#buffer;
     };
   }
   get bodyUsed() { return this.#used; }
@@ -243,18 +305,22 @@ class Body {
     return copy;
   }
 
-  async bytes() {
-    if (this.#source !== undefined && this.#stream === undefined && !this.#used) {
-      const source = this.#source;
-      this.#used = true;
-      this.#source = undefined;
-      const chunks = [];
-      for (;;) {
-        const { bytes, done } = hostChunk(await source.read());
-        if (bytes && bytes.length) chunks.push(bytes);
-        if (done || !bytes || !bytes.length) return concat(chunks);
-      }
+  #readSource() {
+    const source = this.#source;
+    this.#used = true;
+    this.#source = undefined;
+    const first = source.read();
+    if (first.done || !first.bytes.length) return first.bytes;
+    const chunks = [first.bytes];
+    for (;;) {
+      const { bytes, done } = source.read();
+      if (bytes.length) chunks.push(bytes);
+      if (done || !bytes.length) return concat(chunks);
     }
+  }
+
+  async bytes() {
+    if (this.#source !== undefined) return this.#readSource();
     this.#materialize();
     if (!this.#stream) return new Uint8Array();
     if (this.#used) throw new TypeError('Body already used');
@@ -272,8 +338,12 @@ class Body {
   }
 
   async arrayBuffer() { return (await this.bytes()).buffer; }
-  async text() { return decoder.decode(await this.bytes()); }
-  async json() { return JSON.parse(await this.text()); }
+  async text() {
+    return decoder.decode(this.#source !== undefined ? this.#readSource() : await this.bytes());
+  }
+  async json() {
+    return JSON.parse(this.#source !== undefined ? decoder.decode(this.#readSource()) : await this.text());
+  }
   async blob() { return new Blob([await this.bytes()], { type: this.headers.get('content-type') ?? '' }); }
   async formData() {
     const type = this.headers.get('content-type') ?? '';
@@ -309,19 +379,58 @@ class Body {
   }
 }
 
+function normalizedMethod(method) {
+  const upper = method.toUpperCase();
+  return NORMALIZED_METHODS.has(upper) ? upper : method;
+}
+
+const HOST_INPUT = Symbol();
+
+function defineOwnValue(object, name, value) {
+  return Reflect.defineProperty(object, name, { value, writable: true, enumerable: true, configurable: true });
+}
+
+function lazyProperty(name, resolve) {
+  return {
+    get() {
+      const input = this[HOST_INPUT];
+      if (!(name in input)) input[name] = resolve(input);
+      defineOwnValue(this, name, input[name]);
+      return input[name];
+    },
+    set(value) {
+      if (defineOwnValue(this, name, value)) return;
+      if (Object.isFrozen(this)) throw new TypeError(`"${name}" is read-only`);
+      this[HOST_INPUT][name] = value;
+    },
+    enumerable: true,
+    configurable: true,
+  };
+}
+
+const lazyRequestProperties = {
+  headers: lazyProperty('headers', input => new Headers(input.hostHeaders)),
+  url: lazyProperty('url', input => new URL(input.hostUrl).href),
+};
+
 export class Request extends Body {
   #signal;
-  constructor(input, init = {}) {
+  constructor(input, init = {}, source) {
+    if (init === HOST_REQUEST) {
+      super(source, HOST_REQUEST);
+      Object.defineProperty(this, HOST_INPUT, { value: { hostUrl: input.url, hostHeaders: input.headers } });
+      Object.defineProperties(this, lazyRequestProperties);
+      this.method = normalizedMethod(input.method);
+      return;
+    }
     const other = input instanceof Request ? input : null;
     const method = String(init.method ?? other?.method ?? 'GET');
     const upper = method.toUpperCase();
     const body = 'body' in init ? init.body : other?.fork();
     if ((upper === 'GET' || upper === 'HEAD') && body != null) throw new TypeError('Method forbids a body');
-    const forwarded = { headers: init.headers ?? other?.headers };
-    if (HOST_BODY in init) forwarded[HOST_BODY] = init[HOST_BODY];
-    super(body, forwarded);
+    super(body, { headers: init.headers ?? other?.headers });
     this.url = other?.url ?? new URL(input).href;
-    this.method = NORMALIZED_METHODS.has(upper) ? upper : method;
+    this.method = normalizedMethod(method);
     const given = init.signal ?? (other ? other.signal : null);
     if (given != null) this.#signal = given;
   }
@@ -332,12 +441,18 @@ export class Request extends Body {
   clone() { return new Request(this); }
 }
 
-export function requestFromHost(url, method, headers, source) {
-  return new Request(url, { method, headers, [HOST_BODY]: source });
+function requestFromHost(input, source) {
+  return new Request(input, HOST_REQUEST, source);
 }
 
 export class Response extends Body {
   constructor(body = null, init = {}, ownership) {
+    if (init === JSON_RESPONSE) {
+      super(body ?? undefined, JSON_RESPONSE);
+      this.status = 200;
+      this.statusText = '';
+      return;
+    }
     const status = Number(init.status ?? 200);
     if (!Number.isInteger(status) || status < 200 || status > 599) throw new RangeError('Invalid response status');
     if ([204, 205, 304].includes(status) && body != null) throw new TypeError('Status forbids a body');
@@ -347,11 +462,13 @@ export class Response extends Body {
   }
   get ok() { return this.status >= 200 && this.status < 300; }
   clone() { return new Response(this.fork(), this); }
-  static json(value, init = {}) {
+  static json(value, init = NO_INIT) {
+    if (init === NO_INIT && pristineHeaders(Headers.prototype)) {
+      return new Response(JSON.stringify(value), JSON_RESPONSE);
+    }
     const headers = new Headers(init.headers);
     if (!headers.has('content-type')) headers.set('content-type', 'application/json');
-    const ownership = headers.append === appendHeader && headers.entries === headerEntries
-      && headers[Symbol.iterator] === iterateHeaders ? ownedHeaders : undefined;
+    const ownership = pristineHeaders(headers) ? ownedHeaders : undefined;
     return new Response(JSON.stringify(value), { ...init, headers }, ownership);
   }
   static redirect(url, status = 302) {
@@ -371,4 +488,6 @@ function pristineStreamMethods() {
     && ReadableStreamDefaultReader.prototype.releaseLock === defaultReleaseLock;
 }
 
-export { AbortController, AbortSignal, DOMException, ReadableStream, bufferedResponse };
+const host = { bufferedResponse, headerEntries, requestFromHost };
+
+export { AbortController, AbortSignal, DOMException, ReadableStream, host };

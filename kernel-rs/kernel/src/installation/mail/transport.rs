@@ -104,9 +104,16 @@ pub struct ResendTransport {
 }
 
 impl ResendTransport {
-    pub fn new(api_url: &str, api_key: &str, domains_key: Option<String>, webhook_secret: Option<Vec<u8>>) -> Result<Self> {
+    pub fn new(
+        api_url: &str,
+        api_key: &str,
+        domains_key: Option<String>,
+        webhook_secret: Option<Vec<u8>>,
+    ) -> Result<Self> {
         let client = reqwest::Client::builder()
-.timeout(Duration::from_secs(30)).redirect(reqwest::redirect::Policy::none()).build()?;
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
         Ok(Self {
             client,
             api_url: api_url.trim_end_matches('/').to_owned(),
@@ -133,81 +140,81 @@ impl Transport for ResendTransport {
     }
 
     boxed_async! {
-        async fn send<'a>(&'a self, email: &'a OutgoingEmail) -> SendOutcome {
-            let body = json!({
-                "from": email.from,
-                "to": [email.to],
-                "subject": email.subject,
-                "text": email.text,
-                "html": email.html,
-            });
-            let response = match self
-                .client
-                .post(format!("{}/emails", self.api_url))
-                .bearer_auth(&self.api_key)
-                .header("Idempotency-Key", &email.id)
-                .json(&body)
-                .send()
-                .await
-            {
-                Ok(response) => response,
-                Err(error_value) => return SendOutcome::Retry(format!("Resend unreachable: {}", error_value.without_url())),
-            };
-            let status = response.status().as_u16();
-            let text = response.text().await.unwrap_or_default();
-            if (200..300).contains(&status) {
-                let id = serde_json::from_str::<Value>(&text).ok().and_then(|value| value["id"].as_str().map(str::to_owned));
-                return match id {
-                    Some(id) => SendOutcome::Accepted { provider_id: Some(id), delivered: false },
-                    None => SendOutcome::Retry("Resend answered without an email ID".into()),
+            async fn send<'a>(&'a self, email: &'a OutgoingEmail) -> SendOutcome {
+                let body = json!({
+                    "from": email.from,
+                    "to": [email.to],
+                    "subject": email.subject,
+                    "text": email.text,
+                    "html": email.html,
+                });
+                let response = match self
+                    .client
+                    .post(format!("{}/emails", self.api_url))
+                    .bearer_auth(&self.api_key)
+                    .header("Idempotency-Key", &email.id)
+                    .json(&body)
+                    .send()
+                    .await
+                {
+                    Ok(response) => response,
+                    Err(error_value) => return SendOutcome::Retry(format!("Resend unreachable: {}", error_value.without_url())),
                 };
-            }
-            let (name, message) = resend_error(&text);
-            match (status, name.as_str()) {
-                (401, _) => SendOutcome::SenderRefused(format!("Resend refused the API key ({name})")),
-                (403, _) => SendOutcome::SenderRefused(format!("Resend refused the sender: {message}")),
-                (409, "concurrent_idempotent_requests") | (429, _) => SendOutcome::Retry(format!("Resend {status} {name}")),
-                (status, _) if status >= 500 => SendOutcome::Retry(format!("Resend {status} {name}")),
-                _ => SendOutcome::Rejected(format!("Resend {status} {name}")),
-            }
-        }
-
-        async fn preflight<'a>(&'a self, sender: &'a str) -> PreflightResult {
-            let Some(domain) = sender_domain(sender) else {
-                return PreflightResult::Refused("KONAE_MAIL_FROM has no domain.".into());
-            };
-            let key = self.domains_key.as_deref().unwrap_or(&self.api_key);
-            let response = match self.client.get(format!("{}/domains", self.api_url)).bearer_auth(key).send().await {
-                Ok(response) => response,
-                Err(error_value) => {
-                    return PreflightResult::Refused(format!(
-                        "Resend could not be reached to check the sender domain: {}",
-                        error_value.without_url()));
+                let status = response.status().as_u16();
+                let text = response.text().await.unwrap_or_default();
+                if (200..300).contains(&status) {
+                    let id = serde_json::from_str::<Value>(&text).ok().and_then(|value| value["id"].as_str().map(str::to_owned));
+                    return match id {
+                        Some(id) => SendOutcome::Accepted { provider_id: Some(id), delivered: false },
+                        None => SendOutcome::Retry("Resend answered without an email ID".into()),
+                    };
                 }
-            };
-            let status = response.status().as_u16();
-            let text = response.text().await.unwrap_or_default();
-            if status == 401 || status == 403 {
-                return PreflightResult::Refused(
-                    "The Resend key cannot read domains, so the sender domain cannot be checked. Set KONAE_RESEND_DOMAINS_KEY to a full-access key.".into(),
-                );
+                let (name, message) = resend_error(&text);
+                match (status, name.as_str()) {
+                    (401, _) => SendOutcome::SenderRefused(format!("Resend refused the API key ({name})")),
+                    (403, _) => SendOutcome::SenderRefused(format!("Resend refused the sender: {message}")),
+                    (409, "concurrent_idempotent_requests") | (429, _) => SendOutcome::Retry(format!("Resend {status} {name}")),
+                    (status, _) if status >= 500 => SendOutcome::Retry(format!("Resend {status} {name}")),
+                    _ => SendOutcome::Rejected(format!("Resend {status} {name}")),
+                }
             }
-            if !(200..300).contains(&status) {
-                return PreflightResult::Refused(format!("Resend answered {status} when listing domains."));
-            }
-            let listed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let found = listed["data"]
-                .as_array()
-.into_iter().flatten().find(|item| item["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&domain)));
-            match found.and_then(|item| item["status"].as_str()) {
-                Some("verified") => PreflightResult::Ready,
-                Some(status) => PreflightResult::Refused(format!(
-                    "The sender domain {domain} is {status} in Resend. Verify it there, then check again."
-                )),
-                None => PreflightResult::Refused(format!("The sender domain {domain} is not a domain of this Resend account.")),
+
+            async fn preflight<'a>(&'a self, sender: &'a str) -> PreflightResult {
+                let Some(domain) = sender_domain(sender) else {
+                    return PreflightResult::Refused("KONAE_MAIL_FROM has no domain.".into());
+                };
+                let key = self.domains_key.as_deref().unwrap_or(&self.api_key);
+                let response = match self.client.get(format!("{}/domains", self.api_url)).bearer_auth(key).send().await {
+                    Ok(response) => response,
+                    Err(error_value) => {
+                        return PreflightResult::Refused(format!(
+                            "Resend could not be reached to check the sender domain: {}",
+                            error_value.without_url()));
+                    }
+                };
+                let status = response.status().as_u16();
+                let text = response.text().await.unwrap_or_default();
+                if status == 401 || status == 403 {
+                    return PreflightResult::Refused(
+                        "The Resend key cannot read domains, so the sender domain cannot be checked. Set KONAE_RESEND_DOMAINS_KEY to a full-access key.".into(),
+                    );
+                }
+                if !(200..300).contains(&status) {
+                    return PreflightResult::Refused(format!("Resend answered {status} when listing domains."));
+                }
+                let listed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                let found = listed["data"]
+                    .as_array()
+    .into_iter().flatten().find(|item| item["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&domain)));
+                match found.and_then(|item| item["status"].as_str()) {
+                    Some("verified") => PreflightResult::Ready,
+                    Some(status) => PreflightResult::Refused(format!(
+                        "The sender domain {domain} is {status} in Resend. Verify it there, then check again."
+                    )),
+                    None => PreflightResult::Refused(format!("The sender domain {domain} is not a domain of this Resend account.")),
+                }
             }
         }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,8 +237,11 @@ impl SmtpTransport {
             SmtpTls::None => {
                 anyhow::ensure!(
                     host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()),
-                    "KONAE_SMTP_TLS=none is only accepted for a loopback host.");
-                AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host) } };
+                    "KONAE_SMTP_TLS=none is only accepted for a loopback host."
+                );
+                AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host)
+            }
+        };
         builder = builder.port(port).timeout(Some(Duration::from_secs(30)));
         if let Some((user, password)) = credentials {
             builder = builder.credentials(Credentials::new(user, password));
@@ -263,10 +273,7 @@ impl Transport for SmtpTransport {
                 Err(error_value) => return SendOutcome::Rejected(format!("message could not be built: {error_value}")),
             };
             match self.mailer.send(message).await {
-                Ok(response) => SendOutcome::Accepted {
-                    provider_id: response.first_line().map(|line| line.chars().take(200).collect()),
-                    delivered: false,
-                },
+                Ok(_) => SendOutcome::Accepted { provider_id: None, delivered: false },
                 Err(error_value) => {
                     let code = error_value.status().map(|code| code.to_string()).unwrap_or_default();
                     if code == "530" || code == "535" {
@@ -304,10 +311,13 @@ pub(super) fn transport_from_env(data_root: &Path, force_local: bool) -> Result<
     let required = |name: &str| -> Result<String> {
         std::env::var(name)
             .ok()
-.filter(|value| !value.is_empty()).ok_or_else(|| anyhow::anyhow!("{name} is required for this mail transport.")) };
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("{name} is required for this mail transport."))
+    };
     let optional = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     if force_local {
-        let transport: Arc<dyn Transport> = Arc::new(DevelopmentTransport(DevelopmentMailbox::new(data_root.join(TEST_MAILBOX_FILE))));
+        let transport: Arc<dyn Transport> =
+            Arc::new(DevelopmentTransport(DevelopmentMailbox::new(data_root.join(TEST_MAILBOX_FILE))));
         return Ok(Some((transport, "Konae <konae@localhost>".into())));
     }
     let transport: Arc<dyn Transport> = match std::env::var("KONAE_MAIL_TRANSPORT").as_deref() {
@@ -345,7 +355,9 @@ pub(super) fn transport_from_env(data_root: &Path, force_local: bool) -> Result<
             };
             Arc::new(SmtpTransport::new(&required("KONAE_SMTP_HOST")?, port, tls, credentials)?)
         }
-        Ok(other) => anyhow::bail!("KONAE_MAIL_TRANSPORT={other} is not a known transport. Use resend, smtp or development."),
+        Ok(other) => {
+            anyhow::bail!("KONAE_MAIL_TRANSPORT={other} is not a known transport. Use resend, smtp or development.")
+        }
     };
     let from = match transport.name() {
         "development" => optional("KONAE_MAIL_FROM").unwrap_or_else(|| "Konae <konae@localhost>".into()),
@@ -353,7 +365,8 @@ pub(super) fn transport_from_env(data_root: &Path, force_local: bool) -> Result<
     };
     anyhow::ensure!(
         sender_domain(&from).is_some() && !from.contains(['\r', '\n']),
-        "KONAE_MAIL_FROM must be an address such as 'Konae <no-reply@example.com>'.");
+        "KONAE_MAIL_FROM must be an address such as 'Konae <no-reply@example.com>'."
+    );
     Ok(Some((transport, from)))
 }
 

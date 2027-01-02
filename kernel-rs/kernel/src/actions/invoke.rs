@@ -3,8 +3,8 @@ use std::future::Future;
 use serde_json::{Value, json};
 
 use crate::{
-    AppState, Deployment, Ran, action_lock, calls, copies, enter, guard, http, is_private, modules,
-    notify, now_ms, resolve_bindings, usage,
+    AppState, Deployment, Ran, action_lock, calls, copies, enter, guard, http, is_private, modules, notify, now_ms,
+    resolve_bindings, usage,
 };
 
 use super::{ActionFailure, SqlExecution, group_commit::BatchAdmission};
@@ -34,17 +34,12 @@ impl Invocation<'_> {
     ) -> ActionReply {
         let mut data_and_identity_only = false;
         let result = invoke(self, name, input, session, &mut data_and_identity_only).await;
-        ActionReply {
-            result,
-            data_and_identity_only,
-        }
+        ActionReply { result, data_and_identity_only }
     }
 }
 
 fn pinned_mcp_query(action: &crate::actions::ActionDefinition) -> bool {
-    action.extra.get("mcp").is_some_and(|mcp| {
-        super::mcp_query_description(&action.kind, &action.access, mcp).is_some()
-    })
+    action.extra.get("mcp").is_some_and(|mcp| super::mcp_query_description(&action.kind, &action.access, mcp).is_some())
 }
 
 async fn invoke(
@@ -59,7 +54,7 @@ async fn invoke(
     if let Err(refused) = modules::require_on(&deployment.modules, "actions") {
         return Err(ActionFailure::Refused(refused));
     }
-    let program = match super::program_cache::get(&state.data_root, &deployment) {
+    let program = match super::program_cache::get(&state.data_root, deployment) {
         Ok(value) => value,
         Err(_) => {
             return Err(ActionFailure::Internal("Stored action program is invalid.".to_owned()));
@@ -81,9 +76,7 @@ async fn invoke(
             return Err(ActionFailure::Unavailable(failure.to_string()));
         }
     }
-    if invocation.app_mcp
-        && (!modules::is_on(&deployment.modules, "mcp") || !pinned_mcp_query(action))
-    {
+    if invocation.app_mcp && (!modules::is_on(&deployment.modules, "mcp") || !pinned_mcp_query(action)) {
         return Err(ActionFailure::Forbidden("Action is not a published authenticated MCP query.".to_owned()));
     }
     if action.access == "scheduled" {
@@ -126,21 +119,19 @@ async fn invoke(
     if private && actor.is_none() {
         return Err(ActionFailure::Unauthorized("authentication-required".to_owned()));
     }
-    let params = match resolve_bindings(action, &input, authorized.binding_id()) { Ok(v) => v, Err(message) => return Err(ActionFailure::Invalid(message)) };
+    let params = match resolve_bindings(action, &input, authorized.binding_id()) {
+        Ok(v) => v,
+        Err(message) => return Err(ActionFailure::Invalid(message)),
+    };
 
     if action.kind == "call" {
         let _guard = action_lock(state, &deployment.id, "call").await;
-        let response = calls::enqueue_with_traceparent(
-            state,
-            deployment,
-            &name,
-            &input,
-            invocation.traceparent,
-).await;
-        if response.is_ok() && !enter::entered(actor.as_ref()) {
-            if let Some(user) = actor.as_ref() {
-                usage::count_account(&state.data_root, &deployment.id, &user.user_id, usage::AccountKind::Action);
-            }
+        let response = calls::enqueue_with_traceparent(state, deployment, &name, &input, invocation.traceparent).await;
+        if response.is_ok()
+            && !enter::entered(actor.as_ref())
+            && let Some(user) = actor.as_ref()
+        {
+            usage::count_account(&state.data_root, &deployment.id, &user.user_id, usage::AccountKind::Action);
         }
         return response;
     }
@@ -153,14 +144,19 @@ async fn invoke(
                 recovered_slot: None,
                 sqlite: std::time::Duration::ZERO,
             })
-        } else if let Some(request) = invocation
-            .batch
-            .filter(|_| super::group_commit::supports_batch(state, deployment, action))
+        } else if let Some(request) =
+            invocation.batch.filter(|_| super::group_commit::supports_batch(state, deployment, action))
         {
-            match super::group_commit::submit(state, deployment, action, params, request).await {
+            match super::group_commit::submit(state, deployment, action, params, authorized.account_id(), request).await
+            {
                 Ok(result) => result,
                 Err(failure) => return Err(failure),
             }
+        } else if verify_read_response
+            && let Some(result) =
+                super::confirmed::try_query(state, deployment, action, &params, authorized.account_id()).await?
+        {
+            result
         } else {
             let lock = action_lock(state, &deployment.id, &action.kind).await;
             let permit = state.guards.statement_permit(&deployment.id).await.map_err(ActionFailure::Busy)?;
@@ -175,11 +171,16 @@ async fn invoke(
                     account: authorized.account_id().map(str::to_owned),
                     actor_id: authorized.binding_id().map(str::to_owned),
                     at: now_ms(),
-                    documents_rule: action.issue.as_ref().and_then(|issue| {
-                        serde_json::to_string(program.raw["actions"].get(&issue.download)?).ok()
-                    }),
-                }) } else { SqlExecution::Standard };
-            lock.run_sql(state, action, params, permit, execution).await };
+                    documents_rule: action
+                        .issue
+                        .as_ref()
+                        .and_then(|issue| serde_json::to_string(program.raw["actions"].get(&issue.download)?).ok()),
+                })
+            } else {
+                SqlExecution::Standard
+            };
+            lock.run_sql(state, action, params, permit, execution).await
+        };
         let actor_id = authorized.binding_id();
 
         let counted = !enter::entered(actor.as_ref());
@@ -197,31 +198,17 @@ async fn invoke(
                         usage::execution(&state.data_root, &deployment.id, &name, "runtime", "ok");
                         usage::count(&state.data_root, &deployment.id, usage::Operation::Action(name.clone()));
                         if let Some(account) = actor_id {
-                            usage::count_account(
-                                &state.data_root,
-                                &deployment.id,
-                                account,
-                                usage::AccountKind::Action,
-                            );
+                            usage::count_account(&state.data_root, &deployment.id, account, usage::AccountKind::Action);
                         }
                     }
                     if matches!(changed, guard::Outcome::Changed) {
                         if counted {
-                            usage::signal(
-                                &state.data_root,
-                                &deployment.id,
-                                &name,
-                                action,
-                                &input,
-                                actor_id,
-                            );
+                            usage::signal(&state.data_root, &deployment.id, &name, action, &input, actor_id);
                         }
                         if ran.notify_intent.is_some() {
                             notify::wake_for_commit(state, &deployment.id);
                         }
-                        if action.issue.is_some()
-                            && ran.answer["changes"].as_u64().unwrap_or_default() > 0
-                        {
+                        if action.issue.is_some() && ran.answer["changes"].as_u64().unwrap_or_default() > 0 {
                             crate::documents::record_issue(state, deployment).await;
                         }
                     }
@@ -232,7 +219,11 @@ async fn invoke(
                 if counted {
                     usage::execution(&state.data_root, &deployment.id, &name, "runtime", "failed");
                 }
-                Err(ActionFailure::Invalid(error_value.to_string())) } } }).await;
+                Err(ActionFailure::from_execution(error_value))
+            }
+        }
+    })
+    .await;
     *data_and_identity_only = verify_read_response || plain;
     result.unwrap_or_else(|failure| Err(ActionFailure::Internal(failure.to_string())))
 }
@@ -245,9 +236,11 @@ mod pinned_tests {
         let published: crate::actions::ActionDefinition = serde_json::from_value(serde_json::json!({
             "kind":"query","access":"authenticated","statement":"SELECT 1 LIMIT 1","bindings":[],
             "mcp":{"description":"Read published rows."}
-        })).unwrap();
+        }))
+        .unwrap();
         let replacement: crate::actions::ActionDefinition = serde_json::from_value(serde_json::json!({
-            "kind":"mutation","access":"authenticated","statement":"DELETE FROM notes","bindings":[] })).unwrap();
+            "kind":"mutation","access":"authenticated","statement":"DELETE FROM notes","bindings":[] }))
+        .unwrap();
         assert!(pinned_mcp_query(&published));
         assert!(!pinned_mcp_query(&replacement));
     }

@@ -174,7 +174,7 @@ export function DeployDialog({ managedBuild, access, onAccess, project, deployme
           {paused && <Alert tone="danger" title="This app is in maintenance" action={onOpenSettings && <Button size="sm" onClick={() => onOpenSettings("general")}>Open General</Button>}>
             Konae refuses the deploy until you take the app out of maintenance.
           </Alert>}
-          {off.length > 0 && <Alert tone="danger" title={`${listTitles(off)} ${off.length === 1 ? "is" : "are"} off`} action={onOpenSettings && (off[0] === "auth" ? <Button size="sm" onClick={() => onOpenSettings("sign-in")}>Open Sign-in</Button> : <Button size="sm" onClick={() => onOpenSettings("features")}>Open Features</Button>)}>
+          {off.length > 0 && <Alert tone="danger" title={`${listTitles(off)} ${off.length === 1 ? "is" : "are"} off`} action={onOpenSettings && (off[0] === "auth" ? <Button size="sm" onClick={() => onOpenSettings("users")}>Open Users</Button> : <Button size="sm" onClick={() => onOpenSettings("features")}>Open Features</Button>)}>
             This version uses {off.length === 1 ? "it" : "them"}, so Konae refuses the deploy until you turn {off.length === 1 ? "it" : "them"} on.
           </Alert>}
           {refusal ? (
@@ -226,11 +226,11 @@ export function DeployDialog({ managedBuild, access, onAccess, project, deployme
                       <Select id={`${signupPolicyId}-method`} value={method} onChange={(event) => onAccess({ ...access, choice: event.target.value as AccountChoice })}>
                         <option value="email">Email and password</option>
                         <option value="optional">Email and password with optional passkeys</option>
-                        {(visibility === "private" || personal) && <option value="personal">Passkeys only · invite without email</option>}
+                        {(visibility === "private" || personal) && <option value="personal">Passkeys only · email optional</option>}
                       </Select>
                       {initial.signInMethods.includes("google") && <p className="publish-note">Google sign-in stays enabled.</p>}
                       {personal && <p className="publish-note">{accessEffect(visibility, initial.signupPolicy, true)} To reset lost passkeys, confirm your Konae password or sign in to Konae again.</p>}
-                      {method === "optional" && <p className="publish-note">After verifying their email, people can add a passkey to the same account.</p>}
+                      {method === "optional" && <p className="publish-note">You can share a QR code or link for the first passkey. People who already sign in can add a passkey to their account.</p>}
                       {method !== "email" && <p className="publish-note">Passkeys need a dedicated HTTPS address or a localhost subdomain.</p>}
                     </dd>
                   </div>
@@ -366,7 +366,7 @@ function PublishedState({ deployment, owner, isFormTemplate, onObserved, ownerEm
     {first?.noActive && !first.noAccounts && <p className="receipt-self-invite">
       No active accounts yet. {personal ? "Open Manage users to replace a pending link or resume an account." : "Check pending and suspended accounts in Settings > Access > Users."}
     </p>}
-    {first?.noAccounts && personal && <PersonalEnrollment compact deploymentId={deployment.id} onChanged={reload} onSignedOut={onSignedOut} />}
+    {first?.noAccounts && personal && <PersonalEnrollment deploymentId={deployment.id} onChanged={reload} onSignedOut={onSignedOut} />}
     {live?.enabled && isFormTemplate && onOpenUsers && <p className="publish-note">
       Reading the messages needs an app account{live.mode === "invitation" ? ", so invite whoever answers them" : ""}. Then give that account access to the inbox. Email notifications do not grant it.{" "}
       <button type="button" className="link-button" onClick={onOpenUsers}>Choose who reads the inbox</button>

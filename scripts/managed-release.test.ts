@@ -192,6 +192,23 @@ test("recovering a historical release preserves the marker and receipt of a subs
   expect(JSON.parse(await readFile(path.join(root, ".konae/published.json"), "utf8"))).toEqual(newer);
 });
 
+test("managed candidates track asset paths and contents separately from app sources", async () => {
+  const { request } = await installation();
+  const read = () => readManagedCandidate(root, request.client, projectId, ownerId);
+  const original = await read();
+  await mkdir(path.join(root, "assets"));
+  const empty = await read();
+  expect(empty.candidate.candidateDigest).not.toBe(original.candidate.candidateDigest);
+  const file = path.join(root, "assets/data.txt");
+  await writeFile(file, "first");
+  const first = await read();
+  expect(first.candidate.project.assetsDigest).toBe(first.assets!.digest);
+  await writeFile(file, "later");
+  const changed = await read();
+  expect(changed.candidate.sourceDigest).toBe(first.candidate.sourceDigest);
+  expect(changed.candidate.candidateDigest).not.toBe(first.candidate.candidateDigest);
+});
+
 test("republishing freezes live module states and omits the folder's first-release options", async () => {
   const { request, state } = await installation();
   state.active = true;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { readUsage } from "../../replay-support";
 import { probe } from "../_kit";
 
 const here = import.meta.dir;
@@ -8,7 +9,7 @@ const here = import.meta.dir;
 await probe("notify", 23060, async (kit) => {
   const { owner } = kit;
   const app = await kit.publish(here, { projectId: "probe_notify", visibility: "public", signup: { mode: "open" } });
-  await owner.call("database_execute", { deploymentId: app.deploymentId, operation: "sql", input: { sql: "INSERT INTO prints (id, title, stock) VALUES ('dune', 'Dune at dusk', 2)" } });
+  await owner.call("database_execute", { projectId: app.projectId, operation: "sql", input: { sql: "INSERT INTO prints (id, title, stock) VALUES ('dune', 'Dune at dusk', 2)" } });
   const mailbox = async () => (await readFile(path.join(kit.dataDir, "mailbox.jsonl"), "utf8").catch(() => ""))
     .trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
   const notices = async () => (await mailbox()).filter((message) => message.purpose === "notify");
@@ -27,7 +28,7 @@ await probe("notify", 23060, async (kit) => {
   await Bun.sleep(300);
   assert.equal((await notices()).length, 1, "the second join stored nothing, so it sent nothing");
   assert.equal(first.to, "owner@probe.example");
-  assert.equal(first.scope, `deployment:${app.deploymentId}`);
+  assert.equal(first.scope, `deployment:${app.projectId}`);
   assert.equal(first.action, "waitlist.join");
   assert.equal(first.subject, "New on the waitlist from newsletter");
   assert(first.text.startsWith("fan@probe.example Bcc: victim@probe.example joined the waitlist.\nThey came from newsletter.\n"), first.text);
@@ -67,14 +68,14 @@ await probe("notify", 23060, async (kit) => {
   kit.pass("Actor notice needs a proven email", `orders.place with "notify": { "to": "actor" } succeeds for a fresh local signup and sends nothing, because the account has not proved its address. After the buyer answers a recovery link, the next order sends "${toBuyer[0].subject}" to ${buyer}. The third order is refused with its guard, "${soldOut}", and sends nothing.`);
 
   const today = new Date().toISOString().slice(0, 10);
-  const usage = await owner.call<{ totals: Array<{ kind: string; name: string; count: number }> }>("usage_read", { deploymentId: app.deploymentId, from: today, to: today });
+  const usage = await readUsage(owner, { projectId: app.projectId, from: today, to: today });
   const lines = usage.totals.filter((row) => row.kind === "notify").map((row) => `${row.name} = ${row.count}`);
   assert.deepEqual(lines, ["orders.place: queued = 1", "orders.place: unverified-email = 1", "waitlist.join: queued = 1"]);
   const status = await owner.call<any>("mail_status", {});
   assert.equal(status.queue.notices.delivered, 2);
   assert.equal(status.limits.notifyAppPerDay, 200);
   assert.equal(status.limits.notifyRecipientPerDay, 50);
-  kit.pass("Owner reads the outcome", `usage_read lists ${lines.join(", ")} under the kind notify. mail_status counts ${status.queue.notices.delivered} delivered notices apart from account email, under budgets of ${status.limits.notifyAppPerDay} a day per app, ${status.limits.notifyCreatorPerDay} per creator and ${status.limits.notifyRecipientPerDay} per recipient.`);
+  kit.pass("Owner reads the outcome", `usage_summary lists ${lines.join(", ")} under the kind notify. mail_status counts ${status.queue.notices.delivered} delivered notices apart from account email, under budgets of ${status.limits.notifyAppPerDay} a day per app, ${status.limits.notifyCreatorPerDay} per creator and ${status.limits.notifyRecipientPerDay} per recipient.`);
 
   const sources = { "schema.sql": await readFile(path.join(here, "schema.sql"), "utf8"), "actions.json": await readFile(path.join(here, "actions.json"), "utf8") };
   const program = JSON.parse(sources["actions.json"]);

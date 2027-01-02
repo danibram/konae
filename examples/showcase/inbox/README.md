@@ -36,7 +36,7 @@ A private operations inbox. Outside services post events to it, and a team that 
 
 ## Platform parts it uses
 
-A private Deployment with signup by invitation, set on the first release with `initialSignupPolicy`. Signing secrets through `secret_set`. Five HTTP routes: two signed in Konae's scheme, two in a provider's scheme with `fields`, and one for API keys only. API keys with `api_keys_create`, `api_keys_list` and `api_keys_revoke`. Invitations through `app_invitations_create` and the development mailbox. `app_users_list` and `app_user_suspend`. Signals declared on three mutations, one naming the actor, and a guard, read with `signals_read` and `usage_read`. Nullable inputs. The Validation Gate and the Kernel's LIMIT rule. `konae contract` and `konae conform`.
+A private Deployment with signup by invitation, set on the first release with `initialSignupPolicy`. Signing secrets through `secret_set`. Five HTTP routes: two signed in Konae's scheme, two in a provider's scheme with `fields`, and one for API keys only. API keys with `api_keys_create`, `api_keys_list` and `api_keys_revoke`. Invitations through `app_invitations_create` and the development mailbox. `app_users_list` and `app_user_suspend`. Signals declared on three mutations, one naming the actor, and a guard, read with `signals_read` and `usage_summary`. Nullable inputs. The Validation Gate and the Kernel's LIMIT rule. `konae contract` and `konae conform`.
 
 ## Run the replay
 
@@ -59,7 +59,7 @@ rm -rf /tmp/inbox/app && mkdir /tmp/inbox/app
 cp examples/showcase/inbox/{index.html,styles.css,app.js,schema.sql,actions.json} /tmp/inbox/app/
 ```
 
-Set `"visibility": "private"`, `"signupPolicy": { "mode": "invitation", "allowlist": [] }` and `"modules": { "auth": { "on": true } }` in `/tmp/inbox/konae.json`, then run `bun run konae -- publish --dir /tmp/inbox`. The first run registers the project and is refused, naming the unset signing secrets `events_webhook`, `github_webhook` and `payments_webhook`. Set each over MCP with `secret_set`, with the `id` from `konae.json` as `projectId`, and publish again. A project published from a folder does not open in the editor, so invite the team with `app_invitations_create` and issue the feed's key with `api_keys_create`.
+Set `"visibility": "private"`, `"signupPolicy": { "mode": "invitation", "allowlist": [] }` and `"modules": { "auth": { "on": true }, "actions": { "on": true }, "http": { "on": true } }` in `/tmp/inbox/konae.json`, then run `bun run konae -- publish --dir /tmp/inbox`. The first run registers the project and is refused, naming the unset signing secrets `events_webhook`, `github_webhook` and `payments_webhook`. Check `session_inspect.can` for `publish` and `read`. Use the `id` from `konae.json` as `projectId`. Set each secret with `secret_set`, confirm its name with `secrets_list` and publish again. A project published from a folder does not open in the editor, so invite the team with `app_invitations_create` and issue the feed's key with `api_keys_create`.
 
 ## What worked
 
@@ -73,8 +73,8 @@ Set `"visibility": "private"`, `"signupPolicy": { "mode": "invitation", "allowli
 - After `app_user_suspend` the suspended app user's open session is refused, the right password answers 403, the shell sends them to sign-in, and a new invitation to that address is refused because the account is suspended. The other app user keeps working.
 - `events.list` returns the same rows for `{}` and for explicit nulls. Each filter narrows them, and an empty string is refused.
 - The Validation Gate and `release_plan` refuse `events.list` without its LIMIT with the same sentence: `Action events.list reads rows and has no LIMIT. Add a LIMIT. A total (count, sum, avg, min or max) with no GROUP BY does not need one.` The Gate puts `actions.json is not a valid server action program.` in front of it.
-- `usage_read` counts each route call that ran under its method and path and counts none of the refused ones, except the two acknowledge guard refusals under `refused`. It also counts both signups. `signals_read` returns one `event.received` per stored event and one `event.acknowledged` per acknowledgement, naming who acknowledged.
-- `POST /hooks/critical` stores a critical event and sends the notice `Critical: Payroll export failed` to the app's contact email. The sender's body carried `\r\nBcc: everyone@elsewhere.example`, which arrives as text on the same line, and nobody else gets mail. A signed retry answers `{ "changes": 0 }` and sends nothing. `usage_read` lists `pages.critical: queued` once and `mail_status` counts one delivered notice.
+- `usage_summary` counts each route call that ran under its method and path and counts none of the refused ones, except the two acknowledge guard refusals under `refused`. It also counts both signups. `signals_read` returns one `event.received` per stored event and one `event.acknowledged` per acknowledgement, naming who acknowledged.
+- `POST /hooks/critical` stores a critical event and sends the notice `Critical: Payroll export failed` to the app's contact email. The sender's body carried `\r\nBcc: everyone@elsewhere.example`, which arrives as text on the same line, and nobody else gets mail. A signed retry answers `{ "changes": 0 }` and sends nothing. `usage_summary` lists `pages.critical: queued` once and `mail_status` counts one delivered notice.
 - `konae contract` writes the eight actions and names each route's signature scheme. `konae conform` probes the private Deployment, including the visitor refusals and the guard, with no check skipped.
 - Chrome signs in through the Kernel's page, renders the list in light and dark, acknowledges an event from the page and reports no Content Security Policy violation.
 - When an event was acknowledged in another session after the page drew it, the page's Acknowledge is refused with the guard and the sentence stays on screen after the list reloads. The page reads every failure through one `reason(error)` helper, the same in every showcase app but starter, so `rate-limited` and an unreachable Kernel show a sentence too.
@@ -107,7 +107,7 @@ Other refusals the replay asserts, all as documented:
 | --- | --- |
 | A stranger signs up | 403 `This app is not accepting new accounts for this email address.` |
 | An accepted invitation link again | 410 `This link is invalid, expired or already used.` |
-| An app user calls `app_invitations_create` or `usage_read` on the runtime endpoint | `Sign in to use Konae MCP.` and `Unknown tool or insufficient permission.` |
+| An app user calls `app_invitations_create` or `usage_summary` on the runtime endpoint | `Sign in to use Konae MCP.` and `Unknown tool or insufficient permission.` |
 | A payload field the action does not declare, on the route without `fields` | 400 `Unexpected action input: priority` |
 | A GitHub-style or Stripe-style delivery sent a second time | 409 `replayed-signature` |
 | A GitHub-style or Stripe-style delivery signed with another secret, or changed after signing | 401 `invalid-signature` |

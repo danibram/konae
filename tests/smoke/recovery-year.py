@@ -199,12 +199,12 @@ def remote_settings(mc):
     endpoint = urlsplit(os.environ["KONAE_TEST_S3_ENDPOINT"])
     if (endpoint.scheme, endpoint.hostname, os.environ["KONAE_TEST_S3_BUCKET"]) != (
             "http", "127.0.0.1", "konae-test") or not endpoint.port:
-        raise ValueError("Expected the disposable loopback MinIO bucket konae-test")
+        raise ValueError("Expected the disposable loopback RustFS bucket konae-test")
     alias = urlsplit(os.environ["MC_HOST_lab"])
     if (alias.scheme, alias.hostname, alias.port) != (endpoint.scheme, endpoint.hostname, endpoint.port):
-        raise ValueError("mc must use the disposable MinIO endpoint")
+        raise ValueError("mc must use the disposable RustFS endpoint")
     entries = subprocess.check_output([mc, "ls", "--recursive", "--json", "lab/konae-test"], timeout=30)
-    equal(entries.strip(), b"", "MinIO bucket must start empty")
+    equal(entries.strip(), b"", "RustFS bucket must start empty")
     return {"KONAE_S3_" + k: os.environ["KONAE_TEST_S3_" + k]
             for k in ("ENDPOINT", "BUCKET", "ACCESS_KEY", "SECRET_KEY")}
 
@@ -339,10 +339,10 @@ def campaign(args, root, report):
         subprocess.run([args.mc, "rm", "--recursive", "--force", "lab/konae-test/probe/"],
                        check=True, capture_output=True, timeout=30)
         equal(subprocess.check_output([args.mc, "ls", "--recursive", "--json", "lab/konae-test/probe/"],
-                                      timeout=30).strip(), b"", "live MinIO files after volume loss")
+                                      timeout=30).strip(), b"", "live RustFS files after volume loss")
         records = subprocess.check_output([args.mc, "ls", "--json", f"lab/konae-test/copies-v3/{remote}/points/"],
                                           timeout=30)
-        equal({json.loads(line)["key"] for line in records.splitlines()}, kept, "MinIO retention")
+        equal({json.loads(line)["key"] for line in records.splitlines()}, kept, "RustFS retention")
     report["prunedPerDestination"] = len(snapshots) - len(kept)
     for point in sorted(kept):
         restore(point)
@@ -354,12 +354,12 @@ def main():
     parser.add_argument("--binary", required=True, type=Path)
     parser.add_argument("--seed", type=int, default=44)
     parser.add_argument("--year", action="store_true")
-    parser.add_argument("--s3", action="store_true", help="require a loopback MinIO in addition to the directory")
+    parser.add_argument("--s3", action="store_true", help="test a loopback RustFS bucket and the directory")
     parser.add_argument("--mc", default="mc")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     if not args.s3:
-        print("SKIP s3-v3 destination (--s3 requires a disposable MinIO bucket)", flush=True)
+        print("SKIP s3-v3 destination (--s3 requires a disposable RustFS bucket)", flush=True)
     report = dict(binary=args.binary.name, importAndSuspendBinary="kernel", seed=args.seed, days=365 if args.year else 12,
                   skipped=[] if args.s3 else ["s3-v3"], phase="setup", operations=Counter(),
                   restores=Counter(), points=Counter())

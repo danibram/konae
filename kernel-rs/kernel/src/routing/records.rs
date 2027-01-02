@@ -1,6 +1,6 @@
-use crate::{app_data::lock_release_switch, layout, write_optional, AppLock, AppState};
+use crate::{AppLock, AppState, app_data::lock_release_switch, layout, write_optional};
 use anyhow::Result;
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 use std::{
     collections::HashMap,
     future::Future,
@@ -28,6 +28,10 @@ impl<R: Serialize + DeserializeOwned, I> Store<R, I> {
         let root = &state.data_root;
         let mut indexes = self.indexes.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
         f(indexes.entry(root.clone()).or_insert_with(|| (self.load)(root)))
+    }
+
+    pub(super) fn loaded_index<T>(&self, state: &AppState, f: impl FnOnce(&I) -> T) -> Option<T> {
+        self.indexes.get()?.try_lock().ok()?.get(&state.data_root).map(f)
     }
 
     fn path(&self, root: &Path, id: &str) -> PathBuf {
@@ -72,7 +76,9 @@ impl<R: Serialize + DeserializeOwned, I> Store<R, I> {
         let result = async {
             let answer = change.await?;
             state.app_recovery.publish_app_cut(state, id).await?;
-            Ok(answer) }.await;
+            Ok(answer)
+        }
+        .await;
         let Err(failure) = result else { return result };
         if let Err(restore) = self.write(state, id, previous.as_ref()).await {
             state.app_recovery.reopen_from_history(id);

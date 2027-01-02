@@ -77,19 +77,14 @@ impl ClerkConfig {
         if let Some(key) = &config.publishable_key {
             ensure!(key.starts_with("pk_test_") || key.starts_with("pk_live_"), "Invalid Clerk publishable key.");
             ensure!(
-                key.len() <= 1024
-                    && key
-.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'='), "Invalid Clerk publishable key.");
+                key.len() <= 1024 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'='),
+                "Invalid Clerk publishable key."
+            );
         }
         Ok(Some(config))
     }
 
-    fn new(
-        issuer: String,
-        authorized_origins: Vec<String>,
-        beta_subjects: Vec<String>,
-        jwks: &str,
-    ) -> Result<Self> {
+    fn new(issuer: String, authorized_origins: Vec<String>, beta_subjects: Vec<String>, jwks: &str) -> Result<Self> {
         let parsed = url::Url::parse(&issuer)?;
         ensure!(
             parsed.scheme() == "https"
@@ -100,10 +95,12 @@ impl ClerkConfig {
                 && parsed.query().is_none()
                 && parsed.fragment().is_none()
                 && issuer == parsed.origin().ascii_serialization(),
-            "Clerk issuer must be an HTTPS origin without a trailing slash.");
+            "Clerk issuer must be an HTTPS origin without a trailing slash."
+        );
         ensure!(
             !authorized_origins.is_empty() && authorized_origins.len() <= 32,
-            "Configure authorized Clerk origins.");
+            "Configure authorized Clerk origins."
+        );
         for origin in &authorized_origins {
             let parsed = url::Url::parse(origin)?;
             let local = parsed.host_str().is_some_and(|h| ["localhost", "127.0.0.1", "[::1]"].contains(&h));
@@ -115,11 +112,13 @@ impl ClerkConfig {
                     && parsed.path() == "/"
                     && parsed.query().is_none()
                     && parsed.fragment().is_none(),
-                "Clerk authorized origins must be exact HTTPS origins or local HTTP origins.");
+                "Clerk authorized origins must be exact HTTPS origins or local HTTP origins."
+            );
         }
         ensure!(
             beta_subjects.len() <= 10000 && beta_subjects.iter().all(|s| valid_id(s, "user_")),
-            "Invalid beta subject list.");
+            "Invalid beta subject list."
+        );
         #[derive(Deserialize)]
         struct Jwks {
             keys: Vec<Jwk>,
@@ -135,48 +134,40 @@ impl ClerkConfig {
                     && !key.kid.is_empty()
                     && key.kid.len() <= 256
                     && seen.insert(key.kid.clone()),
-                "Invalid or duplicate Clerk signing key.");
+                "Invalid or duplicate Clerk signing key."
+            );
             let modulus = base64url(&key.n)?;
             let exponent = base64url(&key.e)?;
             ensure!(
-                (256..=1024).contains(&modulus.len())
-                    && modulus[0] != 0
-                    && !exponent.is_empty() && exponent.len() <= 8, "Invalid Clerk RSA key size.");
+                (256..=1024).contains(&modulus.len()) && modulus[0] != 0 && !exponent.is_empty() && exponent.len() <= 8,
+                "Invalid Clerk RSA key size."
+            );
         }
-        Ok(Self {
-            issuer,
-            authorized_origins,
-            beta_subjects,
-            keys,
-            publishable_key: None,
-        })
+        Ok(Self { issuer, authorized_origins, beta_subjects, keys, publishable_key: None })
     }
 
     fn verify(&self, token: &str, request_origin: &str, now: i64) -> Result<Claims> {
         ensure!(token.len() <= 16384, "Clerk token exceeds limit.");
         ensure!(
-            self.authorized_origins
-.iter().any(|origin| origin == request_origin), "Unauthorized Clerk request origin.");
+            self.authorized_origins.iter().any(|origin| origin == request_origin),
+            "Unauthorized Clerk request origin."
+        );
         let parts: Vec<_> = token.split('.').collect();
         ensure!(parts.len() == 3, "Invalid Clerk token.");
         let header: JwtHeader = serde_json::from_slice(&base64url(parts[0])?)?;
         ensure!(
             header.alg == "RS256" && header.crit.is_empty(),
-            "Unsupported Clerk signing algorithm or critical header.");
+            "Unsupported Clerk signing algorithm or critical header."
+        );
         let key = self.keys.iter().find(|key| key.kid == header.kid).context("Unknown Clerk signing key.")?;
-        RsaPublicKeyComponents {
-            n: base64url(&key.n)?,
-            e: base64url(&key.e)?,
-        }
-        .verify(
-            &RSA_PKCS1_2048_8192_SHA256,
-            format!("{}.{}", parts[0], parts[1]).as_bytes(),
-            &base64url(parts[2])?,
-).map_err(|_| anyhow::anyhow!("Invalid Clerk signature."))?;
+        RsaPublicKeyComponents { n: base64url(&key.n)?, e: base64url(&key.e)? }
+            .verify(&RSA_PKCS1_2048_8192_SHA256, format!("{}.{}", parts[0], parts[1]).as_bytes(), &base64url(parts[2])?)
+            .map_err(|_| anyhow::anyhow!("Invalid Clerk signature."))?;
         let claims: Claims = serde_json::from_slice(&base64url(parts[1])?)?;
         ensure!(
             claims.iss == self.issuer && claims.azp == request_origin,
-            "Clerk issuer or authorized party does not match.");
+            "Clerk issuer or authorized party does not match."
+        );
         ensure!(
             claims.exp > now
                 && claims.nbf <= now
@@ -184,12 +175,14 @@ impl ClerkConfig {
                 && claims.exp > claims.iat
                 && claims.nbf < claims.exp
                 && claims.exp.saturating_sub(claims.iat) <= 300,
-            "Clerk token is expired, premature, or exceeds five minutes.");
+            "Clerk token is expired, premature, or exceeds five minutes."
+        );
         ensure!(
             valid_id(&claims.sub, "user_")
                 && valid_id(&claims.sid, "sess_")
-                && claims
-.sts.as_deref().is_none_or(|status| status == "active"), "Invalid or pending Clerk session.");
+                && claims.sts.as_deref().is_none_or(|status| status == "active"),
+            "Invalid or pending Clerk session."
+        );
         ensure!(self.beta_subjects.contains(&claims.sub), "This account has not been admitted to the beta.");
         Ok(claims)
     }
@@ -199,9 +192,7 @@ fn valid_id(value: &str, prefix: &str) -> bool {
     value.starts_with(prefix)
         && value.len() > prefix.len()
         && value.len() <= 256
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 pub fn install(db: &Connection) -> Result<()> {
@@ -238,9 +229,12 @@ pub fn exchange(
     ensure!(!suspended, "This owner is suspended.");
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     tx.execute_batch("CREATE TABLE IF NOT EXISTS fresh_owner_sessions(hash TEXT PRIMARY KEY, until INTEGER NOT NULL)")?;
-    tx.execute("DELETE FROM fresh_owner_sessions WHERE until<=?1",[now])?;
-    if let Some(minutes @ 0..=4) = claims.fva.as_deref().and_then(|ages|ages.first()).copied() {
-        tx.execute("INSERT INTO fresh_owner_sessions VALUES(?1,?2)",params![kernel::digest(token.as_bytes()),claims.iat+300-minutes*60])?;
+    tx.execute("DELETE FROM fresh_owner_sessions WHERE until<=?1", [now])?;
+    if let Some(minutes @ 0..=4) = claims.fva.as_deref().and_then(|ages| ages.first()).copied() {
+        tx.execute(
+            "INSERT INTO fresh_owner_sessions VALUES(?1,?2)",
+            params![kernel::digest(token.as_bytes()), claims.iat + 300 - minutes * 60],
+        )?;
     }
     let expires_at = now.checked_add(SESSION_TTL_SECONDS).context("Invalid session time.")?;
     tx.execute("DELETE FROM creator_sessions WHERE expires<=?1", [now])?;
@@ -249,11 +243,7 @@ pub fn exchange(
         params![kernel::digest(token.as_bytes()), owner, expires_at],
     )?;
     tx.commit()?;
-    Ok(AuthSession {
-        token,
-        user: user(owner, claims.sub),
-        expires_at,
-    })
+    Ok(AuthSession { token, user: user(owner, claims.sub), expires_at })
 }
 
 pub fn owner_allowed(db: &Connection, config: &ClerkConfig, owner: &str) -> Result<bool> {
@@ -263,20 +253,14 @@ pub fn owner_allowed(db: &Connection, config: &ClerkConfig, owner: &str) -> Resu
             "SELECT subject FROM creator_identities WHERE owner=?1 AND provider=?2 AND suspended=0",
             params![owner, format!("clerk:{}", config.issuer)],
             |row| row.get(0),
-).optional()?;
+        )
+        .optional()?;
     Ok(subject.is_some_and(|subject| config.beta_subjects.contains(&subject)))
 }
 
-pub fn authenticate(
-    db: &Connection,
-    config: &ClerkConfig,
-    token: Option<&str>,
-    now: i64,
-) -> Result<Option<AuthUser>> {
+pub fn authenticate(db: &Connection, config: &ClerkConfig, token: Option<&str>, now: i64) -> Result<Option<AuthUser>> {
     install(db)?;
-    let Some(token) =
-        token.filter(|token| token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()))
-    else {
+    let Some(token) = token.filter(|token| token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit())) else {
         return Ok(None);
     };
     let record: Option<(String, String)> = db.query_row("SELECT i.owner,i.subject FROM creator_sessions s JOIN creator_identities i ON i.owner=s.owner WHERE s.hash=?1 AND s.expires>?2 AND i.suspended=0 AND i.provider=?3", params![kernel::digest(token.as_bytes()), now, format!("clerk:{}", config.issuer)], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
@@ -303,20 +287,21 @@ pub fn revoke(db: &Connection, token: Option<&str>) -> Result<()> {
 }
 
 pub(crate) const REVOCATION_STORE: kernel::installation::RevocationStore = kernel::installation::RevocationStore {
-    applied: |db, owner| Ok(db.query_row(
-        "SELECT suspended FROM creator_identities WHERE owner=?1", [owner], |row| row.get(0),
-    )?),
+    applied: |db, owner| {
+        Ok(db.query_row("SELECT suspended FROM creator_identities WHERE owner=?1", [owner], |row| row.get(0))?)
+    },
     apply: |db, owner| {
         if !crate::table_exists(db, "creator_identities")? {
             return Ok(0);
         }
-        Ok(db.execute("UPDATE creator_identities SET suspended=1 WHERE owner=?1 AND suspended=0", [owner])?) }, };
+        Ok(db.execute("UPDATE creator_identities SET suspended=1 WHERE owner=?1 AND suspended=0", [owner])?)
+    },
+};
 
 pub fn suspend(db: &mut Connection, owner: &str) -> Result<()> {
     install(db)?;
     let tx = db.transaction()?;
-    ensure!(
-        tx.execute("UPDATE creator_identities SET suspended=1 WHERE owner=?1", [owner])? == 1, "Owner not found.");
+    ensure!(tx.execute("UPDATE creator_identities SET suspended=1 WHERE owner=?1", [owner])? == 1, "Owner not found.");
     tx.execute("DELETE FROM creator_sessions WHERE owner=?1", [owner])?;
     tx.commit()?;
     Ok(())
@@ -328,8 +313,8 @@ pub fn operator_command() -> Result<bool> {
         return Ok(false);
     }
     ensure!(args.len() == 2 && valid_id(&args[1], "user_"), "Usage: konae owner-suspend <Clerk user subject>");
-    let issuer = std::env::var("KONAE_CLERK_ISSUER")
-        .context("Set KONAE_CLERK_ISSUER before suspending a hosted owner.")?;
+    let issuer =
+        std::env::var("KONAE_CLERK_ISSUER").context("Set KONAE_CLERK_ISSUER before suspending a hosted owner.")?;
     let root = std::path::PathBuf::from(std::env::var("KONAE_DATA_DIR").unwrap_or_else(|_| "/data".into()));
     let _operation = crate::file_store::external_operation(&root)?;
     let mut db = kernel::installation::database::open_with_flags(
@@ -341,12 +326,18 @@ pub fn operator_command() -> Result<bool> {
             "SELECT owner FROM creator_identities WHERE provider=?1 AND subject=?2",
             params![format!("clerk:{issuer}"), args[1]],
             |row| row.get(0),
-).optional()?.context("Owner not found for this issuer and subject.")?;
-    let pending = crate::copies::Pending::begin(&root, &owner, "suspending the hosted owner and revoking delegated credentials")?;
+        )
+        .optional()?
+        .context("Owner not found for this issuer and subject.")?;
+    let pending =
+        crate::copies::Pending::begin(&root, &owner, "suspending the hosted owner and revoking delegated credentials")?;
     suspend(&mut db, &owner)?;
     revoke_delegations(&mut db, &owner)?;
     drop(db);
-    super::super::recovery::record_offline(&root, super::super::recovery::Entry::new("clerk-owner", None, &owner, "suspended"))?;
+    super::super::recovery::record_offline(
+        &root,
+        super::super::recovery::Entry::new("clerk-owner", None, &owner, "suspended"),
+    )?;
     pending.finish()?;
     println!("Suspended owner {owner}. Projects and app accounts remain available to the installation operator.");
     Ok(true)
@@ -354,7 +345,9 @@ pub fn operator_command() -> Result<bool> {
 
 fn revoke_delegations(db: &mut Connection, owner: &str) -> Result<()> {
     let tx = db.transaction()?;
-    if crate::table_exists(&tx, "credentials")? { tx.execute("DELETE FROM credentials WHERE owner=?1", [owner])?; }
+    if crate::table_exists(&tx, "credentials")? {
+        tx.execute("DELETE FROM credentials WHERE owner=?1", [owner])?;
+    }
     let has_codes: bool = kernel::exact_table_exists(&tx, "oauth_codes")?;
     if has_codes {
         tx.execute("DELETE FROM oauth_codes WHERE json_extract(body,'$.owner')=?1", [owner])?;
@@ -364,16 +357,15 @@ fn revoke_delegations(db: &mut Connection, owner: &str) -> Result<()> {
 }
 
 fn user(owner: String, subject: String) -> AuthUser {
-    AuthUser {
-        user_id: owner,
-        name: subject,
-        entered_by: None,
-    }
+    AuthUser { user_id: owner, name: subject, entered_by: None }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ring::{ rand::SystemRandom, signature::{RSA_PKCS1_SHA256, RsaKeyPair}, };
+    use ring::{
+        rand::SystemRandom,
+        signature::{RSA_PKCS1_SHA256, RsaKeyPair},
+    };
     use serde_json::{Value, json};
 
     const NOW: i64 = 1_800_000_000;
@@ -394,10 +386,7 @@ mod tests {
         json!({"iss":ISSUER,"sub":"user_alice","sid":"sess_test","azp":ORIGIN,"iat":NOW-5,"nbf":NOW-5,"exp":NOW+55})
     }
     fn encode(bytes: &[u8]) -> String {
-        crate::encode_base64(bytes)
-            .trim_end_matches('=')
-            .replace('+', "-")
-            .replace('/', "_")
+        crate::encode_base64(bytes).trim_end_matches('=').replace('+', "-").replace('/', "_")
     }
     fn signed(header: Value, claims: Value) -> String {
         let key = RsaKeyPair::from_pkcs8(include_bytes!("../../../test-fixtures/clerk/test-key.pk8")).unwrap();
@@ -434,16 +423,14 @@ mod tests {
             claims.as_object_mut().unwrap().remove(field);
             assert!(config.verify(&token(claims), ORIGIN, NOW).is_err(), "missing {field}");
         }
-        assert!(
-            config
-                .verify(&token(claims()), "https://app.example.test", NOW)
-.is_err());
+        assert!(config.verify(&token(claims()), "https://app.example.test", NOW).is_err());
         for header in [
             json!({"alg":"none","kid":"local-test"}),
             json!({"alg":"HS256","kid":"local-test"}),
             json!({"alg":"RS256","kid":"unknown"}),
             json!({"alg":"RS256","kid":"local-test","crit":["b64"]}),
-        ] { assert!(config.verify(&signed(header, claims()), ORIGIN, NOW).is_err());
+        ] {
+            assert!(config.verify(&signed(header, claims()), ORIGIN, NOW).is_err());
         }
         let good = token(claims());
         let mut parts: Vec<String> = good.split('.').map(str::to_owned).collect();
@@ -469,7 +456,7 @@ mod tests {
         let bob = exchange(&mut db, &config, &token(alice), ORIGIN, NOW).unwrap();
         assert_ne!(first.user.user_id, bob.user.user_id);
         assert_eq!(db.query_row("SELECT count(*) FROM creator_identities", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
-        let stored: String = db.query_row("SELECT hash FROM creator_sessions LIMIT 1", [], |r| { r.get(0) }).unwrap();
+        let stored: String = db.query_row("SELECT hash FROM creator_sessions LIMIT 1", [], |r| r.get(0)).unwrap();
         assert_ne!(stored, first.token);
         assert!(db.prepare("SELECT * FROM app_users").is_err());
     }
@@ -522,13 +509,7 @@ mod tests {
         ] {
             assert!(ClerkConfig::new(issuer.into(), vec![ORIGIN.into()], vec![], jwks).is_err());
         }
-        for origin in [
-            "http://editor.example",
-            "https://editor.example/",
-            "https://editor.example/path",
-            "null",
-            "*",
-        ] {
+        for origin in ["http://editor.example", "https://editor.example/", "https://editor.example/path", "null", "*"] {
             assert!(ClerkConfig::new(ISSUER.into(), vec![origin.into()], vec![], jwks).is_err());
         }
         let empty_beta = ClerkConfig::new(ISSUER.into(), vec![ORIGIN.into()], vec![], jwks).unwrap();
@@ -545,9 +526,12 @@ mod tests {
     #[test]
     fn suspension_cleanup_removes_only_that_owners_delegations() {
         let mut db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE credentials(hash TEXT,owner TEXT); CREATE TABLE oauth_codes(hash TEXT,body TEXT);
+        db.execute_batch(
+            "CREATE TABLE credentials(hash TEXT,owner TEXT); CREATE TABLE oauth_codes(hash TEXT,body TEXT);
             INSERT INTO credentials VALUES('a','alice'),('b','bob');
-            INSERT INTO oauth_codes VALUES('a','{\"owner\":\"alice\"}'),('b','{\"owner\":\"bob\"}');").unwrap();
+            INSERT INTO oauth_codes VALUES('a','{\"owner\":\"alice\"}'),('b','{\"owner\":\"bob\"}');",
+        )
+        .unwrap();
         revoke_delegations(&mut db, "alice").unwrap();
         assert_eq!(db.query_row("SELECT owner FROM credentials", [], |row| row.get::<_, String>(0)).unwrap(), "bob");
         assert_eq!(db.query_row("SELECT hash FROM oauth_codes", [], |row| row.get::<_, String>(0)).unwrap(), "b");

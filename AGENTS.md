@@ -60,8 +60,6 @@ For cron declarations, permissions and local runs, read [Run a function on a cro
 
 ## First run
 
-For cron declarations, permissions and local runs, read [Run a function on a cron schedule](docs/functions.md#run-a-function-on-a-cron-schedule).
-
 Keep this path short. If it grows, fix the path before adding docs.
 
 1. App that runs: editor apply through the Gate, or `konae init` + `dev`, which need no credential.
@@ -96,6 +94,16 @@ These are not bugs to paper over. Say them when they matter.
 - For app checks, read [Gate and Kernel](docs/gate-and-kernel.md#how-the-two-doors-stay-the-same) and extend the shared cases when both doors enforce the rule.
 - For publish or import, trace the confirmation from Projects to Deployments and App Folders. For copy or recovery, start with [the stores and their owners](docs/architecture.md#who-owns-which-store).
 - For tests, benchmarks, examples and site generation, use the [repository guide](docs/architecture.md#tests-examples-and-experiments).
+
+## Gardening
+
+Before editing, find the decision owner in the [domain map](docs/architecture.md#domain-map). Read a current caller and a test that exercises the rule. Resolve conflicting examples against the accepted decision and observable behavior.
+
+Change the owner first. Keep adapters thin. When a mistake recurs, make the type, contract or test catch it. Update generated files through their source. When ownership changes, update the map in the same change.
+
+Before finishing, search for callers of the old pattern. Migrate those in scope. Keep compatibility cases explicit. Run the relevant checks and inspect the result through the entry point you changed.
+
+Review the diff as an example for the next agent. Name any remaining competing example, its location and what would allow its removal.
 
 ## Critic
 

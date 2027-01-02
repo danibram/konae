@@ -8,9 +8,9 @@ use serde_json::json;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 mod declaration;
@@ -19,15 +19,18 @@ mod query;
 mod store;
 
 pub use declaration::{Signal, check_signal_action, declaration};
+pub use function_latency::{FunctionOutcome, FunctionTiming};
 pub use query::{admin_call, compact_overview, read_signals, read_summary, read_usage, storage, validate_range};
-pub use store::{Run, record_run, schedule_baseline, schedule_slots};
-pub(crate) use store::{claim_cron, prepare_schedule_slot, record_cron, record_manual_schedule_run, replace, reset_restored_schedule_baseline, snapshot_for_export};
-use store::{BatchWrite, write};
-#[cfg(test)]
-use store::{metric, open, prune, read_only};
 #[cfg(test)]
 use query::{read_accounts, retained_states};
-pub use function_latency::{FunctionOutcome, FunctionTiming};
+use store::{BatchWrite, write};
+pub use store::{Run, record_run, schedule_baseline, schedule_slots};
+pub(crate) use store::{
+    claim_cron, prepare_schedule_slot, record_cron, record_manual_schedule_run, replace,
+    reset_restored_schedule_baseline, snapshot_for_export,
+};
+#[cfg(test)]
+use store::{metric, open, prune, read_only};
 
 #[derive(Clone, Debug)]
 pub struct FunctionActionTiming {
@@ -65,7 +68,9 @@ const DURABLE_TELEMETRY_DELAY: Duration = Duration::from_secs(2);
 /// None: write the batch now. Some(d): wait up to d for another message.
 fn next_wait(now: Instant, opened: Instant) -> Option<Duration> {
     let left = (opened + MAX_DELAY).checked_duration_since(now)?;
-    (!left.is_zero()).then(|| left.min(QUIET)) } const DAY_MS: u64 = 86_400_000;
+    (!left.is_zero()).then(|| left.min(QUIET))
+}
+const DAY_MS: u64 = 86_400_000;
 const MAX_FUNCTION_TRACE_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_FUNCTION_TRACE_READS: usize = 100;
 
@@ -102,25 +107,33 @@ impl Operation {
 }
 
 enum Message {
-    Record {
-        folder: PathBuf,
-        generation: Option<uuid::Uuid>,
-        at: u64,
-        event: Event,
-    },
+    Record { folder: PathBuf, generation: Option<uuid::Uuid>, at: u64, event: Box<Event> },
     Flush(SyncSender<()>),
 }
 
 enum Event {
-    PageViews { name: String, total: i64 },
-    Count { kind: &'static str, name: String },
+    PageViews {
+        name: String,
+        total: i64,
+    },
+    Count {
+        kind: &'static str,
+        name: String,
+    },
     Signal {
         name: String,
         properties: String,
         committed: Option<tokio::sync::oneshot::Sender<bool>>,
     },
-    Execution { name: String, origin: String, outcome: String },
-    Account { account: String, kind: AccountKind },
+    Execution {
+        name: String,
+        origin: String,
+        outcome: String,
+    },
+    Account {
+        account: String,
+        kind: AccountKind,
+    },
     #[cfg(test)]
     FunctionLatency(FunctionTiming),
     FunctionCapture {
@@ -130,7 +143,26 @@ enum Event {
     },
 }
 
-static QUEUE_SENDER: OnceLock<SyncSender<Message>> = OnceLock::new();
+struct Writer {
+    queue: SyncSender<Message>,
+    thread: std::thread::Thread,
+}
+
+impl Writer {
+    fn try_send(&self, message: Message) -> Result<(), TrySendError<Message>> {
+        let urgent = match &message {
+            Message::Flush(_) => true,
+            Message::Record { event, .. } => matches!(**event, Event::Signal { committed: Some(_), .. }),
+        };
+        self.queue.try_send(message)?;
+        if urgent {
+            self.thread.unpark();
+        }
+        Ok(())
+    }
+}
+
+static WRITER: OnceLock<Writer> = OnceLock::new();
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static WRITE_ERRORS: AtomicU64 = AtomicU64::new(0);
 
@@ -138,32 +170,48 @@ tokio::task_local! {
     static SIGNAL_COMMITS: std::cell::RefCell<Vec<tokio::sync::oneshot::Receiver<bool>>>;
 }
 
-pub(crate) async fn confirmed_signals<T>(work: impl Future<Output = T>) -> Result<T> {
-    SIGNAL_COMMITS.scope(Default::default(), async { let result = work.await;
-            let receipts = SIGNAL_COMMITS.with(|receipts| receipts.take());
-            for receipt in receipts {
-                anyhow::ensure!(
-                    tokio::time::timeout(Duration::from_secs(5), receipt).await??,
-                    "The action row committed but its Signal could not be written.");
-            }
-            Ok(result)
-        })
-        .await
+pub(crate) fn confirmed_signals<T>(work: impl Future<Output = T>) -> impl Future<Output = Result<T>> {
+    let work = Box::pin(work);
+    SIGNAL_COMMITS.scope(Default::default(), async move {
+        let result = work.await;
+        let receipts = SIGNAL_COMMITS.with(|receipts| receipts.take());
+        for receipt in receipts {
+            anyhow::ensure!(
+                tokio::time::timeout(Duration::from_secs(5), receipt).await??,
+                "The action row committed but its Signal could not be written."
+            );
+        }
+        Ok(result)
+    })
 }
 
-fn sender() -> &'static SyncSender<Message> {
-    QUEUE_SENDER.get_or_init(|| {
-        let (sender, receiver) = sync_channel(QUEUE);
-        std::thread::Builder::new()
-.name("konae-usage".into()).spawn(move || writer(receiver)).expect("start the usage writer");
-        sender
+fn sender() -> &'static Writer {
+    WRITER.get_or_init(|| {
+        let (queue, receiver) = sync_channel(QUEUE);
+        let writer = std::thread::Builder::new()
+            .name("konae-usage".into())
+            .spawn(move || writer(receiver))
+            .expect("start the usage writer");
+        Writer { queue, thread: writer.thread().clone() }
     })
+}
+
+fn next_message(receiver: &Receiver<Message>, opened: Instant) -> Option<Message> {
+    let now = Instant::now();
+    let until = now + next_wait(now, opened)?;
+    loop {
+        if let Ok(message) = receiver.try_recv() {
+            return Some(message);
+        }
+        let left = until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())?;
+        std::thread::park_timeout(left);
+    }
 }
 
 fn enqueue(data_root: &Path, deployment_id: &str, at: u64, event: Event) {
     let folder = crate::layout::data(data_root, deployment_id);
     let generation = crate::app_recovery::database_generation(&folder.join(USAGE_DATABASE));
-    if sender().try_send(Message::Record { folder, generation, at, event }).is_err() {
+    if sender().try_send(Message::Record { folder, generation, at, event: Box::new(event) }).is_err() {
         DROPPED.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -199,33 +247,39 @@ impl PendingViews {
             return Ok(());
         }
         crate::installation::database::transaction(state, move |tx| {
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS pending_page_views(
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS pending_page_views(
                 app TEXT NOT NULL, revision INTEGER NOT NULL, day INTEGER NOT NULL,
                 path TEXT NOT NULL, total INTEGER NOT NULL, PRIMARY KEY(app,day,path)
-            )")?;
+            )",
+            )?;
             let mut save = tx.prepare(
                 "INSERT INTO pending_page_views(app,revision,day,path,total)
                  SELECT app_id,publication_revision,?2,?3,?4 FROM installation_app_catalog
                  WHERE app_id=?1 AND deleted_at_ms IS NULL AND pending_cut IS NULL
                     AND publication_revision IS NOT NULL
-                 ON CONFLICT(app,day,path) DO UPDATE SET revision=excluded.revision,total=excluded.total"
+                 ON CONFLICT(app,day,path) DO UPDATE SET revision=excluded.revision,total=excluded.total",
             )?;
             for ((app, day, path), total) in views {
                 save.execute(rusqlite::params![app, day, path, total])?;
             }
             Ok(())
-        }).await
+        })
+        .await
     }
 
     pub(crate) fn resume(&self, tx: &rusqlite::Transaction<'_>) -> Result<()> {
         if !crate::table_exists(tx, "pending_page_views")? {
             return Ok(());
         }
-        let rows = crate::query_rows(tx,
+        let rows = crate::query_rows(
+            tx,
             "SELECT app,day,path,total FROM pending_page_views p
              JOIN installation_app_catalog c ON c.app_id=p.app AND c.publication_revision=p.revision
              WHERE c.deleted_at_ms IS NULL AND c.pending_cut IS NULL AND total>0 LIMIT ?1",
-            [QUEUE], |r| Ok(((r.get(0)?, r.get(1)?, r.get(2)?), r.get(3)?)))?;
+            [QUEUE],
+            |r| Ok(((r.get(0)?, r.get(1)?, r.get(2)?), r.get(3)?)),
+        )?;
         crate::app_data::clear_existing_tables(tx, &["pending_page_views"])?;
         self.0.lock().unwrap_or_else(|e| e.into_inner()).extend(rows);
         Ok(())
@@ -262,22 +316,25 @@ pub fn signal(
             continue;
         }
         let value = match input.get(key) {
-            Some(Value::String(text)) => {
-                Value::String(truncate(text, MAX_PROPERTY_BYTES).to_owned())
-            }
+            Some(Value::String(text)) => Value::String(truncate(text, MAX_PROPERTY_BYTES).to_owned()),
             Some(value) => value.clone(),
             None => Value::Null,
         };
         properties.insert(key.clone(), value);
     }
-    let committed = SIGNAL_COMMITS.try_with(|receipts| { let (sent, received) = tokio::sync::oneshot::channel();
+    let committed = SIGNAL_COMMITS
+        .try_with(|receipts| {
+            let (sent, received) = tokio::sync::oneshot::channel();
             receipts.borrow_mut().push(received);
-            sent }).ok();
-    enqueue(data_root, deployment_id, super::now_ms(), Event::Signal {
-        committed,
-        name: declared.name,
-        properties: Value::Object(properties).to_string(),
-    });
+            sent
+        })
+        .ok();
+    enqueue(
+        data_root,
+        deployment_id,
+        super::now_ms(),
+        Event::Signal { committed, name: declared.name, properties: Value::Object(properties).to_string() },
+    );
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -303,9 +360,12 @@ pub fn count_account(data_root: &Path, deployment_id: &str, account: &str, kind:
 }
 
 pub fn execution(data_root: &Path, deployment_id: &str, name: &str, origin: &str, outcome: &str) {
-    enqueue(data_root, deployment_id, super::now_ms(), Event::Execution {
-        name: name.into(), origin: origin.into(), outcome: outcome.into(),
-    });
+    enqueue(
+        data_root,
+        deployment_id,
+        super::now_ms(),
+        Event::Execution { name: name.into(), origin: origin.into(), outcome: outcome.into() },
+    );
 }
 
 pub(crate) fn function_capture(
@@ -324,12 +384,7 @@ pub(crate) fn function_capture(
     enqueue(&data_root, &deployment_id, at, Event::FunctionCapture { timing, trace, local });
 }
 
-pub fn read_function_traces(
-    data_root: &Path,
-    deployment_id: &str,
-    from: &str,
-    to: &str,
-) -> Result<Vec<Value>> {
+pub fn read_function_traces(data_root: &Path, deployment_id: &str, from: &str, to: &str) -> Result<Vec<Value>> {
     let from = parse_day(from).ok_or_else(|| anyhow::anyhow!("Invalid event range."))? * 86_400_000;
     let to = (parse_day(to).ok_or_else(|| anyhow::anyhow!("Invalid event range."))? + 1) * 86_400_000;
     let path = crate::layout::function_traces(data_root, deployment_id);
@@ -342,9 +397,8 @@ pub fn read_function_traces(
     let mut traces = text
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|trace| {
-            trace["at"]
-.as_i64().is_some_and(|at| at >= from && at < to && at >= retained_after) }).collect::<Vec<_>>();
+        .filter(|trace| trace["at"].as_i64().is_some_and(|at| at >= from && at < to && at >= retained_after))
+        .collect::<Vec<_>>();
     traces.sort_by_key(|trace| trace["at"].as_i64().unwrap_or_default());
     if traces.len() > MAX_FUNCTION_TRACE_READS {
         traces.drain(..traces.len() - MAX_FUNCTION_TRACE_READS);
@@ -368,7 +422,7 @@ pub fn flush() {
 }
 
 pub fn drain() -> bool {
-    QUEUE_SENDER.get().is_none() || flush_status()
+    WRITER.get().is_none() || flush_status()
 }
 
 pub fn flush_status() -> bool {
@@ -447,7 +501,10 @@ fn writer(receiver: Receiver<Message>) {
     let mut deferred: HashMap<UsageTarget, DeferredBatch> = HashMap::new();
     loop {
         let trace_wait = (!pending_traces.is_empty()).then_some(QUIET);
-        let batch_wait = deferred.values().map(|batch| batch.deadline).min()
+        let batch_wait = deferred
+            .values()
+            .map(|batch| batch.deadline)
+            .min()
             .map(|deadline| deadline.saturating_duration_since(Instant::now()));
         let wait = trace_wait.into_iter().chain(batch_wait).min();
         let received = match wait {
@@ -467,7 +524,7 @@ fn writer(receiver: Receiver<Message>) {
         let mut taken = 0;
         while let Some(message) = next.take() {
             let (folder, generation, at, event) = match message {
-                Message::Record { folder, generation, at, event } => (folder, generation, at, event),
+                Message::Record { folder, generation, at, event } => (folder, generation, at, *event),
                 Message::Flush(done) => {
                     flush = Some(done);
                     break;
@@ -514,9 +571,7 @@ fn writer(receiver: Receiver<Message>) {
                     if let Some(completed) = trace.completed() {
                         record_completed_trace(batch, at, &version, completed, local);
                     } else {
-                        pending_traces.push(PendingFunctionTrace {
-                            target, at, version, trace, local,
-                        });
+                        pending_traces.push(PendingFunctionTrace { target, at, version, trace, local });
                     }
                 }
             }
@@ -526,7 +581,8 @@ fn writer(receiver: Receiver<Message>) {
             } else if receipt_waiting {
                 receiver.try_recv().ok()
             } else {
-                next_wait(Instant::now(), opened).and_then(|wait| receiver.recv_timeout(wait).ok()) };
+                next_message(&receiver, opened)
+            };
         }
         let mut still_pending = Vec::with_capacity(pending_traces.len());
         for pending in pending_traces.drain(..) {
@@ -583,7 +639,8 @@ fn write_batch((folder, generation): &UsageTarget, batch: Batch, now: u64) {
         WRITE_ERRORS.fetch_add(1, Ordering::Relaxed);
         eprintln!("Usage write failed for {}: {error}", folder.display());
     }
-    if committed && !batch.function_traces.is_empty()
+    if committed
+        && !batch.function_traces.is_empty()
         && let Err(error) = write_function_traces(folder, &batch.function_traces, now)
     {
         WRITE_ERRORS.fetch_add(1, Ordering::Relaxed);
@@ -622,8 +679,8 @@ fn write_function_traces(data_folder: &Path, traces: &[(u64, Value)], now: u64) 
         let mut kept = std::fs::read_to_string(&path)?
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|entry| {
-                entry["at"].as_u64().is_some_and(|at| at >= now.saturating_sub(86_400_000)) }).collect::<Vec<_>>();
+            .filter(|entry| entry["at"].as_u64().is_some_and(|at| at >= now.saturating_sub(86_400_000)))
+            .collect::<Vec<_>>();
         kept.sort_by_key(|entry| entry["at"].as_u64().unwrap_or_default());
         if kept.len() > MAX_FUNCTION_TRACE_READS {
             kept.drain(..kept.len() - MAX_FUNCTION_TRACE_READS);
@@ -648,16 +705,37 @@ pub fn day(ms: u64) -> String {
 fn signal_count(path: &Path) -> i64 {
     read_only(path)
         .unwrap()
-        .map(|db| {
-            db.query_row("SELECT COUNT(*) FROM signals", [], |row| row.get(0))
-                .unwrap()
-        })
+        .map(|db| db.query_row("SELECT COUNT(*) FROM signals", [], |row| row.get(0)).unwrap())
         .unwrap_or(0)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ActionProgram;
+
+    #[test]
+    fn only_a_flush_or_a_confirmed_signal_wakes_the_parked_writer() {
+        let wakes = |message: Message| {
+            let (queue, receiver) = sync_channel(1);
+            let parked = std::thread::spawn(|| {
+                let started = Instant::now();
+                std::thread::park_timeout(Duration::from_secs(2));
+                started.elapsed() < Duration::from_secs(1)
+            });
+            Writer { queue, thread: parked.thread().clone() }.try_send(message).unwrap();
+            assert!(receiver.try_recv().is_ok());
+            parked.join().unwrap()
+        };
+        let signal = |committed| Message::Record {
+            folder: PathBuf::new(),
+            generation: None,
+            at: 0,
+            event: Box::new(Event::Signal { name: "order.paid".into(), properties: "{}".into(), committed }),
+        };
+        assert!(wakes(Message::Flush(sync_channel(1).0)));
+        assert!(wakes(signal(Some(tokio::sync::oneshot::channel().0))));
+        assert!(!wakes(signal(None)));
+    }
 
     #[test]
     fn a_confirmed_signal_depends_on_sqlite_even_if_the_local_trace_write_fails() -> Result<()> {
@@ -667,20 +745,30 @@ mod tests {
         std::fs::write(root.join("app/.konae"), "blocked trace directory")?;
         let now = crate::now_ms();
         let (receipt, mut confirmation) = tokio::sync::oneshot::channel();
-        write_batch(&(folder.clone(), None), Batch {
-            signals: vec![(now, "orders.placed".into(), "{}".into())],
-            commits: vec![receipt],
-            function_traces: vec![(now, json!({"at":now}))],
-..Batch::default() }, now);
+        write_batch(
+            &(folder.clone(), None),
+            Batch {
+                signals: vec![(now, "orders.placed".into(), "{}".into())],
+                commits: vec![receipt],
+                function_traces: vec![(now, json!({"at":now}))],
+                ..Batch::default()
+            },
+            now,
+        );
         assert!(confirmation.try_recv()?);
         assert_eq!(signal_count(&folder.join(USAGE_DATABASE)), 1);
 
         std::fs::remove_dir_all(&root)?;
         let (receipt, mut confirmation) = tokio::sync::oneshot::channel();
-        write_batch(&(folder.clone(), None), Batch {
-            signals: vec![(now, "orders.placed".into(), "{}".into())],
-            commits: vec![receipt],
-..Batch::default() }, now);
+        write_batch(
+            &(folder.clone(), None),
+            Batch {
+                signals: vec![(now, "orders.placed".into(), "{}".into())],
+                commits: vec![receipt],
+                ..Batch::default()
+            },
+            now,
+        );
         assert!(!confirmation.try_recv()?);
         assert!(!folder.exists());
         Ok(())
@@ -715,7 +803,8 @@ mod tests {
             assert_eq!(count()?, 1);
             Connection::open(&path)?.execute("UPDATE usage_daily SET count=2", [])?;
             assert_eq!(count()?, 1);
-            Ok(()) })?;
+            Ok(())
+        })?;
         assert_eq!(read_usage(&path, &day(now), &day(now))?["totals"][0]["count"], 2);
         std::fs::remove_dir_all(root)?;
         Ok(())
@@ -754,7 +843,9 @@ mod tests {
                 (
                     now + index,
                     json!({"at": now + index, "traceId": format!("{index:032x}"), "padding": "x".repeat(21_000)}),
-) }).collect::<Vec<_>>();
+                )
+            })
+            .collect::<Vec<_>>();
         write_function_traces(&data, &traces, now + 204).unwrap();
         let text = std::fs::read_to_string(root.join("app/.konae/function-traces.jsonl")).unwrap();
         let records = text.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
@@ -764,7 +855,11 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    use std::sync::{ Arc, atomic::{AtomicU64, Ordering}, mpsc::sync_channel, };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc::sync_channel,
+    };
 
     fn private_writer() -> SyncSender<Message> {
         let (sender, receiver) = sync_channel(64);
@@ -818,8 +913,9 @@ mod tests {
                 folder: root.clone(),
                 generation: None,
                 at,
-                event: Event::Count { kind: "action", name: "orders.place".into() },
-            }).unwrap();
+                event: Box::new(Event::Count { kind: "action", name: "orders.place".into() }),
+            })
+            .unwrap();
         let started = Instant::now();
         while recorded_count(&path, at) < 1 && started.elapsed() < Duration::from_secs(2) {
             std::thread::sleep(Duration::from_millis(5));
@@ -847,8 +943,9 @@ mod tests {
                         folder: folder.clone(),
                         generation: None,
                         at,
-                        event: Event::Count { kind: "action", name: "orders.place".into() },
-                    }).unwrap();
+                        event: Box::new(Event::Count { kind: "action", name: "orders.place".into() }),
+                    })
+                    .unwrap();
                 sent_by_producer.fetch_add(1, Ordering::SeqCst);
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -905,7 +1002,14 @@ mod tests {
         let sender = private_writer();
         let at = crate::now_ms();
         for _ in 0..100 {
-            sender.send(Message::Record { folder: root.clone(), generation: None, at, event: Event::FunctionLatency(sample_timing()), }).unwrap();
+            sender
+                .send(Message::Record {
+                    folder: root.clone(),
+                    generation: None,
+                    at,
+                    event: Box::new(Event::FunctionLatency(sample_timing())),
+                })
+                .unwrap();
             std::thread::sleep(Duration::from_millis(2));
         }
         let (done, wait) = sync_channel(1);
@@ -933,7 +1037,8 @@ mod tests {
         count(&root, id, Operation::Action("orders.place".into()));
         crate::AppState::for_test(&root).shutdown_exporters().await;
         let path = crate::layout::usage(&root, id);
-        let rows: i64 = Connection::open(&path).unwrap().query_row("SELECT count FROM usage_daily", [], |row| row.get(0)).unwrap();
+        let rows: i64 =
+            Connection::open(&path).unwrap().query_row("SELECT count FROM usage_daily", [], |row| row.get(0)).unwrap();
         assert_eq!(rows, 1);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -962,7 +1067,8 @@ mod tests {
                 {"kind": "action", "name": "", "count": 3},
                 {"kind": "notify", "name": "*: no-transport", "count": 3},
                 {"kind": "notify", "name": "*: queued", "count": 4},
-            ]));
+            ])
+        );
     }
 
     #[test]
@@ -984,10 +1090,7 @@ mod tests {
         let id = "deployment-accounts";
         let data = crate::layout::data(&root, id);
         std::fs::create_dir_all(data.join("files")).unwrap();
-        std::fs::write(
-            data.join("files/index.json"),
-            r#"[{"id":"a","size":1000},{"id":"b","size":24}]"#,
-).unwrap();
+        std::fs::write(data.join("files/index.json"), r#"[{"id":"a","size":1000},{"id":"b","size":24}]"#).unwrap();
         std::fs::create_dir_all(crate::layout::dist(&root, id)).unwrap();
         std::fs::write(crate::layout::dist(&root, id).join("index.html"), "<p>hi</p>").unwrap();
         let identity = Connection::open(crate::layout::identity(&root, id)).unwrap();
@@ -1002,9 +1105,13 @@ mod tests {
         count_account(&root, id, "", AccountKind::Action);
         assert!(flush_status());
         let today = day(super::super::now_ms());
-        let accounts = read_accounts(&crate::layout::usage(&root, id), &crate::layout::identity(&root, id), &today, &today).unwrap();
+        let accounts =
+            read_accounts(&crate::layout::usage(&root, id), &crate::layout::identity(&root, id), &today, &today)
+                .unwrap();
         assert_eq!(
-            (accounts["active"].as_i64(), accounts["opens"].as_i64(), accounts["actions"].as_i64()), (Some(2), Some(2), Some(3)));
+            (accounts["active"].as_i64(), accounts["opens"].as_i64(), accounts["actions"].as_i64()),
+            (Some(2), Some(2), Some(3))
+        );
         assert_eq!(accounts["days"], json!([{"day": today, "active": 2}]));
         let top = accounts["top"].as_array().unwrap();
         assert_eq!(
@@ -1012,16 +1119,25 @@ mod tests {
                 top[0]["account"].as_str(),
                 top[0]["email"].as_str(),
                 top[0]["actions"].as_i64(),
-                top[0]["opens"].as_i64()), (Some("u-ana"), Some("ana@example.com"), Some(3), Some(1)));
+                top[0]["opens"].as_i64()
+            ),
+            (Some("u-ana"), Some("ana@example.com"), Some(3), Some(1))
+        );
         assert_eq!((top[1]["account"].as_str(), top[1]["email"].clone()), (Some("u-gone"), Value::Null));
         let old = scratch("accounts-old").join(USAGE_DATABASE);
         Connection::open(&old)
-.unwrap().execute_batch("CREATE TABLE usage_daily(day TEXT, kind TEXT, name TEXT, count INTEGER);").unwrap();
+            .unwrap()
+            .execute_batch("CREATE TABLE usage_daily(day TEXT, kind TEXT, name TEXT, count INTEGER);")
+            .unwrap();
         assert_eq!(read_accounts(&old, &old, &today, &today).unwrap()["active"], 0);
 
         let storage = storage(&root, id);
-        let part = |name: &str| { storage["parts"].as_array().unwrap().iter().find(|p| p["part"] == name).unwrap().clone() };
-        assert_eq!(part("files")["bytes"].as_u64().unwrap(), 1024 + std::fs::metadata(data.join("files/index.json")).unwrap().len());
+        let part =
+            |name: &str| storage["parts"].as_array().unwrap().iter().find(|p| p["part"] == name).unwrap().clone();
+        assert_eq!(
+            part("files")["bytes"].as_u64().unwrap(),
+            1024 + std::fs::metadata(data.join("files/index.json")).unwrap().len()
+        );
         assert_eq!(part("published")["bytes"], 9);
         assert_eq!(part("database")["exported"], false);
         assert_eq!(part("backups")["exported"], false);
@@ -1030,7 +1146,13 @@ mod tests {
         assert_eq!(
             storage["total"].as_u64().unwrap(),
             storage["parts"]
-.as_array().unwrap().iter().filter(|p| p["exported"] == true).map(|p| p["bytes"].as_u64().unwrap()).sum::<u64>());
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|p| p["exported"] == true)
+                .map(|p| p["bytes"].as_u64().unwrap())
+                .sum::<u64>()
+        );
     }
 
     #[test]
@@ -1077,7 +1199,9 @@ mod tests {
         confirmed_signals(async {
             count(&root, id, Operation::Action("orders.place".into()));
             signal(&root, id, "orders.place", &program.actions["orders.place"], &json!({}), None);
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         let path = crate::layout::usage(&root, id);
         assert_eq!(read_signals(&path, Some("order.placed"), None).unwrap()["signals"][0]["name"], "order.placed");
         std::fs::remove_dir_all(root).unwrap();
@@ -1087,7 +1211,7 @@ mod tests {
     fn the_writer_counts_and_records_off_the_request_path() {
         let root = scratch("writer");
         let id = "deployment-a";
-        std::fs::create_dir_all(crate::layout::data(&root, &id)).unwrap();
+        std::fs::create_dir_all(crate::layout::data(&root, id)).unwrap();
         let program = program(&json!({
             "orders.place": {"kind": "mutation", "access": "anonymous", "statement": "INSERT INTO orders (id, note) VALUES (?1, ?2)",
               "bindings": [{"source": "input", "key": "id", "type": "string"}, {"source": "input", "key": "note", "type": "string", "nullable": true}],
@@ -1104,7 +1228,7 @@ mod tests {
         signal(&root, id, "orders.place", action, &json!({"id": long}), None);
         count(&root, "deployment-gone", Operation::Session);
         flush();
-        let path = crate::layout::usage(&root, &id);
+        let path = crate::layout::usage(&root, id);
         let today = day(super::super::now_ms());
         let usage = read_usage(&path, &today, &today).unwrap();
         let totals = usage["totals"].as_array().unwrap();
@@ -1147,7 +1271,9 @@ mod tests {
                 insert.execute(params![day(at), format!("a.n{index}")]).unwrap();
             }
             drop(insert);
-            let mut insert = transaction.prepare("INSERT INTO signals(name, at, properties) VALUES('page.liked', ?1, '{}')").unwrap();
+            let mut insert = transaction
+                .prepare("INSERT INTO signals(name, at, properties) VALUES('page.liked', ?1, '{}')")
+                .unwrap();
             for index in 0..(MAX_SIGNALS + 25) {
                 insert.execute([index]).unwrap();
             }
@@ -1160,7 +1286,8 @@ mod tests {
         assert_eq!(rows, MAX_USAGE_ROWS);
         let oldest_kept: String = db.query_row("SELECT MIN(day) FROM usage_daily", [], |r| r.get(0)).unwrap();
         assert_eq!(oldest_kept, day(now - 299 * 86_400_000), "the oldest day lost rows first");
-        let today: i64 = db.query_row("SELECT COUNT(*) FROM usage_daily WHERE day=?1", [day(now)], |r| r.get(0)).unwrap();
+        let today: i64 =
+            db.query_row("SELECT COUNT(*) FROM usage_daily WHERE day=?1", [day(now)], |r| r.get(0)).unwrap();
         assert!(today > 300, "the newest day is whole");
         assert_eq!(signal_count(&path), MAX_SIGNALS);
         let oldest_signal: i64 = db.query_row("SELECT MIN(at) FROM signals", [], |r| r.get(0)).unwrap();
@@ -1182,17 +1309,23 @@ mod tests {
         tx.commit().unwrap();
         assert_eq!(signal_count(&path), 0);
         assert_eq!(
-            db.query_row(
-                "SELECT count FROM metric_daily WHERE name = 'order.placed'",
-                [],
-                |r| r.get::<_, i64>(0)).unwrap(), MAX_SIGNALS + 10);
+            db.query_row("SELECT count FROM metric_daily WHERE name = 'order.placed'", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            MAX_SIGNALS + 10
+        );
         let old = root.join("old.sqlite");
         Connection::open(&old)
-.unwrap().execute_batch("CREATE TABLE usage_daily(day TEXT, kind TEXT, name TEXT, count INTEGER);").unwrap();
+            .unwrap()
+            .execute_batch("CREATE TABLE usage_daily(day TEXT, kind TEXT, name TEXT, count INTEGER);")
+            .unwrap();
         assert_eq!(read_usage(&old, &day(at), &day(at)).unwrap()["totals"], json!([]));
         assert!(
             !Connection::open(&old)
-.unwrap().query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='metric_daily')", [], |r| r.get::<_, bool>(0)).unwrap());
+                .unwrap()
+                .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='metric_daily')", [], |r| r
+                    .get::<_, bool>(0))
+                .unwrap()
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1200,26 +1333,24 @@ mod tests {
     fn reads_refuse_bad_ranges_and_cursors_and_page_signals() {
         let root = scratch("reads");
         let path = root.join(USAGE_DATABASE);
-        assert_eq!(read_usage(&path, "2026-11-01", "2026-11-06").unwrap()["days"], json!([]), "no store yet reads as empty");
+        assert_eq!(
+            read_usage(&path, "2026-11-01", "2026-11-06").unwrap()["days"],
+            json!([]),
+            "no store yet reads as empty"
+        );
         assert!(!path.exists(), "a read never creates the store");
         for (from, to, message) in [
-            (
-                "2026-11-6",
-                "2026-11-06",
-                "from and to must be dates written YYYY-MM-DD.",
-            ),
+            ("2026-11-6", "2026-11-06", "from and to must be dates written YYYY-MM-DD."),
             ("2026-11-07", "2026-11-06", "from must not be after to."),
-            (
-                "2025-01-01",
-                "2026-11-06",
-                "Usage covers at most 400 days at a time.",
-            ),
-        ] { assert_eq!(read_usage(&path, from, to).unwrap_err().to_string(), message);
+            ("2025-01-01", "2026-11-06", "Usage covers at most 400 days at a time."),
+        ] {
+            assert_eq!(read_usage(&path, from, to).unwrap_err().to_string(), message);
         }
         {
             let db = open(&path).unwrap();
             for index in 0..150 {
-                db.execute("INSERT INTO signals(name, at, properties) VALUES('page.liked', ?1, '{}')", [index]).unwrap();
+                db.execute("INSERT INTO signals(name, at, properties) VALUES('page.liked', ?1, '{}')", [index])
+                    .unwrap();
             }
         }
         let first = read_signals(&path, None, None).unwrap();
@@ -1229,8 +1360,9 @@ mod tests {
         assert_eq!(second["signals"].as_array().unwrap().len(), 50);
         assert_eq!(second["nextCursor"], Value::Null);
         assert_eq!(
-            read_signals(&path, None, Some("abc"))
-.unwrap_err().to_string(), "Invalid cursor. Pass back the nextCursor of an earlier page.");
+            read_signals(&path, None, Some("abc")).unwrap_err().to_string(),
+            "Invalid cursor. Pass back the nextCursor of an earlier page."
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

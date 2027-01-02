@@ -1,6 +1,6 @@
 # Architecture decisions
 
-Update the existing record when a decision changes. Git keeps the previous text. Give a new question the next unused number. Keep retired numbers reserved.
+Update the existing record when a decision changes. Git keeps the previous text. Give a new question the next unused number. Keep retired numbers reserved. Use the [domain map](../architecture.md#domain-map) to find the implementation and tests for a decision.
 
 ## App folder and access
 
@@ -35,8 +35,11 @@ Update the existing record when a decision changes. Git keeps the previous text.
 | [0014](0014-an-app-answers-on-its-hostname-a-custom-domain-or-a-path.md) | Which hosts and path addresses can serve a Deployment? |
 | [0016](0016-public-pages-and-search-indexing.md) | How do page queries, canonical URLs and search indexing work? |
 | [0017](0017-typescript-functions-and-wasm-runner.md) | Which contract must every Functions runner implement? |
+| [0029](0029-background-work-for-an-app-account.md) | Who can authorize a Function to keep working for an app account after sign-out? |
 
 ## Transfer and recovery
+
+For a move to a new owner or installation, use [app export and import](0001-an-app-is-one-folder-that-the-kernel-serves-with-or-without-konae.md#export-and-import). For the same installation, [choose a recovery path](../reference/store-inventory.md#which-operation-to-run). A point refers to history in the live bucket. An independent copy carries its own data.
 
 | ADR | Question |
 | --- | --- |

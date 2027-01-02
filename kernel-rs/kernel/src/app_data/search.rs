@@ -13,8 +13,8 @@ use crate::{
 pub(crate) const FILE: &str = "search.json";
 pub(crate) const MANIFEST: &str = "search";
 mod definitions;
-use definitions::table_name;
 pub(crate) use definitions::PREFIX;
+use definitions::table_name;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Search {
@@ -57,9 +57,10 @@ impl Search {
         if source.len() > 65_536 {
             return Err(invalid("search.json exceeds 65536 bytes."));
         }
-        let declaration: Declaration = serde_json::from_str::<Value>(source)
-            .and_then(serde_json::from_value)
-            .map_err(|_| invalid("search.json must declare version 1 and an indexes object of tables, keys and columns."))?;
+        let declaration: Declaration =
+            serde_json::from_str::<Value>(source).and_then(serde_json::from_value).map_err(|_| {
+                invalid("search.json must declare version 1 and an indexes object of tables, keys and columns.")
+            })?;
         if declaration.version.as_f64() != Some(1.0) {
             return Err(invalid(
                 "search.json must declare version 1 and an indexes object of tables, keys and columns.",
@@ -76,33 +77,21 @@ impl Search {
                 )));
             }
             if !tables.insert(&index.table) {
-                return Err(invalid(format!(
-                    "search.json declares more than one index for table {}.",
-                    index.table)));
+                return Err(invalid(format!("search.json declares more than one index for table {}.", index.table)));
             }
-            if reserved_suffix(name)
-            {
+            if reserved_suffix(name) {
                 return Err(invalid(format!("Search index {name} uses a reserved suffix.")));
             }
         }
-        Ok(Self {
-            indexes: declaration.indexes,
-            enabled,
-        })
+        Ok(Self { indexes: declaration.indexes, enabled })
     }
 
     pub(crate) fn published(deployment: &crate::Deployment) -> Result<Self, Refusal> {
-        Self::from_manifest(
-            &deployment.manifest,
-            crate::modules::is_on(&deployment.modules, "search"),
-        )
+        Self::from_manifest(&deployment.manifest, crate::modules::is_on(&deployment.modules, "search"))
     }
 
     pub(crate) fn from_manifest(manifest: &Value, enabled: bool) -> Result<Self, Refusal> {
-        Self::parse(
-            manifest.get(MANIFEST).map(Value::to_string).as_deref(),
-            enabled,
-        )
+        Self::parse(manifest.get(MANIFEST).map(Value::to_string).as_deref(), enabled)
     }
 
     pub(crate) fn check_actions(&self, program: &ActionProgram) -> Result<(), Refusal> {
@@ -113,7 +102,8 @@ impl Search {
                 if !self.indexes.contains_key(&object[PREFIX.len()..]) {
                     return Err(invalid(format!(
                         "Action {name} names search index {}, which search.json does not declare.",
-                        &object[PREFIX.len()..])));
+                        &object[PREFIX.len()..]
+                    )));
                 }
                 if !self.enabled {
                     return Err(crate::modules::require_on(&BTreeMap::new(), "search").unwrap_err());
@@ -188,25 +178,22 @@ impl Search {
 
 impl Index {
     fn check_schema(&self, db: &Connection, name: &str) -> Result<()> {
-        let primary_key: bool = db.query_row(
-            include_str!("search/primary-key.sql"),
-            params![self.table, self.key],
-            |row| row.get(0),
-        )?;
+        let primary_key: bool =
+            db.query_row(include_str!("search/primary-key.sql"), params![self.table, self.key], |row| row.get(0))?;
         if !primary_key {
             return Err(invalid(format!(
                 "Search index {name} needs {}.{} to be an INTEGER PRIMARY KEY in a rowid table.",
-                self.table, self.key)).into());
+                self.table, self.key
+            ))
+            .into());
         }
         for column in &self.columns {
-            let exists: bool = db.query_row(
-                include_str!("search/column.sql"),
-                params![self.table, column], |row| row.get(0),
-            )?;
+            let exists: bool =
+                db.query_row(include_str!("search/column.sql"), params![self.table, column], |row| row.get(0))?;
             if !exists {
-                return Err(invalid(format!(
-                    "Search index {name} names missing column {}.{column}.",
-                    self.table)).into());
+                return Err(
+                    invalid(format!("Search index {name} names missing column {}.{column}.", self.table)).into()
+                );
             }
         }
         Ok(())
@@ -238,19 +225,20 @@ pub(crate) fn check_statement(name: &str, action: &crate::ActionDefinition) -> R
     Ok(())
 }
 
-pub(crate) fn used(actions: &str) -> bool {
-    serde_json::from_str::<ActionProgram>(actions).is_ok_and(|program| {
-        program
-            .actions
-            .values()
-            .any(|action| !references(&action.statement).is_empty())
-    })
+pub(crate) fn first_action(actions: &str) -> Option<String> {
+    let program: ActionProgram = serde_json::from_str(actions).ok()?;
+    program
+        .actions
+        .into_iter()
+        .filter_map(|(name, action)| (!references(&action.statement).is_empty()).then_some(name))
+        .min()
 }
 
 fn matches_definitions(db: &Connection, objects: &[(String, String)]) -> Result<bool> {
     for (name, expected) in objects {
         let stored: Option<String> = db
-.query_row("SELECT sql FROM sqlite_schema WHERE name=?1 COLLATE NOCASE", [name], |row| row.get(0)).optional()?;
+            .query_row("SELECT sql FROM sqlite_schema WHERE name=?1 COLLATE NOCASE", [name], |row| row.get(0))
+            .optional()?;
         if stored.as_deref() != Some(expected) {
             return Ok(false);
         }
@@ -277,19 +265,12 @@ pub(crate) fn remove(db: &Connection) -> Result<()> {
 
 pub(crate) fn has_indexes(db: &Connection) -> Result<bool> {
     Ok(db
-        .query_row(
-            "SELECT 1 FROM sqlite_schema WHERE name GLOB '__konae_fts_*' LIMIT 1",
-            [],
-            |_| Ok(()),
-        )
+        .query_row("SELECT 1 FROM sqlite_schema WHERE name GLOB '__konae_fts_*' LIMIT 1", [], |_| Ok(()))
         .optional()?
         .is_some())
 }
 
-pub(crate) fn restore_projection(
-    path: &std::path::Path,
-    deployment: &crate::Deployment,
-) -> Result<()> {
+pub(crate) fn restore_projection(path: &std::path::Path, deployment: &crate::Deployment) -> Result<()> {
     synchronize(path, &Search::published(deployment)?)
 }
 
@@ -348,10 +329,14 @@ mod tests {
 
     #[test]
     fn search_declarations_and_text_literals_follow_the_editor() {
-        let declaration = r#"{"version":0,"version":1,"indexes":{"notes":{"table":"notes","key":"id","columns":["title"]}}}"#;
+        let declaration =
+            r#"{"version":0,"version":1,"indexes":{"notes":{"table":"notes","key":"id","columns":["title"]}}}"#;
         assert!(Search::parse(Some(declaration), true).unwrap().active());
         assert!(references("UPDATE notes SET title='__konae_fts_notes'").is_empty());
-        assert_eq!(references("SELECT id FROM notes, '__konae_fts_notes' LIMIT 20"), BTreeSet::from(["__konae_fts_notes".into()]));
+        assert_eq!(
+            references("SELECT id FROM notes, '__konae_fts_notes' LIMIT 20"),
+            BTreeSet::from(["__konae_fts_notes".into()])
+        );
     }
 
     #[test]

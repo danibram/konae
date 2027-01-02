@@ -16,9 +16,7 @@ pub(crate) struct Konae {
 
 impl Konae {
     pub(crate) fn serves_editor_on(&self, headers: &HeaderMap) -> bool {
-        self.editor
-            .as_ref()
-            .is_some_and(|editor| editor.answers_host(headers))
+        self.editor.as_ref().is_some_and(|editor| editor.answers_host(headers))
     }
 }
 

@@ -9,7 +9,7 @@ export function placeFromHash(hash: string): { panel: PanelId; section?: Setting
   const [name, sub] = hash.replace(/^#/, "").split("/");
   const panel = linkedPanels.find((item) => item === name);
   if (!panel) return null;
-  const section = panel === "settings" ? settingsSectionIds.find((item) => item === sub) : undefined;
+  const section = panel === "settings" ? settingsSectionIds.find((item) => item === (sub === "sign-in" ? "users" : sub)) : undefined;
   return section ? { panel, section } : { panel };
 }
 

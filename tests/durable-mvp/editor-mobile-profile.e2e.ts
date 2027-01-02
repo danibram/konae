@@ -1,30 +1,17 @@
 import { seedHistory, inertLabel, oldestLabel, originalTail, modelTail } from "./seed-history.mjs";
 import { devices, webkit } from "playwright";
 import { DatabaseSync } from "node:sqlite";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { expect, test, type Page } from "playwright/test";
-import { McpClient } from "../../src/mcp/client.ts";
-import { askFixture, connectProposalFixture, createProject, logoutOwner, openExplorer, openFile, providerEvent, providerReply, publish, readSavedSources, saveFixtureSources, seedRetainedBinary, showSection, signupOwner, sourceReadRequest, waitForKernelSave } from "../e2e/helpers.ts";
+import { askFixture, connectProposalFixture, createProject, logoutOwner, openFile, providerReply, readSavedSources, saveFixtureSources, seedRetainedBinary, showSection, signupOwner, expectSavedSources, mcpClientFor } from "../e2e/helpers.ts";
 import { publishProject } from "../../src/deployments/release.ts";
 
-const runCommand = promisify(execFile);
 test.beforeEach(async ({ page }) => {
   const client = `198.51.100.${1 + Math.floor(Math.random() * 254)}`;
   const response = await signupOwner(page, client, `owner-${crypto.randomUUID()}@example.test`);
   expect(response.ok).toBe(true);
 });
-
- | undefined {
-  try {
-    const request = JSON.parse(body);
-    if (request.params?.name !== "project_sources_read") return undefined;
-    return request.params.arguments;
-  } catch { return undefined; }
-}
 
 test("platform pages require an owner session and return to the requested page after sign-in", async ({ page }) => {
   const email = `owner-${crypto.randomUUID()}@example.test`;
@@ -53,33 +40,6 @@ test("platform pages require an owner session and return to the requested page a
 
 const actualReadTail = "ORIGINAL_TOOL_ONLY_TAIL_LOCAL_FIXTURE";
 const longScratchFile = "/*\n" + "A synthetic retained tool detail line with no service credential.\n".repeat(520) + actualReadTail + "\n*/\ndocument.documentElement.dataset.proposal = 'ready';\n";
-
-) {
-  const cookies = await page.context().cookies();
-  const cookie = cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
-  const client = new McpClient(new URL("/mcp", page.url()).href, {
-    fetch: (input, init) => fetch(input, {...init, headers: {...Object.fromEntries(new Headers(init?.headers)), cookie } }) });
-  const transfer = await client.upload(new TextEncoder().encode(JSON.stringify(source)), projectId);
-  await client.call("project_sources_save", { projectId, transferId: transfer.transferId, expectedRevision: revision });
-}
-
-, text = "The checked change is ready.") {
-  const contentBlock = tool
-    ? { type: "tool_use", id: `toolu_${crypto.randomUUID()}`, name: tool.name, input: {} }
-    : { type: "text", text: "" };
-  const events = [providerEvent("message_start", {
-    type: "message_start",
-    message: { id: `msg_${crypto.randomUUID()}`, type: "message", role: "assistant", model: "claude-3-5-sonnet-latest", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } },
-  })];
-  events.push(providerEvent("content_block_start", { type: "content_block_start", index: 0, content_block: contentBlock }));
-  events.push(providerEvent("content_block_delta", tool
-    ? { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(tool.input) } }
-    : { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } }));
-  events.push(providerEvent("content_block_stop", { type: "content_block_stop", index: 0 }));
-  events.push(providerEvent("message_delta", { type: "message_delta", delta: { stop_reason: tool ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } }));
-  events.push(providerEvent("message_stop", { type: "message_stop" }));
-  return events.join("");
-}
 
 async function installProposalFixture(page: Page) {
   let scenario: "discard" | "apply" | "asset-discard" | "asset-discard-applied" | "asset-apply" | "blocked" | "drift" | "schema" | "invite" | "context" | "build-fail" | "preview-behind" | "long-read" = "discard";
@@ -145,23 +105,6 @@ CREATE TABLE IF NOT EXISTS tasks (
       body: providerReply(tool) });
   });
   return { setScenario(value: typeof scenario) { scenario = value; }, setInviteEmail(value: string) { inviteEmail = value; } };
-}
-
-) {
-  let step = 0;
-  await page.route("https://api.anthropic.com/**", async (route) => {
-    if (route.request().method() === "OPTIONS") {
-      await route.fulfill({ status: 204, headers: { "access-control-allow-origin": route.request().headers().origin ?? "*", "access-control-allow-methods": "POST,OPTIONS", "access-control-allow-headers": "*" } });
-      return;
-    }
-    const response = step++ === 0
-      ? providerReply({ name: "module_set", input }) : providerReply(undefined, "I read the module state after the change.");
-    await route.fulfill({
-      status: 200,
-      contentType: "text/event-stream",
-      headers: { "access-control-allow-origin": route.request().headers().origin ?? "*", "access-control-allow-headers": "*", "access-control-expose-headers": "*", "cache-control": "no-cache" },
-      body: response });
-  });
 }
 
 async function proveLocalEditor(page: Page, origin: string) {
@@ -594,8 +537,9 @@ test("a queued autosave leaves the saved files of a newly opened project intact"
     await viewer.addInitScript(() => {
       const queued: (() => void)[] = [];
       Object.defineProperty(window, "__testQueuedSourceAutosaves", { value: queued });
-      const schedule = window.setTimeout.bind(window);
-      window.setTimeout = (callback, delay, ...args) => {
+      const browser: Window = window;
+      const schedule = browser.setTimeout.bind(browser);
+      browser.setTimeout = (callback, delay, ...args) => {
         if (delay === 500 && typeof callback === "function" && callback.toString().includes(".hasSources(")) {
           queued.push(() => callback());
         }
@@ -840,8 +784,9 @@ test("legacy rollback retains an owner reader and starts a separate model contex
   const savedSourceMarker="SAVED_SOURCE_BASELINE_FOR_LEGACY_FIXTURE";
   const editor=await openFile(page,"index.html");
   const starter=await editor.inputValue();
-  await editor.fill(starter+"<p>"+savedSourceMarker+"</p>");
-  await waitForKernelSave(page);
+  const html = starter+"<p>"+savedSourceMarker+"</p>";
+  await editor.fill(html);
+  await expectSavedSources(page, { files: { "index.html": html } });
   const durablePrompt="DURABLE_TRANSCRIPT_PROVENANCE_FIXTURE";
   let providerBody="";
   let mode:"durable"|"legacy"="durable";
@@ -990,11 +935,8 @@ for (const [failure, title] of [
   await page.getByRole("button",{name:"Done",exact:true}).click();
   expect(releaseWrites).toBe(1);
   expect(releaseReadsAfterWrite).toBeGreaterThan(0);
-  const cookie=(await page.context().cookies()).map(({name,value})=>name+"="+value).join("; ");
-  const mcp=new McpClient(new URL("/mcp",page.url()).href,{fetch:(url,init)=>fetch(url,{...init,headers:{...Object.fromEntries(new Headers(init?.headers)),cookie}})});
-  const saved=await mcp.call<{revision:number;transfer:Transfer}>("project_sources_read",{projectId,requestId:crypto.randomUUID()});
-  const stored=JSON.parse(new TextDecoder().decode(await mcp.download(saved.transfer)));
-  expect(stored.files["index.html"]).toContain("PROPOSAL PREVIEW");
+  const saved = await readSavedSources(page, projectId);
+  expect(saved.files["index.html"]).toContain("PROPOSAL PREVIEW");
   const conversations=(await(await page.request.get(`/_konae/projects/${projectId}/conversations`)).json()).items;
   expect(conversations).toHaveLength(1);
   const latest=await(await page.request.get(`/_konae/projects/${projectId}/conversations/${conversations[0].id}/checkpoints?latest=true`)).json();
@@ -1391,15 +1333,9 @@ test("Durable staged stale proposal stays inspectable and only a deliberate new 
   const oldCheckpoint = await readCheckpoint(oldPath);
   expect(oldCheckpoint.payload.status).toBe("proposal");
 
-  const cookies = await page.context().cookies();
-  const cookie = cookies.map(({ name, value }) => name + "=" + value).join("; ");
-  const other = new McpClient(new URL("/mcp", page.url()).href, {
-    fetch: (input, init) => fetch(input, {...init, headers: {...Object.fromEntries(new Headers(init?.headers)), cookie } }) });
-  const saved = await other.call<{ revision: number; transfer: Transfer }>("project_sources_read", { projectId });
-  const original = JSON.parse(new TextDecoder().decode(await other.download(saved.transfer)));
-  original.files["index.html"] += "<p>Concurrent owner source save</p>";
-  const uploaded = await other.upload(new TextEncoder().encode(JSON.stringify(original)), projectId);
-  await other.call("project_sources_save", { projectId, transferId: uploaded.transferId, expectedRevision: saved.revision });
+  const saved = await readSavedSources(page, projectId);
+  saved.files["index.html"] += "<p>Concurrent owner source save</p>";
+  await saveFixtureSources(page, saved);
   const lease = (await (await page.request.get(oldPath + "/lease")).json());
   if (lease.live) {
     expect((await page.request.post(oldPath+"/stop",{data:{requestId:crypto.randomUUID(),generation:lease.generation}})).ok()).toBe(true);
@@ -1536,14 +1472,9 @@ test("restoring a selected Durable checkpoint creates a linked candidate from ex
   await expect(originalChoice).toHaveCount(0);
   await history.getByRole("button", { name: "Close Conversation history", exact: true }).click();
 
-  const cookies = await page.context().cookies();
-  const cookie = cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
-  const mcp = new McpClient(new URL("/mcp", page.url()).href, { fetch: (input, init) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), cookie } }) });
-  const saved = await mcp.call<{ revision: number; transfer: Transfer }>("project_sources_read", { projectId });
-  const incoming = JSON.parse(new TextDecoder().decode(await mcp.download(saved.transfer)));
+  const incoming = await readSavedSources(page, projectId);
   incoming.files["index.html"] += "\n<!-- owner changed source after restore -->";
-  const transfer = await mcp.upload(new TextEncoder().encode(JSON.stringify(incoming)), projectId);
-  await mcp.call("project_sources_save", { projectId, transferId: transfer.transferId, expectedRevision: saved.revision });
+  await saveFixtureSources(page, incoming);
   await page.getByRole("button", { name: "Apply", exact: true }).click();
   await expect(page.getByText(/source.*changed|stale|current saved sources/i).last()).toBeVisible({ timeout: 30000 });
   const current = await readSavedSources(page, projectId);
@@ -1569,10 +1500,8 @@ test("restore before schema proposal keeps deployed rows and invitation, exposes
   seededSources.files["public/restored.bin"] = originalAsset;
   seededSources.files["public/retained.bin"] = retainedAsset;
   seededSources.encodings = { ...seededSources.encodings, "public/restored.bin": "base64", "public/retained.bin": "base64" };
-  await saveFixtureSources(page, projectId, seededSources.revision, seededSources);
-  const cookies = await page.context().cookies();
-  const cookie = cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
-  const mcp = new McpClient(new URL("/mcp", page.url()).href, { fetch: (input, init) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), cookie } }) });
+  await saveFixtureSources(page, seededSources);
+  const mcp = await mcpClientFor(page);
   const session = await mcp.call<{ can?: Record<string, boolean> }>("session_inspect", {});
   expect(session.can?.manage_users).toBe(true);
   expect((await mcp.listTools()).some((tool) => tool.name === "app_invitations_list")).toBe(true);
@@ -1615,7 +1544,7 @@ test("restore before schema proposal keeps deployed rows and invitation, exposes
   changedSources.files["public/restored.bin"] = currentReplacement;
   changedSources.files["public/current-only.bin"] = Buffer.from([0x41, 0xff, 0x42]).toString("base64");
   changedSources.encodings = { ...changedSources.encodings, "public/restored.bin": "base64", "public/retained.bin": "base64", "public/current-only.bin": "base64" };
-  await saveFixtureSources(page, projectId, changedSources.revision, changedSources);
+  await saveFixtureSources(page, changedSources);
 
   await showSection(page, "Describe");
   await page.getByRole("button", { name: /Read saved conversations/ }).click();
@@ -1737,8 +1666,7 @@ test("production history offers an explicit receipt read-back without provider, 
   const name = `Effect read-back ${Date.now()}`;
   const route = await createProject(page, name);
   const projectId = route.split("/").at(-1)!;
-  const cookie = (await page.context().cookies()).map(({ name, value }) => `${name}=${value}`).join("; ");
-  const mcp = new McpClient(new URL("/mcp", page.url()).href, { fetch: (input, init) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), cookie } }) });
+  const mcp = await mcpClientFor(page);
   const inspected = await mcp.call<{ sourcesRevision: number }>("project_inspect", { projectId });
   await publishProject(mcp, {
     project: { id: projectId, name, slug: projectId, manifest: { version: 1, visibility: "private" } },

@@ -51,10 +51,37 @@ def main(binary):
 
             write("before")
             assert read() == ["before"]
+
+            def installation_head(path):
+                return urlsplit(path).path.endswith("/installation/head")
+
+            with ThreadPoolExecutor(4) as pool:
+                gate.arm(installation_head, "before")
+                try:
+                    pending = pool.submit(app.upload_private, port, fixtures.HOST, sibling, "held.txt", b"held")
+                    assert gate.reached.wait(5), "No installation publication during upload"
+                    time.sleep(1.1)
+                    gate.edit_body = lambda path, body: b"damaged" if installation_head(path) else body
+                    try:
+                        pool.submit(refused, read).result(timeout=1)
+                    finally:
+                        gate.edit_body = None
+                    offset = len(gate.observe())
+                    readers = [pool.submit(read) for _ in range(3)]
+                    for reader in readers:
+                        assert reader.result(timeout=1) == ["before"]
+                    checks = [e for e in gate.observe()[offset:] if e["method"] == "GET" and installation_head(e["path"])]
+                    assert len(checks) == 1, "Readers must share one installation head check after expiry"
+                    assert not pending.done(), "The upload finished before the reads"
+                finally:
+                    gate.open()
+                pending.result(timeout=10)
+                print("the sibling verified its reads during an installation write", flush=True)
+
             offset = len(gate.observe())
             time.sleep(17)
             puts = [e for e in gate.observe()[offset:] if e["method"] == "PUT"
-                    and urlsplit(e["path"]).path.endswith("/installation/head")]
+                    and installation_head(e["path"])]
             print("idle installation PUTs", len(puts), flush=True)
             expected = ["before"]
             for role in ["usage", "secrets", "identity"]:
@@ -88,19 +115,22 @@ def main(binary):
             _, session = app.app_login(port, host, app.ACCOUNTS[1])
             print("identity recovered while the sibling stayed available", flush=True)
 
+            write("armed")
+            expected = sorted(expected + ["armed"])
             offset = len(gate.observe())
-            gate.arm(lambda p: f"/apps/{name}/data/segments/" in p, "unavailable")
+            gate.arm(lambda p: f"/apps/{name}/data/head" in p, "unavailable", method=None)
             try:
                 refused(lambda: write("lost"))
-                assert any(e.get("status") == 503 for e in gate.observe()[offset:])
+                assert any(e["method"] == "PUT" and e.get("status") == 503 for e in gate.observe()[offset:])
             finally:
                 gate.open()
             installation.wait(lambda: any(e["method"] == "GET" and f"/apps/{name}/data/snapshots/" in e["path"]
                                         for e in gate.observe()[offset:]), "no background recovery", 20)
             assert read() == expected
+            write("fresh")
+            expected = sorted(expected + ["fresh"])
             offset = len(gate.observe())
-            gate.arm(lambda p: f"/apps/{name}/data/head" in p and not gate.reached.is_set(), "before",
-                     after_puts=(f"/apps/{name}/data/segments/",))
+            gate.arm(lambda p: f"/apps/{name}/data/head" in p and not gate.reached.is_set(), "before")
             try:
                 refused(lambda: write("late"))
                 assert gate.reached.is_set()
@@ -113,8 +143,7 @@ def main(binary):
             write("recovered")
             assert read() == expected + ["recovered"]
             offset = len(gate.observe())
-            gate.arm(lambda p: f"/apps/{name}/data/head" in p, "after", method=None,
-                     after_puts=(f"/apps/{name}/data/segments/",))
+            gate.arm(lambda p: f"/apps/{name}/data/head" in p, "after", method=None)
             with ThreadPoolExecutor(1) as pool:
                 waiting = pool.submit(refused, lambda: write("saved"))
                 try:

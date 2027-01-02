@@ -12,14 +12,12 @@ fn register_fixture_output() -> Result<()> {
     let db = open(&root)?;
     let output = env::var("CI6_FIXTURE_OUTPUT")?;
     if output.is_empty() {
-        let case: Value = serde_json::from_str(include_str!(
-            "../../../kernel-rs/kernel/src/build-identity-case.json"
-        ))?;
+        let case: Value = serde_json::from_str(include_str!("../../../kernel-rs/kernel/src/build-identity-case.json"))?;
         return record_profile(&db, &case["profile"]);
     }
     let build_id = env::var("CI6_FIXTURE_BUILD_ID")?;
     let lease = jobs::claim(&db)?.context("No queued build in the fixture installation")?;
     ensure!(lease.build_id == build_id, "Claimed a different build");
-    let collected = artifacts::collect(&lease, PathBuf::from(output).as_path())?;
+    let collected = artifacts::collect(&lease, PathBuf::from(output).as_path(), &root)?;
     jobs::finish_verified(&db, &lease, |tx| artifacts::register(tx, &lease, collected))
 }

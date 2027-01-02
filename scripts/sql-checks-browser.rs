@@ -72,13 +72,7 @@ unsafe extern "C" fn scan(ptr: *mut u8, len: usize, mode: u32) -> usize {
 }
 
 fn token_record(token: &sql::SqlTok) -> TokenRecord {
-    [
-        token.kind as u32,
-        token.depth as u32,
-        token.start as u32,
-        token.end as u32,
-        token.body_end as u32,
-    ]
+    [token.kind as u32, token.depth as u32, token.start as u32, token.end as u32, token.body_end as u32]
 }
 
 #[unsafe(no_mangle)]
@@ -98,24 +92,33 @@ unsafe extern "C" fn check_text(ptr: *mut u8, len: usize, mode: u32) -> usize {
         }
         3 => sql_policy::check_transform_words(text.split('\0').map(str::to_owned).collect()).err().map(str::to_owned),
         4 => calendar_syntax::CronFields::parse(text).map(|cron| cron.text),
-        5 | 6 => calendar_syntax::schedule(if mode == 5 { "every" } else { "daily" }, text)
-            .err()
-            .map(|error| {
-                let (code, message) = error.diagnostic("", text);
-                format!("{code}\n{message}")
-            }),
+        5 | 6 => calendar_syntax::schedule(if mode == 5 { "every" } else { "daily" }, text).err().map(|error| {
+            let (code, message) = error.diagnostic("", text);
+            format!("{code}\n{message}")
+        }),
         7 | 8 => {
             let fields = text.split('\0').collect::<Vec<_>>();
-            let [name, table, key, columns @ ..] = fields.as_slice() else { return 0; };
+            let [name, table, key, columns @ ..] = fields.as_slice() else {
+                return 0;
+            };
             if mode == 8 {
                 return usize::from(search_definitions::valid_fields(name, table, key, columns));
             }
-            Some(search_definitions::definitions(name, table, key, columns)
-                .into_iter().flat_map(|(name, sql)| [name, sql]).collect::<Vec<_>>().join("\0"))
+            Some(
+                search_definitions::definitions(name, table, key, columns)
+                    .into_iter()
+                    .flat_map(|(name, sql)| [name, sql])
+                    .collect::<Vec<_>>()
+                    .join("\0"),
+            )
         }
         9 => {
-            let Some((position, statement)) = text.split_once('\0') else { return 0; };
-            return usize::from(position.parse().is_ok_and(|position| sql::matches_search_predicate(statement, position)));
+            let Some((position, statement)) = text.split_once('\0') else {
+                return 0;
+            };
+            return usize::from(
+                position.parse().is_ok_and(|position| sql::matches_search_predicate(statement, position)),
+            );
         }
         _ => None,
     };

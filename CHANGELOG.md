@@ -6,6 +6,167 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Added
+
+- A [retained Files destination](./docs/file-intake.md#record-a-file-saved-by-a-signed-in-function) can send an original to File intake without copying its bytes. A scheduled Function can compute a Markdown revision for the Kernel to publish.
+- Operators can [grant an authenticated Function](./docs/operate.md#let-a-trusted-app-process-work-after-sign-out) permission to process one app account's queue after sign-out. A grant can keep an idle app open. The grant stays on the installation.
+- [OCR page ranges](./docs/guides/extract-text-from-files.md#read-a-page-range) let an app resume a long PDF or extract text and images from Office documents. `KONAE_PROCESSING_TIMEOUT_MS` sets a separate deadline for Intake and background work.
+- `KONAE_FILES_MAX_COUNT` raises the file count limit to at most 20,000 per Deployment. The default remains 10,000.
+
+### Changed
+
+- Publication checks for unregistered Files deliveries, pending retained Intake Functions and outstanding work for granted accounts. [Transfers and restores](./docs/file-intake.md#move-and-recover) check that the database matches the retained deliveries in the Files index.
+- A request to a [Function](./docs/functions.md) uses less CPU in the Kernel and in the worker. A reply travels in one frame with its body as raw bytes, and the start of a POST body travels with the request. The worker builds the URL and the headers of a request when the handler first reads them. Each request still gets a new instance.
+- A Kernel with open apps and no requests wakes less often. The timer that stops idle workers sleeps until the next worker expires, and a request that waits for a worker no longer wakes every 5 ms.
+- The Kernel no longer reads its mail queue every 5 seconds when nothing in it is due. New email wakes the mail worker, and a retry wakes it when it falls due. `KONAE_MAIL_WORKER_INTERVAL_MS` now sets how long the worker waits after a pass that failed or left due work, and how often a Kernel in local test mode looks at the queue.
+- The Kernel checks the SHA-256 of a prepared Function when it first uses the file and again when the file's identity, size or times change. It checked each time an app loaded the Function.
+- While it serves, the Kernel reads a change to an app's `konae.json` within two seconds. It took half a second.
+- In a Function on StarlingMonkey, `request.url` and `request.headers` are accessors until the handler first reads them, and promise callbacks can run in a different order. A handler that replaces methods of `Headers`, `Request` or `Response` sees the runtime call fewer of them.
+- In a Function on StarlingMonkey, `Headers.name` is now `_Headers`. It was `Headers`. `Request.name` and `Response.name` already were `_Request` and `_Response`. A loop over a `Headers` object now reads the entries the object had when the loop started. A `set` during the loop does not show in it. A `delete` of a name the loop has not reached no longer throws, and the loop still yields that entry. `Headers` now keeps its entries in arrays, so a handler that replaces `Array.prototype.push` or `Array.prototype.indexOf` with a function that behaves differently can lose the headers of its reply or get a 500.
+- In a Function on StarlingMonkey, a POST handler that calls an action before it reads the request body can now pass with a larger body. The rule has not changed. Read the whole body before the first action. The Kernel refuses the action with `function.request-body-incomplete` if it has not received the whole body by then. The start of the body now travels with the request, so the Kernel can receive one more chunk before the handler reads. In a test, the previous version refused every unread body of 64 KiB or more. This version accepted most bodies of 64 KiB to 100 KB that the client sent at once, and refused the others. It still refused bodies of 64 KiB sent in parts and every body of 128 KiB or more.
+- In a Function on StarlingMonkey, a handler that keeps `new URL(request.url).searchParams` without the `URL` object can lose the parameters when it reads a large body. The fault is older than this version, and the smallest body that failed in a test was 1 MiB. `searchParams.get` can return `null` or throw, or the request can get `500 handler_error`. The same handler can now fail in a different way than before. Read the parameters you need before you read the body.
+
+### Fixed
+
+- On S3, the Kernel reopens a sleeping app when an email retry or a notice receipt is due. Delivery used to wait for the next visitor.
+- The editor disables the switch between live and test rows while a save is in progress. It used to ignore clicks on the switch until the save finished.
+- When the installation's S3 read window expires during a write, other apps can verify the last confirmed head without waiting for the write to finish.
+- With StarlingMonkey on Linux, a Function worker that died could be reported as `worker_memory_limit`. It is now reported as `worker_failed`, and a [File intake](./docs/file-intake.md) job whose worker died records an uncertain outcome where it could record a failed one.
+
+### Upgrade
+
+- Upgrade the [OCR sidecar](./docs/operate.md#deploy-ocr-as-a-sidecar) before the Kernel. Publication and import check both `ocr.scan/1` and `ocr.pages/1` for the shared `ocr.scan` grant. Match the file count limit on recovery targets before importing.
+- The new version prepares every published Function again. Run [`prepare-functions`](./docs/operate.md#prepare-functions-before-an-upgrade) with the new image before you change it, so the Functions are ready at the first start.
+- The Kernel and the Functions runner now speak `konae-functions-ipc/8`. Install the Kernel, the runner and the preparer from the same release, and restart the service. Mixing the StarlingMonkey runner and Kernel from this release and 0.36.0 returns `503 worker_protocol_mismatch` before the Function runs.
+
+## [0.36.0] - 2027-01-01
+
+### Fixed
+
+- A release that fails before its last step no longer blocks later copies and publishes once the previous version is back in place. If a settings or source file cannot be read, the Kernel stops instead of treating it as missing.
+- With SMTP, one refused sender no longer loses the other notices that were waiting. A server that sends the same reply for every message no longer causes failed deliveries to be recorded.
+- One failing [File intake](./docs/file-intake.md) job no longer stops the others in the same app. Retries wait longer each time, up to one hour.
+- The `auth_signup` MCP tool now refuses when Auth is off or the app only accepts passkeys. Attempts to sign in through OAuth are limited per visitor instead of for the whole app.
+- In the owner's data tools, a mutation that starts with `WITH` now runs in a transaction and reports its changes. Editing or deleting a row that no longer exists is refused.
+- A stored file or document that cannot be read now answers `503` instead of `404`, so an app can tell a storage failure from a deleted photo.
+- An unfinished copy in S3 no longer stops old copies from being pruned.
+- Restoring a backup that holds sources and data now changes both or neither. If the sources cannot be restored, the app keeps the rows it had.
+- An action that meets a full disk, a damaged database or a busy one now answers `503` instead of `400`, so an app can retry it. Input the action refuses still answers `400`.
+- An app on its own domain or on `/p/<name>` now answers `503` instead of `404` while the Kernel cannot read its address. If the Kernel cannot finish checking who may read a file, it answers `503` instead of a shorter list.
+- One refused message no longer stops a [File intake mailbox](./docs/file-intake.md#receive-email-attachments). The Kernel logs the reason and continues with the next one.
+- A document that keeps failing no longer holds back the other documents of the app, and scheduled work that panics no longer blocks that app until a restart.
+- [OCR](./docs/guides/extract-text-from-files.md) now refuses a damaged or password-protected document as invalid input. It keeps the unavailable answer for a missing or stopped tool.
+- When an MCP write is refused before it changes anything, such as an expired release plan or a stale source revision, the agent can continue with its next write. It no longer waits for the owner to acknowledge an unknown result.
+- A failed owner sign-out now answers `503` instead of reporting success. MCP answers `503` instead of `401` when the Kernel cannot read a credential, so a client keeps a valid token.
+- Long owner queries and backups no longer pause other requests on the same worker thread.
+- A request that arrives while a database gives up its S3 writer lease is now refused. It could wait forever.
+- Finished file receipts and expired sign-in grants of app MCP clients are now deleted. Upload receipts last 24 hours.
+- On a phone, the dialog shown after publishing no longer runs past the edge of the screen.
+- Publishing an app whose [Functions](./docs/functions.md) call Actions or Files, on an installation with a missing or mismatched Functions runner or preparer, is now refused with the code `function.worker-abi` and a repair hint. The code was `worker_protocol_mismatch`, which Function calls still return with status `503`.
+- `KONAE_FILE_MAX_BYTES` must now be below 8 GiB, the largest file an export can hold. The Kernel refuses to start with a higher value.
+
+## [0.35.2] - 2026-12-31
+
+### Fixed
+
+- App signup now accepts passkeys when a provider omits the optional discoverability report. The browser still has to create a discoverable credential. Passkey prompts and registration challenges now share a five-minute timeout.
+- Apps can distinguish device failures from unconfirmed passkey prompts through `error.code` and inspect the original browser error in `error.cause`. Rebuild and publish the app to include the updated SDK.
+- Shutdown now waits for scheduled copies and disk replication to finish.
+
+### Changed
+
+- The [S3 tests and recovery drills](./README.md#tests) now use RustFS 1.0.4. Run `bun run test:e2e:rustfs` against the local stack or `python3 tests/smoke/with-rustfs.py <command>` for an isolated bucket. Compose now calls the services `rustfs` and `rustfs-init` and keeps the existing `minio-data` volume.
+- The [copy tests](./docs/reference/block-copies.md#repeat-the-lab) now count HTTP requests and body bytes through a local proxy. The new counts exclude headers, so they differ from earlier MinIO server metrics.
+
+## [0.35.1] - 2026-12-29
+
+### Fixed
+
+- In **Settings > Access > Users**, you can now [register a first passkey](./docs/accounts-and-access.md#register-the-first-passkey) with a name and optional email. Scan the QR code or open the one-time link on a signed-out phone. If you already invited or approved someone who still has no sign-in method, choose **Passkeys > Create first passkey**. This keeps the account ID, cancels earlier setup links and leaves the email unverified.
+- Links for additional passkeys now let you sign in on the same page and check that the account matches before offering to add a key. The passkey page uses the same light and dark themes as the other Konae access pages.
+
+## [0.35.0] - 2026-12-29
+
+### Changed
+
+- With [S3 installation storage](./docs/operate.md#installation-storage-in-s3), publishing many changed files takes less time. The Kernel stores up to eight at once, where it stored one after another. In a local test with simulated S3 delays, a release with 951 changed files went from 64 to 11 seconds.
+- After an import that replaces the data of an app with passkeys, the editor names the address where those passkeys work and says how people can sign in if the hostname changed. `project_import` returns the same text as [`passkeyNotice`](./docs/reference/export-and-import.md#import-into-an-existing-app).
+- With [S3 installation storage](./docs/operate.md#installation-storage-in-s3), a Server Action query from an app page can answer while S3 confirms another account's save. It reads the last confirmed rows. Search queries still wait, and every query waits when an upload, a Function or an action with a Signal or notice is next in line.
+
+### Fixed
+
+- `konae dev` and `konae rehearse` now wait until the Kernel accepts HTTP requests. With SMTP intake configured, they could take its startup message for the Kernel's and stop too early.
+- `konae test schedule` now hands over the notice of the run at once, so `konae events` lists it without restarting `konae dev`.
+- When a signed-in person's page runs a query before their own save is confirmed, the query now waits for that save. If S3 was still confirming another person's save, that read could return the rows without their change.
+
+## [0.34.2] - 2026-12-28
+
+### Fixed
+
+- With an S3 provider that offers HTTP/2, paused downloads no longer hold back other apps. Every S3 request shared one connection, and three paused downloads of large files could fill it. Saves, uploads and other downloads could then fail in all apps until the clients read again. Each download now has its own connection to S3. The Kernel also no longer gives the connection of a paused download to another file, which could happen with any S3 provider. If you use [S3 installation storage](./docs/operate.md#installation-storage-in-s3), upgrade from 0.34.0 or 0.34.1. If you keep only files in S3, earlier versions also have this problem.
+
+## [0.34.1] - 2026-12-28
+
+### Fixed
+
+- With [S3 installation storage](./docs/operate.md#installation-storage-in-s3), a large download now finishes after a long pause. In 0.34.0, S3 could close the connection while the client was paused, and the client received an incomplete file. The Kernel now asks S3 for the remaining bytes of the same object. If the object changed, the download still ends as incomplete.
+
+## [0.34.0] - 2026-12-28
+
+### Changed
+
+- With [S3 installation storage](./docs/operate.md#installation-storage-in-s3), the Kernel now reads large downloads at the client's pace. When a client pauses a full download over 64 KiB, the Kernel no longer queues the rest of the file in memory. Range requests still verify the whole file before sending any bytes.
+
+## [0.33.0] - 2026-12-28
+
+### Changed
+
+- With [S3 installation storage](./docs/operate.md#installation-storage-in-s3), browsers receive files over 64 KiB while S3 sends them. Before, the Kernel read the whole file into memory first. If the stored bytes do not match their SHA-256, the Kernel closes the connection before the last byte and the browser reports an incomplete download. A file over 64 KiB carries a weak `ETag` in every answer, so a browser starts an interrupted download again. A client that resumes with `Range` and no `If-Range` can keep damaged bytes. Smaller files and range requests still answer HTTP 503.
+- After a pause, the Kernel starts to check the app in S3 while it checks the installation. This covers an app's hostname and its custom domain. A path address keeps the old order. If S3 does not answer the early check, the request runs its own check.
+- A small write whose lease expired claims it with the request that saves the data. Before, the claim took two more S3 requests.
+
+### Fixed
+
+- The Kernel no longer starts with installation storage or app recovery on an S3 store that ignores conditional writes. Two Kernels could overwrite each other's confirmed saves there. Garage 2.4.1 is one of those stores. If yours is refused after the upgrade, [move the bucket to another store](./docs/operate.md#stores-that-enforce-conditional-writes).
+- Downloading a file or an issued PDF from S3 no longer makes the app's other queries and writes wait until the download ends.
+- With one folder per app in the bucket, S3 refuses an upload that would replace a stored file with other contents.
+- A `HEAD` request and a request for an empty file ignore `Range`.
+
+## [0.32.0] - 2026-12-27
+
+### Changed
+
+- Small writes to an app's business database in [S3 installation storage](./docs/operate.md#installation-storage-in-s3) normally take one conditional PUT while the writer holds its lease. Existing buckets, historical copies and restore points need no conversion.
+- Before returning to 0.31.0, use the new Kernel to [verify and restore the whole installation](./docs/operate.md#return-to-0310). The older Kernel cannot open a live head that contains WAL pages.
+
+### Fixed
+
+- A small write after a large transaction can now finish even when transferring the WAL takes longer than one lease. The writer renews its lease during the transfer and stops if another Kernel takes over.
+- A full restore now seals the last WAL segment of deleted apps so 0.31.0 can sweep them after rollback. If sealing fails, the Kernel warns the operator to stay on the new version.
+- Verifying a restore point no longer uploads sources to the bucket.
+- The sweep checks the exact WAL links before deleting objects. An older copy occupying the same sequence range can no longer hide a missing segment.
+
+## [0.31.0] - 2026-12-27
+
+### Added
+
+- On experimental [disk-async installations](./docs/disk-async.md#require-s3-for-selected-actions) with full replication, set `KONAE_STORAGE_DURABLE_ACTIONS` to require a verified S3 copy for selected Server Actions. This also covers HTTP POST requests to Functions that allow those actions. If confirmation fails or takes over 30 seconds, the Kernel returns HTTP 503. The local write still stands. Check the result before retrying a direct action.
+- Publish [static assets](./docs/cli.md#publish-static-assets) with the CLI or owner MCP. Each release can carry up to 256 MiB of media and other files alongside the 16 MiB build. Managed reviews serve the selected files, and Konae checks HTML and CSS references before publication.
+- Owners can [verify a user](./docs/guides/invite-people.md#verify-a-user) from the account row without sending email. For a pending account, the owner gets a one-time link to share privately so the person can choose a password. The list distinguishes owner approval from a confirmed email address.
+- Owners can also send a verification link from the account row when the person needs to confirm their email.
+
+### Changed
+
+- Settings > Access > Users brings accounts, invitations, signup rules, passkeys and Google sign-in together. Old Sign-in bookmarks open Users.
+- Apps with many published pages spend less time matching requests to routes, serving static files and building sitemaps. The Kernel also does less work when reopening apps and resuming queued tasks after a restart.
+- The Kernel loads account details in batches, sorts only the files on the requested page and calculates latency percentiles only for the series shown in Usage. The database editor can reuse one SQL statement for several edits in the same column.
+- The Kernel checks upload quotas and clears expired transfers using indexed lookups. Restoring a backup uses less memory, and repeated blocks take fewer reads.
+
+### Fixed
+
+- The editor stops showing an invitation link when you replace or revoke it, or verify the account yourself.
+- In a passkeys-only app, owners can now [reset access](./docs/accounts-and-access.md#recover-a-lost-passkey) for people who accepted an invitation by email. A replacement passkey keeps the same account, rows and files.
+
 ## [0.30.3] - 2026-12-25
 
 0.30.1 and 0.30.2 were never published. This version has their changes.

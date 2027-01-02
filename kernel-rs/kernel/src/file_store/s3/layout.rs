@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
+use futures_util::FutureExt;
 use konae_backup::database_log::BucketLayout;
 use serde::Deserialize;
 #[cfg(test)]
@@ -41,9 +42,11 @@ impl Layout {
             .client
             .get_object()
             .bucket(&store.settings.bucket)
-            .key(format!(
-                "{}.konae/files/layouts/{digest}.json",
-                store.key_prefix)).send().await.context("Reading the installation's S3 file layout failed.")?;
+            .key(format!("{}.konae/files/layouts/{digest}.json", store.key_prefix))
+            .send()
+            .boxed()
+            .await
+            .context("Reading the installation's S3 file layout failed.")?;
         let mut bytes = Vec::new();
         object.body.into_async_read().take(MAX_LAYOUT_BYTES + 1).read_to_end(&mut bytes).await?;
         ensure!(bytes.len() as u64 <= MAX_LAYOUT_BYTES, "S3 file layout is too large.");
@@ -58,22 +61,25 @@ impl Layout {
         for (deployment, entries) in doc.deployments {
             ensure!(
                 crate::app_recovery::storage::valid_app_identity(&deployment),
-                "Invalid deployment in S3 file layout.");
+                "Invalid deployment in S3 file layout."
+            );
             let mut used = BTreeSet::new();
             let paths = layout.paths.entry(deployment.clone()).or_default();
             for entry in entries {
                 ensure!(
-                    uuid::Uuid::parse_str(&entry.id).is_ok()
-                        && crate::files::valid_file_id(&entry.id),
-                    "Invalid file ID in S3 file layout.");
+                    uuid::Uuid::parse_str(&entry.id).is_ok() && crate::files::valid_file_id(&entry.id),
+                    "Invalid file ID in S3 file layout."
+                );
                 ensure!(
                     !entry.folder.is_empty() && crate::files::valid_folder(&entry.folder),
-                    "Invalid folder in S3 file layout.");
+                    "Invalid folder in S3 file layout."
+                );
                 ensure!(
                     !matches!(entry.name.as_str(), "" | "." | "..")
                         && !entry.name.contains(['/', '\\'])
                         && !entry.name.chars().any(char::is_control),
-                    "Invalid file name in S3 file layout.");
+                    "Invalid file name in S3 file layout."
+                );
                 let path = format!("{}/{}", entry.folder, entry.name);
                 ensure!(deployment.len() + 1 + path.len() <= 1024, "File path exceeds the S3 key limit.");
                 ensure!(used.insert(path.clone()), "Two file IDs name the same S3 key.");
@@ -103,10 +109,11 @@ impl S3Store {
         self.layout
             .get_or_try_init(|| async {
                 // With one folder per app the key of an upload is its file ID.
-                if self.discover_layout && self.settings.layout == BucketLayout::V1 {
-                    if let Some((digest, _)) = self.active_layout().await? {
-                        return Layout::load(self, &digest).await;
-                    }
+                if self.discover_layout
+                    && self.settings.layout == BucketLayout::V1
+                    && let Some((digest, _)) = self.active_layout().await?
+                {
+                    return Layout::load(self, &digest).await;
                 }
                 Ok(Layout::default())
             })
@@ -118,10 +125,7 @@ impl S3Store {
         self.layout.get().unwrap_or(&EMPTY)
     }
 
-    pub(in crate::file_store) async fn candidate(
-        settings: S3Settings,
-        digest: &str,
-    ) -> Result<Self> {
+    pub(in crate::file_store) async fn candidate(settings: S3Settings, digest: &str) -> Result<Self> {
         let store = Self::new(settings);
         let layout = Layout::load(&store, digest).await?;
         store.layout.get_or_init(|| async { layout }).await;
@@ -135,6 +139,7 @@ impl S3Store {
             .bucket(&self.settings.bucket)
             .key(format!("{}{ACTIVE}", self.key_prefix))
             .send()
+            .boxed()
             .await
         {
             Ok(object) => object,
@@ -155,13 +160,15 @@ impl S3Store {
             for (file, path) in paths {
                 ensure!(
                     self.loaded_layout().path(deployment, file) == Some(path.as_str()),
-                    "The layout changes a previously assigned S3 path.");
+                    "The layout changes a previously assigned S3 path."
+                );
             }
         }
         for (deployment, paths) in &self.loaded_layout().paths {
             ensure!(
                 deployment == app || before.loaded_layout().app(deployment) == Some(paths),
-                "The layout changes another deployment.");
+                "The layout changes another deployment."
+            );
         }
         Ok(())
     }
@@ -177,63 +184,44 @@ impl S3Store {
         let request = self
             .client
             .put_object()
-.bucket(&self.settings.bucket).key(format!("{}{ACTIVE}", self.key_prefix)).body(digest.as_bytes().to_vec().into());
+            .bucket(&self.settings.bucket)
+            .key(format!("{}{ACTIVE}", self.key_prefix))
+            .body(digest.as_bytes().to_vec().into());
         konae_backup::put_if_current(request, previous.map(|(_, etag)| etag.as_str()))
-        .send()
-        .await
-        .context(
-            "The S3 file layout could not be activated. Read the active layout before retrying.",
-        )?;
+            .send()
+            .boxed()
+            .await
+            .context("The S3 file layout could not be activated. Read the active layout before retrying.")?;
         ensure!(
-            self.active_layout()
-.await?.is_some_and(|(active, _)| active == digest), "S3 did not confirm the requested layout.");
+            self.active_layout().await?.is_some_and(|(active, _)| active == digest),
+            "S3 did not confirm the requested layout."
+        );
         Ok(())
     }
 
     pub(in crate::file_store) fn paths_for(&self, app: &str) -> Result<&BTreeMap<String, String>> {
-        self.loaded_layout()
-            .app(app)
-            .context("This deployment has no entries in the configured S3 file layout.")
+        self.loaded_layout().app(app).context("This deployment has no entries in the configured S3 file layout.")
     }
 
-    pub(in crate::file_store) async fn original_etag(
-        &self,
-        app: &str,
-        id: &str,
-    ) -> Result<Option<String>> {
+    pub(in crate::file_store) async fn original_etag(&self, app: &str, id: &str) -> Result<Option<String>> {
         let key = format!("{}{id}", self.deployment_prefix(app));
-        match self
-            .client
-            .head_object()
-            .bucket(&self.settings.bucket)
-            .key(key)
-            .send()
-            .await
-        {
-            Ok(object) => Ok(Some(
-                object
-                    .e_tag()
-                    .context("Original S3 object lacks an ETag.")?
-                    .to_owned(),
-            )),
+        match self.client.head_object().bucket(&self.settings.bucket).key(key).send().boxed().await {
+            Ok(object) => Ok(Some(object.e_tag().context("Original S3 object lacks an ETag.")?.to_owned())),
             Err(error) if not_found(&error) => Ok(None),
-            Err(error) => {
-                Err(anyhow::Error::new(error).context("Checking the original S3 object failed."))
-            }
+            Err(error) => Err(anyhow::Error::new(error).context("Checking the original S3 object failed.")),
         }
     }
 
-    pub(in crate::file_store) async fn retire_original(
-        &self,
-        app: &str,
-        id: &str,
-        etag: &str,
-    ) -> Result<()> {
+    pub(in crate::file_store) async fn retire_original(&self, app: &str, id: &str, etag: &str) -> Result<()> {
         self.client
             .delete_object()
             .bucket(&self.settings.bucket)
             .key(format!("{}{id}", self.deployment_prefix(app)))
-.if_match(etag).send().await.context("Removing the verified original key failed.")?;
+            .if_match(etag)
+            .send()
+            .boxed()
+            .await
+            .context("Removing the verified original key failed.")?;
         ensure!(self.original_etag(app, id).await?.is_none(), "The original S3 key is still present.");
         Ok(())
     }
@@ -248,7 +236,10 @@ impl S3Store {
             .get_object()
             .bucket(&self.settings.bucket)
             .key(format!("{}{id}", self.deployment_prefix(app)))
-.send().await.context("Reading an original S3 object failed.")?;
+            .send()
+            .boxed()
+            .await
+            .context("Reading an original S3 object failed.")?;
         let length = source.content_length().context("Original S3 object lacks a length.")?;
         ensure!(length >= 0, "Invalid S3 object length.");
         self.client
@@ -262,7 +253,11 @@ impl S3Store {
             .set_content_type(source.content_type().map(str::to_owned))
             .set_server_side_encryption(source.server_side_encryption().cloned())
             .set_ssekms_key_id(source.ssekms_key_id().map(str::to_owned))
-.body(source.body).send().await.context("Creating a private object at its configured S3 path failed.")?;
+            .body(source.body)
+            .send()
+            .boxed()
+            .await
+            .context("Creating a private object at its configured S3 path failed.")?;
         Ok(())
     }
 }
@@ -299,16 +294,22 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "uses a MinIO server with conditional writes and object metadata"]
+    #[ignore = "uses a RustFS server with conditional writes and object metadata"]
     async fn moves_without_changing_file_id_and_rejects_an_occupied_key() -> Result<()> {
         let original = crate::file_store::tests::test_s3_store().await;
         let named = S3Store::with_prefix(original.settings.clone(), original.key_prefix.clone());
-        let bytes = document(vec![ entry(FIRST, "patient/42/log/7", "informe.pdf"), entry(SECOND, "patient/42", "ocupado.pdf"), ]);
+        let bytes =
+            document(vec![entry(FIRST, "patient/42/log/7", "informe.pdf"), entry(SECOND, "patient/42", "ocupado.pdf")]);
         let hash = format!("{:x}", Sha256::digest(&bytes));
         let client = &original.client;
         let bucket = &original.settings.bucket;
         client
-.put_object().bucket(bucket).key(format!("{}.konae/files/layouts/{hash}.json", original.key_prefix)).body(bytes.into()).send().await?;
+            .put_object()
+            .bucket(bucket)
+            .key(format!("{}.konae/files/layouts/{hash}.json", original.key_prefix))
+            .body(bytes.into())
+            .send()
+            .await?;
         let layout = Layout::load(&named, &hash).await?;
         named.layout.get_or_init(|| async { layout }).await;
         let seed = std::env::temp_dir().join(format!("file-layout-{}", uuid::Uuid::new_v4()));
@@ -322,7 +323,13 @@ mod tests {
         assert_eq!(named.objects("app").await?[0].size, 7);
         named.activate(&hash, None).await?;
         assert_eq!(named.active_layout().await?.unwrap().0, hash);
-        client.put_object().bucket(bucket).key(named.key("app", SECOND)).body(b"belongs elsewhere".to_vec().into()).send().await?;
+        client
+            .put_object()
+            .bucket(bucket)
+            .key(named.key("app", SECOND))
+            .body(b"belongs elsewhere".to_vec().into())
+            .send()
+            .await?;
         assert!(named.stage_path("app", SECOND).await.is_err());
         assert!(named.get("app", SECOND, None).await.is_err());
         assert!(named.put("app", SECOND, &seed).await.is_err());

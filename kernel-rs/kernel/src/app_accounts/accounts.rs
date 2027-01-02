@@ -1,10 +1,6 @@
-
-use crate::*;
 use super::identity::writable_identity_deployment;
-use auth::{
-    AuthSession, IssuedChallenge, NewPassword, Purpose, Verification,
-    deployment_scope,
-};
+use crate::*;
+use auth::{AuthSession, IssuedChallenge, NewPassword, Purpose, Verification, deployment_scope};
 
 #[derive(Clone)]
 pub struct AccountSettings {
@@ -17,15 +13,16 @@ pub struct AccountSettings {
 impl AccountSettings {
     #[cfg(any(test, feature = "testing"))]
     pub fn local() -> Self {
-        Self {
-            verification: Verification::Local,
-            mail: None,
-            queue: None,
-            google: Arc::new(google::Google::real()),
-        }
+        Self { verification: Verification::Local, mail: None, queue: None, google: Arc::new(google::Google::real()) }
     }
 
-    pub fn from_env(data_root: &Path, mail_key: &str, public_origin: &str, installation: &crate::installation::Installation, mode: crate::execution::ExecutionMode) -> Result<Self> {
+    pub fn from_env(
+        data_root: &Path,
+        mail_key: &str,
+        public_origin: &str,
+        installation: &crate::installation::Installation,
+        mode: crate::execution::ExecutionMode,
+    ) -> Result<Self> {
         let verification = Verification::from_env().map_err(anyhow::Error::msg)?;
         let queue = mail::MailQueue::from_env(data_root, mail_key, installation, mode.is_test())?;
         let google = Arc::new(google::Google::from_env(public_origin)?);
@@ -54,10 +51,7 @@ pub struct DevelopmentMailbox {
 
 impl DevelopmentMailbox {
     pub fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            lock: std::sync::Mutex::new(()),
-        }
+        Self { path, lock: std::sync::Mutex::new(()) }
     }
 }
 
@@ -95,6 +89,8 @@ pub fn routes() -> Router<AppState> {
         .route("/_konae/passkeys", get(super::passkeys::page).post(super::passkeys::request))
         .route("/_konae/account", get(app_account_page))
         .route("/_konae/auth/verify", post(app_verify))
+        .route("/_konae/auth/setup", post(app_setup))
+        .route("/_konae/account/setup", get(|| async { html_page(APP_ACCOUNT_PAGE) }))
         .route("/_konae/auth/reset", post(app_reset))
         .route("/_konae/auth/recover", post(app_recover))
 }
@@ -110,12 +106,15 @@ pub const SIGNUP_HINT_TEST_LOCAL: &str = "Email or password is incorrect. If you
 pub fn signup_hint(state: &AppState) -> &'static str {
     if state.accounts.queue.as_ref().is_some_and(|queue| queue.local_mailbox().is_some()) {
         if state.execution_mode.is_test() { SIGNUP_HINT_TEST_LOCAL } else { SIGNUP_HINT_LOCAL }
-    } else { SIGNUP_HINT }
+    } else {
+        SIGNUP_HINT
+    }
 }
 
 pub fn pending_message(state: &AppState, invited: bool) -> String {
     let mailbox = state.accounts.queue.as_ref().and_then(|queue| queue.local_mailbox());
-    let mailbox_name = mailbox.as_deref().and_then(Path::file_name).and_then(|name| name.to_str()).unwrap_or(mail::MAILBOX_FILE);
+    let mailbox_name =
+        mailbox.as_deref().and_then(Path::file_name).and_then(|name| name.to_str()).unwrap_or(mail::MAILBOX_FILE);
     let local = mailbox.is_some();
     match (invited, local) {
         (false, false) => AuthError::AccountPending.to_string(),
@@ -132,7 +131,9 @@ pub async fn invitation_pending(state: &AppState, deployment: &Deployment, email
         auth.and_then(|auth| {
             auth.read(|db| {
                 Ok(db
-                    .query_row("SELECT 1 FROM app_invitations WHERE email = ?1 AND state = 'pending'", [&email], |_| Ok(()))
+                    .query_row("SELECT 1 FROM app_invitations WHERE email = ?1 AND state = 'pending'", [&email], |_| {
+                        Ok(())
+                    })
                     .optional()?
                     .is_some())
             })
@@ -174,7 +175,11 @@ pub fn app_store(state: &AppState, deployment: &Deployment) -> Result<AuthServic
     open_app_store(&state.data_root, &deployment.id, state.accounts.verification)
 }
 
-pub(super) fn open_app_store(root: &Path, deployment: &str, verification: Verification) -> Result<AuthService, AuthError> {
+pub(super) fn open_app_store(
+    root: &Path,
+    deployment: &str,
+    verification: Verification,
+) -> Result<AuthService, AuthError> {
     AuthService::open_in(crate::layout::identity(root, deployment), &deployment_scope(deployment), verification)
 }
 
@@ -207,6 +212,14 @@ pub async fn issue_and_send(
     delivery: Delivery,
     issue: impl FnOnce(Option<&dyn auth::ChallengeOutbox>) -> Result<Option<IssuedChallenge>, AuthError> + Send + 'static,
 ) -> Result<Option<String>, AuthError> {
+    Ok(deliver_challenge(outbox, delivery, issue).await?.map(|challenge| challenge.user_id))
+}
+
+async fn deliver_challenge(
+    outbox: Outbox,
+    delivery: Delivery,
+    issue: impl FnOnce(Option<&dyn auth::ChallengeOutbox>) -> Result<Option<IssuedChallenge>, AuthError> + Send + 'static,
+) -> Result<Option<IssuedChallenge>, AuthError> {
     match outbox {
         Outbox::Queue(queue) => {
             let recipient = delivery.email.trim().to_lowercase();
@@ -218,30 +231,17 @@ pub async fn issue_and_send(
                     client: delivery.client,
                     scope: &scope,
                     creator: creator.as_deref(),
-                }) }).await?;
-            let worker = queue.clone();
-            let issued = blocking(move || {
-                let outbox = queue.outbox(
-                    &delivery.scope,
-                    delivery.creator.as_deref(),
-                    &delivery.app_name,
-                    delivery.inviter.as_deref(),
-                    &delivery.page,
-                );
-                issue(Some(&outbox)) }).await?;
-            worker.wake();
-            Ok(issued.map(|challenge| challenge.user_id))
+                })
+            })
+            .await?;
+            blocking(move || queue.issue_challenge(&delivery, issue)).await
         }
         Outbox::Direct(mail) => {
             let issued = blocking(move || issue(None)).await?;
-            match issued {
-                Some(challenge) => {
-                    let user_id = challenge.user_id.clone();
-                    send(&*mail, challenge, &delivery.page)?;
-                    Ok(Some(user_id))
-                }
-                None => Ok(None),
+            if let Some(challenge) = &issued {
+                send(&*mail, challenge.clone(), &delivery.page)?;
             }
+            Ok(issued)
         }
     }
 }
@@ -264,6 +264,41 @@ fn app_delivery(state: &AppState, deployment: &Deployment, email: &str, client: 
 
 pub fn mail_ready(state: &AppState) -> Result<(), AuthError> {
     mail(state).map(|_| ())
+}
+
+pub(super) fn verification_reference(hash: &str) -> String {
+    auth::hash_token(&format!("verification-reference:{hash}"))
+}
+
+pub(super) async fn send_verification(
+    state: &AppState,
+    deployment: &Deployment,
+    auth: Arc<AuthService>,
+    user_id: String,
+    email: String,
+) -> Result<Value> {
+    let current =
+        crate::deployment_by_id(state, &deployment.id).await.ok_or_else(|| anyhow::anyhow!("Deployment not found."))?;
+    crate::modules::require_on(&current.modules, "auth")?;
+    anyhow::ensure!(!super::policy::passkeys_only(&current), "This app uses passkeys only.");
+    let email = auth::normalize_email(&email)?;
+    let delivery = app_delivery(state, &current, &email, std::net::Ipv4Addr::UNSPECIFIED.into());
+    let page = delivery.page.clone();
+    let issued = deliver_challenge(mail(state)?, delivery, move |outbox| {
+        auth.request_app_verification(&user_id, &email, &current.signup_policy, outbox).map(Some)
+    })
+    .await?
+    .ok_or(AuthError::InvalidChallenge)?;
+    let mut answer = json!({
+        "userId": issued.user_id, "email": issued.email, "purpose": issued.purpose,
+        "verificationId": verification_reference(&auth::hash_token(&issued.token)),
+        "expiresAt": issued.expires_at, "delivery": "queued",
+    });
+    if state.accounts.queue.as_ref().is_some_and(|queue| queue.local_mailbox().is_some()) {
+        answer["delivery"] = json!("local-mailbox");
+        answer["url"] = json!(format!("{page}#{}={}", issued.purpose.as_str(), issued.token));
+    }
+    Ok(answer)
 }
 
 pub async fn deliver_issued(
@@ -304,10 +339,7 @@ fn send(mail: &dyn AccountMail, challenge: IssuedChallenge, page: &str) -> Resul
 }
 
 fn current_deployment_admits(deployments: &crate::deployments::LiveDeployments, id: &str, email: &str) -> bool {
-    deployments
-        .values()
-        .find(|current| current.id == id)
-        .is_some_and(|current| current.signup_policy.allows(email))
+    deployments.by_id(id).is_some_and(|current| current.signup_policy.allows(email))
 }
 
 pub async fn signup_app(
@@ -316,6 +348,9 @@ pub async fn signup_app(
     email: &str,
     client: std::net::IpAddr,
 ) -> Result<(), AuthError> {
+    if super::policy::passkeys_only(deployment) {
+        return Err(AuthError::SignupClosed);
+    }
     let email = auth::normalize_email(email)?;
     let mail = mail(state)?;
     if !deployment.signup_policy.allows(&email) {
@@ -337,7 +372,9 @@ pub async fn recover_app(
     email: &str,
     client: std::net::IpAddr,
 ) -> Result<(), AuthError> {
-    if super::policy::passkeys_only(deployment) { return Err(AuthError::SignupClosed); }
+    if super::policy::passkeys_only(deployment) {
+        return Err(AuthError::SignupClosed);
+    }
     let mail = mail(state)?;
     let email = email.to_owned();
     let _identity_guard = database_lock(state, &format!("identity:{}", deployment.id)).await;
@@ -357,15 +394,25 @@ pub async fn complete_app(
     let password = password.to_owned();
     let chosen = blocking(move || NewPassword::prepare(&password)).await?;
     let _identity_guard = database_lock(state, &format!("identity:{}", deployment.id)).await;
-    let deployments = state.deployments.read().await.clone();
-    if super::policy::passkeys_only(deployment) || deployments.values().any(|d| d.id == deployment.id && super::policy::passkeys_only(d)) { return Err(AuthError::SignupClosed); }
-    let id = deployment.id.clone();
+    let current = {
+        let deployments = state.deployments.read().await;
+        if super::policy::passkeys_only(deployment)
+            || deployments.by_id_where(&deployment.id, super::policy::passkeys_only).is_some()
+        {
+            return Err(AuthError::SignupClosed);
+        }
+        deployments.shared_by_id(&deployment.id)
+    };
     let auth = app_store(state, deployment)?;
     let token = token.to_owned();
     let session = blocking(move || {
         auth.complete_challenge(purpose, &token, chosen, |email| {
-            current_deployment_admits(&deployments, &id, email) }) }).await?;
-    let operation = if purpose == Purpose::Recovery { crate::usage::Operation::Login } else { crate::usage::Operation::Signup };
+            current.as_ref().is_some_and(|app| app.signup_policy.allows(email))
+        })
+    })
+    .await?;
+    let operation =
+        if purpose == Purpose::Recovery { crate::usage::Operation::Login } else { crate::usage::Operation::Signup };
     crate::usage::count(&state.data_root, &deployment.id, operation);
     Ok(session)
 }
@@ -382,12 +429,18 @@ pub struct RecoveryRequest {
 }
 
 pub(super) async fn read_account_json<T: serde::de::DeserializeOwned>(
-    request: Request, too_large: &str, malformed: &str,
+    request: Request,
+    too_large: &str,
+    malformed: &str,
 ) -> std::result::Result<T, Response> {
-    crate::server::read_json_payload(request, 4096,
+    crate::server::read_json_payload(
+        request,
+        4096,
         || error(StatusCode::BAD_REQUEST, too_large),
         || error(StatusCode::BAD_REQUEST, malformed),
-    ).await.map(|(value, _)| value)
+    )
+    .await
+    .map(|(value, _)| value)
 }
 
 pub async fn read_body<T: serde::de::DeserializeOwned>(
@@ -401,7 +454,8 @@ pub async fn read_body<T: serde::de::DeserializeOwned>(
         return Err(error(StatusCode::FORBIDDEN, "Cross-origin account request rejected."));
     }
     let peer = crate::request_peer(&request);
-    let body = read_account_json(request, "Account request is too large.", "Account request is missing a field.").await?;
+    let body =
+        read_account_json(request, "Account request is too large.", "Account request is missing a field.").await?;
     let client = state.guards.client_ip(peer, &headers);
     state.guards.auth_attempt(scope, client, &key(&body)).map_err(too_many_attempts)?;
     Ok((body, client))
@@ -423,7 +477,8 @@ fn link_answer(message: &str) -> Response {
 }
 
 pub fn app_session_cookie(cookie_name: &str, session: &AuthSession) -> HeaderValue {
-    crate::http_only_cookie(cookie_name, &session.token, auth::SESSION_COOKIE_SECONDS, crate::CookieSameSite::Lax).unwrap()
+    crate::http_only_cookie(cookie_name, &session.token, auth::SESSION_COOKIE_SECONDS, crate::CookieSameSite::Lax)
+        .unwrap()
 }
 
 pub fn app_session_response(cookie_name: &str, session: AuthSession) -> Response {
@@ -449,6 +504,7 @@ pub async fn runtime_tool(
     arguments: &Value,
 ) -> Result<(Value, Option<HeaderValue>)> {
     let deployment = deployment_for(state, headers).await.ok_or_else(|| anyhow::anyhow!("Deployment not found."))?;
+    crate::modules::require_on(&deployment.modules, "auth")?;
     state.app_recovery.allow_store_change(&deployment.id, "change app identity or challenges")?;
     let text = |key: &str| arguments[key].as_str().unwrap_or("").to_owned();
     let limit_key = if name == "auth_signup" || name == "auth_recover" { text("email") } else { "account-link".into() };
@@ -457,7 +513,8 @@ pub async fn runtime_tool(
     }
     let signed_in = |session: AuthSession| {
         let cookie = app_session_cookie(&app_cookie_name(state, &deployment.id, headers), &session);
-        (session_result(session), Some(cookie)) };
+        (session_result(session), Some(cookie))
+    };
     let sent = || (json!({"status": "link-sent", "message": LINK_SENT}), None);
     let outcome = match name {
         "auth_signup" if state.accounts.verification == Verification::Required => {
@@ -466,15 +523,18 @@ pub async fn runtime_tool(
                 .await
                 .map(|()| (json!({"status": "link-sent", "message": SIGNUP_LINK_SENT}), hint))
         }
-        "auth_signup" => signup_app_unverified(state, &deployment, &text("email"), &text("password"))
-            .await
-            .map(signed_in),
+        "auth_signup" => {
+            signup_app_unverified(state, &deployment, &text("email"), &text("password")).await.map(signed_in)
+        }
         "auth_recover" => recover_app(state, &deployment, &text("email"), client).await.map(|()| sent()),
         "auth_verify" => complete_app(state, &deployment, Purpose::Verification, &text("token"), &text("password"))
             .await
             .map(signed_in),
-        "auth_reset" => complete_app(state, &deployment, Purpose::Recovery, &text("token"), &text("password"))
-.await.map(signed_in), _ => anyhow::bail!("Unknown account tool."), };
+        "auth_reset" => {
+            complete_app(state, &deployment, Purpose::Recovery, &text("token"), &text("password")).await.map(signed_in)
+        }
+        _ => anyhow::bail!("Unknown account tool."),
+    };
     outcome.map_err(|error_value| anyhow::anyhow!(error_value.to_string()))
 }
 
@@ -484,6 +544,9 @@ async fn signup_app_unverified(
     email: &str,
     password: &str,
 ) -> Result<AuthSession, AuthError> {
+    if super::policy::passkeys_only(deployment) {
+        return Err(AuthError::SignupClosed);
+    }
     let (email, password) = (email.to_owned(), password.to_owned());
     let account = blocking(move || auth::NewAccount::prepare(&email, &password)).await?;
     let requested = account.email().to_owned();
@@ -504,11 +567,28 @@ async fn app_account_page(State(state): State<AppState>, headers: HeaderMap) -> 
     let Some(deployment) = deployment_for(&state, &headers).await else {
         return error(StatusCode::NOT_FOUND, "Konae deployment not found.");
     };
-    super::screens::replaced(&state, &deployment, super::screens::PASSWORD, "").await.unwrap_or_else(|| html_page(APP_ACCOUNT_PAGE))
+    super::screens::replaced(&state, &deployment, super::screens::PASSWORD, "")
+        .await
+        .unwrap_or_else(|| html_page(APP_ACCOUNT_PAGE))
 }
 
 async fn app_verify(State(state): State<AppState>, request: Request) -> Response {
     app_complete(state, request, Purpose::Verification).await.into_response()
+}
+
+async fn app_setup(State(state): State<AppState>, request: Request) -> Response {
+    password_challenge(&state, request, "set the first password", async |state, deployment, answer| {
+        if super::policy::passkeys_only(deployment) {
+            return Err(AuthError::SignupClosed);
+        }
+        let password = answer.password.clone();
+        let chosen = blocking(move || NewPassword::prepare(&password)).await?;
+        let token = answer.token.clone();
+        super::identity::write_identity(state, &deployment.id, move |auth| auth.set_initial_password(&token, chosen))
+            .await
+    })
+    .await
+    .into_response()
 }
 
 async fn app_reset(State(state): State<AppState>, request: Request) -> Response {
@@ -518,7 +598,8 @@ async fn app_reset(State(state): State<AppState>, request: Request) -> Response 
 async fn app_complete(state: AppState, request: Request, purpose: Purpose) -> Result<Response, Response> {
     password_challenge(&state, request, "change app identity or challenges", async |state, deployment, answer| {
         complete_app(state, deployment, purpose, &answer.token, &answer.password).await
-    }).await
+    })
+    .await
 }
 
 pub(super) async fn password_challenge(
@@ -530,22 +611,34 @@ pub(super) async fn password_challenge(
     let deployment = writable_identity_deployment(state, request.headers(), "Deployment not found.", operation).await?;
     let cookie_name = app_cookie_name(state, &deployment.id, request.headers());
     let (answer, _) = read_body(state, request, &deployment.id, |_| "account-link".into()).await?;
-    apply(state, &deployment, &answer).await
-        .map(|session| app_session_response(&cookie_name, session)).map_err(auth_error)
+    apply(state, &deployment, &answer)
+        .await
+        .map(|session| app_session_response(&cookie_name, session))
+        .map_err(auth_error)
 }
 
 async fn app_recover(State(state): State<AppState>, request: Request) -> Response {
     let deployment = match writable_identity_deployment(
-        &state, request.headers(), "Deployment not found.", "change app identity or challenges",
-    ).await {
+        &state,
+        request.headers(),
+        "Deployment not found.",
+        "change app identity or challenges",
+    )
+    .await
+    {
         Ok(deployment) => deployment,
         Err(response) => return response,
     };
-    let (input, client) = match read_body(&state, request, &deployment.id, |input: &RecoveryRequest| input.email.clone()).await {
-        Ok(input) => input,
-        Err(response) => return response,
-    };
-    recover_app(&state, &deployment, &input.email, client).await.map(|()| link_sent()).map_err(auth_error).into_response()
+    let (input, client) =
+        match read_body(&state, request, &deployment.id, |input: &RecoveryRequest| input.email.clone()).await {
+            Ok(input) => input,
+            Err(response) => return response,
+        };
+    recover_app(&state, &deployment, &input.email, client)
+        .await
+        .map(|()| link_sent())
+        .map_err(auth_error)
+        .into_response()
 }
 
 pub(super) fn account_link_page(body: impl Into<Body>) -> Response {
@@ -575,12 +668,12 @@ const APP_ACCOUNT_PAGE: &str = crate::own_page::inline_stylesheet!(
 <p id="error" role="alert"></p><p><a id="login" href="/_konae/login">Back to sign in</a></p></main>
 <script>
 const match=/^\/p\/([^\/]+)(\/|$)/.exec(location.pathname);const prefix=match?'/p/'+match[1]:'';const at=path=>prefix+path;document.querySelector('#login').href=at('/_konae/login');
-const params=new URLSearchParams(location.hash.slice(1));const purpose=params.has('verification')?'verification':params.has('recovery')?'recovery':null;const token=purpose&&params.get(purpose);
+const params=new URLSearchParams(location.hash.slice(1));const purpose=['verification','recovery','setup'].find(key=>params.has(key));const token=purpose&&params.get(purpose);
 const $=s=>document.querySelector(s);
-if(token){history.replaceState(null,'',location.pathname);$('#recover').hidden=true;$('#answer').hidden=false;$('#title').textContent=purpose==='verification'?'Confirm your email':'Choose a new password';$('#note').textContent=purpose==='verification'?'Choose the password for your account. Confirming activates it.':'Your other sessions end when you confirm.';}
+if(token){history.replaceState(null,'',location.pathname);$('#recover').hidden=true;$('#answer').hidden=false;$('#title').textContent=purpose==='verification'?'Confirm your email':purpose==='setup'?'Choose your password':'Choose a new password';$('#note').textContent=purpose==='setup'?'The app owner verified your account. Choose a password to sign in.':purpose==='verification'?'Choose the password for your account. Confirming activates it.':'Your other sessions end when you confirm.';}
 async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const b=await r.json().catch(()=>({}));if(!r.ok)throw Error(b.error||'Request failed.');return {status:r.status,body:b};}
 $('#recover').addEventListener('submit',async e=>{e.preventDefault();try{const r=await post(at('/_konae/auth/recover'),{email:new FormData(e.currentTarget).get('email')});$('#note').textContent=r.body.result.message;$('#error').textContent='';}catch(x){$('#error').textContent=x.message}});
-$('#answer').addEventListener('submit',async e=>{e.preventDefault();try{await post(at(purpose==='verification'?'/_konae/auth/verify':'/_konae/auth/reset'),{token,password:new FormData(e.currentTarget).get('password')});location.replace(at('/'));}catch(x){$('#error').textContent=x.message}});
+$('#answer').addEventListener('submit',async e=>{e.preventDefault();try{await post(at(purpose==='setup'?'/_konae/auth/setup':purpose==='verification'?'/_konae/auth/verify':'/_konae/auth/reset'),{token,password:new FormData(e.currentTarget).get('password')});location.replace(at('/'));}catch(x){$('#error').textContent=x.message}});
 </script></html>"#
 );
 

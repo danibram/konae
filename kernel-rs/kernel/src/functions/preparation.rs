@@ -22,6 +22,7 @@ use tokio::sync::Semaphore;
 
 use super::{
     ServerArtifact,
+    pinned_release::{FileStamp, settled},
     wasm_validation::{PrepareStatus, WasmManifest, helper_refusal, verify_component},
 };
 
@@ -54,15 +55,11 @@ impl PreparationJob {
         let permit = QUEUE.try_acquire().context("Function preparation queue is full")?;
         if let Some(key) = &key {
             ensure!(
-                JOB_KEYS
-                    .get_or_init(Default::default)
-.lock().unwrap().insert(key.clone()), "Function preparation is already running for this app");
+                JOB_KEYS.get_or_init(Default::default).lock().unwrap().insert(key.clone()),
+                "Function preparation is already running for this app"
+            );
         }
-        Ok(Self {
-            _permit: permit,
-            key,
-            queue_deadline: Instant::now() + PREPARE_LIMIT,
-        })
+        Ok(Self { _permit: permit, key, queue_deadline: Instant::now() + PREPARE_LIMIT })
     }
 }
 
@@ -144,7 +141,9 @@ impl Preparation {
         let helper = if std::env::var_os("KONAE_FUNCTIONS_PREPARER").is_some() {
             required_executable("KONAE_FUNCTIONS_PREPARER")?
         } else if packaged.is_file() {
-            packaged.to_owned() } else if wasm { bail!("The Wasm preparer is missing");
+            packaged.to_owned()
+        } else if wasm {
+            bail!("The Wasm preparer is missing");
         } else {
             return Ok(None);
         };
@@ -155,7 +154,8 @@ impl Preparation {
             let runner = super::runtime::runner_path(true).context("The Wasm runner is missing")?;
             ensure!(
                 runner.is_absolute() && runner.is_file(),
-                "KONAE_FUNCTIONS_RUNNER must name an absolute executable file");
+                "KONAE_FUNCTIONS_RUNNER must name an absolute executable file"
+            );
             if std::env::var("KONAE_FUNCTIONS_DEVELOPMENT").as_deref() != Ok("1") {
                 #[cfg(not(target_os = "linux"))]
                 bail!(
@@ -170,23 +170,14 @@ impl Preparation {
             cache_limit()?;
             let target: NativeTarget = json_command(&runner, &["--native-target"], deadline)?;
             ensure!(target.wasmtime == "48.0.11", "The configured runner uses an unsupported Wasmtime version");
-            Some(NativeCache {
-                runner,
-                directory,
-                target,
-            }) } else { None };
-        Ok(Some(Self {
-            helper,
-            identity,
-            native,
-        }))
+            Some(NativeCache { runner, directory, target })
+        } else {
+            None
+        };
+        Ok(Some(Self { helper, identity, native }))
     }
 
-    fn prepare(
-        &self,
-        bundles: &BTreeMap<String, String>,
-        job: PreparationJob,
-    ) -> Result<PreparedPin> {
+    fn prepare(&self, bundles: &BTreeMap<String, String>, job: PreparationJob) -> Result<PreparedPin> {
         let deadline = job.queue_deadline;
         let _serial = loop {
             check_deadline(deadline)?;
@@ -219,32 +210,23 @@ impl Preparation {
             let (manifest, component) = self.portable_component(&staging, name, source)?;
             if let (Some(cache), Some(alias)) = (cache, alias) {
                 let file = cache
-.install(&staging, &alias, &manifest, &component).with_context(|| format!("Prepare native component for {name}"))?;
+                    .install(&staging, &alias, &manifest, &component)
+                    .with_context(|| format!("Prepare native component for {name}"))?;
                 pin_file(&mut pins, &alias, file)?;
             }
         }
         Ok(pins)
     }
 
-    fn portable_component(
-        &self,
-        staging: &Staging,
-        name: &str,
-        source: &str,
-    ) -> Result<(WasmManifest, File)> {
+    fn portable_component(&self, staging: &Staging, name: &str, source: &str) -> Result<(WasmManifest, File)> {
         let input = staging.write(name, source.as_bytes())?;
         let output = staging.path.join("component.wasm");
         let reply: HelperReply = json_command(
             &self.helper,
-            &[
-                "prepare",
-                "--input",
-                input.to_str().unwrap(),
-                "--output",
-                output.to_str().unwrap(),
-            ],
+            &["prepare", "--input", input.to_str().unwrap(), "--output", output.to_str().unwrap()],
             Instant::now() + PREPARE_LIMIT,
-).with_context(|| format!("Prepare portable component for {name}"))?;
+        )
+        .with_context(|| format!("Prepare portable component for {name}"))?;
         if reply.status != "ok" {
             let status = parse_prepare_status(&reply.status)?;
             if let Some(diagnostic) = reply.diagnostic {
@@ -272,8 +254,8 @@ impl Preparation {
         check_cache_directory(&cache.directory)?;
         let entries: Vec<_> = bundles
             .iter()
-            .map(|(name, source)| {
-                (name.clone(), alias_key(source, &self.identity, &cache.target)) }).collect();
+            .map(|(name, source)| (name.clone(), alias_key(source, &self.identity, &cache.target)))
+            .collect();
         match verified_objects(&cache.directory, entries, pin.as_ref())? {
             CachedComponents::Ready(files) => Ok(files),
             CachedComponents::MissingAlias(key) => {
@@ -283,12 +265,7 @@ impl Preparation {
         }
     }
 
-    fn repair(
-        &'static self,
-        key: String,
-        bundles: &BTreeMap<String, String>,
-        pin: Option<ReleasePin>,
-    ) {
+    fn repair(&'static self, key: String, bundles: &BTreeMap<String, String>, pin: Option<ReleasePin>) {
         let Ok(job) = PreparationJob::claim(Some(JobKey::Repair(key))) else {
             return;
         };
@@ -304,24 +281,14 @@ impl Preparation {
     }
 }
 
-pub async fn check_preparation(
-    state: &crate::AppState,
-    project: &str,
-    artifact: &ServerArtifact,
-) -> Result<bool> {
-    let prepared = prepare_artifact_with(
-        &state.functions,
-        artifact,
-        Some(JobKey::Candidate(project.to_owned())),
-).await?;
+pub async fn check_preparation(state: &crate::AppState, project: &str, artifact: &ServerArtifact) -> Result<bool> {
+    let prepared =
+        prepare_artifact_with(&state.functions, artifact, Some(JobKey::Candidate(project.to_owned()))).await?;
     check_ocr_adapter(state, artifact).await?;
     Ok(prepared.is_some())
 }
 
-pub async fn prepare_artifact(
-    state: &crate::AppState,
-    artifact: Option<&ServerArtifact>,
-) -> Result<PreparedPin> {
+pub async fn prepare_artifact(state: &crate::AppState, artifact: Option<&ServerArtifact>) -> Result<PreparedPin> {
     let pin = prepare_artifact_for(&state.functions, artifact).await?;
     if let Some(artifact) = artifact {
         check_ocr_adapter(state, artifact).await?;
@@ -333,11 +300,19 @@ async fn check_ocr_adapter(state: &crate::AppState, artifact: &ServerArtifact) -
     use konae_functions_executor::protocol::OCR_SCAN;
     use konae_processing::{Operation, ocr::Scan};
 
-    let requires_ocr = artifact.manifest.functions.values().any(|function| {
-        function.operations.iter().any(|operation| operation == OCR_SCAN) });
+    let requires_ocr = artifact
+        .manifest
+        .functions
+        .values()
+        .any(|function| function.operations.iter().any(|operation| operation == OCR_SCAN));
     if requires_ocr {
         state.ocr.check().await.map_err(|error| {
-            anyhow::anyhow!("The configured OCR adapter could not confirm {} ({error:?}).", Scan::ID) })?;
+            anyhow::anyhow!(
+                "The configured OCR adapter could not confirm {} and {} ({error:?}).",
+                Scan::ID,
+                konae_processing::sidecar::PAGES_ID
+            )
+        })?;
     }
     Ok(())
 }
@@ -352,9 +327,7 @@ pub(crate) async fn prepare_artifact_for(
     if artifact.bundles.is_empty() && !uses_operation_clients(artifact) {
         return Ok(PreparedPin::default());
     }
-    Ok(prepare_artifact_with(runtime, artifact, None)
-        .await?
-        .unwrap_or_default())
+    Ok(prepare_artifact_with(runtime, artifact, None).await?.unwrap_or_default())
 }
 
 async fn prepare_artifact_with(
@@ -396,16 +369,12 @@ async fn prepare_artifact_with(
 }
 
 fn uses_operation_clients(artifact: &ServerArtifact) -> bool {
-    artifact
-        .manifest
-        .functions
-        .values()
-        .any(|function| !function.operations.is_empty())
+    artifact.manifest.functions.values().any(|function| !function.operations.is_empty())
 }
 
 fn incompatible(tool: &str) -> anyhow::Error {
     crate::refusal::refuse(
-        "worker_protocol_mismatch",
+        "function.worker-abi",
         format!(
             "Functions with operations require a compatible {tool} that reports {}.",
             konae_functions_executor::protocol::ABI
@@ -418,17 +387,16 @@ fn require_operation_ipc(tool: &Path, role: &str, deadline: Instant) -> Result<(
     let deadline = deadline.min(Instant::now() + IPC_PROBE_LIMIT);
     let reply = tool_reply(tool, &["--functions-ipc-abi"], deadline);
     if reply.as_ref().is_ok_and(|bytes| {
-        std::str::from_utf8(bytes)
-.is_ok_and(|abi| abi.trim() == konae_functions_executor::protocol::ABI) }) { return Ok(());
+        std::str::from_utf8(bytes).is_ok_and(|abi| abi.trim() == konae_functions_executor::protocol::ABI)
+    }) {
+        return Ok(());
     }
     Err(incompatible(role))
 }
 
 #[cfg(test)]
 pub(super) fn prepare_test_bundles(bundles: &BTreeMap<String, String>) -> Result<PreparedPin> {
-    configuration()?
-        .context("No preparer configured")?
-        .prepare(bundles, PreparationJob::claim(None)?)
+    configuration()?.context("No preparer configured")?.prepare(bundles, PreparationJob::claim(None)?)
 }
 
 enum CachedComponents {
@@ -454,24 +422,24 @@ fn verified_objects(
             }
         }
     }
-    let open_entry = |(name, key): &(String, String)| -> Result<_> {
-        Ok((name.clone(), key.clone(), cached_object(cache, key)?)) };
+    let open_entry =
+        |(name, key): &(String, String)| -> Result<_> { Ok((name.clone(), key.clone(), cached_object(cache, key)?)) };
     let opened = if unverified.len() <= NATIVE_VERIFY_READERS {
-        unverified
-            .iter()
-            .map(open_entry)
-.collect::<Result<Vec<_>>>()? } else { let chunk_size = unverified.len().div_ceil(NATIVE_VERIFY_READERS);
+        unverified.iter().map(open_entry).collect::<Result<Vec<_>>>()?
+    } else {
+        let chunk_size = unverified.len().div_ceil(NATIVE_VERIFY_READERS);
         std::thread::scope(|scope| {
             let readers = unverified
                 .chunks(chunk_size)
-                .map(|chunk| {
-                    scope.spawn(|| chunk.iter().map(open_entry).collect::<Result<Vec<_>>>())
-                }).collect::<Vec<_>>();
+                .map(|chunk| scope.spawn(|| chunk.iter().map(open_entry).collect::<Result<Vec<_>>>()))
+                .collect::<Vec<_>>();
             let mut opened = Vec::new();
             for reader in readers {
                 opened.extend(reader.join().map_err(|_| anyhow::anyhow!("Wasm cache verification stopped"))??);
             }
-            Ok::<_, anyhow::Error>(opened) })? };
+            Ok::<_, anyhow::Error>(opened)
+        })?
+    };
     for (name, key, file) in opened {
         let Some(file) = file else {
             return Ok(CachedComponents::MissingAlias(key));
@@ -494,11 +462,7 @@ fn pin_file(pins: &mut PreparedPin, key: &str, file: File) -> Result<()> {
 }
 
 fn lock_file(file: &File, operation: i32) -> io::Result<()> {
-    if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 fn check_deadline(deadline: Instant) -> Result<()> {
@@ -518,10 +482,9 @@ fn cache_directory() -> Result<PathBuf> {
 fn check_cache_directory(cache: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(cache)?;
     ensure!(
-        metadata.is_dir()
-            && metadata.uid() == unsafe { libc::geteuid() }
-            && metadata.mode() & 0o722 == 0o700,
-        "Unsafe Wasm cache directory");
+        metadata.is_dir() && metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o722 == 0o700,
+        "Unsafe Wasm cache directory"
+    );
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -530,17 +493,20 @@ fn check_cache_directory(cache: &Path) -> Result<()> {
         ensure!(
             unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } == 0,
             "Read the Wasm cache file system: {}",
-            std::io::Error::last_os_error());
+            std::io::Error::last_os_error()
+        );
         ensure!(
             unsafe { stat.assume_init() }.f_flag & libc::ST_NOEXEC == 0,
-            "KONAE_FUNCTIONS_WASM_CACHE is on a noexec file system. Workers map native code from it.");
+            "KONAE_FUNCTIONS_WASM_CACHE is on a noexec file system. Workers map native code from it."
+        );
     }
     Ok(())
 }
 
 fn required_executable(name: &str) -> Result<PathBuf> {
     let path = PathBuf::from(
-        std::env::var_os(name).with_context(|| format!("{name} must name an operator-installed executable"))?);
+        std::env::var_os(name).with_context(|| format!("{name} must name an operator-installed executable"))?,
+    );
     ensure!(path.is_absolute() && path.is_file(), "{name} must name an absolute executable file");
     Ok(path)
 }
@@ -551,7 +517,10 @@ impl NativeCache {
         check_cache_directory(cache)?;
         let lock = crate::private_file_options()
             .read(true)
-.write(true).create(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(cache.join(".prepare.lock"))?;
+            .write(true)
+            .create(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(cache.join(".prepare.lock"))?;
         ensure!(safe_cache_metadata(&lock.metadata()?), "Unsafe Wasm cache lock");
         loop {
             check_deadline(deadline)?;
@@ -565,13 +534,7 @@ impl NativeCache {
         }
     }
 
-    fn install(
-        &self,
-        staging: &Staging,
-        alias: &str,
-        manifest: &WasmManifest,
-        component: &File,
-    ) -> Result<File> {
+    fn install(&self, staging: &Staging, alias: &str, manifest: &WasmManifest, component: &File) -> Result<File> {
         let cache = &self.directory;
         let mut key_hash = Sha256::new();
         for value in [alias, &manifest.component_sha256] {
@@ -582,20 +545,20 @@ impl NativeCache {
         let installed = cache.join(format!("{key}.cwasm"));
         let native = staging.path.join("component.cwasm");
         let cache_limit = cache_limit()?;
-        let reservation = component
-.metadata()?.len().saturating_mul(8).saturating_add(8 * 1024 * 1024).min(NATIVE_RESERVATION_LIMIT);
+        let reservation =
+            component.metadata()?.len().saturating_mul(8).saturating_add(8 * 1024 * 1024).min(NATIVE_RESERVATION_LIMIT);
         ensure_cache_room(cache, reservation, cache_limit)?;
         compile_component(&self.runner, &native, component, Instant::now() + PREPARE_LIMIT)?;
         let mut file = open_cache_file(&native)?.context("Native compiler wrote an unsafe component")?;
         let digest = native_digest(&mut file)?.context("Invalid native component size")?;
-        if let Some(mut existing) = open_cache_file(&installed)? {
-            if native_digest(&mut existing)?.as_deref() == Some(digest.as_str()) {
-                install_alias(cache, alias, &installed, &digest)?;
-                return Ok(existing);
-            }
+        if let Some(mut existing) = open_cache_file(&installed)?
+            && native_digest(&mut existing)?.as_deref() == Some(digest.as_str())
+        {
+            install_alias(cache, alias, &installed, &digest)?;
+            return Ok(existing);
         }
-        let replaced = fs::symlink_metadata(&installed)
-.ok().filter(|entry| entry.is_file()).map_or(0, |entry| entry.len());
+        let replaced =
+            fs::symlink_metadata(&installed).ok().filter(|entry| entry.is_file()).map_or(0, |entry| entry.len());
         ensure_cache_room(cache, file.metadata()?.len().saturating_sub(replaced), cache_limit)?;
         replace_cache_entry(&native, &installed)?;
         install_alias(cache, alias, &installed, &digest)?;
@@ -618,16 +581,11 @@ fn ensure_cache_room(cache: &Path, reserve: u64, limit: u64) -> Result<()> {
     let mut used = 0u64;
     for entry in fs::read_dir(cache)? {
         let entry = entry?;
-        if entry
-            .path()
-.extension().is_some_and(|extension| extension == "cwasm") { let metadata = fs::symlink_metadata(entry.path())?;
+        if entry.path().extension().is_some_and(|extension| extension == "cwasm") {
+            let metadata = fs::symlink_metadata(entry.path())?;
             if metadata.is_file() {
                 used = used.saturating_add(metadata.len());
-                objects.push((
-                    entry.path(),
-                    metadata.len(),
-                    metadata.modified().unwrap_or(std::time::UNIX_EPOCH),
-                ));
+                objects.push((entry.path(), metadata.len(), metadata.modified().unwrap_or(std::time::UNIX_EPOCH)));
             }
         }
     }
@@ -644,14 +602,15 @@ fn ensure_cache_room(cache: &Path, reserve: u64, limit: u64) -> Result<()> {
                 Err(error) => return Err(error.into()),
             }
         }
-        let Some(filename) = path.file_name().map(|value| value.to_string_lossy().into_owned()) else { continue;
+        let Some(filename) = path.file_name().map(|value| value.to_string_lossy().into_owned()) else {
+            continue;
         };
         fs::remove_file(&path)?;
         used = used.saturating_sub(size);
         for entry in fs::read_dir(cache)? {
             let entry = entry?;
-            if entry.file_name().to_string_lossy().starts_with(".alias-")
-                && alias_target(&entry.path(), &filename)? { fs::remove_file(entry.path())?;
+            if entry.file_name().to_string_lossy().starts_with(".alias-") && alias_target(&entry.path(), &filename)? {
+                fs::remove_file(entry.path())?;
             }
         }
         if used.saturating_add(reserve) <= limit {
@@ -697,24 +656,43 @@ fn cached_object(cache: &Path, key: &str) -> Result<Option<File>> {
     let Some(mut file) = open_cache_file(&path)? else {
         return Ok(None);
     };
-    if native_digest(&mut file)?.as_deref() != Some(digest) {
+    if !VERIFIED.matches(&path, &mut file, digest)? {
         return Ok(None);
     }
     Ok(Some(file))
 }
 
+static VERIFIED: VerifiedComponents = VerifiedComponents(Mutex::new(BTreeMap::new()));
+
+struct VerifiedComponents(Mutex<BTreeMap<PathBuf, (FileStamp, String)>>);
+
+impl VerifiedComponents {
+    fn matches(&self, path: &Path, file: &mut File, digest: &str) -> Result<bool> {
+        let started = std::time::SystemTime::now();
+        let stamp = FileStamp::of(&file.metadata()?);
+        if self.0.lock().unwrap().get(path).is_some_and(|(known, verified)| *known == stamp && verified == digest) {
+            return Ok(true);
+        }
+        if native_digest(file)?.as_deref() != Some(digest) {
+            return Ok(false);
+        }
+        if settled(stamp, started) && FileStamp::of(&file.metadata()?) == stamp {
+            let mut verified = self.0.lock().unwrap();
+            verified.retain(|path, _| path.exists());
+            verified.insert(path.to_owned(), (stamp, digest.to_owned()));
+        }
+        Ok(true)
+    }
+}
+
 fn open_cache_file(path: &Path) -> Result<Option<File>> {
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
+    let file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
         Ok(file) => file,
         Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-) || matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENXIO)) => { return Ok(None);
+            if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied)
+                || matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENXIO)) =>
+        {
+            return Ok(None);
         }
         Err(error) => return Err(error.into()),
     };
@@ -722,9 +700,7 @@ fn open_cache_file(path: &Path) -> Result<Option<File>> {
 }
 
 fn safe_cache_metadata(metadata: &fs::Metadata) -> bool {
-    metadata.is_file()
-        && metadata.uid() == unsafe { libc::geteuid() }
-        && metadata.mode() & 0o022 == 0
+    metadata.is_file() && metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o022 == 0
 }
 
 fn alias_target(path: &Path, filename: &str) -> Result<bool> {
@@ -733,10 +709,7 @@ fn alias_target(path: &Path, filename: &str) -> Result<bool> {
     };
     let mut record = Vec::new();
     file.take(256).read_to_end(&mut record)?;
-    Ok(std::str::from_utf8(&record)
-        .ok()
-        .and_then(|text| text.split_whitespace().next())
-        == Some(filename))
+    Ok(std::str::from_utf8(&record).ok().and_then(|text| text.split_whitespace().next()) == Some(filename))
 }
 
 fn valid_digest(value: &str) -> bool {
@@ -756,8 +729,7 @@ fn native_digest(file: &mut File) -> Result<Option<String>> {
     }
     let bytes = NATIVE_RESERVATION_LIMIT + 1 - reader.limit();
     file.rewind()?;
-    Ok((bytes > 0 && bytes <= NATIVE_RESERVATION_LIMIT)
-        .then(|| hex::encode(hash.finish().as_ref())))
+    Ok((bytes > 0 && bytes <= NATIVE_RESERVATION_LIMIT).then(|| hex::encode(hash.finish().as_ref())))
 }
 
 fn install_alias(cache: &Path, key: &str, object: &Path, digest: &str) -> Result<()> {
@@ -792,23 +764,19 @@ fn isolate_preparation_command(command: &mut Command) {
     #[cfg(target_os = "linux")]
     unsafe {
         command.pre_exec(|| {
-            if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC)
-                != 0 { return Err(io::Error::last_os_error());
+            if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC) != 0 {
+                return Err(io::Error::last_os_error());
             }
-            konae_functions_executor::sandbox::drop_privileges() });
+            konae_functions_executor::sandbox::drop_privileges()
+        });
     }
     #[cfg(target_os = "macos")]
     unsafe {
         command.pre_exec(|| {
             let mut descriptors = [std::mem::MaybeUninit::<libc::proc_fdinfo>::uninit(); 128];
             let capacity = std::mem::size_of_val(&descriptors) as libc::c_int;
-            let bytes = libc::proc_pidinfo(
-                libc::getpid(),
-                libc::PROC_PIDLISTFDS,
-                0,
-                descriptors.as_mut_ptr().cast(),
-                capacity,
-            );
+            let bytes =
+                libc::proc_pidinfo(libc::getpid(), libc::PROC_PIDLISTFDS, 0, descriptors.as_mut_ptr().cast(), capacity);
             let mark_close_on_exec = |fd| {
                 if fd >= 3 && libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == -1 {
                     let error = io::Error::last_os_error();
@@ -816,7 +784,8 @@ fn isolate_preparation_command(command: &mut Command) {
                         return Err(error);
                     }
                 }
-                Ok(()) };
+                Ok(())
+            };
             if bytes > 0 && bytes < capacity {
                 let count = bytes as usize / std::mem::size_of::<libc::proc_fdinfo>();
                 for entry in &descriptors[..count] {
@@ -827,94 +796,90 @@ fn isolate_preparation_command(command: &mut Command) {
                     mark_close_on_exec(fd)?;
                 }
             }
-            Ok(()) });
+            Ok(())
+        });
     }
 }
 
-fn json_command<T: for<'de> Deserialize<'de>>(
-    program: &Path,
-    args: &[&str],
-    deadline: Instant,
-) -> Result<T> {
+fn json_command<T: for<'de> Deserialize<'de>>(program: &Path, args: &[&str], deadline: Instant) -> Result<T> {
     let reply = tool_reply(program, args, deadline)?;
-    serde_json::from_slice(&reply).with_context(|| {
-        format!(
-            "Operator tool {} returned an invalid reply",
-            program.display()
-        )
-    })
+    serde_json::from_slice(&reply)
+        .with_context(|| format!("Operator tool {} returned an invalid reply", program.display()))
 }
 
 fn tool_reply(program: &Path, args: &[&str], deadline: Instant) -> Result<Vec<u8>> {
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null()).stdout(Stdio::piped());
-    run_tool(command, deadline, || format!("Start operator tool {}", program.display()), |child| {
-        let mut stdout = child.stdout.take().unwrap();
-        let fd = stdout.as_raw_fd();
-        if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
-            return Err(io::Error::last_os_error().into());
-        }
-        let mut reply = Vec::new();
-        let mut status = None;
-        let mut eof = false;
-        while !eof || status.is_none() {
-            check_deadline(deadline)?;
-            if !eof {
-                match (&mut stdout)
-                    .take(8193 - reply.len() as u64)
-                    .read_to_end(&mut reply)
-                {
-                    Ok(_) => eof = true,
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                    Err(error) => return Err(error.into()),
+    run_tool(
+        command,
+        deadline,
+        || format!("Start operator tool {}", program.display()),
+        |child| {
+            let mut stdout = child.stdout.take().unwrap();
+            let fd = stdout.as_raw_fd();
+            if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
+                return Err(io::Error::last_os_error().into());
+            }
+            let mut reply = Vec::new();
+            let mut status = None;
+            let mut eof = false;
+            while !eof || status.is_none() {
+                check_deadline(deadline)?;
+                if !eof {
+                    match (&mut stdout).take(8193 - reply.len() as u64).read_to_end(&mut reply) {
+                        Ok(_) => eof = true,
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                    ensure!(reply.len() <= 8192, "Operator tool reply exceeded 8 KiB");
                 }
-                ensure!(reply.len() <= 8192, "Operator tool reply exceeded 8 KiB");
+                if status.is_none() {
+                    status = child.try_wait()?;
+                }
+                if !eof || status.is_none() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
             }
-            if status.is_none() {
-                status = child.try_wait()?;
-            }
-            if !eof || status.is_none() {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-        ensure!(status.unwrap().success(), "Operator tool {} failed", program.display());
-        Ok(reply)
-    })
+            ensure!(status.unwrap().success(), "Operator tool {} failed", program.display());
+            Ok(reply)
+        },
+    )
 }
 
-fn compile_component(
-    runner: &Path,
-    output: &Path,
-    component: &File,
-    deadline: Instant,
-) -> Result<()> {
+fn compile_component(runner: &Path, output: &Path, component: &File, deadline: Instant) -> Result<()> {
     let mut command = Command::new(runner);
     command.arg("--compile-component").arg(output).stdin(component.try_clone()?).stdout(Stdio::null());
-    run_tool(command, deadline, || "Start Wasm native compiler", |child| {
-        loop {
-            check_deadline(deadline)?;
-            if let Some(status) = child.try_wait()? {
-                ensure!(status.success(), "Wasm native compilation failed");
-                return Ok(());
+    run_tool(
+        command,
+        deadline,
+        || "Start Wasm native compiler",
+        |child| {
+            loop {
+                check_deadline(deadline)?;
+                if let Some(status) = child.try_wait()? {
+                    ensure!(status.success(), "Wasm native compilation failed");
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(10));
             }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    })
+        },
+    )
 }
 
 fn run_tool<T, C: std::fmt::Display + Send + Sync + 'static>(
-    mut command: Command, deadline: Instant, context: impl FnOnce() -> C,
+    mut command: Command,
+    deadline: Instant,
+    context: impl FnOnce() -> C,
     run: impl FnOnce(&mut Child) -> Result<T>,
 ) -> Result<T> {
-    let mut child = check_deadline(deadline).and_then(|()| {
-        isolate_preparation_command(&mut command);
-        // Bound Wasmtime's compiler pool per preparation job. Workers never inherit it.
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
-        Ok(command.env_clear()
-            .env("RAYON_NUM_THREADS", threads.to_string())
-            .stderr(Stdio::null())
-            .spawn()?)
-    }).with_context(context)?;
+    let mut child = check_deadline(deadline)
+        .and_then(|()| {
+            isolate_preparation_command(&mut command);
+            // Bound Wasmtime's compiler pool per preparation job. Workers never inherit it.
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+            Ok(command.env_clear().env("RAYON_NUM_THREADS", threads.to_string()).stderr(Stdio::null()).spawn()?)
+        })
+        .with_context(context)?;
     let result = run(&mut child);
     if result.is_err() {
         unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
@@ -957,6 +922,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn incompatible_tools_match_the_shared_cases() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../functions-worker-cases.json")).unwrap();
+        for case in cases["cases"].as_array().unwrap() {
+            let failure = incompatible(case["tool"].as_str().unwrap());
+            let refused = crate::refusal::of(&failure).unwrap();
+            assert_eq!(refused.code, case["code"].as_str().unwrap());
+            assert_eq!(refused.message, case["error"].as_str().unwrap());
+            assert_eq!(refused.hint()["fix"], "operator");
+        }
+    }
+
+    #[test]
     fn operation_ipc_probe_requires_the_current_abi_and_a_successful_exit() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -970,14 +947,15 @@ mod tests {
             fs::write(
                 &tool,
                 format!("#!/bin/sh\n[ \"$1\" = --functions-ipc-abi ] || exit 2\nprintf '%s\\n' '{abi}'\nexit {exit}\n"),
-).unwrap();
+            )
+            .unwrap();
             fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
             let result = require_operation_ipc(&tool, "runner", Instant::now() + PREPARE_LIMIT);
             if compatible {
                 result.unwrap();
             } else {
                 let failure = result.unwrap_err();
-                assert_eq!(crate::refusal::of(&failure).unwrap().code, "worker_protocol_mismatch");
+                assert_eq!(crate::refusal::of(&failure).unwrap().code, "function.worker-abi");
             }
         }
     }
@@ -1012,7 +990,8 @@ fi
                 if result < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                Ok(()) });
+                Ok(())
+            });
         }
         isolate_preparation_command(&mut command);
         // Keep both shells alive until we have observed their process groups.
@@ -1049,6 +1028,27 @@ fi
     }
 
     #[test]
+    fn an_unchanged_component_is_read_once_and_a_changed_one_again() {
+        let cache = Staging::new(&std::env::temp_dir()).unwrap();
+        let path = cache.path.join("component");
+        fs::write(&path, b"good").unwrap();
+        let written = fs::metadata(&path).unwrap().modified().unwrap();
+        let digest = format!("{:x}", Sha256::digest(b"good"));
+        let verified = VerifiedComponents(Mutex::new(BTreeMap::new()));
+        let unreadable = || OpenOptions::new().write(true).open(&path).unwrap();
+
+        assert!(verified.matches(&path, &mut File::open(&path).unwrap(), &digest).unwrap());
+        assert!(verified.matches(&path, &mut unreadable(), &digest).is_err());
+        std::thread::sleep(Duration::from_millis(2100));
+        assert!(verified.matches(&path, &mut File::open(&path).unwrap(), &digest).unwrap());
+        assert!(verified.matches(&path, &mut unreadable(), &digest).unwrap());
+
+        fs::write(&path, b"evil").unwrap();
+        File::open(&path).unwrap().set_modified(written).unwrap();
+        assert!(!verified.matches(&path, &mut File::open(&path).unwrap(), &digest).unwrap());
+    }
+
+    #[test]
     fn a_release_keeps_the_object_it_verified_after_the_cache_entry_is_replaced() {
         use std::os::unix::fs::FileExt;
 
@@ -1060,10 +1060,13 @@ fi
         let pin = Arc::new(Mutex::new(PreparedPin::default()));
         let entries = || vec![("orders".to_owned(), key.clone())];
         let read = |cache: CachedComponents| {
-            let CachedComponents::Ready(files) = cache else { panic!("expected a verified function component"); };
+            let CachedComponents::Ready(files) = cache else {
+                panic!("expected a verified function component");
+            };
             let mut bytes = [0; 4];
             files["orders"].read_exact_at(&mut bytes, 0).unwrap();
-            bytes };
+            bytes
+        };
         let first = verified_objects(&cache.path, entries(), Some(&pin)).unwrap();
         assert_eq!(&read(first), b"good");
 
@@ -1091,7 +1094,7 @@ fi
             engine_sha256: "e".repeat(64),
             builder_fingerprint: "builder".into(),
         };
-        let target = NativeTarget { wasmtime: "38.0.4".into(), target_fingerprint: "430b97da8d3bc6db".into(), };
+        let target = NativeTarget { wasmtime: "38.0.4".into(), target_fingerprint: "430b97da8d3bc6db".into() };
         let previous = alias_key("export default {}", &identity, &target);
         assert_eq!(previous, "b70e76fd8d47866b25909ff745ea205a79f2ca340afa7d20fb568eb5d2703ed2");
         let upgraded = NativeTarget { wasmtime: "48.0.11".into(), ..target };

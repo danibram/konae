@@ -37,9 +37,7 @@ pub(crate) async fn links(state: &AppState, deployment: &Deployment) -> Option<H
     let mut links = Vec::new();
     for catalog in CATALOGS {
         if let Some(rel) = catalog.relation
-            && tokio::fs::metadata(root.join(catalog.file))
-                .await
-                .is_ok_and(|entry| entry.is_file())
+            && tokio::fs::metadata(root.join(catalog.file)).await.is_ok_and(|entry| entry.is_file())
         {
             links.push(format!(r#"</{}>; rel="{rel}""#, catalog.path));
         }
@@ -63,14 +61,8 @@ pub(crate) async fn catalog(
     };
     let mut response = cache.respond(headers, bytes, catalog.file);
     let headers = response.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(catalog.media),
-    );
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_ORIGIN,
-        HeaderValue::from_static("*"),
-    );
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(catalog.media));
+    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
     Some(response)
 }
 
@@ -96,12 +88,7 @@ pub(crate) fn preferred_format(headers: &HeaderMap) -> Format {
         .flat_map(|value| value.split(','))
     {
         let mut parts = range.split(';').map(str::trim);
-        let slot = match parts
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-            .as_str()
-        {
+        let slot = match parts.next().unwrap_or_default().to_ascii_lowercase().as_str() {
             "text/markdown" => &mut markdown,
             "text/html" => &mut html,
             "text/*" => &mut text,
@@ -114,12 +101,7 @@ pub(crate) fn preferred_format(headers: &HeaderMap) -> Format {
                 continue;
             };
             if key.trim().eq_ignore_ascii_case("q") {
-                quality = value
-                    .trim()
-                    .parse()
-                    .ok()
-                    .filter(|q| (0.0..=1.0).contains(q))
-                    .unwrap_or(0.0);
+                quality = value.trim().parse().ok().filter(|q| (0.0..=1.0).contains(q)).unwrap_or(0.0);
             } else if !key.trim().eq_ignore_ascii_case("charset")
                 || !value.trim().trim_matches('"').eq_ignore_ascii_case("utf-8")
             {
@@ -155,23 +137,14 @@ fn markdown_file(page: &str, bytes: &[u8]) -> Option<String> {
         }
         super::attribute(link, "href")
     })?;
-    if !href.ends_with(".md")
-        || !href
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._~/".contains(&b))
-    {
+    if !href.ends_with(".md") || !href.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~/".contains(&b)) {
         return None;
     }
-    let base = url::Url::parse("https://app.invalid/")
-        .ok()?
-        .join(page)
-        .ok()?;
+    let base = url::Url::parse("https://app.invalid/").ok()?.join(page).ok()?;
     let target = base.join(&href).ok()?;
     let file = target.path().strip_prefix('/')?;
-    (target.origin() == base.origin()
-        && !artifact::kernel_path(file)
-        && crate::safe_relative_path(file))
-    .then(|| file.to_owned())
+    (target.origin() == base.origin() && !artifact::kernel_path(file) && crate::safe_relative_path(file))
+        .then(|| file.to_owned())
 }
 
 pub(crate) async fn document(
@@ -189,16 +162,12 @@ pub(crate) async fn document(
     };
     let mut response = match preferred_format(headers) {
         Format::Markdown => match read_artifact(state, deployment, &file).await {
-            Ok(body) => cache
-                .for_document(deployment, sha2::Sha256::digest(&body))
-                .respond(headers, body, &file),
+            Ok(body) => cache.for_document(deployment, sha2::Sha256::digest(&body)).respond(headers, body, &file),
             Err(_) => html(),
         },
         Format::Html => html(),
         Format::Unacceptable => StatusCode::NOT_ACCEPTABLE.into_response(),
     };
-    response
-        .headers_mut()
-        .append(header::VARY, HeaderValue::from_static("Accept"));
+    response.headers_mut().append(header::VARY, HeaderValue::from_static("Accept"));
     response
 }

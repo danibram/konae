@@ -1,5 +1,5 @@
 import { currentSignupMode } from "../lib/module-state";
-import type { ApiKey, AppInvitation, AppUserState, InvitationDelivery, InvitationResult, MailStatus, ModuleRead, SignInMethod, SignInMethods, SignupMode, SignupPolicy } from "../deployments/client";
+import type { ApiKey, AppInvitation, AppUser, AppUserState, InvitationDelivery, InvitationResult, MailStatus, ModuleRead, SignInMethod, SignInMethods, SignupMode, SignupPolicy } from "../deployments/client";
 import { usesAppAccounts } from "../deployments/client";
 import type { CandidateProject } from "../deployments/source-digest-identity";
 import type { DeploymentVisibility } from "../deployments/manifest";
@@ -14,7 +14,7 @@ export type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
 
 export const signupModeCopy: Record<SignupMode, { label: string; sentence: string; advanced?: true }> = {
   open: { label: "Open", sentence: "Anyone who opens the published app can create an app account." },
-  invitation: { label: "Invitation only", sentence: "Only people you invite by email can create an app account, each with a link that works once within seven days." },
+  invitation: { label: "Invitation only", sentence: "Only people you invite can create an app account with a one-time link that expires after seven days." },
   allowlist: { label: "Allowlist", sentence: "Only the emails and @domains you list can create an app account, and listing an address sends no invitation.", advanced: true },
 };
 
@@ -56,6 +56,18 @@ export function accountChoice(methods: SignInMethod[]): AccountChoice {
   return methods.includes("passkey") ? methods.includes("password") ? "optional" : "personal" : "email";
 }
 
+type PasskeyAccount = Pick<AppUser, "state" | "email" | "verified" | "canEnrollPasskey" | "canAddPasskey" | "canResetPasskeys" | "needsPassword" | "credentials">;
+
+export function canResetPasskeys(user: PasskeyAccount, passkeysOnly: boolean) {
+  return user.state !== "suspended" && (user.canResetPasskeys ?? (user.email === null || (passkeysOnly && user.verified)));
+}
+
+export function passkeyAction(user: PasskeyAccount & Pick<AppUser, "passkeys">, passkeysOnly: boolean) {
+  if (user.state === "suspended") return;
+  if (user.canEnrollPasskey ?? (!user.email && user.state === "pending" && !user.credentials?.length)) return "restart";
+  if (user.state === "active" && (user.canAddPasskey ?? (user.passkeys.length > 0 || (!user.needsPassword && !canResetPasskeys(user, passkeysOnly))))) return "add";
+}
+
 export function methodLabel(methods: SignInMethod[]) {
   if (accountChoice(methods) === "personal") return "Passkeys only";
   return ["Password", ...(methods.includes("google") ? ["Google"] : []), ...(methods.includes("passkey") ? ["optional passkeys"] : [])].join(", ");
@@ -76,7 +88,7 @@ export function accessEffect(visibility: DeploymentVisibility, { mode, passkeys 
   if (personal && visibility === "public") return "Anyone can open the page. Only people you enroll get an account, with a passkey on their device. No email or password is required.";
   if (personal) return "Only people you invite can enter. Each person confirms a passkey on their device. No password is required.";
   if (visibility === "private" && mode === "open") return "Anyone can create an app account and then open this private app.";
-  if (visibility === "public" && mode === "invitation") return "Anyone can open the page. Only people you invite by email can create an app account.";
+  if (visibility === "public" && mode === "invitation") return "Anyone can open the page. Only people you invite can create an app account.";
   return signupModeCopy[mode].sentence;
 }
 
@@ -86,12 +98,12 @@ export const visibilityCopy: Record<DeploymentVisibility, { label: string; sente
 
 export function republishAccessNote(current: { visibility: DeploymentVisibility; mode?: SignupMode }, next: DeploymentVisibility): string {
   if (current.visibility === "public" && next === "private" && current.mode === "open") {
-    return `This publish makes the app private, so Open signup becomes Invitation only. Invite people or change the policy in ${settingsPath("sign-in")} afterwards.`;
+    return `This publish makes the app private, so Open signup becomes Invitation only. Invite people or change the policy in ${settingsPath("users")} afterwards.`;
   }
   if (current.visibility === "public" && next === "private") {
-    return `This publish makes the app private. Signup stays the same. Change it in ${settingsPath("sign-in")}.`;
+    return `This publish makes the app private. Signup stays the same. Change it in ${settingsPath("users")}.`;
   }
-  return `Publishing again keeps the current signup rules. Change them in ${settingsPath("sign-in")}. Who can open the app is set in ${settingsPath("rules")}.`;
+  return `Publishing again keeps the current signup rules. Change them in ${settingsPath("users")}. Who can open the app is set in ${settingsPath("rules")}.`;
 }
 
 export const MAX_INVITATION_BATCH = 50;
@@ -115,8 +127,8 @@ export function batchKey(previous: PendingBatch | null, emails: string[], newKey
 }
 
 export const userStateView: Record<AppUserState, { label: string; tone: Tone; sentence: string }> = {
-  active: { label: "Active", tone: "success", sentence: "Signs in to the app." },
-  pending: { label: "Pending", tone: "warning", sentence: "Has not verified the email or accepted the invitation yet." },
+  active: { label: "Active", tone: "success", sentence: "This person can sign in once they finish setup." },
+  pending: { label: "Pending", tone: "warning", sentence: "This person needs to finish setting up access." },
   suspended: { label: "Suspended", tone: "danger", sentence: "Cannot sign in. The app account and its rows stay." },
 };
 
@@ -167,11 +179,11 @@ export function invitationResultMessage(result: InvitationResult): { label: stri
 export function selfInviteOutcome(result: InvitationResult | undefined, listed: Pick<AppInvitation, "delivery"> | undefined, email: string): { sent: boolean; text: string; link?: string } {
   if (!result) return { sent: false, text: `The invitation call answered nothing. Open ${settingsPath("users")} and check it there.` };
   if (result.status !== "invited" && result.status !== "already-invited") return { sent: false, text: invitationResultMessage(result).text };
-  if (!result.acceptable) return { sent: false, text: `The invitation to ${email} exists, but this app's Signup Policy does not accept that address, so its link will not open the app. In ${settingsPath("sign-in")}, add ${email} to the allowlist or choose Invitation only.` };
+  if (!result.acceptable) return { sent: false, text: `The invitation to ${email} exists, but this app's Signup Policy does not accept that address, so its link will not open the app. In ${settingsPath("users")}, add ${email} to the allowlist or choose Invitation only.` };
   if (!listed) return { sent: false, text: `The invitation does not show in ${settingsPath("users")} yet. Open it and check there.` };
   if (result.status === "already-invited") return { sent: true, text: `An invitation to ${email} is already waiting. Open the link in that email, or resend it from ${settingsPath("users")} if it is lost.` };
-  if (result.delivery === "local-mailbox") return { sent: true, text: result.acceptUrl ? "No email left this server. Open the invitation, choose a password, and the app opens." : `No email left this server. Resend the invitation from ${settingsPath("users")} to get its link.`, link: result.acceptUrl };
-  if (result.delivery === "queued") return { sent: true, text: `Invitation sent to ${email}. Open the link in that email, choose a password, and the app opens.` };
+  if (result.delivery === "local-mailbox") return { sent: true, text: result.acceptUrl ? "No email left this server. Open the invitation to finish signing in." : `No email left this server. Resend the invitation from ${settingsPath("users")} to get its link.`, link: result.acceptUrl };
+  if (result.delivery === "queued") return { sent: true, text: `Invitation sent to ${email}. Open the link in that email to set up your account and enter the app.` };
   return { sent: false, text: `The invitation to ${email} exists, but its email did not leave. Resend it from ${settingsPath("users")}.` };
 }
 

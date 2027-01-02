@@ -24,12 +24,13 @@ pub(crate) struct File {
 impl File {
     pub(crate) fn wrap(inner: fs::File, group: &str) -> Self {
         let fault = NEXT.with(|next| match next.get() {
-            Some((target, fault)) if target == group => { next.set(None); Some(fault) } _ => None, });
-        Self {
-            inner,
-            fault,
-            wrote_prefix: false,
-        }
+            Some((target, fault)) if target == group => {
+                next.set(None);
+                Some(fault)
+            }
+            _ => None,
+        });
+        Self { inner, fault, wrote_prefix: false }
     }
 
     pub(crate) fn sync_all(&self) -> io::Result<()> {

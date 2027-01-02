@@ -26,7 +26,7 @@ export async function createProjectExport(
   const sourcesOnly = !deploymentId && Object.hasOwn(project.files, BUILD_PROJECT_FILE);
   if (deploymentId) {
     ({ entries, sourcesAhead } = await withProjectExport(door.mcp, deploymentId, async (exported) => {
-      const entries: FolderEntry[] = folderArchiveEntries(await door.mcp.download(exported.folder));
+      const entries: FolderEntry[] = folderArchiveEntries(await door.mcp.download(exported.folder, undefined, { appFolder: true }));
       for (const { name } of exported.manifest.contents) entries.push(...dataEntries(name, await door.mcp.download(exported.downloads[name])));
       return { entries, sourcesAhead: exported.sourcesAhead };
     }));

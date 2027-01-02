@@ -34,7 +34,8 @@ fn write_json(value: &Value, out: &mut Vec<u8>) -> Result<()> {
             let number = number.as_f64().context("Invalid build identity number.")?;
             ensure!(
                 number.fract() != 0.0 || number.abs() <= 9_007_199_254_740_991.0,
-                "Build identity requires JSON values and exact integers.");
+                "Build identity requires JSON values and exact integers."
+            );
             out.extend_from_slice(ryu_js::Buffer::new().format_finite(number).as_bytes());
         }
         _ => serde_json::to_writer(out, value)?,
@@ -63,23 +64,14 @@ pub(crate) fn candidate_digest(owner_id: &str, project: &Value, modules: &Value)
         ensure!(settings.is_object(), "Invalid initial build settings.");
         identity["initialSettings"] = settings.clone();
     }
+    if let Some(digest) = project.get("assetsDigest") {
+        identity["assetsDigest"] = digest.clone();
+    }
     digest_json(identity)
 }
 
-pub(crate) fn input_digest(
-    candidate_digest: &str,
-    project: &Value,
-    profile: &Value,
-) -> Result<String> {
-    for name in [
-        "mode",
-        "installPolicy",
-        "recipeVersion",
-        "tools",
-        "imageDigest",
-        "architecture",
-        "libc",
-    ] {
+pub(crate) fn input_digest(candidate_digest: &str, project: &Value, profile: &Value) -> Result<String> {
+    for name in ["mode", "installPolicy", "recipeVersion", "tools", "imageDigest", "architecture", "libc"] {
         ensure!(profile.get(name).is_some_and(|value| !value.is_null()), "Build profile is missing {name}.");
     }
     let files = sources::decode_document(project)?;
@@ -92,9 +84,7 @@ pub(crate) fn input_digest(
             locks.insert(path, kernel::digest(bytes));
         }
     }
-    digest_json(
-        json!({ "v": 1, "candidateDigest": candidate_digest, "profile": profile, "locks": locks }),
-    )
+    digest_json(json!({ "v": 1, "candidateDigest": candidate_digest, "profile": profile, "locks": locks }))
 }
 #[cfg(test)]
 mod tests {
@@ -114,9 +104,6 @@ mod tests {
     fn canonical_json_uses_utf8_key_order_and_json_number_spelling() {
         let mut bytes = vec![];
         write_json(&json!({"2":1e-7,"10":0.00001,"😀":1.0,"～":-0.0}), &mut bytes).unwrap();
-        assert_eq!(
-            std::str::from_utf8(&bytes).unwrap(),
-            r#"{"10":0.00001,"2":1e-7,"～":0,"😀":1}"#
-        );
+        assert_eq!(std::str::from_utf8(&bytes).unwrap(), r#"{"10":0.00001,"2":1e-7,"～":0,"😀":1}"#);
     }
 }

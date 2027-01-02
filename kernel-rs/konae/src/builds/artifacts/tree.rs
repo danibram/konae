@@ -19,7 +19,10 @@ pub(super) fn check_path(path: &str) -> Result<()> {
     ensure!(
         path.len() <= MAX_OUTPUT_PATH
             && kernel::safe_relative_path(path)
-            && !path.contains(':') && !path.chars().any(char::is_control), "Invalid output path.");
+            && !path.contains(':')
+            && !path.chars().any(char::is_control),
+        "Invalid output path."
+    );
     Ok(())
 }
 
@@ -34,10 +37,7 @@ fn read_tree(root: &Path, server: bool) -> Result<Files> {
     let tree = if server { "server" } else { "dist" };
     let directory = root.join(tree);
     match fs::symlink_metadata(&directory) {
-        Ok(meta) => ensure!(
-            meta.is_dir(),
-            "{tree}/ must be a directory of regular files."
-        ),
+        Ok(meta) => ensure!(meta.is_dir(), "{tree}/ must be a directory of regular files."),
         Err(err) if err.kind() == ErrorKind::NotFound && server => return Ok(Files::new()),
         Err(err) => return Err(err).with_context(|| format!("Cannot read {tree}/.")),
     }
@@ -62,17 +62,20 @@ fn read_tree(root: &Path, server: bool) -> Result<Files> {
             if server {
                 ensure!(
                     entries.len() <= functions::MAX_FUNCTIONS,
-                    "Server directory contains a missing or undeclared file.");
+                    "Server directory contains a missing or undeclared file."
+                );
                 if name == "manifest.json" {
                     ensure!(info.len() <= functions::MAX_MANIFEST as u64, "Invalid server manifest file.");
                 } else {
-                    let name = name
-.strip_suffix(".mjs").context("Server directory contains a missing or undeclared file.")?;
+                    let name =
+                        name.strip_suffix(".mjs").context("Server directory contains a missing or undeclared file.")?;
                     ensure!(
                         (1..=functions::MAX_BUNDLE as u64).contains(&info.len()),
                         kernel::refusal::refuse(
                             "function.bundle-size",
-                            format!("Function {name} bundle must contain 1 to 1048576 UTF-8 bytes.")));
+                            format!("Function {name} bundle must contain 1 to 1048576 UTF-8 bytes.")
+                        )
+                    );
                 }
             } else {
                 ensure!(entries.len() < MAX_STATIC_FILES, "Artifact has too many files.");
@@ -82,19 +85,27 @@ fn read_tree(root: &Path, server: bool) -> Result<Files> {
     }
     if server {
         let bundle_bytes: u64 = entries
-.iter().filter(|(path, _)| path.as_str() != super::SERVER_MANIFEST).map(|(_, info)| info.len()).sum();
+            .iter()
+            .filter(|(path, _)| path.as_str() != super::SERVER_MANIFEST)
+            .map(|(_, info)| info.len())
+            .sum();
         ensure!(
             bundle_bytes <= functions::MAX_SERVER as u64,
-            kernel::refusal::refuse("function.artifact-size", "Server Artifact exceeds 8388608 UTF-8 bytes."));
+            kernel::refusal::refuse("function.artifact-size", "Server Artifact exceeds 8388608 UTF-8 bytes.")
+        );
     } else {
         let bytes = entries.values().fold(0_u64, |total, info| total.saturating_add(info.len()));
         if bytes > size::ARTIFACT_BYTES as u64 {
             let sizes = entries.iter().map(|(path, info)| {
-                (&path["dist/".len()..], info.len().min(usize::MAX as u64 / MAX_STATIC_FILES as u64) as usize) });
+                (&path["dist/".len()..], info.len().min(usize::MAX as u64 / MAX_STATIC_FILES as u64) as usize)
+            });
             bail!(size::artifact_refused(sizes));
         }
     }
-    entries.into_iter().map(|(path, info)| { let contents = read_regular(&root.join(&path), &info, &path)?;
+    entries
+        .into_iter()
+        .map(|(path, info)| {
+            let contents = read_regular(&root.join(&path), &info, &path)?;
             Ok((path, contents))
         })
         .collect()
@@ -109,7 +120,8 @@ fn read_regular(path: &Path, expected: &Metadata, logical: &str) -> Result<Vec<u
             && info.ino() == expected.ino()
             && info.dev() == expected.dev()
             && info.len() == expected.len(),
-        "{logical} changed during collection.");
+        "{logical} changed during collection."
+    );
     let mut bytes = Vec::with_capacity(info.len() as usize);
     file.take(info.len() + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 == info.len(), "{logical} changed during collection.");

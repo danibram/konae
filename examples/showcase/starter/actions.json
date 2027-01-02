@@ -78,7 +78,7 @@
     },
     "status.escalated": {
       "kind": "mutation",
-      "access": "authenticated",
+      "access": "anonymous",
       "statement": "INSERT INTO escalations (component, changed_at, status, filed, error, answered_at) VALUES (?1, ?2, ?3, ?4, COALESCE(?5, ?6), ?7)",
       "bindings": [
         { "source": "input", "key": "component", "type": "string", "maxLength": 40 },

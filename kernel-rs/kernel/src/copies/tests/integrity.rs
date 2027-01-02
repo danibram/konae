@@ -2,19 +2,14 @@ use super::*;
 use crate::copies::blocks::{APP_POINTS_FILE, AppPoints, InstallationScope};
 
 async fn test_repository() -> (S3Client, String, String) {
-    let settings = crate::file_store::S3Settings::copies(&|name| {
-        std::env::var(name.replacen("KONAE_", "KONAE_TEST_", 1)).ok()
-    })
-    .unwrap();
+    let settings =
+        crate::file_store::S3Settings::copies(&|name| std::env::var(name.replacen("KONAE_", "KONAE_TEST_", 1)).ok())
+            .unwrap();
     let (client, bucket) = match settings {
         Some(settings) => (crate::file_store::s3_client(&settings), settings.bucket),
         None => (fake_s3_client().await, "data".into()),
     };
-    (
-        client,
-        bucket,
-        format!("test-{}/copies/", uuid::Uuid::new_v4()),
-    )
+    (client, bucket, format!("test-{}/copies/", uuid::Uuid::new_v4()))
 }
 
 #[tokio::test]
@@ -24,91 +19,52 @@ async fn indexed_bytes_and_pre_cut_deletion() {
     let live = root.join("live");
     let (deployment, _) = seed(&live);
     let files = crate::layout::files(&live, &deployment.id);
-    let mut index: Value =
-        serde_json::from_slice(&std::fs::read(files.join("index.json")).unwrap()).unwrap();
+    let mut index: Value = serde_json::from_slice(&std::fs::read(files.join("index.json")).unwrap()).unwrap();
     let id = index[0]["id"].as_str().unwrap().to_owned();
     let blob = files.join(format!("{id}.blob"));
-    let config = CopyConfig {
-        targets: vec![Target::Directory(copies.clone())],
-        interval: Duration::from_secs(3600),
-    };
+    let config = CopyConfig { targets: vec![Target::Directory(copies.clone())], interval: Duration::from_secs(3600) };
     let mut state = state(&live);
-    state.copies = Arc::new(CopyStatus::open(
-        Some(&config),
-        &root.join("reports"),
-        "",
-        "",
-    ));
+    state.copies = Arc::new(CopyStatus::open(Some(&config), &root.join("reports"), "", ""));
     let first = run_copy(&state, &config.targets).await.unwrap();
 
-    for (bytes, reason) in [
-        (None, "missing"),
-        (Some(&b"short"[..]), "requires 10"),
-        (Some(&b"1234567890"[..]), "SHA-256"),
-    ] {
+    for (bytes, reason) in
+        [(None, "missing"), (Some(&b"short"[..]), "requires 10"), (Some(&b"1234567890"[..]), "SHA-256")]
+    {
         match bytes {
             None => std::fs::remove_file(&blob).unwrap(),
             Some(bytes) => std::fs::write(&blob, bytes).unwrap(),
         }
-        let error = run_copy(&state, &config.targets)
-            .await
-            .unwrap_err()
-            .to_string();
+        let error = run_copy(&state, &config.targets).await.unwrap_err().to_string();
         assert!(error.contains(&id) && error.contains(reason), "{error}");
         assert_eq!(state.copies.health()["targets"][0]["lastCopyId"], first);
-        assert_eq!(
-            Source::Directory(copies.clone())
-                .complete_copies()
-                .await
-                .unwrap(),
-            [first.clone()]
-        );
+        assert_eq!(Source::Directory(copies.clone()).complete_copies().await.unwrap(), std::slice::from_ref(&first));
     }
     // An upload with an indexed digest also detects substitution on its first copy.
     std::fs::remove_file(live.join(".copy-state.json")).unwrap();
-    assert!(
-        run_copy(&state, &config.targets)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains(&first)
-    );
+    assert!(run_copy(&state, &config.targets).await.unwrap_err().to_string().contains(&first));
     index[0]["sha256"] = json!(hex::encode(Sha256::digest(b"attachment")));
     std::fs::write(files.join("index.json"), index.to_string()).unwrap();
-    assert!(
-        run_copy(&state, &config.targets)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("SHA-256")
-    );
+    assert!(run_copy(&state, &config.targets).await.unwrap_err().to_string().contains("SHA-256"));
 
     let from = Source::Directory(copies.clone());
     let restored = root.join("restored");
-    restore(&from, Some(&first), &restored, None, &state.installation)
-        .await
-        .unwrap();
+    restore(&from, Some(&first), &restored, None, &state.installation).await.unwrap();
     assert_eq!(
-        std::fs::read(crate::layout::files(&restored, &deployment.id).join(format!("{id}.blob")))
-            .unwrap(),
+        std::fs::read(crate::layout::files(&restored, &deployment.id).join(format!("{id}.blob"))).unwrap(),
         b"attachment"
     );
 
     std::fs::write(&blob, b"attachment").unwrap();
-    let prior_blob =
-        crate::layout::files(&copies.join(&first), &deployment.id).join(format!("{id}.blob"));
+    let prior_blob = crate::layout::files(&copies.join(&first), &deployment.id).join(format!("{id}.blob"));
     for replacement in [None, Some(&b"123"[..]), Some(&b"abcdefghij"[..])] {
         match replacement {
             None => std::fs::remove_file(&prior_blob).unwrap(),
             Some(bytes) => std::fs::write(&prior_blob, bytes).unwrap(),
         }
-        let error = run_copy(&state, &config.targets)
-            .await
-            .unwrap_err()
-            .to_string();
+        let error = run_copy(&state, &config.targets).await.unwrap_err().to_string();
         assert!(error.contains(&id), "{error}");
         assert_eq!(state.copies.health()["targets"][0]["lastCopyId"], first);
-        assert_eq!(from.complete_copies().await.unwrap(), [first.clone()]);
+        assert_eq!(from.complete_copies().await.unwrap(), std::slice::from_ref(&first));
     }
     std::fs::write(&prior_blob, b"attachment").unwrap();
     std::fs::write(files.join("index.json"), "[]").unwrap();
@@ -129,18 +85,9 @@ async fn s3_failure_is_local_to_the_target_and_survives_restart() {
     let reports = root.join("health");
     let (deployment, _) = seed(&live);
     let (client, bucket, prefix) = test_repository().await;
-    let source = Source::S3 {
-        client: client.clone(),
-        bucket: bucket.clone(),
-        prefix: prefix.clone(),
-    };
+    let source = Source::S3 { client: client.clone(), bucket: bucket.clone(), prefix: prefix.clone() };
     let config = CopyConfig {
-        targets: vec![
-            Target::Directory(copies.clone()),
-            Target::S3 {
-                prefix: prefix.clone(),
-            },
-        ],
+        targets: vec![Target::Directory(copies.clone()), Target::S3 { prefix: prefix.clone() }],
         interval: Duration::from_secs(3600),
     };
     let open = || {
@@ -158,11 +105,7 @@ async fn s3_failure_is_local_to_the_target_and_survives_restart() {
     state.copies = open();
     let first = run_copy(&state, &config.targets).await.unwrap();
     let manifest = read_manifest(&source, &first).await.unwrap().unwrap();
-    let blob = manifest
-        .files
-        .iter()
-        .find(|file| file.path.ends_with(".blob"))
-        .unwrap();
+    let blob = manifest.files.iter().find(|file| file.path.ends_with(".blob")).unwrap();
     let object = format!("{prefix}{first}/{}", blob.path);
     let original = source.read(&first, &blob.path).await.unwrap();
     restore_with_receipt(
@@ -176,45 +119,20 @@ async fn s3_failure_is_local_to_the_target_and_survives_restart() {
     )
     .await
     .unwrap();
-    let verified = state.copies.health()["targets"][1]["lastVerifiedRestoreAt"]
-        .as_u64()
-        .unwrap();
+    let verified = state.copies.health()["targets"][1]["lastVerifiedRestoreAt"].as_u64().unwrap();
 
-    for damaged in [
-        None,
-        Some(vec![0; original.len() - 1]),
-        Some(vec![0; original.len()]),
-    ] {
+    for damaged in [None, Some(vec![0; original.len() - 1]), Some(vec![0; original.len()])] {
         match damaged {
             None => {
-                client
-                    .delete_object()
-                    .bucket(&bucket)
-                    .key(&object)
-                    .send()
-                    .await
-                    .unwrap();
+                client.delete_object().bucket(&bucket).key(&object).send().await.unwrap();
             }
             Some(bytes) => {
-                client
-                    .put_object()
-                    .bucket(&bucket)
-                    .key(&object)
-                    .body(ByteStream::from(bytes))
-                    .send()
-                    .await
-                    .unwrap();
+                client.put_object().bucket(&bucket).key(&object).body(ByteStream::from(bytes)).send().await.unwrap();
             }
         }
-        let error = run_copy(&state, &config.targets)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("s3") && error.contains(&blob.path),
-            "{error}"
-        );
-        assert_eq!(source.complete_copies().await.unwrap(), [first.clone()]);
+        let error = run_copy(&state, &config.targets).await.unwrap_err().to_string();
+        assert!(error.contains("s3") && error.contains(&blob.path), "{error}");
+        assert_eq!(source.complete_copies().await.unwrap(), std::slice::from_ref(&first));
         assert!(
             restore_with_receipt(
                 &source,
@@ -242,57 +160,26 @@ async fn s3_failure_is_local_to_the_target_and_survives_restart() {
         assert!(remote["lastError"].as_str().unwrap().contains(&blob.path));
     }
 
-    client
-        .put_object()
-        .bucket(&bucket)
-        .key(&object)
-        .body(ByteStream::from(original))
-        .send()
-        .await
-        .unwrap();
+    client.put_object().bucket(&bucket).key(&object).body(ByteStream::from(original)).send().await.unwrap();
     let recovered = run_copy(&state, &config.targets).await.unwrap();
     assert_ne!(recovered, first);
     assert!(state.copies.health()["alert"].is_null());
     let restored = root.join("recovered");
-    restore_with_receipt(
-        &source,
-        Some(&recovered),
-        &restored,
-        state.copies.key(),
-        &state.installation,
-        &reports,
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        std::fs::read(restored.join(&blob.path)).unwrap(),
-        b"attachment"
-    );
+    restore_with_receipt(&source, Some(&recovered), &restored, state.copies.key(), &state.installation, &reports, None)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(restored.join(&blob.path)).unwrap(), b"attachment");
     let direct = Source::Directory(copies.join(&recovered));
-    restore_with_receipt(
-        &direct,
-        None,
-        &root.join("local-trial"),
-        None,
-        &state.installation,
-        &reports,
-        None,
-    )
-    .await
-    .unwrap();
+    restore_with_receipt(&direct, None, &root.join("local-trial"), None, &state.installation, &reports, None)
+        .await
+        .unwrap();
     for target in state.copies.health()["targets"].as_array().unwrap() {
         assert_eq!(target["lastCopyId"], recovered);
         assert_eq!(target["lastVerifiedRestoreCopyId"], recovered);
     }
     assert!(crate::layout::folder(&restored, &deployment.id).exists());
 
-    let other = CopyConfig {
-        targets: vec![Target::S3 {
-            prefix: "elsewhere/".into(),
-        }],
-        interval: config.interval,
-    };
+    let other = CopyConfig { targets: vec![Target::S3 { prefix: "elsewhere/".into() }], interval: config.interval };
     let health = CopyStatus::open(
         Some(&other),
         &reports,
@@ -311,10 +198,12 @@ async fn named_split_restore_uses_the_exact_point_when_other_combined_points_exi
     let live = root.join("live");
     let (app, _) = seed(&live);
     let catalog = Connection::open(live.join("konae.sqlite")).unwrap();
-    catalog.execute_batch(
-        "CREATE TABLE installation_storage_apps(app_id TEXT PRIMARY KEY NOT NULL);
+    catalog
+        .execute_batch(
+            "CREATE TABLE installation_storage_apps(app_id TEXT PRIMARY KEY NOT NULL);
          CREATE TABLE installation_storage_pending_apps(app_id TEXT PRIMARY KEY NOT NULL);",
-    ).unwrap();
+        )
+        .unwrap();
     catalog.execute("INSERT INTO installation_storage_apps VALUES(?1)", [&app.id]).unwrap();
     drop(catalog);
 
@@ -334,20 +223,23 @@ async fn named_split_restore_uses_the_exact_point_when_other_combined_points_exi
     let source = Source::Directory(repository.clone());
     let failed = root.join("refused");
     let error = restore(&source, Some(&second), &failed, Some(&key), &state.installation)
-        .await.err().expect("a damaged combined point must be refused");
+        .await
+        .err()
+        .expect("a damaged combined point must be refused");
     assert!(format!("{error:#}").contains("authenticates"), "{error:#}");
 
     std::fs::remove_file(combined_point).unwrap();
     let restored = root.join("restored");
-    let summary = restore(&source, Some(&second), &restored, Some(&key), &state.installation)
-        .await.unwrap();
+    let summary = restore(&source, Some(&second), &restored, Some(&key), &state.installation).await.unwrap();
     assert_eq!(summary.copy_id, second);
     assert_eq!(summary.deployments, 1);
     assert!(repository.join("points").join(&first).is_file());
 
     std::fs::remove_file(repository.join("installation/points").join(&second)).unwrap();
-    assert!(restore(&source, Some(&second), &failed, Some(&key), &state.installation)
-        .await.is_err(), "a named point cannot silently restore an older cut");
+    assert!(
+        restore(&source, Some(&second), &failed, Some(&key), &state.installation).await.is_err(),
+        "a named point cannot silently restore an older cut"
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -358,22 +250,20 @@ async fn split_app_failure_does_not_cancel_its_sibling_and_is_recorded() {
     let (broken, _) = seed(&live);
     let sibling_root = root.join("sibling");
     let (mut sibling, _) = seed(&sibling_root);
-    std::fs::rename(
-        crate::layout::folder(&sibling_root, &sibling.id),
-        crate::layout::folder(&live, &sibling.id),
-    ).unwrap();
+    std::fs::rename(crate::layout::folder(&sibling_root, &sibling.id), crate::layout::folder(&live, &sibling.id))
+        .unwrap();
     sibling.hostname = "split-sibling.localhost".into();
     sibling.url = format!("http://{}", sibling.hostname);
     sibling.slug = "split-sibling".into();
     crate::write_record_for_test(&live, &sibling);
-    Connection::open(live.join("konae.sqlite")).unwrap()
-        .execute_batch("CREATE TABLE split_fixture(id INTEGER);").unwrap();
+    Connection::open(live.join("konae.sqlite"))
+        .unwrap()
+        .execute_batch("CREATE TABLE split_fixture(id INTEGER);")
+        .unwrap();
 
     let repository = root.join("copies-v3").join(uuid::Uuid::new_v4().simple().to_string());
-    let config = CopyConfig {
-        targets: vec![Target::BlocksDirectory(repository.clone())],
-        interval: Duration::from_secs(60),
-    };
+    let config =
+        CopyConfig { targets: vec![Target::BlocksDirectory(repository.clone())], interval: Duration::from_secs(60) };
     let open = || {
         let mut status = CopyStatus::open(Some(&config), &root.join("reports"), "", "");
         status.key = Some(Arc::new(CopyKey::derive(TEST_SECRET)));
@@ -382,10 +272,11 @@ async fn split_app_failure_does_not_cancel_its_sibling_and_is_recorded() {
     let mut state = state(&live);
     state.copies = Arc::new(open());
     let first = run_copy(&state, &config.targets).await.unwrap();
-    std::fs::write(repository.join("apps").join(&broken.id).join("points").join(&first), b"corrupt")
+    std::fs::write(repository.join("apps").join(&broken.id).join("points").join(&first), b"corrupt").unwrap();
+    Connection::open(crate::layout::database(&live, &sibling.id))
+        .unwrap()
+        .execute("UPDATE notes SET body='sibling still copied'", [])
         .unwrap();
-    Connection::open(crate::layout::database(&live, &sibling.id)).unwrap()
-        .execute("UPDATE notes SET body='sibling still copied'", []).unwrap();
 
     let error = run_copy(&state, &config.targets).await.unwrap_err();
     assert!(error.to_string().contains(&broken.id), "{error:#}");
@@ -393,11 +284,7 @@ async fn split_app_failure_does_not_cancel_its_sibling_and_is_recorded() {
     assert_eq!(health["targets"][0]["failedAppCount"], 1);
     assert!(!health.to_string().contains(&broken.id));
     assert_eq!(std::fs::read_dir(repository.join("installation/points")).unwrap().count(), 1);
-    assert_eq!(
-        std::fs::read_dir(repository.join("apps").join(&sibling.id).join("points"))
-            .unwrap().count(),
-        2
-    );
+    assert_eq!(std::fs::read_dir(repository.join("apps").join(&sibling.id).join("points")).unwrap().count(), 2);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -431,10 +318,7 @@ async fn v3_split_streams_restore_required_apps_from_s3_when_the_combined_point_
         for database in crate::layout::DEPLOYMENT_DATABASES {
             let path = crate::layout::data(&live, app).join(database);
             if !path.exists() {
-                Connection::open(&path)
-                    .unwrap()
-                    .execute_batch("VACUUM")
-                    .unwrap();
+                Connection::open(&path).unwrap().execute_batch("VACUUM").unwrap();
             }
         }
     }
@@ -449,71 +333,44 @@ async fn v3_split_streams_restore_required_apps_from_s3_when_the_combined_point_
         )
         .unwrap();
     {
-        let mut insert = catalog
-            .prepare("INSERT INTO installation_storage_apps VALUES(?1)")
-            .unwrap();
+        let mut insert = catalog.prepare("INSERT INTO installation_storage_apps VALUES(?1)").unwrap();
         for app in &app_ids {
             insert.execute([app]).unwrap();
         }
     }
-    catalog.execute(
-        "INSERT INTO source_versions(project,kind,reference) VALUES
+    catalog
+        .execute(
+            "INSERT INTO source_versions(project,kind,reference) VALUES
             (?1,'draft',?2),(?1,'released',?3),(?4,'draft',?5),(?4,'released',?6)",
-        rusqlite::params![
-            first.id,
-            "a".repeat(64),
-            "b".repeat(64),
-            sibling.id,
-            "c".repeat(64),
-            "d".repeat(64),
-        ],
-    ).unwrap();
+            rusqlite::params![first.id, "a".repeat(64), "b".repeat(64), sibling.id, "c".repeat(64), "d".repeat(64),],
+        )
+        .unwrap();
     drop(catalog);
 
     let identity_path = crate::layout::identity(&live, &first.id);
     let auth = AuthService::open(identity_path.clone()).unwrap();
-    auth.signup("revoked@copy.test", "correct horse battery")
-        .unwrap();
+    auth.signup("revoked@copy.test", "correct horse battery").unwrap();
     let users = Connection::open(&identity_path).unwrap();
-    let owner: String = users
-        .query_row(
-            "SELECT id FROM app_users WHERE email='writer@copy.test'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let revoked: String = users
-        .query_row(
-            "SELECT id FROM app_users WHERE email='revoked@copy.test'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let owner: String =
+        users.query_row("SELECT id FROM app_users WHERE email='writer@copy.test'", [], |row| row.get(0)).unwrap();
+    let revoked: String =
+        users.query_row("SELECT id FROM app_users WHERE email='revoked@copy.test'", [], |row| row.get(0)).unwrap();
     drop(users);
     let file_index = crate::layout::files(&live, &first.id).join("index.json");
     let mut index: Value = serde_json::from_slice(&std::fs::read(&file_index).unwrap()).unwrap();
     let file_id = index[0]["id"].as_str().unwrap().to_owned();
     index[0]["ownerId"] = json!(owner);
     index[0]["visibility"] = json!("private");
-    index[0]["sha256"] = json!(
-        checksum_file(&crate::layout::files(&live, &first.id).join(format!("{file_id}.blob")))
-            .unwrap()
-            .1
-    );
+    index[0]["sha256"] =
+        json!(checksum_file(&crate::layout::files(&live, &first.id).join(format!("{file_id}.blob"))).unwrap().1);
     std::fs::write(&file_index, index.to_string()).unwrap();
     std::fs::create_dir_all(crate::layout::folder(&live, &first.id).join("app")).unwrap();
-    std::fs::write(
-        crate::layout::folder(&live, &first.id).join("app/index.html"),
-        "source from app cut",
-    )
-    .unwrap();
+    std::fs::write(crate::layout::folder(&live, &first.id).join("app/index.html"), "source from app cut").unwrap();
 
     let (client, bucket, _) = test_repository().await;
     let repository_id = uuid::Uuid::new_v4().simple().to_string();
     let prefix = format!("copies-v3/{repository_id}/");
-    let target = Target::BlocksS3 {
-        prefix: prefix.clone(),
-    };
+    let target = Target::BlocksS3 { prefix: prefix.clone() };
     let legacy_path = root.join("legacy-copies");
     let legacy = Target::Directory(legacy_path.clone());
     let key = Arc::new(CopyKey::derive(TEST_SECRET));
@@ -540,30 +397,19 @@ async fn v3_split_streams_restore_required_apps_from_s3_when_the_combined_point_
         .unwrap()
         .execute("UPDATE notes SET body='newer'", [])
         .unwrap();
-    let copy = run_copy(&state, std::slice::from_ref(&target))
-        .await
-        .unwrap();
+    let copy = run_copy(&state, std::slice::from_ref(&target)).await.unwrap();
     assert_ne!(copy, first_copy);
-    let installation_source = Source::S3 {
-        client: client.clone(),
-        bucket: bucket.clone(),
-        prefix: format!("{prefix}installation/"),
-    };
+    let installation_source =
+        Source::S3 { client: client.clone(), bucket: bucket.clone(), prefix: format!("{prefix}installation/") };
     let (active_key, previous_keys) = state.copies.key().unwrap().block_keys();
     let installation_repository =
         konae_backup::blocks::Repository::new(&installation_source, &repository_id, active_key)
             .unwrap()
             .with_previous(previous_keys);
     let installation = Installation::for_test();
-    let installation_point = installation_repository
-        .open(&copy, &InstallationScope(&installation))
-        .await
-        .unwrap();
+    let installation_point = installation_repository.open(&copy, &InstallationScope(&installation)).await.unwrap();
     let point_stage = root.join("exact-app-points");
-    installation_repository
-        .restore(&installation_point, &point_stage)
-        .await
-        .unwrap();
+    installation_repository.restore(&installation_point, &point_stage).await.unwrap();
     installation_point.close().await.unwrap();
     let exact_points: AppPoints =
         serde_json::from_slice(&std::fs::read(point_stage.join(APP_POINTS_FILE)).unwrap()).unwrap();
@@ -572,11 +418,7 @@ async fn v3_split_streams_restore_required_apps_from_s3_when_the_combined_point_
     assert_eq!(exact_points.apps.get(&first.id), Some(&copy));
     assert_eq!(exact_points.apps.get(&sibling.id), Some(&first_copy));
     let app_reference = blocks::app_point_for_installation(
-        &Source::S3 {
-            client: client.clone(),
-            bucket: bucket.clone(),
-            prefix: prefix.clone(),
-        },
+        &Source::S3 { client: client.clone(), bucket: bucket.clone(), prefix: prefix.clone() },
         &repository_id,
         state.copies.key().unwrap(),
         &copy,
@@ -594,119 +436,50 @@ async fn v3_split_streams_restore_required_apps_from_s3_when_the_combined_point_
         format!("{prefix}apps/{}/points/{first_copy}", first.id),
         format!("{prefix}apps/{}/points/{first_copy}", sibling.id),
     ] {
-        let exists = client
-            .head_object()
-            .bucket(&bucket)
-            .key(&object)
-            .send()
-            .await
-            .is_ok();
+        let exists = client.head_object().bucket(&bucket).key(&object).send().await.is_ok();
         assert!(exists, "Missing split point {object}");
     }
     let suspended = recovery::Entry::new("app-user", Some(&first.id), &revoked, "suspended");
-    recovery::write(
-        std::slice::from_ref(&target),
-        Some(&client),
-        &bucket,
-        &suspended,
-        state.copies.key(),
-    )
-    .await
-    .unwrap();
-
-    let sibling_source = Source::S3 {
-        client: client.clone(),
-        bucket: bucket.clone(),
-        prefix: format!("{prefix}apps/{}/", sibling.id),
-    };
-    let (active_key, previous_keys) = state.copies.key().unwrap().block_keys();
-    let sibling_repository =
-        konae_backup::blocks::Repository::new(&sibling_source, &repository_id, active_key)
-            .unwrap()
-            .with_previous(previous_keys);
-    let sibling_scope = crate::copies::blocks::AppScope(&sibling.id);
-    let sibling_point = sibling_repository
-        .open(&first_copy, &sibling_scope)
+    recovery::write(std::slice::from_ref(&target), Some(&client), &bucket, &suspended, state.copies.key())
         .await
         .unwrap();
+
+    let sibling_source =
+        Source::S3 { client: client.clone(), bucket: bucket.clone(), prefix: format!("{prefix}apps/{}/", sibling.id) };
+    let (active_key, previous_keys) = state.copies.key().unwrap().block_keys();
+    let sibling_repository = konae_backup::blocks::Repository::new(&sibling_source, &repository_id, active_key)
+        .unwrap()
+        .with_previous(previous_keys);
+    let sibling_scope = crate::copies::blocks::AppScope(&sibling.id);
+    let sibling_point = sibling_repository.open(&first_copy, &sibling_scope).await.unwrap();
     for database in crate::layout::DEPLOYMENT_DATABASES {
-        assert!(
-            sibling_point
-                .inventory()
-                .files
-                .iter()
-                .any(|file| file.path.ends_with(&format!("data/{database}")))
-        );
+        assert!(sibling_point.inventory().files.iter().any(|file| file.path.ends_with(&format!("data/{database}"))));
     }
     let sibling_restore = root.join("sibling-only");
-    sibling_repository
-        .restore(&sibling_point, &sibling_restore)
-        .await
-        .unwrap();
+    sibling_repository.restore(&sibling_point, &sibling_restore).await.unwrap();
     sibling_point.close().await.unwrap();
-    assert!(
-        sibling_restore
-            .join("apps")
-            .join(&sibling.id)
-            .join("data/database.sqlite")
-            .is_file()
-    );
+    assert!(sibling_restore.join("apps").join(&sibling.id).join("data/database.sqlite").is_file());
     assert!(!sibling_restore.join("apps").join(&first.id).exists());
 
-    for object in list_s3_keys(&client, &bucket, &format!("{prefix}points/"))
-        .await
-        .unwrap()
-    {
-        client
-            .delete_object()
-            .bucket(&bucket)
-            .key(object)
-            .send()
-            .await
-            .unwrap();
+    for object in list_s3_keys(&client, &bucket, &format!("{prefix}points/")).await.unwrap() {
+        client.delete_object().bucket(&bucket).key(object).send().await.unwrap();
     }
     // Simulate an interrupted split publication: app streams have the later
     // point, but the latest installation point is absent. Restore must select
     // each app at or before the installation point it actually recovered.
-    client
-        .delete_object()
-        .bucket(&bucket)
-        .key(format!("{prefix}installation/points/{copy}"))
-        .send()
-        .await
-        .unwrap();
+    client.delete_object().bucket(&bucket).key(format!("{prefix}installation/points/{copy}")).send().await.unwrap();
     let destination = root.join("empty-destination");
     std::fs::create_dir(&destination).unwrap();
     assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 0);
-    let source = Source::S3 {
-        client: client.clone(),
-        bucket: bucket.clone(),
-        prefix: prefix.clone(),
-    };
-    let restored = restore(
-        &source,
-        None,
-        &destination,
-        Some(&key),
-        &Installation::for_test(),
-    )
-    .await
-    .unwrap();
+    let source = Source::S3 { client: client.clone(), bucket: bucket.clone(), prefix: prefix.clone() };
+    let restored = restore(&source, None, &destination, Some(&key), &Installation::for_test()).await.unwrap();
     assert_eq!(restored.copy_id, first_copy);
     assert_eq!(restored.deployments, 129);
     let restored_folder = crate::layout::folder(&destination, &first.id);
     let business = Connection::open(crate::layout::database(&destination, &first.id)).unwrap();
-    assert_eq!(
-        business
-            .query_row("SELECT body FROM notes", [], |row| row.get::<_, String>(0))
-            .unwrap(),
-        "kept"
-    );
+    assert_eq!(business.query_row("SELECT body FROM notes", [], |row| row.get::<_, String>(0)).unwrap(), "kept");
     let restored_source = restored_folder.join("app/index.html");
-    assert_eq!(
-        std::fs::read(&restored_source).unwrap(),
-        b"source from app cut"
-    );
+    assert_eq!(std::fs::read(&restored_source).unwrap(), b"source from app cut");
     assert_eq!(
         checksum_file(&restored_source).unwrap(),
         checksum_file(&crate::layout::folder(&live, &first.id).join("app/index.html")).unwrap()
@@ -724,34 +497,13 @@ async fn v3_split_streams_restore_required_apps_from_s3_when_the_combined_point_
     .unwrap();
     assert_eq!(restored_index[0]["visibility"], "private");
     assert_eq!(restored_index[0]["ownerId"], owner);
-    assert_eq!(
-        checksum_file(&blob).unwrap().1,
-        restored_index[0]["sha256"].as_str().unwrap()
-    );
-    assert_eq!(
-        crate::files::file_readable(&first, &restored_index[0], None),
-        false
-    );
-    assert_eq!(
-        crate::files::file_readable(&first, &restored_index[0], Some(&owner)),
-        true
-    );
-    assert_eq!(
-        crate::files::file_readable(&first, &restored_index[0], Some(&revoked)),
-        false
-    );
-    let restored_auth =
-        AuthService::open(crate::layout::identity(&destination, &first.id)).unwrap();
-    assert!(
-        restored_auth
-            .login("writer@copy.test", "correct horse battery")
-            .is_ok()
-    );
-    assert!(
-        restored_auth
-            .login("revoked@copy.test", "correct horse battery")
-            .is_err()
-    );
+    assert_eq!(checksum_file(&blob).unwrap().1, restored_index[0]["sha256"].as_str().unwrap());
+    assert!(!crate::files::file_readable(&first, &restored_index[0], None));
+    assert!(crate::files::file_readable(&first, &restored_index[0], Some(&owner)));
+    assert!(!crate::files::file_readable(&first, &restored_index[0], Some(&revoked)));
+    let restored_auth = AuthService::open(crate::layout::identity(&destination, &first.id)).unwrap();
+    assert!(restored_auth.login("writer@copy.test", "correct horse battery").is_ok());
+    assert!(restored_auth.login("revoked@copy.test", "correct horse battery").is_err());
     assert!(recovery::hold(&destination).is_none());
 
     client
@@ -761,16 +513,10 @@ async fn v3_split_streams_restore_required_apps_from_s3_when_the_combined_point_
         .send()
         .await
         .unwrap();
-    let refused = restore(
-        &source,
-        None,
-        &root.join("missing-app"),
-        Some(&key),
-        &Installation::for_test(),
-    )
-    .await
-    .err()
-    .expect("restore must refuse a missing required app");
+    let refused = restore(&source, None, &root.join("missing-app"), Some(&key), &Installation::for_test())
+        .await
+        .err()
+        .expect("restore must refuse a missing required app");
     assert!(format!("{refused:#}").contains(&first.id), "{refused:#}");
     for path in [root, sibling_root] {
         let _ = std::fs::remove_dir_all(path);
@@ -778,7 +524,7 @@ async fn v3_split_streams_restore_required_apps_from_s3_when_the_combined_point_
 }
 
 #[tokio::test]
-#[ignore = "requires isolated loopback S3 from tests/smoke/with-minio.py"]
+#[ignore = "requires isolated loopback S3 from tests/smoke/with-rustfs.py"]
 async fn interrupted_split_publication_retries_without_signing_a_partial_installation_point() {
     let root = scratch("v3-split-interrupted-publication");
     let live = root.join("live");
@@ -787,9 +533,7 @@ async fn interrupted_split_publication_retries_without_signing_a_partial_install
     let (client, bucket, _) = test_repository().await;
     let repository_id = uuid::Uuid::new_v4().simple().to_string();
     let prefix = format!("copies-v3/{repository_id}/");
-    let target = Target::BlocksS3 {
-        prefix: prefix.clone(),
-    };
+    let target = Target::BlocksS3 { prefix: prefix.clone() };
     let key = Arc::new(CopyKey::derive(TEST_SECRET));
     let mut state = state(&live);
     state.copy_s3 = Some((client.clone(), bucket.clone()));
@@ -804,65 +548,34 @@ async fn interrupted_split_publication_retries_without_signing_a_partial_install
         .unwrap();
 
     blocks::interrupt_before_installation_point_once();
-    let interrupted = run_copy(&state, std::slice::from_ref(&target))
-        .await
-        .unwrap_err();
-    assert!(
-        format!("{interrupted:#}").contains("Injected split publication interruption"),
-        "{interrupted:#}"
-    );
+    let interrupted = run_copy(&state, std::slice::from_ref(&target)).await.unwrap_err();
+    assert!(format!("{interrupted:#}").contains("Injected split publication interruption"), "{interrupted:#}");
 
-    let installation_source = Source::S3 {
-        client: client.clone(),
-        bucket: bucket.clone(),
-        prefix: format!("{prefix}installation/"),
-    };
+    let installation_source =
+        Source::S3 { client: client.clone(), bucket: bucket.clone(), prefix: format!("{prefix}installation/") };
     let (active_key, previous_keys) = key.block_keys();
-    let installation_repository = konae_backup::blocks::Repository::new(
-        &installation_source,
-        &repository_id,
-        active_key,
-    )
-    .unwrap()
-    .with_previous(previous_keys);
-    assert_eq!(installation_repository.points().await.unwrap(), [first.clone()]);
+    let installation_repository =
+        konae_backup::blocks::Repository::new(&installation_source, &repository_id, active_key)
+            .unwrap()
+            .with_previous(previous_keys);
+    assert_eq!(installation_repository.points().await.unwrap(), std::slice::from_ref(&first));
 
-    let app_source = Source::S3 {
-        client: client.clone(),
-        bucket: bucket.clone(),
-        prefix: format!("{prefix}apps/{}/", app.id),
-    };
+    let app_source =
+        Source::S3 { client: client.clone(), bucket: bucket.clone(), prefix: format!("{prefix}apps/{}/", app.id) };
     let (active_key, previous_keys) = key.block_keys();
-    let app_repository = konae_backup::blocks::Repository::new(
-        &app_source,
-        &repository_id,
-        active_key,
-    )
-    .unwrap()
-    .with_previous(previous_keys);
-    assert!(app_repository
-        .points()
-        .await
+    let app_repository = konae_backup::blocks::Repository::new(&app_source, &repository_id, active_key)
         .unwrap()
-        .iter()
-        .any(|point| point != &first));
+        .with_previous(previous_keys);
+    assert!(app_repository.points().await.unwrap().iter().any(|point| point != &first));
 
     let resumed = run_copy(&state, std::slice::from_ref(&target)).await.unwrap();
     assert_ne!(resumed, first);
-    assert!(installation_repository
-        .points()
-        .await
-        .unwrap()
-        .contains(&resumed));
+    assert!(installation_repository.points().await.unwrap().contains(&resumed));
 
     let destination = root.join("resumed-restore");
     std::fs::create_dir(&destination).unwrap();
     let summary = restore(
-        &Source::S3 {
-            client,
-            bucket,
-            prefix,
-        },
+        &Source::S3 { client, bucket, prefix },
         Some(&resumed),
         &destination,
         Some(&key),
@@ -886,18 +599,9 @@ async fn dead_worker_ages_from_the_cut_and_restart_preserves_the_interrupted_att
     let root = scratch("worker");
     let live = root.join("live");
     seed(&live);
-    let config = CopyConfig {
-        targets: vec![Target::Directory(root.join("copies"))],
-        interval: Duration::from_secs(3600),
-    };
-    let open = || {
-        Arc::new(CopyStatus::open(
-            Some(&config),
-            &root.join("reports"),
-            "",
-            "",
-        ))
-    };
+    let config =
+        CopyConfig { targets: vec![Target::Directory(root.join("copies"))], interval: Duration::from_secs(3600) };
+    let open = || Arc::new(CopyStatus::open(Some(&config), &root.join("reports"), "", ""));
     let mut state = state(&live);
     state.copies = open();
     assert_eq!(state.copies.health()["targets"][0]["stale"], true);
@@ -907,10 +611,7 @@ async fn dead_worker_ages_from_the_cut_and_restart_preserves_the_interrupted_att
     let completed = report["lastSuccessAt"].as_u64().unwrap();
     assert!(completed > cut);
     let deadline = cut + 3_900_000;
-    assert_eq!(
-        state.copies.health_at(deadline)["targets"][0]["stale"],
-        false
-    );
+    assert_eq!(state.copies.health_at(deadline)["targets"][0]["stale"], false);
     let stale = &state.copies.health_at(deadline + 1)["targets"][0];
     assert_eq!(stale["stale"], true);
     assert_eq!(stale["cutAgeMs"], 3_900_001);
@@ -925,10 +626,7 @@ async fn dead_worker_ages_from_the_cut_and_restart_preserves_the_interrupted_att
         async move { run_copy(&state, &targets).await }
     });
     tokio::time::timeout(Duration::from_secs(10), async {
-        while !open().health()["targets"][0]["lastError"]
-            .as_str()
-            .is_some_and(|error| error.contains("stopped"))
-        {
+        while !open().health()["targets"][0]["lastError"].as_str().is_some_and(|error| error.contains("stopped")) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -950,12 +648,7 @@ async fn dead_worker_ages_from_the_cut_and_restart_preserves_the_interrupted_att
     std::fs::remove_dir_all(root).unwrap();
 }
 
-fn manifest_with_final_size(
-    id: &str,
-    length: usize,
-    version: u32,
-    key: Option<&CopyKey>,
-) -> Manifest {
+fn manifest_with_final_size(id: &str, length: usize, version: u32, key: Option<&CopyKey>) -> Manifest {
     let digest = hex::encode(Sha256::digest(b"x"));
     let files = (0..16_000)
         .map(|i| ManifestFile {
@@ -965,25 +658,14 @@ fn manifest_with_final_size(
             home_copy: (version == 2).then(|| id.to_string()),
         })
         .collect();
-    let mut manifest = Manifest {
-        version,
-        copy_id: id.into(),
-        created_at: 1,
-        files,
-        encryption: None,
-        mac: None,
-    };
+    let mut manifest = Manifest { version, copy_id: id.into(), created_at: 1, files, encryption: None, mac: None };
     let unsigned_length = serde_json::to_vec_pretty(&manifest).unwrap().len();
-    let original_length = key.map_or(unsigned_length, |key| {
-        serde_json::to_vec_pretty(&sealed_manifest(&manifest, key))
-            .unwrap()
-            .len()
-    });
+    let original_length =
+        key.map_or(unsigned_length, |key| serde_json::to_vec_pretty(&sealed_manifest(&manifest, key)).unwrap().len());
     let extra = length.checked_sub(original_length).unwrap();
     let count = manifest.files.len();
     for (i, file) in manifest.files.iter_mut().enumerate() {
-        file.path
-            .push_str(&"x".repeat(extra / count + usize::from(i < extra % count)));
+        file.path.push_str(&"x".repeat(extra / count + usize::from(i < extra % count)));
     }
     match key {
         Some(key) => sealed_manifest(&manifest, key),
@@ -996,22 +678,12 @@ async fn manifest_reader_and_writer_agree_at_the_final_byte() {
     let root = scratch("manifest-boundary");
     let key = CopyKey::derive(TEST_SECRET);
     let (client, bucket, prefix) = test_repository().await;
-    let remote = Source::S3 {
-        client: client.clone(),
-        bucket: bucket.clone(),
-        prefix: prefix.clone(),
-    };
+    let remote = Source::S3 { client: client.clone(), bucket: bucket.clone(), prefix: prefix.clone() };
     let directory = Source::Directory(root.clone());
     for (version, signing_key) in [(1, None), (2, None), (2, Some(&key))] {
         for delta in [-1, 0, 1] {
             let id = copy_id(
-                1_790_000_000_000
-                    + (delta + 1) as u64
-                    + if signing_key.is_some() {
-                        8
-                    } else {
-                        version as u64 * 3
-                    },
+                1_790_000_000_000 + (delta + 1) as u64 + if signing_key.is_some() { 8 } else { version as u64 * 3 },
             );
             let size = (MAX_MANIFEST_BYTES as i64 + delta) as usize;
             let manifest = manifest_with_final_size(&id, size, version, signing_key);
@@ -1038,11 +710,7 @@ async fn manifest_reader_and_writer_agree_at_the_final_byte() {
                     );
                     assert!(!root.join(&id).join(MANIFEST).exists());
                 } else {
-                    let plain = Manifest {
-                        mac: None,
-                        encryption: None,
-                        ..manifest.clone()
-                    };
+                    let plain = Manifest { mac: None, encryption: None, ..manifest.clone() };
                     if signing_key.is_some() {
                         assert!(encode_manifest(&Installation::for_test(), &id, &plain).is_ok());
                     }
@@ -1103,12 +771,7 @@ async fn plain_s3_rejects_a_same_size_substitution_at_the_object_home() {
     std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
     std::fs::write(root.join(path), b"abc").unwrap();
     let (client, bucket, prefix) = test_repository().await;
-    let repository = || S3CopyTarget {
-        client: &client,
-        bucket: &bucket,
-        prefix: &prefix,
-        key: None,
-    };
+    let repository = || S3CopyTarget { client: &client, bucket: &bucket, prefix: &prefix, key: None };
     let first = copy_id(now_ms());
     let manifest = Manifest {
         version: 1,
@@ -1142,10 +805,7 @@ async fn plain_s3_rejects_a_same_size_substitution_at_the_object_home() {
         .await
         .unwrap();
     let second = copy_id(parse_copy_id(&first).unwrap() + 1);
-    let manifest = Manifest {
-        copy_id: second.clone(),
-        ..manifest
-    };
+    let manifest = Manifest { copy_id: second.clone(), ..manifest };
     let error = send_to_s3_reusing(
         repository(),
         &root,
@@ -1159,15 +819,12 @@ async fn plain_s3_rejects_a_same_size_substitution_at_the_object_home() {
     .await
     .unwrap_err();
     assert!(format!("{error:#}").contains("SHA-256"));
-    let error = send_to_s3(repository(), &root, &manifest, &second, &mut cache, &HashMap::new(), &Installation::for_test())
-        .await
-        .unwrap_err();
+    let error =
+        send_to_s3(repository(), &root, &manifest, &second, &mut cache, &HashMap::new(), &Installation::for_test())
+            .await
+            .unwrap_err();
     assert!(format!("{error:#}").contains("SHA-256"));
-    let from = Source::S3 {
-        client,
-        bucket,
-        prefix,
-    };
+    let from = Source::S3 { client, bucket, prefix };
     assert_eq!(from.complete_copies().await.unwrap(), [first]);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -1180,43 +837,26 @@ async fn directory_reuse_requires_real_directories_and_regular_files() {
     let live = root.join("live");
     let copies = root.join("copies");
     let (deployment, _) = seed(&live);
-    let config = CopyConfig {
-        targets: vec![Target::Directory(copies.clone())],
-        interval: Duration::from_secs(3600),
-    };
+    let config = CopyConfig { targets: vec![Target::Directory(copies.clone())], interval: Duration::from_secs(3600) };
     let mut state = state(&live);
     state.copies = Arc::new(CopyStatus::new(Some(&config)));
     let good = run_copy(&state, &config.targets).await.unwrap();
     let reference = copy_id(parse_copy_id(&good).unwrap() + 1);
     let fixture = copies.join(&reference);
     copy_tree(&copies.join(&good), &fixture).unwrap();
-    let mut manifest: Manifest =
-        serde_json::from_slice(&std::fs::read(fixture.join(MANIFEST)).unwrap()).unwrap();
+    let mut manifest: Manifest = serde_json::from_slice(&std::fs::read(fixture.join(MANIFEST)).unwrap()).unwrap();
     manifest.copy_id = reference.clone();
-    std::fs::write(
-        fixture.join(MANIFEST),
-        serde_json::to_vec(&manifest).unwrap(),
-    )
-    .unwrap();
+    std::fs::write(fixture.join(MANIFEST), serde_json::to_vec(&manifest).unwrap()).unwrap();
     let dist = crate::layout::folder(&fixture, &deployment.id).join("dist");
     let saved = fixture.join("saved-dist");
     std::fs::rename(&dist, &saved).unwrap();
     symlink(&saved, &dist).unwrap();
     let source = Source::Directory(copies.clone());
     for expected in ["Expected a directory", "Expected a regular file"] {
-        let error = run_copy(&state, &config.targets)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains(expected) && error.contains("dist/index.html"),
-            "{error}"
-        );
+        let error = run_copy(&state, &config.targets).await.unwrap_err().to_string();
+        assert!(error.contains(expected) && error.contains("dist/index.html"), "{error}");
         assert_eq!(state.copies.health()["targets"][0]["lastCopyId"], good);
-        assert_eq!(
-            source.complete_copies().await.unwrap(),
-            [good.clone(), reference.clone()]
-        );
+        assert_eq!(source.complete_copies().await.unwrap(), [good.clone(), reference.clone()]);
         if expected == "Expected a directory" {
             std::fs::remove_file(&dist).unwrap();
             std::fs::create_dir(&dist).unwrap();
@@ -1224,12 +864,9 @@ async fn directory_reuse_requires_real_directories_and_regular_files() {
         }
     }
     let restored = root.join("restored");
-    restore(&source, Some(&good), &restored, None, &state.installation)
-        .await
-        .unwrap();
+    restore(&source, Some(&good), &restored, None, &state.installation).await.unwrap();
     assert_eq!(
-        std::fs::read(crate::layout::folder(&restored, &deployment.id).join("dist/index.html"))
-            .unwrap(),
+        std::fs::read(crate::layout::folder(&restored, &deployment.id).join("dist/index.html")).unwrap(),
         b"<main>copied app</main>"
     );
     std::fs::remove_dir_all(root).unwrap();
@@ -1247,16 +884,8 @@ async fn writer_and_restore_refuse_the_same_manifest_paths_and_references() {
     let older = copy_id(parse_copy_id(&id).unwrap() - 1);
     for (path, home, reason) in [
         ("outside.sqlite", None, "outside a data directory"),
-        (
-            "apps/demo/dist/label\\name",
-            None,
-            "outside a data directory",
-        ),
-        (
-            "apps/demo/dist/index.html",
-            Some("invalid-id"),
-            "invalid object reference",
-        ),
+        ("apps/demo/dist/label\\name", None, "outside a data directory"),
+        ("apps/demo/dist/index.html", Some("invalid-id"), "invalid object reference"),
     ] {
         let manifest = Manifest {
             version: 2,
@@ -1272,22 +901,12 @@ async fn writer_and_restore_refuse_the_same_manifest_paths_and_references() {
             }],
         };
         let fresh = root.join("new-target");
-        let write = send_to_directory(
-            &root.join("staging"),
-            &fresh,
-            &id,
-            &manifest,
-            &HashMap::new(),
-            &installation,
-        )
-        .unwrap_err();
+        let write = send_to_directory(&root.join("staging"), &fresh, &id, &manifest, &HashMap::new(), &installation)
+            .unwrap_err();
         assert!(write.to_string().contains(reason), "{write:#}");
         assert!(!fresh.join(&id).join(MANIFEST).exists());
         let prefix = format!("{base}{}/", uuid::Uuid::new_v4());
-        let previous = Manifest {
-            copy_id: older.clone(),
-            ..manifest.clone()
-        };
+        let previous = Manifest { copy_id: older.clone(), ..manifest.clone() };
         client
             .put_object()
             .bucket(&bucket)
@@ -1296,12 +915,7 @@ async fn writer_and_restore_refuse_the_same_manifest_paths_and_references() {
             .send()
             .await
             .unwrap();
-        let target = S3CopyTarget {
-            client: &client,
-            bucket: &bucket,
-            prefix: &prefix,
-            key: None,
-        };
+        let target = S3CopyTarget { client: &client, bucket: &bucket, prefix: &prefix, key: None };
         let write_s3 = send_to_s3(
             target,
             &root.join("staging"),
@@ -1314,27 +928,13 @@ async fn writer_and_restore_refuse_the_same_manifest_paths_and_references() {
         .await
         .unwrap_err();
         assert_eq!(write_s3.to_string(), write.to_string());
-        assert!(
-            list_s3_keys(&client, &bucket, &format!("{prefix}{id}/"))
+        assert!(list_s3_keys(&client, &bucket, &format!("{prefix}{id}/")).await.unwrap().is_empty());
+        std::fs::write(stored.join(MANIFEST), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let read =
+            restore(&Source::Directory(repository.clone()), Some(&id), &root.join("restored"), None, &installation)
                 .await
-                .unwrap()
-                .is_empty()
-        );
-        std::fs::write(
-            stored.join(MANIFEST),
-            serde_json::to_vec(&manifest).unwrap(),
-        )
-        .unwrap();
-        let read = restore(
-            &Source::Directory(repository.clone()),
-            Some(&id),
-            &root.join("restored"),
-            None,
-            &installation,
-        )
-        .await
-        .err()
-        .unwrap();
+                .err()
+                .unwrap();
         assert_eq!(write.to_string(), read.to_string());
     }
     std::fs::remove_dir_all(root).unwrap();

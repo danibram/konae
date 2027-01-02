@@ -4,12 +4,14 @@ mod engine_config;
 mod starling;
 
 use anyhow::{Result, bail};
-use bridge::{Bridge, Request};
+use bridge::{Bridge, Cancellations, Channel, Request};
 use konae_functions_executor::protocol::{self, ChildMessage, ParentMessage};
 use starling::{Compiler, Invocation, PreparedComponents};
 use std::{
-    io,
-    sync::{Arc, Mutex, mpsc},
+    fs::File,
+    io::Read,
+    os::fd::FromRawFd,
+    sync::{Arc, Mutex},
     thread,
     time::Instant,
 };
@@ -24,9 +26,7 @@ fn main() -> Result<()> {
         }
         Some("--native-target") => native_target(),
         Some("--compile-component") => compile_component(std::path::Path::new(
-            &args
-                .next()
-                .ok_or_else(|| anyhow::anyhow!("expected output path"))?,
+            &args.next().ok_or_else(|| anyhow::anyhow!("expected output path"))?,
         )),
         _ => bail!("expected --function-worker"),
     }
@@ -77,9 +77,31 @@ fn compile_component(output: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-enum Command {
-    Invoke(Arc<Request>, String, protocol::Input),
-    Spin(Arc<Request>),
+fn inherited_pipe(components: &std::collections::BTreeMap<String, u32>) -> Result<File> {
+    let fd = std::env::var(protocol::INTERRUPT_FD_ENV)?.parse::<u32>()?;
+    anyhow::ensure!(!components.values().any(|component| *component == fd), "invalid_init");
+    let raw = i32::try_from(fd)?;
+    let mut status = std::mem::MaybeUninit::<libc::stat>::zeroed();
+    let inherited = unsafe { libc::fcntl(raw, libc::F_GETFD) } == 0;
+    let is_pipe = raw > 2
+        && inherited
+        && unsafe { libc::fstat(raw, status.as_mut_ptr()) } == 0
+        && unsafe { status.assume_init() }.st_mode & libc::S_IFMT == libc::S_IFIFO;
+    let flags = unsafe { libc::fcntl(raw, libc::F_GETFL) };
+    anyhow::ensure!(is_pipe && flags >= 0 && flags & libc::O_ACCMODE == libc::O_RDONLY, "invalid_init");
+    Ok(unsafe { File::from_raw_fd(raw) })
+}
+
+fn cancel_on_interrupt(mut interrupts: File, cancellations: Arc<Cancellations>, engine: wasmtime::Engine) {
+    thread::spawn(move || {
+        let mut request = [0; 8];
+        while interrupts.read_exact(&mut request).is_ok() {
+            cancellations.cancel(u64::from_be_bytes(request));
+            engine.increment_epoch();
+        }
+        cancellations.cancel(u64::MAX);
+        engine.increment_epoch();
+    });
 }
 
 fn worker() -> Result<()> {
@@ -91,69 +113,22 @@ fn worker() -> Result<()> {
     if sandbox != "wasm-v1" && sandbox != "disabled" {
         bail!("the Wasm runner requires the Wasm launch policy");
     }
-    let mut input = io::stdin();
-    let (abi, generation, limits, components) = match protocol::read_parent(&mut input)? {
-        ParentMessage::InitPrepared {
-            abi,
-            generation,
-            limits,
-            components,
-        } => (abi, generation, limits, components),
-        _ => bail!("init_prepared_required"),
+    let mut channel = Channel::standard_streams()?;
+    let ParentMessage::InitPrepared { abi, generation, limits, components } = channel.receive()? else {
+        bail!("init_prepared_required");
     };
-    if let Err(code) = protocol::validate_worker_init(&abi, &limits, || {
-        {
-            PreparedComponents::accepts(&components)
-        }
-    }) {
-        send(&ChildMessage::Failure {
-            capability: None,
-            code: code.into(),
-            detail: None,
-        })?;
+    if let Err(code) = protocol::validate_worker_init(&abi, &limits, || PreparedComponents::accepts(&components)) {
+        channel.send(&ChildMessage::Failure { capability: None, code: code.into(), detail: None })?;
         bail!("{code}");
     }
 
+    let Ok(interrupts) = inherited_pipe(&components) else {
+        channel.send(&ChildMessage::Failure { capability: None, code: "invalid_init".into(), detail: None })?;
+        bail!("invalid_init");
+    };
     let compiler = Compiler::new()?;
-    let (command_tx, command_rx) = mpsc::sync_channel(1);
-    let (replies_tx, replies_rx) = mpsc::sync_channel(1);
-    let replies = Arc::new(replies_rx);
-    let active: Arc<Mutex<Option<Arc<Request>>>> = Arc::new(Mutex::new(None));
-    let waiting = active.clone();
-    let interrupt = compiler.engine.clone();
-    let invoke_generation = generation.clone();
-    thread::spawn(move || {
-        let cancel_active = |capability: &protocol::Capability| {
-            let active = waiting.lock().unwrap();
-            if let Some(request) = active
-.as_ref().filter(|request| request.capability == *capability) { request.cancel();
-                interrupt.increment_epoch();
-            }
-        };
-        protocol::dispatch_worker_messages(
-            &mut input,
-            &replies_tx,
-            |message| {
-                let (ParentMessage::Invoke { ref capability, .. }
-                | ParentMessage::Spin { ref capability }) = message else { return false;
-                };
-                if capability.generation != invoke_generation {
-                    return false;
-                }
-                let request = Arc::new(Request::new(capability.clone()));
-                *waiting.lock().unwrap() = Some(request.clone());
-                let command = match message {
-                    ParentMessage::Invoke {
-                        function, input, ..
-                    } => Command::Invoke(request, function, input),
-                    _ => Command::Spin(request),
-                };
-                command_tx.try_send(command).is_ok() }, |capability, _| cancel_active(capability));
-        if let Some(request) = waiting.lock().unwrap().as_ref() {
-            request.cancel();
-            interrupt.increment_epoch();
-        }
-    });
+    let cancellations = Arc::new(Cancellations::default());
+    cancel_on_interrupt(interrupts, cancellations.clone(), compiler.engine.clone());
 
     // Cancel and EOF already interrupt Wasm immediately. Each new invocation
     // moves the fallback deadline later, so the sleeper never needs waking early.
@@ -173,22 +148,37 @@ fn worker() -> Result<()> {
         }
     });
     let mut prepared = PreparedComponents::open(components, &limits)?;
-    let engine_kind = protocol::EngineKind::Starlingmonkey;
-    send(&ChildMessage::Ready {
+    channel.send(&ChildMessage::Ready {
         abi,
-        generation,
-        engine: Some(engine_kind),
+        generation: generation.clone(),
+        engine: Some(protocol::EngineKind::Starlingmonkey),
     })?;
 
-    while let Ok(command) = command_rx.recv() {
-        let (request, input) = match command {
-            Command::Invoke(request, function, input) => (request, Some((function, input))),
-            Command::Spin(request) => (request, None),
+    let channel = Arc::new(Mutex::new(channel));
+    let mut last_request = 0;
+    loop {
+        let Ok(message) = channel.lock().unwrap().receive() else { break };
+        let (capability, invocation, arrived) = match message {
+            ParentMessage::Invoke { capability, function, input, arrived } => {
+                (capability, Some((function, input)), arrived)
+            }
+            ParentMessage::Spin { capability } => (capability, None, None),
+            ParentMessage::Cancel { .. } => continue,
+            message => match message.reply_capability() {
+                Some(late) if late.generation == generation && late.request <= last_request => continue,
+                _ => break,
+            },
         };
+        if capability.generation != generation {
+            break;
+        }
+        last_request = capability.request;
+        let request = Request { capability: capability.clone(), cancellations: cancellations.clone() };
         let bridge = Bridge::new(
             store_limits(limits.heap_bytes),
-            Some(request.clone()),
-            replies.clone(),
+            Some(request),
+            channel.clone(),
+            arrived,
             limits.operation_limit,
             limits.response_bytes,
         );
@@ -196,24 +186,22 @@ fn worker() -> Result<()> {
         let mut instance = None;
         let result = (|| {
             bridge.check()?;
-            let function = input.as_ref().map(|(name, _)| name.as_str());
+            let function = invocation.as_ref().map(|(name, _)| name.as_str());
             let component = prepared.load(&compiler, function)?;
             let guest = instance.insert(Invocation::new(&compiler, bridge, &limits, component)?);
-            if let Some((_, input)) = input {
-                guest.invoke(input, limits.response_bytes) } else { guest.spin()?;
-                bail!("unexpected_spin_result") } })();
-        let capability = request.capability.clone();
+            if let Some((_, input)) = invocation {
+                guest.invoke(input, limits.response_bytes)
+            } else {
+                guest.spin()?;
+                bail!("unexpected_spin_result")
+            }
+        })();
         let response = ChildMessage::from_invocation(capability, result, None, "worker_execution_failed");
-        send(&response)?;
+        channel.lock().unwrap().send(&response)?;
         drop(instance);
     }
     Ok(())
 }
-
-fn send(message: &ChildMessage) -> io::Result<()> {
-    protocol::write(&mut io::stdout(), message)
-}
-
 
 fn store_limits(heap: usize) -> wasmtime::StoreLimits {
     wasmtime::StoreLimitsBuilder::new()

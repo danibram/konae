@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { answerText, appUser, hostFetch, rawCall, runtimeClient, startLab, testPort, type Lab } from "./security-review-kernel";
 
 let lab: Lab;
-beforeAll(async () => { lab = await startLab(testPort("KONAE_REVIEW_SESSIONS_PORT", 23600)); }, 180_000);
+beforeAll(async () => { lab = await startLab(testPort("KONAE_REVIEW_SESSIONS_PORT", 22000)); }, 180_000);
 afterAll(async () => { await lab?.stop(); });
 
 const invoke = (client: ReturnType<typeof runtimeClient>, name: string, input: object = {}) => client.call<any>("actions_invoke", { name, input });

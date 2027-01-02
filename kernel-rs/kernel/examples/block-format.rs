@@ -1,10 +1,10 @@
 //! Exercises one format operation per process so the lab can measure its traffic and peak RSS.
-use anyhow::{ensure, Result};
+use anyhow::{Result, ensure};
 use kernel::{
-    file_store::{s3_client, S3Settings},
+    file_store::{S3Settings, s3_client},
     installation::Installation,
 };
-use konae_backup::{blocks::Repository, copy_id, CopyKey, Manifest, Source};
+use konae_backup::{CopyKey, Manifest, Source, blocks::Repository, copy_id};
 use serde_json::json;
 use std::{env, path::Path};
 
@@ -32,7 +32,8 @@ async fn main() -> Result<()> {
         let bucket = env::var("KONAE_TEST_S3_BUCKET")?;
         ensure!(
             url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && bucket == "konae-test",
-            "Use a disposable loopback MinIO.");
+            "Use a disposable RustFS server on loopback."
+        );
         let client = s3_client(&S3Settings {
             endpoint,
             bucket: bucket.clone(),
@@ -42,13 +43,10 @@ async fn main() -> Result<()> {
             access_key: env::var("KONAE_TEST_S3_ACCESS_KEY")?,
             secret_key: env::var("KONAE_TEST_S3_SECRET_KEY")?,
         });
-        Source::S3 {
-            client,
-            bucket,
-            prefix: format!("copies-v3/{repository}/"),
-        }
+        Source::S3 { client, bucket, prefix: format!("copies-v3/{repository}/") }
     } else {
-        Source::Directory(backend.into()) };
+        Source::Directory(backend.into())
+    };
     let key = CopyKey::derive("synthetic-format-lab-without-live-data");
     let repo = Repository::new(&source, repository, &key)?;
     let timestamp = timestamp.parse()?;
@@ -70,9 +68,10 @@ async fn main() -> Result<()> {
             let restored: u64 = point.inventory().files.iter().map(|f| f.size).sum();
             let directory_read = match &source {
                 Source::Directory(root) => {
-                    restored
-                        + point.objects().count() as u64 * 16
-                        + root.join("points").join(id).metadata()?.len() } Source::S3 {.. } => 0, };
+                    restored + point.objects().count() as u64 * 16 + root.join("points").join(id).metadata()?.len()
+                }
+                Source::S3 { .. } => 0,
+            };
             point.close().await?;
             result?;
             json!({"restoredBytesWritten":restored,"directoryBytesRead":directory_read})
@@ -85,7 +84,8 @@ async fn main() -> Result<()> {
         let mut result = result;
         result["darwinDiskBytesRead"] = (after.0 - before.0).into();
         result["darwinDiskBytesWritten"] = (after.1 - before.1).into();
-        result };
+        result
+    };
     println!("{result}");
     Ok(())
 }

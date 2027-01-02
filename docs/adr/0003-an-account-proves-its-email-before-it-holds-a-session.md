@@ -16,7 +16,7 @@ The account core in `kernel-rs/kernel/src/app_accounts/auth.rs` scopes owners to
 
 Password sign-in verifies the hash outside the write lock and checks the credential and active state again when issuing a session. The oldest session expires when an account exceeds 20. A signup hint depends on a cookie set for every request, so it cannot reveal account existence.
 
-The default `local` mode permits unverified signup for development without mail. Switching to `required` moves unverified accounts to pending and revokes their sessions once per switch. Without a working [mail sender](0012-email-leaves-through-one-queue-to-addresses-the-app-has-proved.md), signup and recovery in required mode return 503. Active users can still sign in.
+The default `local` mode permits unverified signup for development without mail. Switching to `required` moves unverified accounts to pending unless the app owner has approved them and revokes their sessions once per switch. Without a working [mail sender](0012-email-leaves-through-one-queue-to-addresses-the-app-has-proved.md), signup and recovery in required mode return 503. Active users can still sign in.
 
 ### Session lifetime
 

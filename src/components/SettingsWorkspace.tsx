@@ -1,5 +1,5 @@
 import { Download } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import type { DeploymentReceipt } from "../deployments/client";
 import { releasedAt } from "../deployments/deployed-changes";
 import type { MiniAppProject } from "../lib/types";
@@ -14,7 +14,6 @@ import { IntegrationsView } from "./IntegrationsView";
 import type { SearchIndexSettings } from "./SearchIndexSettings";
 import { useDraftedSections } from "./settings-drafts";
 import { settingsSectionIds, settingsSections, type SettingsSection } from "./settings-sections";
-import { SignInSettings } from "./SignInSettings";
 import { Badge, Button, Select } from "./ui";
 import { usePublishedModules } from "./use-published-modules";
 import "./settings.css";
@@ -59,8 +58,6 @@ export function SettingsWorkspace({ project, deployment, otherNames, ownerEmail,
     setVisited((current) => current.has(section) ? current : new Set([...current, section]));
     pageRef.current?.scrollTo({ top: 0 });
   }, [section]);
-  const openUsers = useCallback(() => onSection("users"), [onSection]);
-  const openSignIn = useCallback(() => onSection("sign-in"), [onSection]);
   const files = useMemo(() => Object.keys(project.files), [project.files]);
   const auth = modules.view?.modules.auth;
   const { methods } = signInFacts(auth);
@@ -69,8 +66,11 @@ export function SettingsWorkspace({ project, deployment, otherNames, ownerEmail,
   const bodies: Record<SettingsSection, () => ReactNode> = {
     general: () => <GeneralSettings key={changes} projectId={project.id} name={project.name} liveName={deployment?.projectName} otherNames={otherNames} save={save} onRename={onRename} onDeploy={onDeploy} deploymentId={deploymentId} onMaintenance={onMaintenance} onDelete={onDelete} onSignedOut={onSignedOut} />,
     rules: () => <AccessRules actionsSource={project.files["actions.json"]} visibility={visibility} live={deployment ? { deploymentId: deployment.id, visibility: deployment.manifest.visibility, modules } : undefined} undeployed={accessUndeployed} onSignedOut={onSignedOut} onSetVisibility={onSetVisibility} onSetAccess={onSetAccess} onTestAccounts={onTestAccounts} onDeploy={onDeploy} />,
-    "sign-in": () => <SignInSettings shown={section === "sign-in"} projectId={project.id} deploymentId={deploymentId} visibility={liveVisibility ?? firstAccess.visibility} url={deployment?.url ?? ""} modules={modules} proposed={deployment ? undefined : firstPublishAccess(project, firstAccess.visibility, firstAccess)} onDeploy={onDeploy} onOpenUsers={openUsers} />,
-    users: () => <AppUsersView projectId={project.id} deploymentId={deploymentId} deploymentUrl={deployment?.url} appName={project.name} ownerEmail={ownerEmail} isFormTemplate={isFormTemplate} inviteFocus={inviteFocus} modules={modules} onSignedOut={onSignedOut} onOpenSignIn={openSignIn} onDeploy={onDeploy} />,
+    users: () => <AppUsersView key={deploymentId} projectId={project.id} deploymentId={deploymentId}
+      url={deployment?.url ?? ""} appName={project.name} ownerEmail={ownerEmail} isFormTemplate={isFormTemplate}
+      inviteFocus={inviteFocus} modules={modules} onSignedOut={onSignedOut} shown={section === "users"}
+      visibility={liveVisibility ?? firstAccess.visibility}
+      proposed={deployment ? undefined : firstPublishAccess(project, firstAccess.visibility, firstAccess)} onDeploy={onDeploy} />,
     addresses: () => <AddressSettings key={changes} projectId={project.id} deploymentId={deploymentId} usesPasskeys={authOn && methods.includes("passkey")} usesGoogle={authOn && methods.includes("google")} onSignedOut={onSignedOut} onAddressMoved={onAddressMoved} onDeploy={onDeploy} />,
     features: () => <FeatureSettings projectId={project.id} deploymentId={deploymentId} modules={modules} files={files} search={{ schema: project.files["schema.sql"], source: project.files["search.json"], onSave: onSaveSearch }} />,
     connections: () => <IntegrationsView modulesView={modules.view} projectId={project.id} deploymentId={deploymentId} deploymentUrl={deployment?.url} actionsSource={project.files["actions.json"]} />,

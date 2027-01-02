@@ -5,10 +5,10 @@ use rusqlite::Connection;
 use rusqlite::{OptionalExtension, Transaction};
 use std::path::Path;
 
-use kernel::ensure_table_columns as ensure_columns;
 #[cfg(test)]
 use crate::database::table_columns;
 use crate::projects::catalog::{confirm_import, confirm_release};
+use kernel::ensure_table_columns as ensure_columns;
 
 pub fn installation() -> super::installation::Installation {
     use super::installation::{AccountDatabase, RevocationStore};
@@ -60,10 +60,15 @@ fn retire_work(tx: &Transaction<'_>) -> Result<()> {
     if crate::table_exists(tx, "package_imports")? {
         tx.execute("DELETE FROM package_imports WHERE plan NOT IN (SELECT id FROM plans)", [])?;
     }
-    kernel::app_data::clear_existing_tables(tx, &[
-        "source_read_requests", "conversation_live_authority",
-        "conversation_execution_leases", "conversation_stop_requests",
-    ])?;
+    kernel::app_data::clear_existing_tables(
+        tx,
+        &[
+            "source_read_requests",
+            "conversation_live_authority",
+            "conversation_execution_leases",
+            "conversation_stop_requests",
+        ],
+    )?;
     Ok(())
 }
 
@@ -79,10 +84,7 @@ pub fn check_storage_catalog(state: &Konae) -> Result<()> {
         [],
         |row| row.get(0),
     ).optional()?;
-    anyhow::ensure!(
-        missing.is_none(),
-        "Project {} has no confirmed source reference.",
-        missing.unwrap_or_default());
+    anyhow::ensure!(missing.is_none(), "Project {} has no confirmed source reference.", missing.unwrap_or_default());
     Ok(())
 }
 
@@ -94,8 +96,9 @@ pub fn check_restored_catalog(root: &Path) -> Result<()> {
     let read = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
     let catalog = kernel::installation::database::open_with_flags(path, read)?;
     if !crate::table_exists(&catalog, "projects")?
-        || !catalog.query_row("SELECT EXISTS(SELECT 1 FROM projects)", [], |row| {
-            row.get::<_, bool>(0) })? { return Ok(());
+        || !catalog.query_row("SELECT EXISTS(SELECT 1 FROM projects)", [], |row| row.get::<_, bool>(0))?
+    {
+        return Ok(());
     }
     let mut owner_tables = Vec::new();
     for (table, column) in [("app_users", "id"), ("creator_identities", "owner")] {
@@ -112,10 +115,12 @@ pub fn check_restored_catalog(root: &Path) -> Result<()> {
         let account: String = row.get(1)?;
         anyhow::ensure!(
             crate::runtime::valid_app_id(&id) && crate::layout::settings(root, &id).is_file(),
-            "Catalog project {id} has no matching app folder.");
+            "Catalog project {id} has no matching app folder."
+        );
         anyhow::ensure!(
             owner.query_row([account], |r| r.get::<_, bool>(0))?,
-            "Catalog project {id} has no matching owner.");
+            "Catalog project {id} has no matching owner."
+        );
     }
     catalog.verify_read()?;
     Ok(())
@@ -125,13 +130,10 @@ fn project_owner(root: &Path, project_id: &str) -> Option<String> {
     let connection = kernel::installation::database::open_with_flags(
         root.join("konae.sqlite"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-).ok()?;
+    )
+    .ok()?;
     connection
-        .query_row(
-            "SELECT owner FROM projects WHERE id = ?1",
-            [project_id],
-            |row| row.get(0),
-        )
+        .query_row("SELECT owner FROM projects WHERE id = ?1", [project_id], |row| row.get(0))
         .optional()
         .ok()
         .flatten()
@@ -154,11 +156,7 @@ pub fn initialize_store(root: &Path) -> Result<()> {
     ensure_columns(
         &db,
         "projects",
-        &[
-            ("sources", "INTEGER NOT NULL DEFAULT 0"),
-            ("saved_candidate", "TEXT"),
-            ("candidate_revision", "INTEGER"),
-        ],
+        &[("sources", "INTEGER NOT NULL DEFAULT 0"), ("saved_candidate", "TEXT"), ("candidate_revision", "INTEGER")],
     )?;
     ensure_columns(
         &db,
@@ -170,6 +168,7 @@ pub fn initialize_store(root: &Path) -> Result<()> {
             ("package_id", "TEXT"),
             ("reviewed_build", "TEXT"),
             ("managed_policy", "INTEGER NOT NULL DEFAULT 0"),
+            ("assets_transfer", "TEXT"),
         ],
     )?;
 
@@ -179,7 +178,9 @@ pub fn initialize_store(root: &Path) -> Result<()> {
     )?;
     db.execute("CREATE INDEX IF NOT EXISTS audit_at ON audit(at)", [])?;
     super::owners::oauth::install(&db)?;
-    if crate::builds::managed() { crate::builds::open(root)?; }
+    if crate::builds::managed() {
+        crate::builds::open(root)?;
+    }
     db.verify_read()
 }
 #[cfg(test)]
@@ -218,16 +219,18 @@ mod tests {
             ("plans", "package_id"),
             ("plans", "reviewed_build"),
             ("plans", "managed_policy"),
-        ] { assert!(table_columns(&db, table).unwrap().contains(expected), "{table}.{expected}");
+            ("plans", "assets_transfer"),
+        ] {
+            assert!(table_columns(&db, table).unwrap().contains(expected), "{table}.{expected}");
         }
-        let sources: i64 = db.query_row("SELECT sources FROM projects WHERE id='legacy-app'", [], |row| row.get(0)).unwrap();
+        let sources: i64 =
+            db.query_row("SELECT sources FROM projects WHERE id='legacy-app'", [], |row| row.get(0)).unwrap();
         assert_eq!(sources, 0);
         let plan: (i64, String) = db
-            .query_row(
-                "SELECT source_revision,cleanup_uploads FROM plans WHERE id='legacy-plan'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-).unwrap();
+            .query_row("SELECT source_revision,cleanup_uploads FROM plans WHERE id='legacy-plan'", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
         assert_eq!(plan, (0, "[]".to_owned()));
         drop(db);
         std::fs::remove_dir_all(root).unwrap();

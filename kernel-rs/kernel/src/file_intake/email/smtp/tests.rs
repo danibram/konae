@@ -33,20 +33,23 @@ async fn start_fixture(state: &mut AppState, options: Value) -> Runtime {
     file.mode(0o600);
     let mut file = file.open(state.data_root.join("email-intake.json")).unwrap();
     write!(file, "{}", json!({"version": 1, "smtp": options})).unwrap();
-    crate::file_intake::start_email(state)
-        .await
-        .unwrap()
-        .unwrap()
+    crate::file_intake::start_email(state).await.unwrap().unwrap()
 }
 
 async fn mail_app(state: Option<&mut AppState>, root: &Path, name: &str) -> (AppState, Deployment) {
-    let state = match state { Some(state) => state.clone(), None => AppState::for_test(root), };
-    let mut payload = crate::file_intake::tests::function_release(name, "export const handle = () => new Response();", false);
+    let state = match state {
+        Some(state) => state.clone(),
+        None => AppState::for_test(root),
+    };
+    let mut payload =
+        crate::file_intake::tests::function_release(name, "export const handle = () => new Response();", false);
     payload["project"]["files"]["file-intake.json"] = json!(
         json!({
             "version": 1,
             "sources": [{"id": "mailbox", "email": "docs", "version": 1}],
-            "consumers": [{"id": "receive", "source": "mailbox", "function": "orders"}] }).to_string());
+            "consumers": [{"id": "receive", "source": "mailbox", "function": "orders"}] })
+        .to_string()
+    );
     let app = crate::functions::tests::publish(&state, &payload).await;
     (state, app)
 }
@@ -62,10 +65,7 @@ async fn connect(runtime: &Runtime) -> BufReader<TcpStream> {
     smtp
 }
 
-async fn expect_reply(
-    stream: &mut (impl tokio::io::AsyncBufRead + Unpin),
-    code: &str,
-) -> Vec<String> {
+async fn expect_reply(stream: &mut (impl tokio::io::AsyncBufRead + Unpin), code: &str) -> Vec<String> {
     let mut lines = Vec::new();
     loop {
         let mut line = String::new();
@@ -81,16 +81,18 @@ async fn expect_reply(
 }
 
 async fn send<IO>(stream: &mut BufReader<IO>, command: &str, code: &str) -> Vec<String>
-where IO: AsyncRead + AsyncWrite + Unpin, { reply(stream, command).await.unwrap();
+where
+    IO: AsyncRead + AsyncWrite + Unpin,
+{
+    reply(stream, command).await.unwrap();
     expect_reply(stream, code).await
 }
 
-async fn send_message<IO>(
-    stream: &mut BufReader<IO>,
-    recipients: &[&str],
-    message: &str,
-    status: &str,
-) where IO: AsyncRead + AsyncWrite + Unpin, { send(stream, "MAIL FROM:<sender@example.invalid>", "250").await;
+async fn send_message<IO>(stream: &mut BufReader<IO>, recipients: &[&str], message: &str, status: &str)
+where
+    IO: AsyncRead + AsyncWrite + Unpin,
+{
+    send(stream, "MAIL FROM:<sender@example.invalid>", "250").await;
     for recipient in recipients {
         send(stream, &format!("RCPT TO:<{recipient}>"), "250").await;
     }
@@ -111,7 +113,9 @@ async fn smtp_routes_by_envelope_and_retry_recovers_a_partial_delivery() {
             "addresses": [
                 {"address": INBOX, "appId": documents.id, "sourceId": "mailbox"},
                 {"address": SECOND, "appId": invoices.id, "sourceId": "mailbox"}
-            ] })).await;
+            ] }),
+    )
+    .await;
     let mut client = connect(&smtp).await;
     let extensions = send(&mut client, "EHLO sender.example.invalid", "250").await;
     assert!(extensions.iter().any(|line| line == "250 SIZE 4096\r\n"));
@@ -129,11 +133,12 @@ async fn smtp_routes_by_envelope_and_retry_recovers_a_partial_delivery() {
         .execute_batch(
             "CREATE TRIGGER reject_delivery BEFORE INSERT ON __konae_intake_versions
          BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END;",
-).unwrap();
+        )
+        .unwrap();
     let raw = include_str!("../mixed.eml").replace('\n', "\r\n");
     let message = format!("To: {SECOND}\r\n{raw}");
     send_message(&mut client, &[INBOX, SECOND], &message, "451").await;
-    let first: String = db.query_row("SELECT id FROM __konae_intake_versions", [], |row| { row.get(0) }).unwrap();
+    let first: String = db.query_row("SELECT id FROM __konae_intake_versions", [], |row| row.get(0)).unwrap();
     assert!(crate::modules::blob_references(&root.0, &invoices.id).unwrap().is_empty());
     invoices_db.execute_batch("DROP TRIGGER reject_delivery").unwrap();
     send_message(&mut client, &[INBOX, SECOND, SECOND], &message, "250").await;
@@ -141,7 +146,10 @@ async fn smtp_routes_by_envelope_and_retry_recovers_a_partial_delivery() {
 
     let document_ids = crate::modules::blob_references(&root.0, &documents.id).unwrap();
     assert_eq!(document_ids.len(), 1);
-    assert_eq!(db.query_row("SELECT id FROM __konae_intake_versions", [], |row| row.get::<_, String>(0)).unwrap(), first);
+    assert_eq!(
+        db.query_row("SELECT id FROM __konae_intake_versions", [], |row| row.get::<_, String>(0)).unwrap(),
+        first
+    );
     assert_eq!(crate::modules::blob_references(&root.0, &invoices.id).unwrap().len(), 1);
     let jobs: i64 = db.query_row("SELECT count(*) FROM __konae_intake_function_jobs", [], |row| row.get(0)).unwrap();
     assert_eq!(jobs, 1);
@@ -152,9 +160,13 @@ async fn smtp_routes_by_envelope_and_retry_recovers_a_partial_delivery() {
 async fn smtp_enforces_the_actual_message_size_and_recipient_rate() {
     let root = Directory::new();
     let (mut state, app) = mail_app(None, &root.0, "limited").await;
-    let smtp = start_fixture(&mut state, json!({
+    let smtp = start_fixture(
+        &mut state,
+        json!({
         "bind": "127.0.0.1:0", "hostname": "mx.example.invalid", "maxMessageBytes": 256,
-        "addresses": [{"address": INBOX, "appId": app.id, "sourceId": "mailbox", "messagesPerMinute": 1}] })).await;
+        "addresses": [{"address": INBOX, "appId": app.id, "sourceId": "mailbox", "messagesPerMinute": 1}] }),
+    )
+    .await;
 
     let mut client = connect(&smtp).await;
     send(&mut client, "HELO sender.example.invalid", "250").await;
@@ -192,7 +204,10 @@ async fn smtp_stops_discarding_an_oversized_message_at_its_byte_limit() {
 
 #[tokio::test]
 async fn smtp_with_starttls_resets_the_session() {
-    use rustls::{ ClientConfig, RootCertStore, pki_types::{CertificateDer, ServerName, pem::PemObject}, };
+    use rustls::{
+        ClientConfig, RootCertStore,
+        pki_types::{CertificateDer, ServerName, pem::PemObject},
+    };
     use tokio_rustls::TlsConnector;
 
     let root = Directory::new();
@@ -215,7 +230,12 @@ async fn smtp_with_starttls_resets_the_session() {
             "-addext",
             "basicConstraints=critical,CA:FALSE",
             "-keyout",
-        ]).arg(&key).arg("-out").arg(&cert).output().unwrap();
+        ])
+        .arg(&key)
+        .arg("-out")
+        .arg(&cert)
+        .output()
+        .unwrap();
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
 
     #[cfg(unix)]
@@ -223,30 +243,46 @@ async fn smtp_with_starttls_resets_the_session() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-    let smtp = start_fixture(&mut state, json!({
+    let smtp = start_fixture(
+        &mut state,
+        json!({
         "bind": "127.0.0.1:0", "hostname": "localhost", "certificate": "smtp-cert.pem", "privateKey": "smtp-key.pem",
-        "addresses": [{"address": INBOX, "appId": app.id, "sourceId": "mailbox"}] })).await;
+        "addresses": [{"address": INBOX, "appId": app.id, "sourceId": "mailbox"}] }),
+    )
+    .await;
     let mut client = connect(&smtp).await;
-    assert!(send(&mut client, "EHLO sender.example.invalid", "250").await.iter().any(|line| line == "250-STARTTLS\r\n"));
+    assert!(
+        send(&mut client, "EHLO sender.example.invalid", "250").await.iter().any(|line| line == "250-STARTTLS\r\n")
+    );
     send(&mut client, "STARTTLS", "220").await;
 
     let mut roots = RootCertStore::empty();
     roots.add(CertificateDer::from_pem_file(&cert).unwrap()).unwrap();
-    let tls =
-        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-.with_safe_default_protocol_versions().unwrap().with_root_certificates(roots).with_no_client_auth();
+    let tls = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     let io = TlsConnector::from(Arc::new(tls))
-.connect(ServerName::try_from("localhost").unwrap(), client.into_inner()).await.unwrap();
+        .connect(ServerName::try_from("localhost").unwrap(), client.into_inner())
+        .await
+        .unwrap();
     let mut client = BufReader::new(io);
     send(&mut client, "MAIL FROM:<sender@example.invalid>", "503").await;
-    assert!(!send(&mut client, "EHLO sender.example.invalid", "250").await.iter().any(|line| line == "250-STARTTLS\r\n"));
+    assert!(
+        !send(&mut client, "EHLO sender.example.invalid", "250").await.iter().any(|line| line == "250-STARTTLS\r\n")
+    );
     send_message(&mut client, &[INBOX], "Subject: TLS\r\n\r\nNo attachments", "250").await;
 }
 
 #[tokio::test]
 #[ignore = "requires a real Functions runner"]
 async fn smtp_and_webhook_deliver_one_normalized_event_and_stream_its_attachments() {
-    use axum::{ Router, body::{Body, to_bytes}, http::Request, };
+    use axum::{
+        Router,
+        body::{Body, to_bytes},
+        http::Request,
+    };
     use tower::ServiceExt;
 
     let root = Directory::new();
@@ -287,7 +323,9 @@ async fn smtp_and_webhook_deliver_one_normalized_event_and_stream_its_attachment
         json!({
             "version": 1,
             "sources": [{"id": "mailbox", "email": "docs", "version": 1}],
-            "consumers": [{"id": "receive", "source": "mailbox", "function": "orders"}] }).to_string());
+            "consumers": [{"id": "receive", "source": "mailbox", "function": "orders"}] })
+        .to_string()
+    );
     let mut function: Value = serde_json::from_str(declarations["functions.json"].as_str().unwrap()).unwrap();
     function["functions"]["orders"]["operations"] = json!(["files.open"]);
     declarations["functions.json"] = json!(function.to_string());
@@ -298,11 +336,16 @@ async fn smtp_and_webhook_deliver_one_normalized_event_and_stream_its_attachment
     let address = format!("docs.{}@inbox.example.invalid", app.id);
     let token = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
     let config_file = root.0.join("email-intake.json");
-    std::fs::write(&config_file, json!({
-        "version": 1,
-        "smtp": {"bind": "127.0.0.1:0", "hostname": "localhost", "domains": ["inbox.example.invalid"]},
-        "webhooks": [{"id": "docs", "appId": app.id, "sourceId": "mailbox", "address": address, "token": token}]
-    }).to_string()).unwrap();
+    std::fs::write(
+        &config_file,
+        json!({
+            "version": 1,
+            "smtp": {"bind": "127.0.0.1:0", "hostname": "localhost", "domains": ["inbox.example.invalid"]},
+            "webhooks": [{"id": "docs", "appId": app.id, "sourceId": "mailbox", "address": address, "token": token}]
+        })
+        .to_string(),
+    )
+    .unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -317,7 +360,8 @@ async fn smtp_and_webhook_deliver_one_normalized_event_and_stream_its_attachment
         "--test\r\nContent-Type: text/plain\r\n\r\nEmail body\r\n",
         "--test\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=one.txt\r\n\r\nFirst\r\n",
         "--test\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=two.txt\r\n\r\nSecond\r\n",
-        "--test--");
+        "--test--"
+    );
     send_message(&mut client, &[&address], message, "250").await;
     let request = |recipient: &str| {
         Request::post("/_konae/email/inbound/docs")
@@ -325,7 +369,10 @@ async fn smtp_and_webhook_deliver_one_normalized_event_and_stream_its_attachment
             .header("authorization", format!("Bearer {token}"))
             .header("content-type", "message/rfc822")
             .header("x-konae-mail-from", "sender@example.invalid")
-.header("x-konae-mail-to", recipient).body(Body::from(format!("{message}\r\n"))).unwrap() };
+            .header("x-konae-mail-to", recipient)
+            .body(Body::from(format!("{message}\r\n")))
+            .unwrap()
+    };
     let router = crate::server::stack(state.clone(), Router::new());
     let wrong = router.clone().oneshot(request("unrelated@example.invalid")).await.unwrap();
     assert_eq!(wrong.status(), axum::http::StatusCode::FORBIDDEN);
@@ -339,20 +386,19 @@ async fn smtp_and_webhook_deliver_one_normalized_event_and_stream_its_attachment
     assert!(!crate::file_intake::worker::run_one(&state, &app.id).await.unwrap());
     let db = open_db(&state, &app);
     let job: (String, Option<u16>, Option<String>) = db
-        .query_row(
-            "SELECT outcome,status,reason FROM __konae_intake_function_jobs",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-).unwrap();
+        .query_row("SELECT outcome,status,reason FROM __konae_intake_function_jobs", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap();
     assert_eq!(job, ("done".into(), Some(204), None));
-    let saved: (String, String) = db
-        .query_row("SELECT version_id,content FROM received", [], |row| {
-            Ok((row.get(0)?, row.get(1)?)) }).unwrap();
+    let saved: (String, String) =
+        db.query_row("SELECT version_id,content FROM received", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
     assert_eq!(saved, (result["event"]["versionId"].as_str().unwrap().into(), "Second,First".into()));
     db.execute("UPDATE __konae_intake_jobs SET state='pending',next_attempt_at=0", []).unwrap();
     assert!(crate::file_intake::worker::run_one(&state, &app.id).await.unwrap());
     let replay: (String, u16) = db
-.query_row("SELECT outcome,status FROM __konae_intake_function_jobs", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        .query_row("SELECT outcome,status FROM __konae_intake_function_jobs", [], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap();
     assert_eq!(replay, ("done".into(), 409));
     assert_eq!(db.query_row("SELECT count(*) FROM received", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
     crate::usage::flush();
@@ -367,7 +413,9 @@ async fn smtp_admits_only_events_that_fit_the_portable_file_limit() {
         &mut state,
         json!({
             "bind": "127.0.0.1:0", "hostname": "mx.example.invalid",
-            "addresses": [{"address": INBOX, "appId": app.id, "sourceId": "mailbox"}] })).await;
+            "addresses": [{"address": INBOX, "appId": app.id, "sourceId": "mailbox"}] }),
+    )
+    .await;
     let mut client = connect(&smtp).await;
     send(&mut client, "EHLO sender.example.invalid", "250").await;
     let message = |size| {
@@ -375,7 +423,8 @@ async fn smtp_admits_only_events_that_fit_the_portable_file_limit() {
             "--test\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=part.txt\r\n\r\n{}\r\n",
             "x".repeat(size),
         );
-        format!("Content-Type: multipart/mixed; boundary=test\r\n\r\n{part}{part}--test--") };
+        format!("Content-Type: multipart/mixed; boundary=test\r\n\r\n{part}{part}--test--")
+    };
 
     send_message(&mut client, &[INBOX], &message(550), "552").await;
     assert!(crate::modules::blob_references(&root.0, &app.id).unwrap().is_empty());
@@ -392,7 +441,10 @@ async fn smtp_admits_only_events_that_fit_the_portable_file_limit() {
             None,
             &state.files.limits,
             &references,
-).unwrap(), 1);
+        )
+        .unwrap(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -403,7 +455,9 @@ async fn the_worker_refuses_a_same_size_change_to_an_accepted_email() {
         &mut state,
         json!({
             "bind": "127.0.0.1:0", "hostname": "mx.example.invalid",
-            "addresses": [{"address": INBOX, "appId": app.id, "sourceId": "mailbox"}] })).await;
+            "addresses": [{"address": INBOX, "appId": app.id, "sourceId": "mailbox"}] }),
+    )
+    .await;
     let mut client = connect(&smtp).await;
     send(&mut client, "EHLO sender.example.invalid", "250").await;
     send_message(&mut client, &[INBOX], "Subject: Original subject\r\n\r\nText", "250").await;
@@ -417,7 +471,10 @@ async fn the_worker_refuses_a_same_size_change_to_an_accepted_email() {
 
     assert!(crate::file_intake::worker::run_one(&state, &app.id).await.unwrap());
     let error = open_db(&state, &app)
-.query_row("SELECT reason FROM __konae_intake_function_jobs WHERE outcome='failed'", [], |row| row.get::<_, String>(0)).unwrap();
+        .query_row("SELECT reason FROM __konae_intake_function_jobs WHERE outcome='failed'", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap();
     assert_eq!(error, "The email event differs from the accepted bytes.");
 }
 
@@ -426,12 +483,16 @@ async fn smtp_does_not_charge_ready_recipients_when_another_is_at_capacity() {
     let root = Directory::new();
     let (mut state, documents) = mail_app(None, &root.0, "docs-budget").await;
     let (_, invoices) = mail_app(Some(&mut state), &root.0, "invoices-budget").await;
-    let smtp = start_fixture(&mut state, json!({
+    let smtp = start_fixture(
+        &mut state,
+        json!({
         "bind": "127.0.0.1:0", "hostname": "mx.example.invalid",
         "addresses": [
             {"address": INBOX, "appId": documents.id, "sourceId": "mailbox", "messagesPerMinute": 1},
             {"address": SECOND, "appId": invoices.id, "sourceId": "mailbox", "messagesPerMinute": 1}
-        ] })).await;
+        ] }),
+    )
+    .await;
     let mut client = connect(&smtp).await;
     send(&mut client, "EHLO sender.example.invalid", "250").await;
     let mail = "Subject: Rate limit\r\n\r\nText";
@@ -447,8 +508,12 @@ async fn smtp_does_not_charge_ready_recipients_when_another_is_at_capacity() {
 async fn smtp_replays_a_delivery_after_renaming_its_source() {
     let root = Directory::new();
     let (mut state, original) = mail_app(None, &root.0, "rename-source").await;
-    let smtp = start_fixture(&mut state, json!({
-        "bind": "127.0.0.1:0", "hostname": "mx.example.invalid", "domains": ["inbox.example.invalid"] })).await;
+    let smtp = start_fixture(
+        &mut state,
+        json!({
+        "bind": "127.0.0.1:0", "hostname": "mx.example.invalid", "domains": ["inbox.example.invalid"] }),
+    )
+    .await;
     let address = format!("docs.{}@inbox.example.invalid", original.id);
     let mut client = connect(&smtp).await;
     send(&mut client, "EHLO sender.example.invalid", "250").await;
@@ -466,7 +531,9 @@ async fn smtp_replays_a_delivery_after_renaming_its_source() {
         json!({
             "version":1,
             "sources":[{"id":"renamed","version":1,"email":"docs"}],
-            "consumers":[{"id":"receive","source":"renamed","function":"orders"}] }).to_string());
+            "consumers":[{"id":"receive","source":"renamed","function":"orders"}] })
+        .to_string()
+    );
     let updated = crate::functions::tests::publish(&state, &payload).await;
     assert_eq!(original.id, updated.id);
     assert_ne!(original.artifact_version, updated.artifact_version);
@@ -483,7 +550,9 @@ async fn smtp_budgets_multiple_domains_of_the_same_email_source_independently() 
     let smtp = start_fixture(
         &mut state,
         json!({
-            "bind": "127.0.0.1:0", "hostname": "mx.example.invalid", "domains": domains })).await;
+            "bind": "127.0.0.1:0", "hostname": "mx.example.invalid", "domains": domains }),
+    )
+    .await;
     let addresses = domains.iter().map(|domain| format!("docs.{}@{domain}", app.id)).collect::<Vec<_>>();
     let recipients = addresses.iter().map(String::as_str).collect::<Vec<_>>();
     let mut client = connect(&smtp).await;

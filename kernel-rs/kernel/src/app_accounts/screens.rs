@@ -45,15 +45,19 @@ pub(crate) async fn options(State(state): State<AppState>, headers: HeaderMap) -
         SignupMode::Invitation => "invitation",
     };
     let verifies = state.accounts.verification == auth::Verification::Required;
-    let email_signup = password && deployment.signup_policy.mode != SignupMode::Invitation
+    let email_signup = password
+        && deployment.signup_policy.mode != SignupMode::Invitation
         && (!verifies || accounts::mail(&state).is_ok());
-    crate::security::no_store(Json(json!({"result": {
-        "password": password,
-        "google": google::offered_here(&state, &deployment, &headers),
-        "passkey": passkey,
-        "signup": signup,
-        "emailSignup": email_signup,
-        "passkeySignup": passkey && policy::passkey_signup(&deployment),
-        "verifiesEmail": verifies,
-    }})).into_response())
+    crate::security::no_store(
+        Json(json!({"result": {
+            "password": password,
+            "google": google::offered_here(&state, &deployment, &headers),
+            "passkey": passkey,
+            "signup": signup,
+            "emailSignup": email_signup,
+            "passkeySignup": passkey && policy::passkey_signup(&deployment),
+            "verifiesEmail": verifies,
+        }}))
+        .into_response(),
+    )
 }

@@ -25,3 +25,6 @@ zstd = { version = "0.13", default-features = false, optional = true }
 [dev-dependencies]
 aws-smithy-runtime-api = { version = "1", features = ["client"] }
 tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

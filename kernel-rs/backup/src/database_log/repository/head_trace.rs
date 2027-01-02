@@ -32,18 +32,13 @@ pub(super) struct HeadTrace {
 fn request_id(value: &str) -> Option<String> {
     (!value.is_empty()
         && value.len() <= 128
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.:+/=".contains(&b)))
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:+/=".contains(&b)))
     .then(|| value.to_owned())
 }
 
 impl HeadTrace {
     pub(super) fn new() -> Self {
-        Self {
-            start: Instant::now(),
-            attempts: Arc::default(),
-        }
+        Self { start: Instant::now(), attempts: Arc::default() }
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, Attempts> {
@@ -60,8 +55,7 @@ impl HeadTrace {
         let elapsed = self.start.elapsed();
         if result.is_err() || elapsed >= limit / 2 {
             let a = self.state();
-            let ms =
-                |d: Option<Duration>| d.map_or_else(|| "-".into(), |v| v.as_millis().to_string());
+            let ms = |d: Option<Duration>| d.map_or_else(|| "-".into(), |v| v.as_millis().to_string());
             let status = a.status.map_or_else(|| "-".into(), |s| s.to_string());
             let id = a.request_id.as_deref().unwrap_or("-");
             eprintln!(
@@ -109,10 +103,7 @@ impl Intercept for HeadTrace {
         let mut a = self.state();
         a.last_headers = Some(self.start.elapsed());
         a.status = Some(response.status().as_u16());
-        a.request_id = response
-            .headers()
-            .get("x-amz-request-id")
-            .and_then(request_id);
+        a.request_id = response.headers().get("x-amz-request-id").and_then(request_id);
         Ok(())
     }
 
@@ -144,12 +135,7 @@ mod tests {
         let trace = HeadTrace::new();
         let before = tokio::time::Instant::now();
         let limit = Duration::from_secs(4);
-        assert!(
-            trace
-                .observe("GET", limit, std::future::pending::<()>())
-                .await
-                .is_err()
-        );
+        assert!(trace.observe("GET", limit, std::future::pending::<()>()).await.is_err());
         assert_eq!(before.elapsed(), limit);
         assert_eq!(trace.observe("PUT", limit, async { 7 }).await.unwrap(), 7);
     }

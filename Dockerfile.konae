@@ -10,7 +10,7 @@ COPY public ./public
 COPY src ./src
 COPY docs/documents.md docs/file-intake.md docs/ftps.md docs/mcp-app-tools.md ./docs/
 COPY docs/guides/schema-transformations.md ./docs/guides/
-COPY kernel-rs/kernel/src/modules.json kernel-rs/kernel/src/refusal-codes.json kernel-rs/kernel/src/signature-presets.json kernel-rs/kernel/src/module-cases.json kernel-rs/kernel/src/function-operations.json kernel-rs/kernel/src/module-release-order.json ./kernel-rs/kernel/src/
+COPY kernel-rs/kernel/src/modules.json kernel-rs/kernel/src/refusal-codes.json kernel-rs/kernel/src/signature-presets.json kernel-rs/kernel/src/function-operations.json kernel-rs/kernel/src/module-release-order.json ./kernel-rs/kernel/src/
 COPY kernel-rs/kernel/src/app_data/search ./kernel-rs/kernel/src/app_data/search
 RUN bun run build
 
@@ -41,6 +41,9 @@ RUN rm -f target/release/konae \
 COPY ops/install-typst.sh /tmp/install-typst
 RUN sh /tmp/install-typst /usr/local/bin/typst
 
+COPY kernel-rs/processing/office ./processing/office
+RUN cargo build --manifest-path processing/office/Cargo.toml --release --locked
+
 FROM debian:bookworm-slim
 
 ARG TARGETARCH
@@ -61,6 +64,7 @@ RUN set -- ca-certificates curl util-linux python3 \
   && mkdir -p /data \
   && chown konae:konae /data \
   && chmod 0700 /data
+COPY --from=build /src/processing/office/target/release/konae-extract /usr/local/bin/konae-extract
 COPY --from=build /src/target/release/konae /usr/local/bin/konae
 COPY --from=build /usr/local/bin/typst /usr/local/bin/typst
 RUN test "$(od -An -tx1 -N4 /usr/local/bin/konae | tr -d ' \n')" = 7f454c46 \

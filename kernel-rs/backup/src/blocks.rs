@@ -5,11 +5,10 @@ use reservation::{Access, Reservation};
 mod store;
 
 use crate::{
-    copy_id, hex_lower, safe_relative_path, CopyKey, Manifest, ManifestFile, PathScope, Source,
-    MAX_MANIFEST_BYTES,
+    CopyKey, MAX_MANIFEST_BYTES, Manifest, ManifestFile, PathScope, Source, copy_id, hex_lower, safe_relative_path,
     sqlite_files::{decode_page_size, page_size_valid},
 };
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use keys::Keys;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -86,16 +85,14 @@ impl VerifiedPoint<'_> {
 
 impl AuthenticatedPoint {
     fn objects(&self) -> impl Iterator<Item = &str> {
-        self.point
-            .files
-            .iter()
-            .flat_map(|f| f.objects.iter().map(String::as_str))
+        self.point.files.iter().flat_map(|f| f.objects.iter().map(String::as_str))
     }
 
     fn object_sizes(&self) -> impl Iterator<Item = (&str, u64)> {
         let sizes = self.point.files.iter().flat_map(|file| {
             let stride = block_size(file.page_size, self.point.pages_per_object) as u64;
-            (0..file.objects.len() as u64).map(move |i| (file.size - i * stride).min(stride) + 16) });
+            (0..file.objects.len() as u64).map(move |i| (file.size - i * stride).min(stride) + 16)
+        });
         self.objects().zip(sizes)
     }
 
@@ -124,11 +121,9 @@ impl AuthenticatedPoint {
 impl Point {
     fn validate(&self, repository: &str, id: &str, scope: &dyn PathScope) -> Result<()> {
         ensure!(
-            self.version == 3
-                && self.repository == repository
-                && self.copy_id == id
-                && copy_id(self.created_at) == id,
-            "Manifest names another format, repository or point.");
+            self.version == 3 && self.repository == repository && self.copy_id == id && copy_id(self.created_at) == id,
+            "Manifest names another format, repository or point."
+        );
         check_pages(self.pages_per_object)?;
         let mut paths = HashSet::new();
         for file in &self.files {
@@ -137,23 +132,25 @@ impl Point {
                     && scope.allows(&file.path)
                     && !file.path.contains('\0')
                     && paths.insert(file.path.as_str()),
-                "Invalid or duplicate backup path.");
+                "Invalid or duplicate backup path."
+            );
             ensure!(
                 hex_lower(&file.sha256, 64) && file.objects.iter().all(|s| hex_lower(s, 64)),
-                "Invalid digest or object address.");
+                "Invalid digest or object address."
+            );
             ensure!(scope.sqlite_image(&file.path) == file.page_size.is_some(), "Invalid SQLite declaration.");
             if let Some(size) = file.page_size {
                 ensure!(
-                    page_size_valid(size)
-                        && file.size > 0
-                        && file.size % u64::from(size) == 0,
-                    "Invalid SQLite image length or page size.");
+                    page_size_valid(size) && file.size > 0 && file.size % u64::from(size) == 0,
+                    "Invalid SQLite image length or page size."
+                );
             }
             let size = block_size(file.page_size, self.pages_per_object);
             ensure!(
                 file.size.div_ceil(size as u64) == file.objects.len() as u64,
                 "Wrong object count for {}.",
-                file.path);
+                file.path
+            );
         }
         for file in &self.files {
             for (slash, _) in file.path.match_indices('/') {
@@ -197,12 +194,7 @@ pub struct Repository<'a> {
 impl<'a> Repository<'a> {
     pub fn new(source: &'a Source, identity: &'a str, key: &CopyKey) -> Result<Self> {
         ensure!(valid_repository(identity), "Repository ID must be 32 lowercase hexadecimal digits.");
-        Ok(Self {
-            source,
-            identity,
-            keys: Keys::new(key, identity),
-            previous: Vec::new(),
-        })
+        Ok(Self { source, identity, keys: Keys::new(key, identity), previous: Vec::new() })
     }
 
     pub fn with_previous(mut self, keys: &[CopyKey]) -> Self {
@@ -218,18 +210,18 @@ impl<'a> Repository<'a> {
         self.open_selected(Some(id), scope).await
     }
 
-    pub async fn open_selected(
-        &self,
-        id: Option<&str>,
-        scope: &dyn PathScope,
-    ) -> Result<VerifiedPoint<'a>> {
+    pub async fn open_selected(&self, id: Option<&str>, scope: &dyn PathScope) -> Result<VerifiedPoint<'a>> {
         let reservation = Reservation::acquire(self.source, Access::Read).await?;
         let read = async {
             match id {
                 Some(id) => self.read_point(id, scope, &reservation).await,
                 None => {
                     let id = self.points().await?.pop().context("No complete v3 point.")?;
-                    self.read_point(&id, scope, &reservation).await } } }.await;
+                    self.read_point(&id, scope, &reservation).await
+                }
+            }
+        }
+        .await;
         match read {
             Ok(checked) => Ok(VerifiedPoint { source: self.source, reservation, checked }),
             Err(e) => {
@@ -239,7 +231,12 @@ impl<'a> Repository<'a> {
         }
     }
 
-    async fn read_point(&self, id: &str, scope: &dyn PathScope, _reservation: &Reservation) -> Result<AuthenticatedPoint> {
+    async fn read_point(
+        &self,
+        id: &str,
+        scope: &dyn PathScope,
+        _reservation: &Reservation,
+    ) -> Result<AuthenticatedPoint> {
         ensure!(crate::parse_copy_id(id).is_some(), "Invalid point ID.");
         let bytes = store::read(self.source, "points", id, MAX_MANIFEST_BYTES as usize).await?;
         self.decode(id, &bytes, scope)
@@ -249,9 +246,8 @@ impl<'a> Repository<'a> {
         ensure!(bytes.len() as u64 <= MAX_MANIFEST_BYTES, "Sealed v3 manifest exceeds 4 MiB.");
         let (keys, plain) = std::iter::once(&self.keys)
             .chain(&self.previous)
-            .find_map(|keys| {
-                keys.open_point(id, bytes)
-.ok().map(|plain| (keys.clone(), plain)) }).context("No supplied v3 key authenticates this manifest.")?;
+            .find_map(|keys| keys.open_point(id, bytes).ok().map(|plain| (keys.clone(), plain)))
+            .context("No supplied v3 key authenticates this manifest.")?;
         let point: Point = serde_json::from_slice(&plain)?;
         point.validate(self.identity, id, scope)?;
         Ok(AuthenticatedPoint { point, keys })
@@ -272,8 +268,8 @@ impl<'a> Repository<'a> {
         }
         let guard = Reservation::acquire(self.source, Access::Publish).await?;
         let result = self.write_point(staging, manifest, scope, pages, legacy_blobs, &guard).await;
-        if result
-.as_ref().err().is_some_and(|e| e.is::<UnconfirmedWrite>()) { return result;
+        if result.as_ref().err().is_some_and(|e| e.is::<UnconfirmedWrite>()) {
+            return result;
         }
         guard.release().await?;
         result
@@ -317,10 +313,12 @@ impl<'a> Repository<'a> {
                 input.read_exact(&mut header)?;
                 stats.staged_bytes_read += 100;
                 input.rewind()?;
-                Some(page_size(&header)?) } else { None };
+                Some(page_size(&header)?)
+            } else {
+                None
+            };
             let stride = block_size(page, pages);
-            references = references
-.checked_add(file.size.div_ceil(stride as u64)).context("Object count overflow")?;
+            references = references.checked_add(file.size.div_ceil(stride as u64)).context("Object count overflow")?;
             ensure!(references <= MAX_MANIFEST_BYTES / 66, "Object references exceed the manifest limit.");
             let mut entry = Entry {
                 path: file.path.clone(),
@@ -353,13 +351,15 @@ impl<'a> Repository<'a> {
                             stats.directory_bytes_written += length;
                             ensure!(
                                 store::matches(self.source, &address, &sealed).await?,
-                                "Published block disappeared.");
+                                "Published block disappeared."
+                            );
                             stats.directory_bytes_read += length;
                         }
                     } else {
                         ensure!(
                             store::matches(self.source, &address, &sealed).await?,
-                            "Concurrent block publication disappeared.");
+                            "Concurrent block publication disappeared."
+                        );
                         stats.reused_objects += 1;
                         if directory {
                             stats.directory_bytes_read += length;
@@ -371,20 +371,23 @@ impl<'a> Repository<'a> {
             ensure!(
                 input.read(&mut [0])? == 0 && hex::encode(digest.finalize()) == file.sha256,
                 "Staged file {} changed.",
-                file.path);
+                file.path
+            );
             point.files.push(entry);
         }
         #[cfg(test)]
         tests::checkpoint("publish");
         let bytes = self.keys.seal_point(id, serde_json::to_vec(&point)?)?;
         self.decode(id, &bytes, scope)?;
-        if store::put(self.source, "points", id, &bytes)
-.await.context(UnconfirmedWrite)? { if directory { stats.directory_bytes_written += bytes.len() as u64;
+        if store::put(self.source, "points", id, &bytes).await.context(UnconfirmedWrite)? {
+            if directory {
+                stats.directory_bytes_written += bytes.len() as u64;
             }
         } else {
             ensure!(
                 self.read_point(id, scope, reservation).await?.point == point,
-                "A different complete point already owns {id}.");
+                "A different complete point already owns {id}."
+            );
             if directory {
                 stats.directory_bytes_read += bytes.len() as u64;
             }
@@ -441,18 +444,14 @@ impl<'a> Repository<'a> {
             ensure!(
                 remaining == 0 && hex::encode(digest.finalize()) == file.sha256,
                 "Reconstructed file {} differs from the manifest.",
-                file.path);
+                file.path
+            );
         }
         Ok(())
     }
 }
 
-pub async fn append_record(
-    source: &Source,
-    collection: &str,
-    name: &str,
-    bytes: &[u8],
-) -> Result<()> {
+pub async fn append_record(source: &Source, collection: &str, name: &str, bytes: &[u8]) -> Result<()> {
     for part in [collection, name] {
         ensure!(safe_relative_path(part) && !part.contains('/'), "Invalid record name.");
     }
@@ -460,7 +459,8 @@ pub async fn append_record(
     if !store::put(source, collection, name, bytes).await? {
         ensure!(
             store::read(source, collection, name, bytes.len()).await? == bytes,
-            "A different record already owns {name}.");
+            "A different record already owns {name}."
+        );
     }
     Ok(())
 }

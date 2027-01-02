@@ -332,25 +332,26 @@ if __name__ == "__main__":
     parser.add_argument("--bin-dir", type=Path, default=Path("kernel-rs/target/debug"))
     parser.add_argument("--slow-marker", type=Path)
     parser.add_argument("--binary", choices=("kernel", "konae"))
-    parser.add_argument("--minio-lab", type=Path)
+    parser.add_argument("--rustfs-lab", type=Path)
     parser.add_argument("--disk-full", action="store_true", help="test a disposable 96 MiB macOS disk image")
     args = parser.parse_args()
     if args.disk_full:
-        print("Directory on a disposable disk image. SKIP S3 (run --minio-lab separately).", flush=True)
+        print("Directory on a disposable disk image. SKIP S3 (run --rustfs-lab separately).", flush=True)
         with tempfile.TemporaryDirectory(prefix="cut-space-") as root:
             low_disk((args.bin_dir / "kernel").resolve(), Path(root))
         sys.exit(0)
-    if args.minio_lab:
+    if args.rustfs_lab:
         for name in ("kernel", "konae"):
             with tempfile.TemporaryDirectory() as tmp:
                 marker = Path(tmp) / "upload"
-                subprocess.run([args.minio_lab / "with-minio", args.minio_lab / "slow-s3", "--kib-per-second", "128",
+                subprocess.run([sys.executable, Path(__file__).with_name("with-rustfs.py"),
+                                args.rustfs_lab / "slow-s3", "--kib-per-second", "128",
                                 "--marker", marker, sys.executable, __file__, "--bin-dir", args.bin_dir,
                                 "--binary", name, "--slow-marker", marker], check=True)
         sys.exit(0)
     if not args.slow_marker:
         selected = args.binary or "both binaries"
-        print(f"SKIP slow MinIO upload and S3 restore (no --slow-marker). Directory runs on {selected}.", flush=True)
+        print(f"SKIP slow RustFS upload and S3 restore (no --slow-marker). Directory runs on {selected}.", flush=True)
     for name in ([args.binary] if args.binary else ["kernel", "konae"]):
         with tempfile.TemporaryDirectory(prefix="common-cut-") as root:
             probe((args.bin_dir / name).resolve(), Path(root), args.slow_marker)

@@ -1,4 +1,5 @@
 import { McpError } from "../mcp/client";
+import { settingsPath } from "./settings-sections";
 import { sdkContract, type SdkModule } from "../sdk/contract";
 
 export type ModuleSwitchStates = Record<string, { on: boolean } | undefined>;
@@ -32,7 +33,7 @@ export function listTitles(names: string[]): string {
 }
 
 export function moduleOffSentence(module: string): string {
-  return `${moduleTitle(module)} is off. Turn it on in Settings > Features.`;
+  return `${moduleTitle(module)} is off. Turn it on in ${settingsPath(module === "auth" ? "users" : "features")}.`;
 }
 
 const inUse: Record<string, (state?: Record<string, unknown>) => string> = {

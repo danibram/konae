@@ -1,4 +1,3 @@
-
 use crate::*;
 use rusqlite::{OptionalExtension, params};
 
@@ -29,7 +28,8 @@ pub async fn issue(state: &AppState, deployment: &Deployment, user_id: &str, ent
     let expires_at = auth::now_seconds() + ENTRY_TTL_SECONDS;
     let email = {
         let identity = database_lock(state, &format!("identity:{}", deployment.id)).await;
-        let auth = accounts::app_store(state, deployment).map_err(|error_value| anyhow::anyhow!(error_value.to_string()))?;
+        let auth =
+            accounts::app_store(state, deployment).map_err(|error_value| anyhow::anyhow!(error_value.to_string()))?;
         let (user_id, entered_by, hash) = (user_id.to_owned(), entered_by.to_owned(), auth::hash_token(&token));
         tokio::task::spawn_blocking(move || {
             let _identity = identity;
@@ -56,7 +56,8 @@ pub async fn issue(state: &AppState, deployment: &Deployment, user_id: &str, ent
         })
         .await
         .map_err(|_| anyhow::anyhow!("The request did not complete."))?
-.map_err(|error_value| anyhow::anyhow!(error_value.to_string()))?.map_err(anyhow::Error::msg)? };
+.map_err(|error_value| anyhow::anyhow!(error_value.to_string()))?.map_err(anyhow::Error::msg)?
+    };
     Ok(json!({
         "userId": user_id,
         "email": email,
@@ -77,18 +78,25 @@ async fn enter(State(state): State<AppState>, headers: HeaderMap, request: Reque
     let Some(deployment) = deployment_for(&state, &headers).await else {
         return error(StatusCode::NOT_FOUND, "Deployment not found.");
     };
-    if super::policy::passkeys_only(&deployment) { return error(StatusCode::FORBIDDEN, super::policy::PASSKEY_POLICY); }
+    if super::policy::passkeys_only(&deployment) {
+        return error(StatusCode::FORBIDDEN, super::policy::PASSKEY_POLICY);
+    }
     let cookie_name = app_cookie_name(&state, &deployment.id, &headers);
     let Ok(bytes) = axum::body::to_bytes(request.into_body(), 1024).await else {
         return error(StatusCode::BAD_REQUEST, "The request is too large.");
     };
     let invalid = || error(StatusCode::GONE, &AuthError::InvalidChallenge.to_string());
     let Ok(answer) = serde_json::from_slice::<EntryAnswer>(&bytes) else { return invalid() };
-    let session = super::identity::write_identity(&state, &deployment.id, move |auth| {
-        auth.redeem_entry(&answer.token) }).await;
+    let session =
+        super::identity::write_identity(&state, &deployment.id, move |auth| auth.redeem_entry(&answer.token)).await;
     match session {
         Ok(session) => {
-            println!("{} entered app {} as {}.", session.user.entered_by.as_deref().unwrap_or_default(), deployment.id, session.user.name);
+            println!(
+                "{} entered app {} as {}.",
+                session.user.entered_by.as_deref().unwrap_or_default(),
+                deployment.id,
+                session.user.name
+            );
             accounts::app_session_response(&cookie_name, session)
         }
         Err(error_value) => auth_error(error_value),
@@ -117,7 +125,8 @@ mod tests {
     fn store() -> (PathBuf, AuthService) {
         let root = std::env::temp_dir().join(format!("konae-enter-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
-        let auth = AuthService::open_in(root.join("identity.sqlite"), "deployment:app", auth::Verification::Local).unwrap();
+        let auth =
+            AuthService::open_in(root.join("identity.sqlite"), "deployment:app", auth::Verification::Local).unwrap();
         (root, auth)
     }
 
@@ -154,7 +163,11 @@ mod tests {
         let ana = auth.signup("ana@example.test", "ana's password").unwrap().user;
         let token = link(&auth, &ana.user_id, auth::now_seconds() - 1);
         assert!(matches!(auth.redeem_entry(&token), Err(AuthError::InvalidChallenge)));
-        let left: i64 = auth.read(|db| db.query_row("SELECT COUNT(*) FROM entry_links", [], |row| row.get(0)).map_err(AuthError::Storage)).unwrap();
+        let left: i64 = auth
+            .read(|db| {
+                db.query_row("SELECT COUNT(*) FROM entry_links", [], |row| row.get(0)).map_err(AuthError::Storage)
+            })
+            .unwrap();
         assert_eq!(left, 0);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -165,13 +178,19 @@ mod tests {
         let user = auth.signup("ana@example.test", "ana's password").unwrap().user;
         let token = link(&auth, &user.user_id, auth::now_seconds() + 60);
         auth.transaction(|tx| {
-            tx.execute_batch("CREATE TRIGGER refuse_session BEFORE INSERT ON app_sessions
-                BEGIN SELECT RAISE(ABORT, 'fixture refuses session'); END")?;
-            Ok(()) }).unwrap();
+            tx.execute_batch(
+                "CREATE TRIGGER refuse_session BEFORE INSERT ON app_sessions
+                BEGIN SELECT RAISE(ABORT, 'fixture refuses session'); END",
+            )?;
+            Ok(())
+        })
+        .unwrap();
         assert!(matches!(auth.redeem_entry(&token), Err(AuthError::Storage(_))));
         auth.transaction(|tx| {
             tx.execute_batch("DROP TRIGGER refuse_session")?;
-            Ok(()) }).unwrap();
+            Ok(())
+        })
+        .unwrap();
         assert!(auth.redeem_entry(&token).is_ok());
         assert!(matches!(auth.redeem_entry(&token), Err(AuthError::InvalidChallenge)));
         std::fs::remove_dir_all(root).unwrap();

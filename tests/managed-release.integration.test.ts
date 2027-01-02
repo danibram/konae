@@ -472,7 +472,9 @@ test.skipIf(!runner)(`the ${kind} handler serves the reviewed ESM before and aft
     const manifest = JSON.parse(new TextDecoder().decode(exported.folder.server!["manifest.json"]));
     expect(manifest.hashes.member).toBe(await checksum(build.artifacts.files["server/member.mjs"]));
   };
-  await call(source, active, await account(source, active.hostname, "signup", "reader@managed.test"));
+  const reader = "reader@managed.test";
+  await setSignupPolicy(source.owner, project.id, { mode: "allowlist", allowlist: [reader] });
+  await call(source, active, await account(source, active.hostname, "signup", reader));
   const moved = await move(build, active);
   await call(target, moved.receipt, moved.cookie);
 }, 180_000);
@@ -485,6 +487,9 @@ test.skipIf(!wasm)("a Wasm initialization failure preserves the previous deploym
   const initial = await plan(first);
   const active = await apply(source, initial.planId);
   expect((await readReceipt(source, project.id, initial.planId)).receipt).toEqual(active);
+  const reader = "reader@prepare.test";
+  await setSignupPolicy(source.owner, project.id, { mode: "allowlist", allowlist: [reader] });
+  const cookie = await account(source, active.hostname, "signup", reader);
   const before = await inspect(source, project.id);
   delete project.initialSettings;
   project.files["index.html"] = "<main>new page</main>";
@@ -493,8 +498,32 @@ test.skipIf(!wasm)("a Wasm initialization failure preserves the previous deploym
   await expect(plan(bad)).rejects.toThrow(/initialization|prepar/i);
   expect(await inspect(source, project.id)).toEqual(before);
   expect(await page(source, active)).toEqual(first.artifacts.files["dist/index.html"]);
-  const cookie = await account(source, active.hostname, "signup", "reader@prepare.test");
   const handler = await appFetch(source, active.hostname, "/api/member", { headers: { cookie } });
   expect(handler.status).toBe(200);
   expect(await handler.text()).toBe("original handler");
 }, 180_000);
+
+test("a reviewed release binds its static assets to the confirmed plan", async () => {
+  const project = projectFixture("managed_assets", "asset release");
+  project.files["index.html"] += '<link rel="preload" href="/assets/data/series.json" as="fetch">';
+  await create(source, project);
+  const data = Buffer.from("[1,2]");
+  const index = [{ path: "data/series.json", size: data.length, sha256: await checksum(data) }];
+  const bundle = Buffer.concat([Buffer.from(JSON.stringify(index) + "\n"), data]);
+  const build = await reviewed(source, { ...project, assetsDigest: await checksum(Buffer.from(JSON.stringify(index))) }, bundle);
+  const review = await openReview(build);
+  expect(await (await appFetch(source, review.hostname, "/assets/data/series.json")).text()).toBe("[1,2]");
+  const upload = await source.owner.upload(Buffer.from("[]\n"), project.id, "assets");
+  await expect(source.owner.call("release_plan", { ...build.args, assetsTransferId: upload.transferId })).rejects.toThrow("before review");
+  await source.owner.cancel(upload.transferId);
+  const planned = await source.owner.call<Plan>("release_plan", build.args);
+  expect(planned).toMatchObject({ ...build.identity, assets: { files: 1, bytes: data.length, sha256: await checksum(bundle) } });
+  const receipt = await apply(source, planned.planId);
+  expect((await readReceipt(source, project.id, planned.planId)).receipt).toEqual(receipt);
+  expect(await (await appFetch(source, receipt.hostname, "/assets/data/series.json")).text()).toBe("[1,2]");
+  await expect(source.owner.call("transfer_status", { transferId: upload.transferId })).rejects.toThrow();
+  const { initialSettings: _, ...next } = project;
+  const inherited = await reviewed(source, next);
+  const inheritedUrl = await openReview(inherited);
+  expect(await (await appFetch(source, inheritedUrl.hostname, "/assets/data/series.json")).text()).toBe("[1,2]");
+}, 120_000);

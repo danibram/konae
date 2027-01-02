@@ -70,6 +70,20 @@ def server(binary, env, *, log_path=None, listener=None):
                 raise
 
 
+def stop_during_s3_request(port, proc, gate):
+    def listener_closed():
+        with socket.socket() as sock:
+            return sock.connect_ex(("127.0.0.1", port)) != 0
+
+    try:
+        assert gate.reached.wait(15), "S3 did not receive the reservation"
+        proc.terminate()
+        wait(listener_closed, "the server kept accepting connections", 10)
+    finally:
+        gate.open()
+    assert proc.wait(timeout=10) == 0
+
+
 def rpc(port, name, args, owner=None):
     path, headers = ("/mcp", {"Cookie": owner}) if owner else ("/_konae/mcp", {"Host": "probe.localhost"})
     result = request(port, path, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",

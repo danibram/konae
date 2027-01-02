@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { HostedDatabaseClient, enableAccountMethod, createAppInvitations, deployProject, listAppUsers, resendAppInvitation } from "./client";
+import { verifyAppUser, sendAppUserVerification, HostedDatabaseClient, enableAccountMethod, createAppInvitations, deployProject, listAppUsers, managePasskey, resendAppInvitation } from "./client";
 import { checksum, decodeBase64, encodeBase64 } from "../mcp/client";
 import { starterProject } from "../lib/starter";
 
@@ -82,6 +82,35 @@ function fakeKernel(answer: (name: string, args: Record<string, unknown>) => unk
   return calls;
 }
 
+test("the first passkey link belongs to the account created with the requested email", async () => {
+  const email = "sam@example.test";
+  const link = { userId: "member", enrollmentId: "first", url: "https://app.example.test/_konae/passkeys#enroll=first", expiresAt: 123 };
+  const user = { ...link, state: "pending", email: null as string | null, passkeys: [] };
+  fakeKernel(() => ({ users: [user], nextCursor: null }));
+  const mcp = globalThis.fetch;
+  globalThis.fetch = (async (input, init) => {
+    if (input !== "/_konae/owner/passkeys") return mcp(input, init);
+    expect(JSON.parse(String(init?.body))).toEqual({ projectId: "project", action: "enroll", target: "Sam", email });
+    return Response.json(link);
+  }) as typeof fetch;
+  await expect(managePasskey("project", "enroll", "Sam", { email })).rejects.toThrow("Could not confirm");
+  user.email = email;
+  expect(await managePasskey("project", "enroll", "Sam", { email })).toMatchObject({ url: link.url, user: { email } });
+});
+
+test("a superseded passkey reset link stays hidden even while the account is pending", async () => {
+  const calls = fakeKernel(() => ({
+    users: [{ userId: "member", state: "pending", enrollmentId: "newer" }], nextCursor: null,
+  }));
+  const mcp = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
+    input === "/_konae/owner/passkeys"
+      ? Response.json({ userId: "member", enrollmentId: "older", url: "https://app.example.test/#enroll=old" })
+      : mcp(input, init)) as typeof fetch;
+  await expect(managePasskey("project", "reset", "member")).rejects.toThrow("Could not confirm");
+  expect(calls).toEqual([{ name: "app_users_list", args: { projectId: "project", userId: "member" } }]);
+});
+
 test("adding passkeys keeps the other methods and signup policy", async () => {
   let state = { on: true, signInMethods: ["password", "google"], signupPolicy: { mode: "invitation" } };
   const calls = fakeKernel((name, args) => {
@@ -155,6 +184,38 @@ describe("first publish signup policy", () => {
 });
 
 describe("app users and invitations", () => {
+  test("owner verification checks the user and the current password link before sharing it", async () => {
+    const user = { userId: "u", email: "ana@example.com", state: "active", ownerVerifiedAt: 123, verified: true, needsPassword: true, setupId: "id" };
+    const calls = fakeKernel((name) => name === "app_users_list" ? { users: [user] } : { setupUrl: "https://app.test/#setup=abc", setupId: "id", expiresAt: 900 });
+    const verify = () => verifyAppUser("p", user.userId, user.email);
+    expect(await verify()).toEqual({ url: "https://app.test/#setup=abc", expiresAt: 900, setupId: "id" });
+    expect(calls).toEqual([
+      { name: "app_user_verify", args: { projectId: "p", userId: user.userId, email: user.email } },
+      { name: "app_users_list", args: { projectId: "p", userId: user.userId } },
+    ]);
+    user.setupId = "changed";
+    await expect(verify()).rejects.toThrow("replace the password link");
+    user.needsPassword = false;
+    expect(await verify()).toBeUndefined();
+    user.state = "suspended";
+    await expect(verify()).rejects.toThrow("Could not confirm");
+  });
+
+  test("checks the verification link against the selected account before showing it", async () => {
+    const user = { userId: "user-2", email: "ana@example.com", verified: false, verificationId: "current" };
+    const calls = fakeKernel((name) => name === "app_users_list" ? { users: [user] } : { verificationId: "current", delivery: "queued" });
+    const send = () => sendAppUserVerification("deploy/a", user.userId, user.email);
+    expect(await send()).toMatchObject({ verified: false, delivery: "queued" });
+    expect(calls).toEqual([
+      { name: "app_user_send_verification", args: { projectId: "deploy/a", userId: user.userId, email: user.email } },
+      { name: "app_users_list", args: { projectId: "deploy/a", userId: user.userId } },
+    ]);
+    user.verificationId = "replaced";
+    await expect(send()).rejects.toThrow("Could not confirm");
+    user.verified = true;
+    expect(await send()).toEqual({ verified: true });
+  });
+
   test("passes the deployment, the page and the idempotency key to the Kernel tools", async () => {
     const calls = fakeKernel((name) => name === "app_users_list" ? { users: [], nextCursor: null } : { results: [] });
     await listAppUsers("deploy/a", { limit: 25, cursor: "b@example.com", state: "suspended" });

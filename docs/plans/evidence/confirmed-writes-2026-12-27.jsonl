@@ -1,0 +1,1427 @@
+{"run": "s3-1", "trial": 0, "side": "current", "key": "0000", "ms": [519.135], "read": 4.224}
+{"run": "s3-1", "trial": 0, "side": "larger", "key": "0000", "ms": [325.398], "read": 10.356}
+{"run": "s3-1", "trial": 0, "side": "grouped", "key": "0000", "ms": [166.917], "read": 5.216}
+{"run": "s3-1", "trial": 1, "side": "control", "key": "0", "ms": [286.803]}
+{"run": "s3-1", "trial": 1, "side": "control", "key": "1", "ms": [316.458]}
+{"run": "s3-1", "trial": 1, "side": "control", "key": "2", "ms": [169.008]}
+{"run": "s3-1", "trial": 1, "side": "control", "key": "3", "ms": [212.515]}
+{"run": "s3-1", "trial": 1, "side": "control", "key": "4", "ms": [226.498]}
+{"run": "s3-1", "trial": 1, "side": "control", "key": "5", "ms": [144.37]}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0001", "ms": [1098.037], "read": 6.063}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0002", "ms": [99.981], "read": 5.524}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0003", "ms": [107.11], "read": 6.166}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0004", "ms": [246.024], "read": 5.792}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0005", "ms": [170.263], "read": 4.613}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0006", "ms": [341.616], "read": 5.547}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0007", "ms": [188.91], "read": 5.38}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0008", "ms": [117.499], "read": 6.55}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0009", "ms": [224.786], "read": 2.535}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0010", "ms": [127.47], "read": 2.809}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0011", "ms": [205.405], "read": 6.207}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0012", "ms": [157.429], "read": 5.723}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0013", "ms": [138.192], "read": 5.785}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0014", "ms": [64.141], "read": 5.024}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0015", "ms": [206.465], "read": 5.792}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0016", "ms": [201.474], "read": 5.515}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0017", "ms": [60.997], "read": 5.844}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0018", "ms": [55.673], "read": 5.826}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0019", "ms": [72.773], "read": 5.488}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0020", "ms": [207.623], "read": 83.748}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0001", "ms": [318.129], "read": 5.26}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0002", "ms": [159.323], "read": 5.701}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0003", "ms": [95.052], "read": 6.053}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0004", "ms": [94.139], "read": 5.028}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0005", "ms": [53.549], "read": 5.493}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0006", "ms": [51.652], "read": 3.559}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0007", "ms": [154.009], "read": 5.096}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0008", "ms": [52.686], "read": 5.674}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0009", "ms": [52.449], "read": 6.129}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0010", "ms": [52.737], "read": 5.572}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0011", "ms": [58.582], "read": 5.379}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0012", "ms": [54.223], "read": 5.452}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0013", "ms": [52.377], "read": 4.895}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0014", "ms": [51.135], "read": 4.343}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0015", "ms": [105.974], "read": 5.319}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0016", "ms": [51.73], "read": 4.162}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0017", "ms": [92.009], "read": 5.156}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0018", "ms": [128.241], "read": 5.793}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0019", "ms": [71.871], "read": 4.519}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0020", "ms": [152.331], "read": 5.508}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0001", "ms": [195.108], "read": 4.91}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0002", "ms": [100.17], "read": 5.296}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0003", "ms": [214.771], "read": 5.001}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0004", "ms": [98.206], "read": 5.027}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0005", "ms": [60.283], "read": 4.833}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0006", "ms": [84.567], "read": 3.729}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0007", "ms": [54.574], "read": 2.962}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0008", "ms": [54.235], "read": 1.85}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0009", "ms": [54.275], "read": 2.235}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0010", "ms": [134.709], "read": 1.665}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0011", "ms": [53.76], "read": 2.153}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0012", "ms": [54.168], "read": 2.821}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0013", "ms": [56.458], "read": 3.493}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0014", "ms": [57.122], "read": 4.694}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0015", "ms": [244.448], "read": 5.593}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0016", "ms": [61.276], "read": 4.828}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0017", "ms": [58.636], "read": 5.544}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0018", "ms": [55.341], "read": 4.366}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0019", "ms": [57.557], "read": 5.041}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0020", "ms": [57.242], "read": 3.981}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0021", "ms": [465.645, 725.566, 464.972, 724.678, 724.605, 465.299, 725.469, 725.635], "read": 4.915}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0021", "ms": [154.834, 156.038, 155.705, 155.363, 154.86, 83.276, 154.66, 156.388], "read": 4.339}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0021", "ms": [98.378, 98.436, 97.826, 99.42, 98.297, 99.344, 98.622, 99.877], "read": 4.511}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0029", "ms": [412.383, 411.152, 410.94, 410.568, 412.1, 411.575, 105.547, 411.849], "read": 5.18}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0029", "ms": [455.768, 506.45, 506.353, 455.764, 455.242, 506.128, 506.577, 507.447], "read": 4.976}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0029", "ms": [160.813, 160.757, 160.285, 160.028, 160.942, 159.716, 159.552, 159.935], "read": 3.97}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0037", "ms": [323.418, 323.114, 323.87, 323.992, 324.382, 194.799, 323.638, 325.042], "read": 7.04}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0037", "ms": [163.499, 160.409, 162.888, 162.406, 161.723, 78.059, 161.672, 163.405], "read": 5.227}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0037", "ms": [123.202, 56.705, 56.606, 123.721, 122.91, 123.561, 55.697, 57.107], "read": 4.974}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0045", "ms": [296.031, 608.121, 607.963, 608.135, 607.262, 296.05, 608.015, 608.184], "read": 2.607}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0045", "ms": [83.922, 160.722, 161.066, 161.071, 160.478, 161.589, 161.553, 162.218], "read": 5.325}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0045", "ms": [442.001, 443.646, 442.825, 443.666, 443.15, 443.708, 442.119, 443.61], "read": 5.379}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0053", "ms": [214.596, 88.042, 216.032, 214.856, 215.281, 214.842, 215.327, 216.068], "read": 4.564}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0053", "ms": [231.365, 229.343, 230.143, 231.203, 231.519, 230.054, 230.934, 98.481], "read": 4.339}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0053", "ms": [170.81, 93.126, 93.744, 93.038, 93.22, 170.524, 169.892, 94.403], "read": 4.954}
+{"run": "s3-1", "trial": 1, "side": "current", "key": "0061", "ms": [558.445, 558.376, 556.556, 558.005, 558.442, 557.933, 558.301, 178.774], "read": 274.332}
+{"run": "s3-1", "trial": 1, "side": "larger", "key": "0061", "ms": [274.583, 273.836, 274.12, 273.92, 273.751, 80.354, 272.964, 274.574], "read": 5.605}
+{"run": "s3-1", "trial": 1, "side": "grouped", "key": "0061", "ms": [294.258, 79.203, 79.365, 78.58, 294.438, 294.185, 79.538, 294.384], "read": 4.614}
+{"run": "s3-1", "trial": 2, "side": "control", "key": "0", "ms": [234.606]}
+{"run": "s3-1", "trial": 2, "side": "control", "key": "1", "ms": [121.296]}
+{"run": "s3-1", "trial": 2, "side": "control", "key": "2", "ms": [188.968]}
+{"run": "s3-1", "trial": 2, "side": "control", "key": "3", "ms": [222.668]}
+{"run": "s3-1", "trial": 2, "side": "control", "key": "4", "ms": [221.035]}
+{"run": "s3-1", "trial": 2, "side": "control", "key": "5", "ms": [330.245]}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0069", "ms": [136.407], "read": 5.236}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0070", "ms": [57.413], "read": 5.836}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0071", "ms": [59.062], "read": 4.822}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0072", "ms": [58.06], "read": 4.996}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0073", "ms": [56.999], "read": 5.911}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0074", "ms": [66.822], "read": 4.619}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0075", "ms": [57.918], "read": 6.028}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0076", "ms": [131.583], "read": 5.691}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0077", "ms": [273.688], "read": 6.439}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0078", "ms": [80.697], "read": 4.73}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0079", "ms": [243.574], "read": 6.542}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0080", "ms": [78.493], "read": 4.873}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0081", "ms": [86.732], "read": 5.145}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0082", "ms": [83.034], "read": 5.989}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0083", "ms": [161.186], "read": 5.996}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0084", "ms": [205.306], "read": 5.946}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0085", "ms": [58.399], "read": 4.873}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0086", "ms": [56.007], "read": 4.754}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0087", "ms": [76.743], "read": 5.162}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0088", "ms": [194.188], "read": 5.462}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0069", "ms": [143.534], "read": 5.568}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0070", "ms": [49.451], "read": 4.404}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0071", "ms": [49.142], "read": 4.718}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0072", "ms": [50.527], "read": 5.736}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0073", "ms": [111.018], "read": 5.058}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0074", "ms": [49.934], "read": 4.69}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0075", "ms": [50.961], "read": 5.943}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0076", "ms": [94.506], "read": 6.053}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0077", "ms": [83.156], "read": 5.051}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0078", "ms": [95.682], "read": 5.674}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0079", "ms": [118.481], "read": 5.749}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0080", "ms": [71.9], "read": 5.799}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0081", "ms": [78.837], "read": 6.025}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0082", "ms": [73.809], "read": 6.604}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0083", "ms": [92.026], "read": 6.135}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0084", "ms": [72.526], "read": 7.707}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0085", "ms": [173.713], "read": 5.715}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0086", "ms": [70.272], "read": 5.118}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0087", "ms": [64.357], "read": 4.891}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0088", "ms": [290.418], "read": 5.295}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0069", "ms": [151.267], "read": 4.131}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0070", "ms": [66.625], "read": 4.225}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0071", "ms": [159.698], "read": 5.905}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0072", "ms": [162.133], "read": 5.396}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0073", "ms": [64.522], "read": 5.648}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0074", "ms": [163.693], "read": 5.93}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0075", "ms": [246.804], "read": 5.797}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0076", "ms": [193.554], "read": 5.696}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0077", "ms": [188.43], "read": 6.33}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0078", "ms": [122.176], "read": 4.339}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0079", "ms": [81.78], "read": 5.082}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0080", "ms": [142.363], "read": 6.37}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0081", "ms": [175.581], "read": 5.129}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0082", "ms": [103.699], "read": 5.945}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0083", "ms": [79.295], "read": 4.474}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0084", "ms": [177.803], "read": 6.93}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0085", "ms": [117.461], "read": 6.609}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0086", "ms": [124.408], "read": 6.041}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0087", "ms": [75.291], "read": 5.603}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0088", "ms": [70.679], "read": 5.259}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0089", "ms": [243.881, 243.457, 243.749, 243.283, 242.762, 243.134, 243.758, 243.134], "read": 5.371}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0089", "ms": [272.117, 272.059, 271.394, 272.306, 353.589, 353.144, 352.697, 354.011], "read": 6.234}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0089", "ms": [270.618, 271.413, 270.134, 270.632, 270.037, 270.88, 76.612, 270.429], "read": 2.393}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0097", "ms": [193.327, 192.997, 193.137, 193.541, 192.847, 193.117, 193.18, 193.514], "read": 2.973}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0097", "ms": [74.714, 320.641, 321.329, 320.786, 321.614, 321.685, 321.806, 322.151], "read": 5.089}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0097", "ms": [528.231, 528.823, 527.818, 528.982, 528.65, 527.69, 528.354, 262.0], "read": 6.596}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0105", "ms": [91.142, 90.647, 90.658, 91.324, 90.847, 164.327, 90.289, 165.382], "read": 6.966}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0105", "ms": [210.605, 211.433, 210.775, 211.405, 210.631, 211.197, 138.805, 211.44], "read": 6.767}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0105", "ms": [343.675, 264.588, 343.415, 264.321, 265.201, 343.896, 344.331, 344.257], "read": 6.777}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0113", "ms": [80.747, 80.664, 322.401, 79.677, 80.35, 80.195, 80.653, 81.579], "read": 5.782}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0113", "ms": [70.91, 143.288, 143.351, 142.754, 143.533, 143.413, 144.385, 145.068], "read": 4.002}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0113", "ms": [418.592, 418.834, 124.849, 418.57, 417.798, 418.79, 418.876, 418.695], "read": 5.226}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0121", "ms": [82.863, 82.628, 83.043, 145.844, 82.955, 81.375, 145.617, 82.004], "read": 5.954}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0121", "ms": [153.827, 153.697, 153.46, 75.407, 153.826, 153.663, 154.468, 155.127], "read": 5.188}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0121", "ms": [177.362, 177.65, 177.416, 178.037, 177.658, 177.853, 178.068, 104.88], "read": 5.764}
+{"run": "s3-1", "trial": 2, "side": "grouped", "key": "0129", "ms": [272.795, 271.969, 109.413, 272.035, 108.97, 109.244, 272.283, 109.385], "read": 5.501}
+{"run": "s3-1", "trial": 2, "side": "larger", "key": "0129", "ms": [329.159, 329.749, 159.192, 328.656, 327.972, 328.324, 328.413, 329.184], "read": 5.416}
+{"run": "s3-1", "trial": 2, "side": "current", "key": "0129", "ms": [349.84, 351.394, 351.333, 349.995, 350.668, 350.275, 84.15, 350.991], "read": 5.09}
+{"run": "s3-1", "trial": 3, "side": "control", "key": "0", "ms": [120.074]}
+{"run": "s3-1", "trial": 3, "side": "control", "key": "1", "ms": [227.011]}
+{"run": "s3-1", "trial": 3, "side": "control", "key": "2", "ms": [228.551]}
+{"run": "s3-1", "trial": 3, "side": "control", "key": "3", "ms": [227.6]}
+{"run": "s3-1", "trial": 3, "side": "control", "key": "4", "ms": [294.725]}
+{"run": "s3-1", "trial": 3, "side": "control", "key": "5", "ms": [271.674]}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0137", "ms": [127.821], "read": 5.988}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0138", "ms": [75.196], "read": 6.167}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0139", "ms": [199.799], "read": 2.251}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0140", "ms": [120.368], "read": 2.381}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0141", "ms": [112.72], "read": 4.729}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0142", "ms": [124.661], "read": 4.05}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0143", "ms": [138.455], "read": 5.505}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0144", "ms": [244.677], "read": 6.932}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0145", "ms": [112.143], "read": 5.966}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0146", "ms": [74.928], "read": 5.964}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0147", "ms": [191.613], "read": 5.497}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0148", "ms": [184.457], "read": 6.765}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0149", "ms": [87.399], "read": 6.566}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0150", "ms": [75.802], "read": 5.521}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0151", "ms": [184.942], "read": 6.249}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0152", "ms": [204.207], "read": 5.239}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0153", "ms": [81.558], "read": 5.432}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0154", "ms": [77.77], "read": 5.632}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0155", "ms": [230.962], "read": 4.313}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0156", "ms": [83.935], "read": 4.56}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0137", "ms": [171.976], "read": 3.444}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0138", "ms": [75.638], "read": 5.865}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0139", "ms": [77.503], "read": 5.043}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0140", "ms": [149.508], "read": 6.882}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0141", "ms": [87.73], "read": 4.89}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0142", "ms": [87.825], "read": 5.559}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0143", "ms": [65.85], "read": 5.958}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0144", "ms": [198.428], "read": 5.805}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0145", "ms": [102.077], "read": 4.632}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0146", "ms": [75.12], "read": 5.486}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0147", "ms": [75.627], "read": 6.135}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0148", "ms": [250.93], "read": 5.274}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0149", "ms": [66.242], "read": 5.964}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0150", "ms": [66.627], "read": 5.565}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0151", "ms": [72.035], "read": 6.138}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0152", "ms": [73.403], "read": 3.574}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0153", "ms": [87.464], "read": 5.28}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0154", "ms": [126.402], "read": 4.432}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0155", "ms": [76.84], "read": 3.624}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0156", "ms": [64.367], "read": 6.28}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0137", "ms": [178.837], "read": 6.371}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0138", "ms": [90.928], "read": 6.423}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0139", "ms": [171.214], "read": 5.634}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0140", "ms": [96.141], "read": 5.698}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0141", "ms": [119.977], "read": 5.632}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0142", "ms": [88.432], "read": 6.098}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0143", "ms": [110.439], "read": 5.891}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0144", "ms": [81.327], "read": 6.292}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0145", "ms": [105.996], "read": 6.509}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0146", "ms": [79.243], "read": 5.164}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0147", "ms": [92.111], "read": 5.415}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0148", "ms": [135.614], "read": 5.301}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0149", "ms": [76.278], "read": 5.931}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0150", "ms": [211.408], "read": 6.086}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0151", "ms": [85.38], "read": 5.193}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0152", "ms": [262.332], "read": 5.766}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0153", "ms": [76.227], "read": 5.82}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0154", "ms": [80.414], "read": 5.374}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0155", "ms": [89.75], "read": 4.04}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0156", "ms": [122.193], "read": 5.871}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0157", "ms": [236.687, 237.937, 306.757, 305.821, 306.78, 306.32, 236.767, 306.263], "read": 5.748}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0157", "ms": [281.07, 248.576, 279.865, 280.321, 280.341, 280.348, 279.733, 280.07], "read": 5.672}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0157", "ms": [199.434, 200.478, 80.562, 80.21, 199.975, 79.838, 200.557, 81.151], "read": 5.4}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0165", "ms": [321.906, 321.955, 322.966, 322.2, 322.435, 76.981, 322.79, 323.556], "read": 5.99}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0165", "ms": [97.154, 467.078, 465.336, 465.483, 466.404, 465.242, 466.468, 468.198], "read": 5.05}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0165", "ms": [197.554, 258.815, 259.065, 259.572, 197.043, 258.824, 198.013, 198.36], "read": 5.891}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0173", "ms": [205.54, 203.817, 204.557, 86.737, 205.243, 205.105, 204.757, 204.481], "read": 5.015}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0173", "ms": [168.978, 167.933, 169.315, 169.519, 170.224, 83.552, 169.664, 170.753], "read": 5.249}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0173", "ms": [79.891, 79.813, 145.525, 79.46, 79.155, 78.879, 78.63, 80.6], "read": 6.687}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0181", "ms": [323.271, 322.321, 81.313, 321.415, 321.939, 322.344, 322.928, 323.3], "read": 5.88}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0181", "ms": [71.584, 143.962, 143.159, 144.377, 143.33, 143.536, 142.895, 144.425], "read": 5.62}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0181", "ms": [366.901, 365.173, 365.824, 365.025, 366.177, 366.162, 366.343, 366.831], "read": 5.601}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0189", "ms": [179.774, 180.544, 179.818, 179.484, 180.225, 179.926, 89.605, 181.186], "read": 5.83}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0189", "ms": [188.482, 189.093, 187.948, 188.375, 189.471, 188.556, 188.613, 75.206], "read": 6.011}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0189", "ms": [77.481, 77.898, 78.555, 78.075, 77.284, 77.245, 77.764, 164.59], "read": 6.452}
+{"run": "s3-1", "trial": 3, "side": "current", "key": "0197", "ms": [339.319, 340.935, 339.305, 83.305, 340.578, 340.261, 340.299, 340.519], "read": 5.684}
+{"run": "s3-1", "trial": 3, "side": "larger", "key": "0197", "ms": [226.721, 225.403, 225.132, 225.306, 226.694, 61.822, 225.882, 226.227], "read": 6.08}
+{"run": "s3-1", "trial": 3, "side": "grouped", "key": "0197", "ms": [345.078, 78.758, 78.609, 78.933, 344.896, 78.241, 345.177, 345.555], "read": 5.559}
+{"run": "s3-1", "trial": 4, "side": "control", "key": "0", "ms": [224.956]}
+{"run": "s3-1", "trial": 4, "side": "control", "key": "1", "ms": [227.751]}
+{"run": "s3-1", "trial": 4, "side": "control", "key": "2", "ms": [190.622]}
+{"run": "s3-1", "trial": 4, "side": "control", "key": "3", "ms": [154.592]}
+{"run": "s3-1", "trial": 4, "side": "control", "key": "4", "ms": [248.893]}
+{"run": "s3-1", "trial": 4, "side": "control", "key": "5", "ms": [225.824]}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0205", "ms": [169.956], "read": 5.219}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0206", "ms": [83.684], "read": 5.231}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0207", "ms": [100.272], "read": 5.638}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0208", "ms": [78.233], "read": 6.444}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0209", "ms": [79.505], "read": 5.646}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0210", "ms": [152.199], "read": 6.275}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0211", "ms": [94.641], "read": 5.422}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0212", "ms": [85.009], "read": 6.147}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0213", "ms": [73.524], "read": 5.8}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0214", "ms": [126.368], "read": 5.76}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0215", "ms": [116.654], "read": 6.364}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0216", "ms": [74.964], "read": 4.979}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0217", "ms": [185.857], "read": 5.741}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0218", "ms": [126.98], "read": 6.28}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0219", "ms": [112.473], "read": 7.541}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0220", "ms": [284.714], "read": 2.208}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0221", "ms": [93.018], "read": 2.133}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0222", "ms": [132.831], "read": 6.231}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0223", "ms": [97.067], "read": 6.712}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0224", "ms": [73.321], "read": 6.253}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0205", "ms": [212.736], "read": 5.805}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0206", "ms": [116.521], "read": 6.535}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0207", "ms": [77.708], "read": 6.208}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0208", "ms": [71.144], "read": 6.795}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0209", "ms": [67.057], "read": 6.611}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0210", "ms": [87.323], "read": 6.361}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0211", "ms": [69.22], "read": 5.45}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0212", "ms": [112.405], "read": 6.677}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0213", "ms": [75.918], "read": 5.607}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0214", "ms": [69.906], "read": 6.468}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0215", "ms": [78.679], "read": 6.503}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0216", "ms": [69.636], "read": 6.245}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0217", "ms": [86.405], "read": 6.171}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0218", "ms": [105.878], "read": 6.395}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0219", "ms": [93.526], "read": 7.111}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0220", "ms": [64.707], "read": 6.932}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0221", "ms": [128.799], "read": 6.047}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0222", "ms": [67.599], "read": 6.425}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0223", "ms": [135.945], "read": 6.191}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0224", "ms": [212.33], "read": 5.871}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0205", "ms": [182.614], "read": 6.366}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0206", "ms": [109.89], "read": 6.338}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0207", "ms": [88.288], "read": 6.371}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0208", "ms": [74.4], "read": 6.12}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0209", "ms": [73.414], "read": 6.484}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0210", "ms": [78.336], "read": 6.169}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0211", "ms": [68.475], "read": 4.882}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0212", "ms": [104.491], "read": 6.615}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0213", "ms": [75.202], "read": 5.895}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0214", "ms": [95.031], "read": 2.649}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0215", "ms": [91.111], "read": 2.023}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0216", "ms": [65.598], "read": 1.957}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0217", "ms": [70.247], "read": 1.948}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0218", "ms": [104.829], "read": 6.532}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0219", "ms": [203.007], "read": 6.88}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0220", "ms": [306.223], "read": 6.111}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0221", "ms": [79.46], "read": 6.765}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0222", "ms": [115.275], "read": 6.4}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0223", "ms": [74.762], "read": 5.969}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0224", "ms": [227.945], "read": 6.275}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0225", "ms": [169.074, 170.8, 169.661, 168.779, 169.286, 169.739, 170.635, 170.834], "read": 5.748}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0225", "ms": [163.698, 163.327, 87.828, 163.822, 163.325, 163.566, 163.689, 164.754], "read": 2.958}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0225", "ms": [255.872, 255.533, 254.923, 254.668, 169.137, 255.016, 253.873, 255.867], "read": 5.992}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0233", "ms": [288.008, 195.866, 288.39, 195.928, 194.955, 195.132, 288.579, 288.293], "read": 5.923}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0233", "ms": [455.126, 257.704, 455.264, 257.683, 454.038, 257.571, 454.927, 454.875], "read": 5.411}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0233", "ms": [335.572, 335.112, 335.075, 336.255, 80.576, 335.264, 335.012, 335.812], "read": 5.68}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0241", "ms": [72.377, 72.981, 144.709, 72.887, 72.424, 72.405, 72.892, 72.624], "read": 6.244}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0241", "ms": [228.707, 228.581, 69.438, 226.12, 228.545, 228.196, 227.336, 228.599], "read": 8.342}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0241", "ms": [183.063, 91.005, 182.536, 183.415, 182.401, 182.082, 182.078, 182.928], "read": 5.71}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0249", "ms": [193.393, 192.924, 193.393, 192.714, 317.967, 193.491, 317.688, 193.554], "read": 6.594}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0249", "ms": [315.178, 105.521, 315.472, 315.562, 315.373, 316.068, 315.189, 316.593], "read": 5.865}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0249", "ms": [271.393, 465.807, 465.029, 466.214, 465.766, 465.135, 270.628, 271.592], "read": 5.859}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0257", "ms": [244.675, 93.622, 93.82, 244.052, 93.898, 243.415, 93.227, 244.647], "read": 5.837}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0257", "ms": [158.575, 156.697, 157.615, 158.381, 157.639, 87.11, 158.011, 157.74], "read": 5.321}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0257", "ms": [78.557, 160.438, 159.879, 160.006, 160.306, 160.411, 161.039, 161.312], "read": 5.902}
+{"run": "s3-1", "trial": 4, "side": "grouped", "key": "0265", "ms": [268.786, 75.209, 75.162, 75.433, 74.902, 268.799, 269.666, 270.076], "read": 5.75}
+{"run": "s3-1", "trial": 4, "side": "larger", "key": "0265", "ms": [240.892, 240.756, 240.654, 240.043, 240.694, 239.877, 240.106, 77.655], "read": 4.903}
+{"run": "s3-1", "trial": 4, "side": "current", "key": "0265", "ms": [83.152, 366.388, 367.616, 367.569, 367.058, 367.451, 366.842, 367.995], "read": 7.694}
+{"run": "s3-1", "trial": 5, "side": "control", "key": "0", "ms": [326.389]}
+{"run": "s3-1", "trial": 5, "side": "control", "key": "1", "ms": [223.314]}
+{"run": "s3-1", "trial": 5, "side": "control", "key": "2", "ms": [127.977]}
+{"run": "s3-1", "trial": 5, "side": "control", "key": "3", "ms": [170.364]}
+{"run": "s3-1", "trial": 5, "side": "control", "key": "4", "ms": [193.059]}
+{"run": "s3-1", "trial": 5, "side": "control", "key": "5", "ms": [119.448]}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0273", "ms": [74.229], "read": 6.841}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0274", "ms": [189.661], "read": 6.615}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0275", "ms": [66.865], "read": 5.434}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0276", "ms": [173.248], "read": 5.409}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0277", "ms": [81.494], "read": 6.153}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0278", "ms": [81.168], "read": 6.731}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0279", "ms": [77.189], "read": 6.56}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0280", "ms": [76.592], "read": 9.177}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0281", "ms": [67.957], "read": 5.811}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0282", "ms": [101.707], "read": 6.197}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0283", "ms": [69.728], "read": 6.808}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0284", "ms": [73.314], "read": 6.834}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0285", "ms": [197.369], "read": 6.165}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0286", "ms": [156.693], "read": 7.141}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0287", "ms": [142.615], "read": 60.732}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0288", "ms": [200.455], "read": 5.918}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0289", "ms": [107.187], "read": 7.1}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0290", "ms": [87.936], "read": 8.372}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0291", "ms": [95.644], "read": 6.727}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0292", "ms": [80.162], "read": 6.016}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0273", "ms": [229.762], "read": 2.725}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0274", "ms": [64.774], "read": 3.247}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0275", "ms": [89.481], "read": 6.659}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0276", "ms": [73.639], "read": 7.154}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0277", "ms": [92.498], "read": 7.239}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0278", "ms": [72.291], "read": 2.589}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0279", "ms": [133.98], "read": 3.214}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0280", "ms": [60.827], "read": 5.059}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0281", "ms": [147.382], "read": 7.091}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0282", "ms": [73.666], "read": 6.219}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0283", "ms": [68.363], "read": 7.267}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0284", "ms": [111.926], "read": 7.755}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0285", "ms": [75.535], "read": 6.205}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0286", "ms": [74.908], "read": 6.638}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0287", "ms": [82.859], "read": 7.243}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0288", "ms": [93.163], "read": 5.328}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0289", "ms": [163.29], "read": 7.487}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0290", "ms": [80.538], "read": 7.405}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0291", "ms": [71.446], "read": 7.727}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0292", "ms": [74.837], "read": 7.941}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0273", "ms": [170.804], "read": 7.147}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0274", "ms": [152.506], "read": 6.491}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0275", "ms": [77.183], "read": 8.244}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0276", "ms": [80.409], "read": 7.224}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0277", "ms": [106.091], "read": 8.321}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0278", "ms": [165.323], "read": 7.424}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0279", "ms": [74.871], "read": 7.129}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0280", "ms": [71.347], "read": 7.643}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0281", "ms": [102.689], "read": 6.971}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0282", "ms": [90.622], "read": 6.121}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0283", "ms": [147.086], "read": 44.383}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0284", "ms": [70.596], "read": 5.807}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0285", "ms": [80.19], "read": 7.054}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0286", "ms": [84.504], "read": 5.876}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0287", "ms": [84.526], "read": 6.86}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0288", "ms": [274.219], "read": 7.29}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0289", "ms": [80.589], "read": 5.306}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0290", "ms": [80.871], "read": 8.237}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0291", "ms": [76.294], "read": 6.395}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0292", "ms": [117.179], "read": 6.992}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0293", "ms": [310.33, 236.003, 309.315, 309.525, 309.295, 235.978, 235.603, 310.381], "read": 6.874}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0293", "ms": [198.972, 199.074, 80.512, 198.99, 198.389, 199.485, 197.784, 199.83], "read": 6.496}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0293", "ms": [74.077, 75.008, 74.393, 141.268, 74.084, 74.751, 141.371, 142.184], "read": 6.182}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0301", "ms": [364.211, 76.926, 364.035, 365.254, 364.712, 364.63, 363.756, 364.768], "read": 6.237}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0301", "ms": [174.206, 173.747, 364.311, 363.864, 173.529, 363.971, 363.25, 363.814], "read": 6.594}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0301", "ms": [277.512, 278.351, 277.772, 277.608, 278.365, 278.745, 278.409, 278.309], "read": 6.116}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0309", "ms": [160.958, 67.746, 159.652, 160.114, 160.759, 159.627, 160.226, 160.68], "read": 6.233}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0309", "ms": [210.626, 210.752, 210.232, 210.534, 209.375, 209.395, 72.661, 209.99], "read": 8.857}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0309", "ms": [88.972, 161.805, 87.911, 162.422, 88.075, 88.572, 162.164, 88.835], "read": 7.007}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0317", "ms": [82.353, 233.101, 235.638, 236.41, 236.319, 234.213, 235.419, 236.544], "read": 6.787}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0317", "ms": [220.085, 220.222, 220.828, 147.149, 221.383, 220.867, 220.101, 221.986], "read": 6.251}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0317", "ms": [390.22, 388.202, 389.284, 389.633, 388.968, 388.574, 389.66, 389.736], "read": 7.379}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0325", "ms": [181.052, 181.28, 181.031, 179.955, 181.246, 179.588, 179.925, 96.114], "read": 5.825}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0325", "ms": [149.629, 82.812, 149.726, 150.167, 150.114, 149.942, 149.037, 150.001], "read": 3.002}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0325", "ms": [72.176, 71.1, 71.421, 71.773, 71.911, 71.245, 71.245, 72.309], "read": 2.934}
+{"run": "s3-1", "trial": 5, "side": "current", "key": "0333", "ms": [431.485, 432.041, 431.329, 430.654, 431.061, 154.768, 431.463, 432.067], "read": 6.538}
+{"run": "s3-1", "trial": 5, "side": "larger", "key": "0333", "ms": [336.788, 335.823, 335.284, 175.539, 336.161, 335.446, 336.629, 336.009], "read": 6.398}
+{"run": "s3-1", "trial": 5, "side": "grouped", "key": "0333", "ms": [93.148, 92.791, 266.652, 92.467, 266.551, 93.375, 266.868, 94.171], "read": 6.58}
+{"run": "s3-2", "trial": 0, "side": "grouped", "key": "0000", "ms": [375.174], "read": 1.668}
+{"run": "s3-2", "trial": 0, "side": "current", "key": "0000", "ms": [93.766], "read": 4.774}
+{"run": "s3-2", "trial": 1, "side": "control", "key": "0", "ms": [121.571]}
+{"run": "s3-2", "trial": 1, "side": "control", "key": "1", "ms": [161.841]}
+{"run": "s3-2", "trial": 1, "side": "control", "key": "2", "ms": [126.531]}
+{"run": "s3-2", "trial": 1, "side": "control", "key": "3", "ms": [123.452]}
+{"run": "s3-2", "trial": 1, "side": "control", "key": "4", "ms": [119.942]}
+{"run": "s3-2", "trial": 1, "side": "control", "key": "5", "ms": [209.086]}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0001", "ms": [193.507], "read": 1.821}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0002", "ms": [256.113], "read": 1.659}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0003", "ms": [98.499], "read": 1.657}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0004", "ms": [109.959], "read": 1.824}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0005", "ms": [60.719], "read": 1.757}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0006", "ms": [60.204], "read": 3.971}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0007", "ms": [139.909], "read": 6.117}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0008", "ms": [61.011], "read": 4.031}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0009", "ms": [64.648], "read": 4.648}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0010", "ms": [65.098], "read": 4.406}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0011", "ms": [61.263], "read": 5.542}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0012", "ms": [63.146], "read": 4.467}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0013", "ms": [60.509], "read": 4.54}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0014", "ms": [111.868], "read": 5.972}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0015", "ms": [212.126], "read": 5.209}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0016", "ms": [62.752], "read": 4.783}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0017", "ms": [58.816], "read": 4.892}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0018", "ms": [61.187], "read": 4.942}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0019", "ms": [103.896], "read": 5.162}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0020", "ms": [61.366], "read": 4.588}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0001", "ms": [141.829], "read": 5.692}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0002", "ms": [95.06], "read": 5.146}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0003", "ms": [93.316], "read": 4.389}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0004", "ms": [149.444], "read": 4.703}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0005", "ms": [53.069], "read": 6.268}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0006", "ms": [51.773], "read": 4.669}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0007", "ms": [55.515], "read": 4.947}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0008", "ms": [52.404], "read": 5.026}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0009", "ms": [52.18], "read": 4.201}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0010", "ms": [55.044], "read": 4.718}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0011", "ms": [127.354], "read": 7.581}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0012", "ms": [52.237], "read": 4.806}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0013", "ms": [53.688], "read": 4.991}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0014", "ms": [100.048], "read": 5.233}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0015", "ms": [187.384], "read": 5.263}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0016", "ms": [100.6], "read": 5.204}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0017", "ms": [52.92], "read": 4.657}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0018", "ms": [53.509], "read": 4.786}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0019", "ms": [105.246], "read": 6.3}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0020", "ms": [52.367], "read": 5.58}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0021", "ms": [66.751, 66.542, 67.191, 230.373, 230.519, 66.677, 231.324, 231.638], "read": 4.753}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0021", "ms": [55.56, 193.394, 194.421, 192.709, 194.252, 192.973, 193.163, 194.465], "read": 3.962}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0029", "ms": [175.634, 174.902, 314.814, 315.268, 314.899, 175.706, 314.446, 176.236], "read": 4.694}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0029", "ms": [245.246, 243.06, 244.607, 243.942, 243.671, 81.832, 243.887, 245.55], "read": 7.744}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0037", "ms": [367.109, 366.393, 95.116, 95.58, 95.061, 95.782, 365.565, 366.685], "read": 5.545}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0037", "ms": [132.354, 132.699, 131.673, 133.54, 132.477, 133.24, 132.202, 54.379], "read": 4.169}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0045", "ms": [406.875, 406.341, 325.658, 406.544, 406.199, 325.107, 325.49, 326.362], "read": 3.884}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0045", "ms": [168.277, 431.413, 432.137, 167.233, 432.356, 432.081, 430.977, 432.221], "read": 5.929}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0053", "ms": [78.542, 157.851, 77.693, 77.798, 77.966, 77.908, 77.721, 158.502], "read": 5.791}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0053", "ms": [201.802, 201.692, 200.839, 201.642, 200.681, 199.925, 90.338, 201.257], "read": 4.563}
+{"run": "s3-2", "trial": 1, "side": "grouped", "key": "0061", "ms": [271.718, 270.914, 356.124, 271.524, 356.154, 271.876, 271.802, 271.551], "read": 5.415}
+{"run": "s3-2", "trial": 1, "side": "current", "key": "0061", "ms": [345.817, 345.006, 345.722, 345.602, 346.233, 344.547, 344.2, 141.074], "read": 5.748}
+{"run": "s3-2", "trial": 2, "side": "control", "key": "0", "ms": [125.134]}
+{"run": "s3-2", "trial": 2, "side": "control", "key": "1", "ms": [123.313]}
+{"run": "s3-2", "trial": 2, "side": "control", "key": "2", "ms": [174.137]}
+{"run": "s3-2", "trial": 2, "side": "control", "key": "3", "ms": [122.999]}
+{"run": "s3-2", "trial": 2, "side": "control", "key": "4", "ms": [125.88]}
+{"run": "s3-2", "trial": 2, "side": "control", "key": "5", "ms": [121.251]}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0069", "ms": [184.557], "read": 6.077}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0070", "ms": [51.593], "read": 6.074}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0071", "ms": [52.694], "read": 4.738}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0072", "ms": [52.254], "read": 5.357}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0073", "ms": [62.582], "read": 8.049}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0074", "ms": [54.909], "read": 5.212}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0075", "ms": [194.627], "read": 6.628}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0076", "ms": [91.317], "read": 4.113}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0077", "ms": [72.652], "read": 4.056}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0078", "ms": [93.941], "read": 4.761}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0079", "ms": [83.23], "read": 4.579}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0080", "ms": [156.783], "read": 5.986}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0081", "ms": [74.809], "read": 5.751}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0082", "ms": [64.844], "read": 4.877}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0083", "ms": [112.381], "read": 4.925}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0084", "ms": [236.944], "read": 4.739}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0085", "ms": [51.694], "read": 5.952}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0086", "ms": [53.553], "read": 5.543}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0087", "ms": [91.174], "read": 5.21}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0088", "ms": [95.57], "read": 5.387}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0069", "ms": [250.79], "read": 4.6}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0070", "ms": [77.198], "read": 5.307}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0071", "ms": [82.479], "read": 5.138}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0072", "ms": [94.111], "read": 4.919}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0073", "ms": [148.236], "read": 5.445}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0074", "ms": [75.225], "read": 3.985}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0075", "ms": [82.812], "read": 3.908}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0076", "ms": [107.733], "read": 5.51}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0077", "ms": [89.645], "read": 6.154}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0078", "ms": [141.922], "read": 6.049}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0079", "ms": [132.655], "read": 6.051}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0080", "ms": [76.587], "read": 3.56}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0081", "ms": [195.427], "read": 5.697}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0082", "ms": [141.898], "read": 4.968}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0083", "ms": [60.143], "read": 5.683}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0084", "ms": [61.243], "read": 5.498}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0085", "ms": [88.093], "read": 5.045}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0086", "ms": [86.687], "read": 5.894}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0087", "ms": [156.972], "read": 4.576}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0088", "ms": [101.423], "read": 5.437}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0089", "ms": [215.448, 215.281, 136.202, 136.268, 214.737, 214.041, 213.809, 214.958], "read": 5.457}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0089", "ms": [187.617, 188.582, 186.361, 186.923, 188.372, 187.417, 187.319, 187.254], "read": 5.285}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0097", "ms": [275.592, 274.422, 274.183, 274.917, 274.34, 274.587, 86.574, 274.896], "read": 5.055}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0097", "ms": [233.935, 305.482, 305.543, 233.373, 233.195, 305.154, 305.602, 233.615], "read": 5.468}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0105", "ms": [191.709, 116.114, 191.89, 191.916, 116.22, 116.155, 192.238, 192.174], "read": 6.153}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0105", "ms": [72.266, 72.079, 71.333, 147.881, 147.872, 71.566, 148.333, 148.99], "read": 6.27}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0113", "ms": [403.936, 403.127, 205.932, 403.712, 402.967, 402.38, 206.127, 403.484], "read": 5.444}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0113", "ms": [285.915, 356.586, 356.153, 286.239, 286.391, 286.096, 356.303, 356.897], "read": 5.888}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0121", "ms": [254.833, 255.426, 87.079, 254.386, 254.23, 254.793, 253.768, 255.431], "read": 5.514}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0121", "ms": [170.228, 297.095, 297.942, 169.575, 169.235, 169.274, 297.603, 297.814], "read": 56.434}
+{"run": "s3-2", "trial": 2, "side": "current", "key": "0129", "ms": [306.793, 306.849, 306.866, 307.534, 86.38, 307.239, 306.415, 308.47], "read": 5.333}
+{"run": "s3-2", "trial": 2, "side": "grouped", "key": "0129", "ms": [284.849, 202.326, 285.144, 284.215, 284.375, 201.478, 201.108, 201.96], "read": 7.547}
+{"run": "s3-2", "trial": 3, "side": "control", "key": "0", "ms": [176.574]}
+{"run": "s3-2", "trial": 3, "side": "control", "key": "1", "ms": [151.142]}
+{"run": "s3-2", "trial": 3, "side": "control", "key": "2", "ms": [142.646]}
+{"run": "s3-2", "trial": 3, "side": "control", "key": "3", "ms": [121.324]}
+{"run": "s3-2", "trial": 3, "side": "control", "key": "4", "ms": [169.241]}
+{"run": "s3-2", "trial": 3, "side": "control", "key": "5", "ms": [121.686]}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0137", "ms": [86.006], "read": 6.281}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0138", "ms": [89.218], "read": 5.681}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0139", "ms": [156.577], "read": 5.72}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0140", "ms": [196.452], "read": 5.919}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0141", "ms": [81.7], "read": 6.441}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0142", "ms": [167.82], "read": 6.1}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0143", "ms": [102.432], "read": 5.965}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0144", "ms": [79.668], "read": 6.431}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0145", "ms": [85.949], "read": 6.238}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0146", "ms": [78.72], "read": 6.445}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0147", "ms": [283.799], "read": 5.504}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0148", "ms": [97.809], "read": 4.818}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0149", "ms": [96.87], "read": 5.419}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0150", "ms": [81.564], "read": 5.984}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0151", "ms": [169.266], "read": 5.709}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0152", "ms": [74.121], "read": 6.208}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0153", "ms": [74.942], "read": 5.794}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0154", "ms": [88.926], "read": 5.102}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0155", "ms": [88.878], "read": 6.418}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0156", "ms": [146.917], "read": 6.395}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0137", "ms": [174.866], "read": 6.069}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0138", "ms": [107.648], "read": 5.055}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0139", "ms": [65.28], "read": 5.888}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0140", "ms": [167.282], "read": 6.885}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0141", "ms": [77.53], "read": 4.528}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0142", "ms": [76.837], "read": 8.045}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0143", "ms": [82.272], "read": 5.311}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0144", "ms": [71.625], "read": 2.577}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0145", "ms": [109.509], "read": 2.532}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0146", "ms": [82.494], "read": 1.948}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0147", "ms": [82.845], "read": 2.639}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0148", "ms": [69.92], "read": 5.03}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0149", "ms": [96.155], "read": 4.957}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0150", "ms": [72.162], "read": 6.283}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0151", "ms": [164.952], "read": 6.481}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0152", "ms": [186.154], "read": 8.739}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0153", "ms": [76.798], "read": 5.534}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0154", "ms": [63.55], "read": 5.938}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0155", "ms": [101.954], "read": 5.173}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0156", "ms": [101.448], "read": 5.659}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0157", "ms": [413.157, 413.384, 412.935, 413.224, 412.489, 412.058, 411.846, 413.757], "read": 4.856}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0157", "ms": [120.332, 188.777, 188.931, 188.681, 188.003, 188.869, 188.278, 120.581], "read": 4.555}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0165", "ms": [90.255, 206.191, 205.554, 206.142, 89.589, 89.136, 88.873, 89.299], "read": 6.386}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0165", "ms": [311.584, 311.608, 311.119, 311.588, 104.565, 310.981, 311.3, 310.524], "read": 5.566}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0173", "ms": [90.132, 354.396, 353.916, 354.078, 89.408, 89.911, 89.827, 89.82], "read": 5.634}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0173", "ms": [140.507, 140.366, 139.348, 141.381, 141.006, 140.903, 74.308, 139.999], "read": 5.683}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0181", "ms": [83.21, 83.24, 83.314, 82.263, 173.084, 171.848, 83.778, 172.994], "read": 5.371}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0181", "ms": [333.729, 334.71, 138.706, 333.671, 334.91, 333.545, 334.313, 335.069], "read": 5.348}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0189", "ms": [325.524, 76.488, 325.541, 76.535, 324.816, 325.861, 75.83, 77.102], "read": 6.014}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0189", "ms": [167.325, 166.355, 82.593, 166.594, 166.218, 167.751, 167.368, 168.206], "read": 6.192}
+{"run": "s3-2", "trial": 3, "side": "grouped", "key": "0197", "ms": [87.64, 88.745, 87.38, 88.531, 160.917, 88.747, 161.223, 162.252], "read": 5.608}
+{"run": "s3-2", "trial": 3, "side": "current", "key": "0197", "ms": [424.428, 421.702, 246.674, 423.604, 246.821, 247.783, 423.575, 424.454], "read": 5.829}
+{"run": "s3-2", "trial": 4, "side": "control", "key": "0", "ms": [123.739]}
+{"run": "s3-2", "trial": 4, "side": "control", "key": "1", "ms": [303.35]}
+{"run": "s3-2", "trial": 4, "side": "control", "key": "2", "ms": [120.535]}
+{"run": "s3-2", "trial": 4, "side": "control", "key": "3", "ms": [123.988]}
+{"run": "s3-2", "trial": 4, "side": "control", "key": "4", "ms": [175.12]}
+{"run": "s3-2", "trial": 4, "side": "control", "key": "5", "ms": [149.583]}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0205", "ms": [73.087], "read": 7.077}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0206", "ms": [171.483], "read": 5.832}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0207", "ms": [75.349], "read": 5.71}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0208", "ms": [76.754], "read": 5.678}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0209", "ms": [73.343], "read": 6.779}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0210", "ms": [63.222], "read": 5.744}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0211", "ms": [93.254], "read": 5.724}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0212", "ms": [105.491], "read": 6.014}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0213", "ms": [79.827], "read": 5.825}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0214", "ms": [84.617], "read": 6.374}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0215", "ms": [94.708], "read": 6.05}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0216", "ms": [121.68], "read": 6.502}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0217", "ms": [113.377], "read": 6.63}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0218", "ms": [76.226], "read": 6.021}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0219", "ms": [74.858], "read": 5.205}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0220", "ms": [187.781], "read": 9.321}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0221", "ms": [158.227], "read": 6.368}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0222", "ms": [98.287], "read": 5.973}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0223", "ms": [79.698], "read": 7.267}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0224", "ms": [85.434], "read": 6.862}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0205", "ms": [233.691], "read": 6.452}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0206", "ms": [77.523], "read": 7.155}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0207", "ms": [89.694], "read": 6.03}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0208", "ms": [82.561], "read": 4.696}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0209", "ms": [79.325], "read": 6.435}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0210", "ms": [160.652], "read": 5.919}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0211", "ms": [203.575], "read": 6.278}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0212", "ms": [83.997], "read": 4.94}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0213", "ms": [81.095], "read": 5.799}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0214", "ms": [133.015], "read": 5.065}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0215", "ms": [75.543], "read": 5.069}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0216", "ms": [88.596], "read": 6.579}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0217", "ms": [70.865], "read": 5.573}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0218", "ms": [83.689], "read": 6.377}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0219", "ms": [79.476], "read": 4.93}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0220", "ms": [173.614], "read": 6.221}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0221", "ms": [67.224], "read": 6.743}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0222", "ms": [90.206], "read": 6.921}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0223", "ms": [85.975], "read": 6.57}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0224", "ms": [81.012], "read": 6.565}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0225", "ms": [353.272, 352.623, 353.186, 352.283, 245.742, 351.571, 351.886, 246.413], "read": 5.986}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0225", "ms": [312.391, 313.167, 313.311, 393.836, 313.63, 311.716, 313.002, 312.647], "read": 6.816}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0233", "ms": [75.036, 265.071, 263.256, 264.707, 264.702, 265.336, 263.594, 265.827], "read": 5.54}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0233", "ms": [269.927, 213.269, 213.843, 213.703, 269.304, 269.158, 269.757, 214.645], "read": 6.462}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0241", "ms": [141.303, 142.593, 142.514, 142.307, 142.264, 141.42, 71.144, 142.446], "read": 6.244}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0241", "ms": [190.968, 192.044, 361.095, 361.158, 360.943, 191.416, 191.385, 361.395], "read": 2.698}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0249", "ms": [394.074, 112.236, 394.574, 393.641, 394.401, 112.156, 394.066, 112.58], "read": 6.618}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0249", "ms": [90.129, 90.624, 90.433, 89.818, 167.716, 166.267, 90.277, 91.207], "read": 5.987}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0257", "ms": [163.785, 162.598, 162.026, 163.235, 162.749, 162.916, 163.108, 90.756], "read": 6.915}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0257", "ms": [119.655, 120.147, 417.453, 119.97, 417.973, 119.224, 417.418, 417.996], "read": 6.301}
+{"run": "s3-2", "trial": 4, "side": "current", "key": "0265", "ms": [88.987, 315.832, 317.092, 316.776, 316.41, 315.881, 315.7, 317.156], "read": 6.225}
+{"run": "s3-2", "trial": 4, "side": "grouped", "key": "0265", "ms": [224.418, 304.598, 304.078, 223.782, 303.893, 305.046, 223.869, 305.229], "read": 6.586}
+{"run": "s3-2", "trial": 5, "side": "control", "key": "0", "ms": [160.295]}
+{"run": "s3-2", "trial": 5, "side": "control", "key": "1", "ms": [120.511]}
+{"run": "s3-2", "trial": 5, "side": "control", "key": "2", "ms": [131.593]}
+{"run": "s3-2", "trial": 5, "side": "control", "key": "3", "ms": [117.486]}
+{"run": "s3-2", "trial": 5, "side": "control", "key": "4", "ms": [157.491]}
+{"run": "s3-2", "trial": 5, "side": "control", "key": "5", "ms": [120.753]}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0273", "ms": [82.178], "read": 6.178}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0274", "ms": [77.463], "read": 6.825}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0275", "ms": [107.232], "read": 5.787}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0276", "ms": [74.743], "read": 6.032}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0277", "ms": [74.882], "read": 6.506}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0278", "ms": [91.239], "read": 6.231}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0279", "ms": [259.989], "read": 7.276}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0280", "ms": [116.535], "read": 7.645}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0281", "ms": [100.582], "read": 3.342}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0282", "ms": [85.153], "read": 6.807}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0283", "ms": [93.496], "read": 7.083}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0284", "ms": [158.989], "read": 6.447}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0285", "ms": [76.214], "read": 6.702}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0286", "ms": [71.732], "read": 7.236}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0287", "ms": [79.347], "read": 5.528}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0288", "ms": [202.821], "read": 7.336}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0289", "ms": [92.592], "read": 6.544}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0290", "ms": [70.617], "read": 4.056}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0291", "ms": [74.447], "read": 6.778}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0292", "ms": [94.188], "read": 5.822}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0273", "ms": [274.462], "read": 9.223}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0274", "ms": [71.824], "read": 7.466}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0275", "ms": [65.163], "read": 5.026}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0276", "ms": [87.325], "read": 5.324}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0277", "ms": [67.401], "read": 4.013}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0278", "ms": [163.041], "read": 6.471}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0279", "ms": [81.367], "read": 7.142}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0280", "ms": [93.219], "read": 6.254}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0281", "ms": [70.495], "read": 2.275}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0282", "ms": [75.133], "read": 7.546}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0283", "ms": [101.961], "read": 7.019}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0284", "ms": [97.538], "read": 6.467}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0285", "ms": [272.234], "read": 5.34}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0286", "ms": [134.419], "read": 7.262}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0287", "ms": [71.216], "read": 6.691}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0288", "ms": [185.363], "read": 7.314}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0289", "ms": [88.175], "read": 5.998}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0290", "ms": [151.038], "read": 9.022}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0291", "ms": [78.845], "read": 6.61}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0292", "ms": [71.939], "read": 6.582}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0293", "ms": [482.147, 482.846, 482.71, 481.445, 482.293, 482.543, 481.489, 483.277], "read": 6.115}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0293", "ms": [78.049, 151.226, 152.108, 150.861, 152.272, 150.787, 151.382, 151.559], "read": 6.489}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0301", "ms": [77.315, 76.205, 223.302, 222.924, 223.107, 222.98, 77.068, 76.933], "read": 7.345}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0301", "ms": [276.536, 276.974, 277.234, 276.098, 276.775, 277.226, 276.993, 91.213], "read": 2.133}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0309", "ms": [368.941, 368.598, 368.474, 368.762, 368.531, 368.322, 368.284, 368.697], "read": 2.126}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0309", "ms": [69.956, 167.458, 167.429, 167.321, 167.479, 167.685, 167.649, 167.945], "read": 2.306}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0317", "ms": [87.768, 87.93, 87.393, 87.356, 87.116, 87.782, 87.563, 87.636], "read": 2.632}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0317", "ms": [247.023, 247.191, 246.966, 246.894, 246.924, 247.136, 247.007, 120.639], "read": 2.046}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0325", "ms": [264.825, 264.718, 264.617, 264.546, 264.232, 263.96, 264.38, 265.086], "read": 3.323}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0325", "ms": [205.546, 205.567, 204.873, 205.104, 204.294, 204.564, 204.518, 124.926], "read": 2.073}
+{"run": "s3-2", "trial": 5, "side": "grouped", "key": "0333", "ms": [76.409, 76.753, 77.276, 77.016, 76.35, 76.606, 77.21, 77.388], "read": 3.56}
+{"run": "s3-2", "trial": 5, "side": "current", "key": "0333", "ms": [448.703, 448.715, 447.496, 263.063, 263.291, 263.243, 448.267, 448.122], "read": 5.45}
+{"run": "s3-3", "trial": 0, "side": "current", "key": "0000", "ms": [119.604], "read": 4.23}
+{"run": "s3-3", "trial": 0, "side": "window10", "key": "0000", "ms": [178.535], "read": 4.733}
+{"run": "s3-3", "trial": 1, "side": "control", "key": "0", "ms": [103.586]}
+{"run": "s3-3", "trial": 1, "side": "control", "key": "1", "ms": [100.925]}
+{"run": "s3-3", "trial": 1, "side": "control", "key": "2", "ms": [174.512]}
+{"run": "s3-3", "trial": 1, "side": "control", "key": "3", "ms": [104.206]}
+{"run": "s3-3", "trial": 1, "side": "control", "key": "4", "ms": [202.534]}
+{"run": "s3-3", "trial": 1, "side": "control", "key": "5", "ms": [162.622]}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0001", "ms": [417.57], "read": 6.301}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0002", "ms": [97.699], "read": 5.763}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0003", "ms": [211.958], "read": 5.021}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0004", "ms": [146.965], "read": 5.406}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0005", "ms": [59.156], "read": 5.901}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0006", "ms": [59.979], "read": 5.216}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0007", "ms": [56.732], "read": 4.286}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0008", "ms": [56.125], "read": 3.864}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0009", "ms": [54.943], "read": 1.644}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0010", "ms": [56.081], "read": 4.33}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0011", "ms": [147.552], "read": 5.583}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0012", "ms": [57.799], "read": 5.632}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0013", "ms": [58.806], "read": 4.195}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0014", "ms": [154.042], "read": 5.118}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0015", "ms": [279.961], "read": 5.46}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0016", "ms": [64.09], "read": 5.392}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0017", "ms": [56.805], "read": 5.283}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0018", "ms": [65.604], "read": 5.436}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0019", "ms": [57.139], "read": 4.896}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0020", "ms": [55.178], "read": 5.052}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0001", "ms": [242.051], "read": 4.55}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0002", "ms": [117.846], "read": 5.377}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0003", "ms": [118.552], "read": 4.593}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0004", "ms": [176.599], "read": 4.925}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0005", "ms": [67.842], "read": 4.395}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0006", "ms": [179.837], "read": 3.083}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0007", "ms": [119.623], "read": 6.339}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0008", "ms": [138.825], "read": 4.479}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0009", "ms": [69.365], "read": 4.952}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0010", "ms": [70.024], "read": 5.004}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0011", "ms": [177.01], "read": 4.736}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0012", "ms": [69.053], "read": 5.784}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0013", "ms": [178.744], "read": 5.356}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0014", "ms": [69.612], "read": 5.361}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0015", "ms": [427.081], "read": 4.535}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0016", "ms": [66.66], "read": 5.145}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0017", "ms": [74.155], "read": 4.968}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0018", "ms": [66.565], "read": 4.618}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0019", "ms": [69.323], "read": 4.841}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0020", "ms": [66.225], "read": 4.644}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0021", "ms": [239.316, 239.23, 240.174, 240.013, 238.506, 239.478, 239.43, 198.575], "read": 4.881}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0021", "ms": [91.007, 91.177, 90.06, 91.347, 90.7, 90.392, 89.866, 91.177], "read": 3.19}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0029", "ms": [376.035, 375.759, 375.185, 375.62, 374.64, 376.307, 375.581, 119.857], "read": 4.528}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0029", "ms": [272.485, 271.974, 272.821, 273.285, 273.177, 272.823, 272.963, 274.167], "read": 4.895}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0037", "ms": [212.712, 213.245, 213.921, 213.413, 213.516, 212.801, 212.35, 142.034], "read": 4.82}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0037", "ms": [96.525, 96.807, 96.145, 97.232, 96.82, 96.166, 95.401, 96.436], "read": 4.204}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0045", "ms": [388.905, 388.244, 387.782, 389.047, 388.851, 143.755, 388.376, 388.963], "read": 4.696}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0045", "ms": [215.343, 215.901, 215.971, 215.004, 214.67, 214.148, 214.844, 214.941], "read": 4.608}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0053", "ms": [249.665, 249.766, 249.643, 249.94, 249.715, 249.591, 112.608, 248.981], "read": 5.385}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0053", "ms": [114.652, 114.93, 114.441, 113.94, 115.539, 113.871, 114.553, 115.669], "read": 5.93}
+{"run": "s3-3", "trial": 1, "side": "current", "key": "0061", "ms": [252.222, 251.847, 252.696, 253.378, 81.198, 252.769, 252.758, 253.819], "read": 5.555}
+{"run": "s3-3", "trial": 1, "side": "window10", "key": "0061", "ms": [386.789, 385.104, 386.924, 385.159, 386.351, 385.771, 386.639, 386.42], "read": 5.127}
+{"run": "s3-3", "trial": 2, "side": "control", "key": "0", "ms": [260.972]}
+{"run": "s3-3", "trial": 2, "side": "control", "key": "1", "ms": [103.511]}
+{"run": "s3-3", "trial": 2, "side": "control", "key": "2", "ms": [101.665]}
+{"run": "s3-3", "trial": 2, "side": "control", "key": "3", "ms": [100.624]}
+{"run": "s3-3", "trial": 2, "side": "control", "key": "4", "ms": [102.779]}
+{"run": "s3-3", "trial": 2, "side": "control", "key": "5", "ms": [166.825]}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0069", "ms": [120.764], "read": 5.443}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0070", "ms": [98.675], "read": 4.35}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0071", "ms": [186.343], "read": 5.16}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0072", "ms": [67.471], "read": 5.684}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0073", "ms": [71.174], "read": 4.111}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0074", "ms": [68.427], "read": 4.052}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0075", "ms": [114.878], "read": 5.958}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0076", "ms": [81.692], "read": 4.689}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0077", "ms": [169.171], "read": 4.982}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0078", "ms": [85.636], "read": 4.68}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0079", "ms": [87.15], "read": 5.665}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0080", "ms": [105.887], "read": 6.401}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0081", "ms": [147.494], "read": 5.251}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0082", "ms": [98.42], "read": 6.069}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0083", "ms": [120.538], "read": 5.1}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0084", "ms": [288.636], "read": 6.337}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0085", "ms": [69.566], "read": 5.219}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0086", "ms": [67.275], "read": 4.753}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0087", "ms": [87.33], "read": 6.011}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0088", "ms": [93.084], "read": 5.206}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0069", "ms": [235.987], "read": 4.732}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0070", "ms": [52.568], "read": 4.999}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0071", "ms": [56.561], "read": 5.721}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0072", "ms": [56.668], "read": 5.935}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0073", "ms": [64.203], "read": 5.222}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0074", "ms": [57.222], "read": 5.914}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0075", "ms": [145.698], "read": 8.528}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0076", "ms": [84.542], "read": 5.291}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0077", "ms": [82.544], "read": 6.586}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0078", "ms": [121.133], "read": 2.232}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0079", "ms": [83.273], "read": 2.04}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0080", "ms": [126.2], "read": 2.72}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0081", "ms": [77.737], "read": 4.176}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0082", "ms": [81.481], "read": 6.301}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0083", "ms": [88.035], "read": 5.732}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0084", "ms": [257.735], "read": 6.457}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0085", "ms": [55.831], "read": 4.187}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0086", "ms": [52.327], "read": 4.215}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0087", "ms": [73.316], "read": 6.166}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0088", "ms": [81.687], "read": 5.353}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0089", "ms": [233.052, 231.054, 232.642, 231.392, 231.983, 231.929, 231.067, 233.176], "read": 5.202}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0089", "ms": [212.57, 211.58, 211.368, 212.847, 212.24, 126.271, 212.127, 212.598], "read": 5.048}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0097", "ms": [375.484, 377.246, 376.391, 376.597, 375.813, 376.617, 376.955, 377.638], "read": 5.44}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0097", "ms": [436.624, 437.274, 437.875, 165.981, 436.886, 436.491, 437.325, 437.561], "read": 5.532}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0105", "ms": [141.971, 141.368, 142.536, 141.077, 142.519, 142.214, 141.554, 143.045], "read": 6.902}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0105", "ms": [177.738, 176.856, 176.194, 176.747, 102.886, 175.307, 177.547, 176.844], "read": 5.59}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0113", "ms": [273.063, 273.261, 272.795, 272.04, 273.173, 273.194, 272.248, 273.349], "read": 5.673}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0113", "ms": [295.944, 95.8, 295.779, 296.274, 296.767, 294.883, 296.743, 297.308], "read": 5.376}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0121", "ms": [116.921, 115.819, 116.215, 116.153, 116.546, 115.727, 115.304, 117.32], "read": 2.01}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0121", "ms": [72.161, 143.61, 143.388, 143.342, 142.831, 143.268, 142.803, 143.571], "read": 6.368}
+{"run": "s3-3", "trial": 2, "side": "window10", "key": "0129", "ms": [370.361, 368.397, 369.066, 369.992, 369.077, 369.647, 368.05, 370.674], "read": 5.124}
+{"run": "s3-3", "trial": 2, "side": "current", "key": "0129", "ms": [388.447, 389.257, 388.557, 389.032, 389.059, 388.439, 389.233, 71.602], "read": 5.994}
+{"run": "s3-3", "trial": 3, "side": "control", "key": "0", "ms": [169.682]}
+{"run": "s3-3", "trial": 3, "side": "control", "key": "1", "ms": [105.416]}
+{"run": "s3-3", "trial": 3, "side": "control", "key": "2", "ms": [121.385]}
+{"run": "s3-3", "trial": 3, "side": "control", "key": "3", "ms": [98.122]}
+{"run": "s3-3", "trial": 3, "side": "control", "key": "4", "ms": [148.636]}
+{"run": "s3-3", "trial": 3, "side": "control", "key": "5", "ms": [104.461]}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0137", "ms": [67.629], "read": 5.836}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0138", "ms": [101.143], "read": 5.604}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0139", "ms": [72.861], "read": 5.891}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0140", "ms": [107.882], "read": 5.625}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0141", "ms": [69.68], "read": 5.509}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0142", "ms": [64.271], "read": 5.872}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0143", "ms": [79.065], "read": 5.914}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0144", "ms": [69.717], "read": 5.87}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0145", "ms": [71.933], "read": 5.678}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0146", "ms": [136.066], "read": 6.037}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0147", "ms": [107.203], "read": 4.555}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0148", "ms": [112.9], "read": 6.247}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0149", "ms": [87.166], "read": 6.22}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0150", "ms": [191.701], "read": 5.986}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0151", "ms": [77.856], "read": 6.076}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0152", "ms": [190.032], "read": 4.81}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0153", "ms": [91.341], "read": 5.425}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0154", "ms": [139.253], "read": 5.233}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0155", "ms": [74.995], "read": 6.018}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0156", "ms": [101.695], "read": 5.342}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0137", "ms": [181.515], "read": 6.533}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0138", "ms": [218.64], "read": 6.483}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0139", "ms": [102.255], "read": 6.789}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0140", "ms": [85.003], "read": 6.445}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0141", "ms": [85.376], "read": 6.833}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0142", "ms": [150.117], "read": 6.658}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0143", "ms": [90.228], "read": 7.39}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0144", "ms": [94.526], "read": 5.856}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0145", "ms": [195.714], "read": 8.171}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0146", "ms": [114.659], "read": 7.561}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0147", "ms": [92.446], "read": 6.566}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0148", "ms": [85.244], "read": 5.086}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0149", "ms": [84.418], "read": 5.056}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0150", "ms": [90.361], "read": 6.707}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0151", "ms": [140.595], "read": 5.492}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0152", "ms": [237.146], "read": 5.983}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0153", "ms": [88.185], "read": 6.158}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0154", "ms": [178.329], "read": 7.14}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0155", "ms": [192.084], "read": 5.229}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0156", "ms": [84.132], "read": 6.422}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0157", "ms": [311.801, 229.506, 311.319, 311.187, 311.123, 311.349, 229.7, 312.285], "read": 4.672}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0157", "ms": [91.182, 90.75, 91.029, 91.705, 91.81, 92.064, 91.063, 91.942], "read": 4.705}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0165", "ms": [339.337, 338.853, 76.497, 338.084, 338.51, 337.277, 338.248, 338.673], "read": 5.244}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0165", "ms": [218.265, 217.363, 217.623, 217.364, 218.034, 224.877, 216.943, 219.005], "read": 4.901}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0173", "ms": [160.517, 74.662, 161.191, 161.429, 161.692, 161.407, 160.813, 162.212], "read": 6.136}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0173", "ms": [114.574, 113.764, 114.507, 114.759, 115.177, 114.604, 113.214, 115.452], "read": 4.842}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0181", "ms": [296.592, 296.328, 297.04, 296.56, 296.725, 295.744, 295.862, 107.49], "read": 4.597}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0181", "ms": [212.929, 214.469, 212.795, 213.98, 213.715, 214.466, 213.899, 214.273], "read": 4.986}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0189", "ms": [90.097, 167.757, 167.093, 167.178, 166.5, 166.443, 166.427, 167.883], "read": 5.934}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0189", "ms": [114.895, 114.105, 114.878, 113.923, 114.16, 114.85, 113.629, 115.622], "read": 5.553}
+{"run": "s3-3", "trial": 3, "side": "current", "key": "0197", "ms": [363.703, 364.318, 363.188, 121.161, 362.505, 364.063, 363.597, 364.369], "read": 6.344}
+{"run": "s3-3", "trial": 3, "side": "window10", "key": "0197", "ms": [460.003, 460.165, 460.418, 460.007, 458.996, 459.393, 458.363, 459.452], "read": 5.738}
+{"run": "s3-3", "trial": 4, "side": "control", "key": "0", "ms": [101.709]}
+{"run": "s3-3", "trial": 4, "side": "control", "key": "1", "ms": [100.677]}
+{"run": "s3-3", "trial": 4, "side": "control", "key": "2", "ms": [101.791]}
+{"run": "s3-3", "trial": 4, "side": "control", "key": "3", "ms": [168.272]}
+{"run": "s3-3", "trial": 4, "side": "control", "key": "4", "ms": [102.159]}
+{"run": "s3-3", "trial": 4, "side": "control", "key": "5", "ms": [105.977]}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0205", "ms": [84.403], "read": 6.492}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0206", "ms": [142.913], "read": 6.146}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0207", "ms": [90.203], "read": 6.49}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0208", "ms": [127.27], "read": 6.554}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0209", "ms": [96.148], "read": 7.154}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0210", "ms": [162.885], "read": 7.5}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0211", "ms": [89.747], "read": 6.393}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0212", "ms": [121.872], "read": 8.383}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0213", "ms": [109.502], "read": 6.627}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0214", "ms": [173.622], "read": 5.559}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0215", "ms": [154.867], "read": 6.491}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0216", "ms": [97.917], "read": 6.34}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0217", "ms": [89.415], "read": 6.527}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0218", "ms": [159.431], "read": 6.725}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0219", "ms": [93.767], "read": 5.867}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0220", "ms": [214.65], "read": 6.733}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0221", "ms": [89.359], "read": 6.627}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0222", "ms": [161.96], "read": 6.634}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0223", "ms": [91.103], "read": 6.476}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0224", "ms": [82.15], "read": 6.779}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0205", "ms": [267.022], "read": 6.614}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0206", "ms": [77.222], "read": 6.384}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0207", "ms": [78.631], "read": 5.695}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0208", "ms": [90.09], "read": 6.559}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0209", "ms": [131.081], "read": 6.146}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0210", "ms": [115.453], "read": 5.837}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0211", "ms": [131.425], "read": 6.565}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0212", "ms": [81.549], "read": 5.865}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0213", "ms": [95.79], "read": 6.038}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0214", "ms": [84.566], "read": 6.123}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0215", "ms": [100.439], "read": 6.677}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0216", "ms": [74.543], "read": 5.762}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0217", "ms": [81.5], "read": 4.701}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0218", "ms": [72.59], "read": 6.43}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0219", "ms": [97.701], "read": 6.51}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0220", "ms": [252.419], "read": 6.248}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0221", "ms": [68.018], "read": 6.761}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0222", "ms": [78.648], "read": 4.867}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0223", "ms": [81.76], "read": 6.695}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0224", "ms": [80.701], "read": 5.649}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0225", "ms": [235.487, 235.387, 236.151, 235.946, 234.726, 235.483, 234.757, 236.865], "read": 7.478}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0225", "ms": [156.396, 77.512, 157.009, 155.242, 156.403, 157.008, 156.538, 157.67], "read": 2.29}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0233", "ms": [261.872, 260.52, 261.293, 261.982, 260.859, 260.662, 261.873, 261.183], "read": 5.666}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0233", "ms": [276.294, 274.76, 275.817, 276.228, 276.108, 274.732, 82.58, 276.953], "read": 5.381}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0241", "ms": [78.602, 76.638, 76.825, 77.733, 77.381, 78.101, 77.888, 77.8], "read": 6.272}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0241", "ms": [244.322, 243.148, 172.189, 244.357, 243.867, 244.067, 243.114, 244.642], "read": 3.489}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0249", "ms": [215.21, 215.178, 214.399, 215.428, 216.217, 215.904, 215.092, 216.007], "read": 5.295}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0249", "ms": [146.75, 338.4, 337.712, 337.897, 339.112, 339.011, 337.924, 339.663], "read": 5.75}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0257", "ms": [80.111, 79.581, 80.037, 80.126, 80.623, 79.889, 79.469, 80.637], "read": 5.526}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0257", "ms": [238.725, 238.707, 238.095, 238.629, 237.857, 238.595, 62.585, 239.756], "read": 5.989}
+{"run": "s3-3", "trial": 4, "side": "window10", "key": "0265", "ms": [159.1, 160.019, 159.359, 159.859, 159.577, 158.686, 159.617, 159.674], "read": 3.522}
+{"run": "s3-3", "trial": 4, "side": "current", "key": "0265", "ms": [84.338, 640.383, 639.405, 641.062, 641.082, 640.341, 639.777, 641.378], "read": 5.961}
+{"run": "s3-3", "trial": 5, "side": "control", "key": "0", "ms": [99.854]}
+{"run": "s3-3", "trial": 5, "side": "control", "key": "1", "ms": [177.45]}
+{"run": "s3-3", "trial": 5, "side": "control", "key": "2", "ms": [101.466]}
+{"run": "s3-3", "trial": 5, "side": "control", "key": "3", "ms": [98.829]}
+{"run": "s3-3", "trial": 5, "side": "control", "key": "4", "ms": [100.244]}
+{"run": "s3-3", "trial": 5, "side": "control", "key": "5", "ms": [169.926]}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0273", "ms": [106.429], "read": 6.266}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0274", "ms": [66.643], "read": 6.946}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0275", "ms": [96.372], "read": 6.204}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0276", "ms": [76.799], "read": 6.82}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0277", "ms": [106.324], "read": 7.246}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0278", "ms": [76.785], "read": 5.937}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0279", "ms": [69.057], "read": 5.495}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0280", "ms": [67.277], "read": 5.962}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0281", "ms": [99.529], "read": 7.339}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0282", "ms": [177.753], "read": 7.184}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0283", "ms": [74.485], "read": 6.849}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0284", "ms": [117.869], "read": 7.037}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0285", "ms": [83.987], "read": 8.08}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0286", "ms": [77.108], "read": 8.209}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0287", "ms": [132.65], "read": 6.667}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0288", "ms": [187.895], "read": 7.727}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0289", "ms": [69.891], "read": 7.365}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0290", "ms": [79.094], "read": 7.987}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0291", "ms": [156.093], "read": 7.3}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0292", "ms": [175.942], "read": 6.879}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0273", "ms": [222.029], "read": 7.576}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0274", "ms": [172.642], "read": 7.032}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0275", "ms": [94.324], "read": 6.334}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0276", "ms": [104.948], "read": 7.584}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0277", "ms": [116.211], "read": 6.804}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0278", "ms": [112.749], "read": 7.21}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0279", "ms": [117.785], "read": 9.153}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0280", "ms": [102.093], "read": 6.335}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0281", "ms": [277.954], "read": 3.486}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0282", "ms": [193.806], "read": 6.785}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0283", "ms": [87.808], "read": 6.077}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0284", "ms": [89.374], "read": 6.266}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0285", "ms": [132.262], "read": 6.232}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0286", "ms": [99.634], "read": 6.771}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0287", "ms": [142.006], "read": 6.842}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0288", "ms": [263.453], "read": 6.494}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0289", "ms": [88.857], "read": 6.313}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0290", "ms": [113.058], "read": 6.609}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0291", "ms": [79.3], "read": 7.493}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0292", "ms": [212.596], "read": 7.503}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0293", "ms": [264.93, 264.739, 180.46, 265.097, 180.661, 263.603, 264.004, 181.206], "read": 7.028}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0293", "ms": [124.226, 123.95, 124.057, 123.501, 124.582, 124.491, 125.15, 125.705], "read": 6.015}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0301", "ms": [307.549, 307.909, 307.555, 108.563, 308.17, 307.79, 306.987, 307.455], "read": 6.659}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0301", "ms": [320.786, 318.782, 319.959, 320.1, 319.144, 319.434, 319.47, 320.793], "read": 5.632}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0309", "ms": [173.815, 173.684, 173.765, 172.992, 172.152, 82.266, 173.008, 172.997], "read": 6.738}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0309", "ms": [103.951, 102.771, 103.992, 103.961, 103.221, 102.878, 104.015, 103.562], "read": 5.771}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0317", "ms": [353.045, 100.375, 352.725, 353.422, 353.582, 354.073, 353.275, 353.363], "read": 6.429}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0317", "ms": [224.671, 223.52, 224.877, 224.331, 224.7, 224.78, 224.583, 224.395], "read": 6.912}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0325", "ms": [218.757, 218.452, 219.107, 217.512, 143.24, 217.949, 219.009, 218.275], "read": 5.876}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0325", "ms": [195.048, 195.474, 194.708, 195.329, 195.271, 195.805, 194.646, 196.511], "read": 6.508}
+{"run": "s3-3", "trial": 5, "side": "current", "key": "0333", "ms": [518.543, 518.215, 519.135, 517.525, 235.688, 518.767, 517.672, 519.376], "read": 5.808}
+{"run": "s3-3", "trial": 5, "side": "window10", "key": "0333", "ms": [237.186, 238.917, 237.671, 238.75, 237.196, 237.351, 238.233, 238.819], "read": 5.635}
+{"run": "local10", "trial": 0, "side": "current", "key": "0000", "ms": [3.858], "read": 1.641, "puts": [1109]}
+{"run": "local10", "trial": 1, "side": "current", "key": "0001", "ms": [3.668], "read": 1.19, "puts": [1174]}
+{"run": "local10", "trial": 1, "side": "current", "key": "0002", "ms": [3.473], "read": 1.312, "puts": [1230]}
+{"run": "local10", "trial": 1, "side": "current", "key": "0003", "ms": [3.921], "read": 1.247, "puts": [1294]}
+{"run": "local10", "trial": 1, "side": "current", "key": "0004", "ms": [3.684], "read": 1.174, "puts": [1346]}
+{"run": "local10", "trial": 1, "side": "current", "key": "0005", "ms": [3.568], "read": 1.153, "puts": [1422]}
+{"run": "local10", "trial": 1, "side": "current", "key": "0006", "ms": [3.39], "read": 1.382, "puts": [1490]}
+{"run": "local10", "trial": 1, "side": "current", "key": "0007", "ms": [4.243], "read": 1.356, "puts": [1530]}
+{"run": "local10", "trial": 1, "side": "current", "key": "0008", "ms": [3.733], "read": 1.459, "puts": [1598]}
+{"run": "local10", "trial": 1, "side": "current", "key": "0009", "ms": [4.31], "read": 1.278, "puts": [1664]}
+{"run": "local10", "trial": 1, "side": "current", "key": "0010", "ms": [3.67], "read": 1.23, "puts": [1712]}
+{"run": "local10", "trial": 1, "side": "current", "key": "0011", "ms": [3.633], "read": 1.544, "puts": [1760]}
+{"run": "local10", "trial": 1, "side": "current", "key": "0012", "ms": [3.815], "read": 1.129, "puts": [1801]}
+{"run": "local10", "trial": 1, "side": "current", "key": "0013", "ms": [3.791], "read": 1.103, "puts": [1849]}
+{"run": "local10", "trial": 1, "side": "current", "key": "0014", "ms": [3.951], "read": 1.332, "puts": [1889]}
+{"run": "local10", "trial": 1, "side": "current", "key": "0015", "ms": [7.038], "read": 1.388, "puts": [131409, 881]}
+{"run": "local10", "trial": 1, "side": "current", "key": "0016", "ms": [3.468], "read": 1.201, "puts": [1562]}
+{"run": "local10", "trial": 1, "side": "current", "key": "0017", "ms": [7.465, 9.819, 7.368, 7.367, 7.617, 7.336, 4.193, 7.634], "read": 1.299, "puts": [1630, 1934, 1990]}
+{"run": "local10", "trial": 1, "side": "current", "key": "0025", "ms": [12.139, 11.723, 11.884, 11.762, 5.093, 11.778, 12.112, 12.367], "read": 1.443, "puts": [2038, 139772, 882]}
+{"run": "local10", "trial": 1, "side": "current", "key": "0033", "ms": [8.205, 8.504, 8.367, 8.099, 8.094, 8.157, 4.927, 8.401], "read": 1.349, "puts": [1802, 2238]}
+{"run": "local10", "trial": 1, "side": "current", "key": "0041", "ms": [11.614, 11.529, 11.431, 11.117, 11.534, 11.204, 11.214, 5.111], "read": 1.573, "puts": [2282, 131565, 882]}
+{"run": "local10", "trial": 0, "side": "window10", "key": "0000", "ms": [17.385], "read": 1.449, "puts": [1109]}
+{"run": "local10", "trial": 1, "side": "window10", "key": "0001", "ms": [16.439], "read": 1.265, "puts": [1170]}
+{"run": "local10", "trial": 1, "side": "window10", "key": "0002", "ms": [15.89], "read": 1.241, "puts": [1230]}
+{"run": "local10", "trial": 1, "side": "window10", "key": "0003", "ms": [16.142], "read": 1.554, "puts": [1290]}
+{"run": "local10", "trial": 1, "side": "window10", "key": "0004", "ms": [17.55], "read": 1.387, "puts": [1342]}
+{"run": "local10", "trial": 1, "side": "window10", "key": "0005", "ms": [17.355], "read": 1.272, "puts": [1418]}
+{"run": "local10", "trial": 1, "side": "window10", "key": "0006", "ms": [17.663], "read": 1.568, "puts": [1490]}
+{"run": "local10", "trial": 1, "side": "window10", "key": "0007", "ms": [16.133], "read": 1.359, "puts": [1530]}
+{"run": "local10", "trial": 1, "side": "window10", "key": "0008", "ms": [15.684], "read": 1.41, "puts": [1594]}
+{"run": "local10", "trial": 1, "side": "window10", "key": "0009", "ms": [18.275], "read": 1.51, "puts": [1664]}
+{"run": "local10", "trial": 1, "side": "window10", "key": "0010", "ms": [18.367], "read": 1.611, "puts": [1712]}
+{"run": "local10", "trial": 1, "side": "window10", "key": "0011", "ms": [17.186], "read": 1.309, "puts": [1760]}
+{"run": "local10", "trial": 1, "side": "window10", "key": "0012", "ms": [18.34], "read": 1.581, "puts": [1797]}
+{"run": "local10", "trial": 1, "side": "window10", "key": "0013", "ms": [17.983], "read": 1.376, "puts": [1841]}
+{"run": "local10", "trial": 1, "side": "window10", "key": "0014", "ms": [18.474], "read": 1.72, "puts": [1885]}
+{"run": "local10", "trial": 1, "side": "window10", "key": "0015", "ms": [22.078], "read": 1.474, "puts": [131409, 881]}
+{"run": "local10", "trial": 1, "side": "window10", "key": "0016", "ms": [17.248], "read": 1.147, "puts": [1558]}
+{"run": "local10", "trial": 1, "side": "window10", "key": "0017", "ms": [19.291, 19.348, 19.784, 19.553, 19.4, 19.026, 19.342, 19.68], "read": 1.2, "puts": [2002]}
+{"run": "local10", "trial": 1, "side": "window10", "key": "0025", "ms": [22.658, 22.861, 22.63, 22.722, 22.95, 22.534, 22.786, 23.244], "read": 1.511, "puts": [139772, 882]}
+{"run": "local10", "trial": 1, "side": "window10", "key": "0033", "ms": [20.056, 20.344, 19.882, 20.122, 19.575, 20.037, 20.026, 19.944], "read": 1.675, "puts": [2214]}
+{"run": "local10", "trial": 1, "side": "window10", "key": "0041", "ms": [23.805, 23.605, 23.729, 23.357, 23.403, 23.372, 23.495, 23.914], "read": 1.483, "puts": [131565, 882]}
+{"run": "local10", "trial": 0, "side": "window10", "key": "0000", "ms": [17.356], "read": 1.359, "puts": [1109]}
+{"run": "local10", "trial": 2, "side": "window10", "key": "0001", "ms": [16.725], "read": 1.245, "puts": [1174]}
+{"run": "local10", "trial": 2, "side": "window10", "key": "0002", "ms": [17.362], "read": 1.374, "puts": [1230]}
+{"run": "local10", "trial": 2, "side": "window10", "key": "0003", "ms": [17.135], "read": 1.371, "puts": [1290]}
+{"run": "local10", "trial": 2, "side": "window10", "key": "0004", "ms": [17.041], "read": 1.294, "puts": [1342]}
+{"run": "local10", "trial": 2, "side": "window10", "key": "0005", "ms": [17.188], "read": 1.283, "puts": [1418]}
+{"run": "local10", "trial": 2, "side": "window10", "key": "0006", "ms": [17.903], "read": 1.426, "puts": [1482]}
+{"run": "local10", "trial": 2, "side": "window10", "key": "0007", "ms": [17.696], "read": 1.274, "puts": [1530]}
+{"run": "local10", "trial": 2, "side": "window10", "key": "0008", "ms": [17.922], "read": 1.265, "puts": [1594]}
+{"run": "local10", "trial": 2, "side": "window10", "key": "0009", "ms": [18.792], "read": 1.508, "puts": [1660]}
+{"run": "local10", "trial": 2, "side": "window10", "key": "0010", "ms": [17.875], "read": 2.006, "puts": [1712]}
+{"run": "local10", "trial": 2, "side": "window10", "key": "0011", "ms": [18.399], "read": 1.759, "puts": [1760]}
+{"run": "local10", "trial": 2, "side": "window10", "key": "0012", "ms": [17.756], "read": 1.505, "puts": [1801]}
+{"run": "local10", "trial": 2, "side": "window10", "key": "0013", "ms": [19.375], "read": 1.725, "puts": [1845]}
+{"run": "local10", "trial": 2, "side": "window10", "key": "0014", "ms": [20.0], "read": 2.039, "puts": [1885]}
+{"run": "local10", "trial": 2, "side": "window10", "key": "0015", "ms": [21.944], "read": 1.365, "puts": [131409, 881]}
+{"run": "local10", "trial": 2, "side": "window10", "key": "0016", "ms": [17.348], "read": 1.908, "puts": [1558]}
+{"run": "local10", "trial": 2, "side": "window10", "key": "0017", "ms": [20.934, 20.549, 20.446, 20.266, 20.286, 20.105, 20.614, 20.687], "read": 1.789, "puts": [1978]}
+{"run": "local10", "trial": 2, "side": "window10", "key": "0025", "ms": [23.045, 22.585, 22.894, 22.657, 22.606, 22.876, 22.52, 23.266], "read": 1.625, "puts": [139772, 882]}
+{"run": "local10", "trial": 2, "side": "window10", "key": "0033", "ms": [18.514, 18.542, 18.655, 18.771, 18.718, 18.564, 18.368, 18.772], "read": 1.618, "puts": [2214]}
+{"run": "local10", "trial": 2, "side": "window10", "key": "0041", "ms": [22.993, 22.785, 22.491, 22.72, 22.415, 22.393, 22.317, 23.035], "read": 1.543, "puts": [131565, 882]}
+{"run": "local10", "trial": 0, "side": "current", "key": "0000", "ms": [3.59], "read": 1.2, "puts": [1109]}
+{"run": "local10", "trial": 2, "side": "current", "key": "0001", "ms": [3.352], "read": 1.059, "puts": [1174]}
+{"run": "local10", "trial": 2, "side": "current", "key": "0002", "ms": [3.18], "read": 1.202, "puts": [1230]}
+{"run": "local10", "trial": 2, "side": "current", "key": "0003", "ms": [3.645], "read": 1.499, "puts": [1294]}
+{"run": "local10", "trial": 2, "side": "current", "key": "0004", "ms": [3.723], "read": 1.141, "puts": [1346]}
+{"run": "local10", "trial": 2, "side": "current", "key": "0005", "ms": [4.591], "read": 1.358, "puts": [1418]}
+{"run": "local10", "trial": 2, "side": "current", "key": "0006", "ms": [3.8], "read": 1.134, "puts": [1490]}
+{"run": "local10", "trial": 2, "side": "current", "key": "0007", "ms": [3.463], "read": 1.115, "puts": [1530]}
+{"run": "local10", "trial": 2, "side": "current", "key": "0008", "ms": [3.582], "read": 1.032, "puts": [1594]}
+{"run": "local10", "trial": 2, "side": "current", "key": "0009", "ms": [3.409], "read": 1.076, "puts": [1664]}
+{"run": "local10", "trial": 2, "side": "current", "key": "0010", "ms": [3.45], "read": 1.134, "puts": [1716]}
+{"run": "local10", "trial": 2, "side": "current", "key": "0011", "ms": [4.014], "read": 1.206, "puts": [1760]}
+{"run": "local10", "trial": 2, "side": "current", "key": "0012", "ms": [3.688], "read": 1.229, "puts": [1801]}
+{"run": "local10", "trial": 2, "side": "current", "key": "0013", "ms": [4.256], "read": 1.467, "puts": [1841]}
+{"run": "local10", "trial": 2, "side": "current", "key": "0014", "ms": [4.265], "read": 1.265, "puts": [1889]}
+{"run": "local10", "trial": 2, "side": "current", "key": "0015", "ms": [7.212], "read": 1.42, "puts": [131409, 881]}
+{"run": "local10", "trial": 2, "side": "current", "key": "0016", "ms": [3.366], "read": 1.185, "puts": [1558]}
+{"run": "local10", "trial": 2, "side": "current", "key": "0017", "ms": [8.338, 8.064, 7.694, 8.334, 7.961, 7.882, 4.453, 8.425], "read": 1.364, "puts": [1626, 1990]}
+{"run": "local10", "trial": 2, "side": "current", "key": "0025", "ms": [11.172, 11.065, 11.252, 10.823, 11.193, 4.774, 10.923, 11.135], "read": 1.288, "puts": [2038, 139772, 882]}
+{"run": "local10", "trial": 2, "side": "current", "key": "0033", "ms": [7.599, 7.605, 7.57, 7.644, 7.648, 7.585, 7.657, 4.468], "read": 1.272, "puts": [1806, 2214]}
+{"run": "local10", "trial": 2, "side": "current", "key": "0041", "ms": [5.203, 11.283, 11.098, 11.039, 11.287, 11.14, 11.144, 11.183], "read": 1.277, "puts": [2266, 131565, 882]}
+{"run": "local10", "trial": 0, "side": "current", "key": "0000", "ms": [4.179], "read": 1.306, "puts": [1109]}
+{"run": "local10", "trial": 3, "side": "current", "key": "0001", "ms": [3.843], "read": 1.203, "puts": [1174]}
+{"run": "local10", "trial": 3, "side": "current", "key": "0002", "ms": [3.48], "read": 1.161, "puts": [1230]}
+{"run": "local10", "trial": 3, "side": "current", "key": "0003", "ms": [3.599], "read": 1.336, "puts": [1294]}
+{"run": "local10", "trial": 3, "side": "current", "key": "0004", "ms": [3.726], "read": 1.199, "puts": [1342]}
+{"run": "local10", "trial": 3, "side": "current", "key": "0005", "ms": [3.447], "read": 1.252, "puts": [1422]}
+{"run": "local10", "trial": 3, "side": "current", "key": "0006", "ms": [3.481], "read": 1.215, "puts": [1490]}
+{"run": "local10", "trial": 3, "side": "current", "key": "0007", "ms": [4.154], "read": 1.485, "puts": [1530]}
+{"run": "local10", "trial": 3, "side": "current", "key": "0008", "ms": [4.008], "read": 1.211, "puts": [1594]}
+{"run": "local10", "trial": 3, "side": "current", "key": "0009", "ms": [3.97], "read": 1.193, "puts": [1664]}
+{"run": "local10", "trial": 3, "side": "current", "key": "0010", "ms": [3.482], "read": 1.161, "puts": [1712]}
+{"run": "local10", "trial": 3, "side": "current", "key": "0011", "ms": [3.876], "read": 1.243, "puts": [1760]}
+{"run": "local10", "trial": 3, "side": "current", "key": "0012", "ms": [3.978], "read": 1.341, "puts": [1801]}
+{"run": "local10", "trial": 3, "side": "current", "key": "0013", "ms": [4.266], "read": 1.328, "puts": [1849]}
+{"run": "local10", "trial": 3, "side": "current", "key": "0014", "ms": [3.668], "read": 1.099, "puts": [1889]}
+{"run": "local10", "trial": 3, "side": "current", "key": "0015", "ms": [6.841], "read": 1.206, "puts": [131409, 881]}
+{"run": "local10", "trial": 3, "side": "current", "key": "0016", "ms": [3.197], "read": 1.186, "puts": [1558]}
+{"run": "local10", "trial": 3, "side": "current", "key": "0017", "ms": [7.784, 7.697, 7.834, 8.004, 7.858, 4.556, 7.523, 8.006], "read": 1.279, "puts": [1630, 1990]}
+{"run": "local10", "trial": 3, "side": "current", "key": "0025", "ms": [4.931, 11.987, 12.43, 12.307, 12.063, 12.219, 12.061, 12.4], "read": 1.576, "puts": [2038, 139772, 882]}
+{"run": "local10", "trial": 3, "side": "current", "key": "0033", "ms": [7.731, 7.507, 7.546, 7.488, 7.779, 7.725, 7.475, 4.619], "read": 1.307, "puts": [1806, 2210]}
+{"run": "local10", "trial": 3, "side": "current", "key": "0041", "ms": [11.222, 11.1, 11.041, 11.263, 11.126, 11.072, 11.281, 4.887], "read": 1.469, "puts": [2262, 131565, 882]}
+{"run": "local10", "trial": 0, "side": "window10", "key": "0000", "ms": [17.631], "read": 1.348, "puts": [1113]}
+{"run": "local10", "trial": 3, "side": "window10", "key": "0001", "ms": [15.222], "read": 1.184, "puts": [1174]}
+{"run": "local10", "trial": 3, "side": "window10", "key": "0002", "ms": [17.478], "read": 1.371, "puts": [1234]}
+{"run": "local10", "trial": 3, "side": "window10", "key": "0003", "ms": [17.116], "read": 1.462, "puts": [1294]}
+{"run": "local10", "trial": 3, "side": "window10", "key": "0004", "ms": [17.698], "read": 1.439, "puts": [1346]}
+{"run": "local10", "trial": 3, "side": "window10", "key": "0005", "ms": [16.795], "read": 1.433, "puts": [1422]}
+{"run": "local10", "trial": 3, "side": "window10", "key": "0006", "ms": [17.988], "read": 1.385, "puts": [1482]}
+{"run": "local10", "trial": 3, "side": "window10", "key": "0007", "ms": [17.707], "read": 1.464, "puts": [1530]}
+{"run": "local10", "trial": 3, "side": "window10", "key": "0008", "ms": [16.788], "read": 1.588, "puts": [1594]}
+{"run": "local10", "trial": 3, "side": "window10", "key": "0009", "ms": [17.513], "read": 2.657, "puts": [1660]}
+{"run": "local10", "trial": 3, "side": "window10", "key": "0010", "ms": [19.653], "read": 1.655, "puts": [1712]}
+{"run": "local10", "trial": 3, "side": "window10", "key": "0011", "ms": [18.636], "read": 1.748, "puts": [1760]}
+{"run": "local10", "trial": 3, "side": "window10", "key": "0012", "ms": [20.06], "read": 1.41, "puts": [1797]}
+{"run": "local10", "trial": 3, "side": "window10", "key": "0013", "ms": [18.92], "read": 1.763, "puts": [1845]}
+{"run": "local10", "trial": 3, "side": "window10", "key": "0014", "ms": [17.767], "read": 1.395, "puts": [1885]}
+{"run": "local10", "trial": 3, "side": "window10", "key": "0015", "ms": [22.811], "read": 1.725, "puts": [131409, 881]}
+{"run": "local10", "trial": 3, "side": "window10", "key": "0016", "ms": [18.071], "read": 1.91, "puts": [1558]}
+{"run": "local10", "trial": 3, "side": "window10", "key": "0017", "ms": [20.133, 19.905, 19.742, 19.248, 19.81, 19.396, 19.418, 20.028], "read": 1.894, "puts": [1986]}
+{"run": "local10", "trial": 3, "side": "window10", "key": "0025", "ms": [22.237, 21.849, 21.836, 21.926, 22.094, 22.035, 21.602, 22.424], "read": 1.563, "puts": [139772, 882]}
+{"run": "local10", "trial": 3, "side": "window10", "key": "0033", "ms": [18.64, 18.621, 18.682, 18.93, 18.559, 18.589, 18.627, 19.025], "read": 1.541, "puts": [2214]}
+{"run": "local10", "trial": 3, "side": "window10", "key": "0041", "ms": [21.483, 21.369, 21.26, 21.078, 21.501, 21.053, 21.171, 21.256], "read": 1.497, "puts": [131565, 882]}
+{"run": "local10", "trial": 0, "side": "window10", "key": "0000", "ms": [17.528], "read": 1.448, "puts": [1105]}
+{"run": "local10", "trial": 4, "side": "window10", "key": "0001", "ms": [17.43], "read": 1.419, "puts": [1174]}
+{"run": "local10", "trial": 4, "side": "window10", "key": "0002", "ms": [16.756], "read": 1.212, "puts": [1230]}
+{"run": "local10", "trial": 4, "side": "window10", "key": "0003", "ms": [17.113], "read": 1.54, "puts": [1294]}
+{"run": "local10", "trial": 4, "side": "window10", "key": "0004", "ms": [17.323], "read": 1.341, "puts": [1346]}
+{"run": "local10", "trial": 4, "side": "window10", "key": "0005", "ms": [15.956], "read": 1.417, "puts": [1418]}
+{"run": "local10", "trial": 4, "side": "window10", "key": "0006", "ms": [16.413], "read": 1.545, "puts": [1490]}
+{"run": "local10", "trial": 4, "side": "window10", "key": "0007", "ms": [18.267], "read": 1.573, "puts": [1530]}
+{"run": "local10", "trial": 4, "side": "window10", "key": "0008", "ms": [18.158], "read": 1.597, "puts": [1594]}
+{"run": "local10", "trial": 4, "side": "window10", "key": "0009", "ms": [18.391], "read": 1.688, "puts": [1664]}
+{"run": "local10", "trial": 4, "side": "window10", "key": "0010", "ms": [18.29], "read": 1.428, "puts": [1716]}
+{"run": "local10", "trial": 4, "side": "window10", "key": "0011", "ms": [18.083], "read": 1.578, "puts": [1764]}
+{"run": "local10", "trial": 4, "side": "window10", "key": "0012", "ms": [18.674], "read": 1.341, "puts": [1805]}
+{"run": "local10", "trial": 4, "side": "window10", "key": "0013", "ms": [19.04], "read": 1.455, "puts": [1849]}
+{"run": "local10", "trial": 4, "side": "window10", "key": "0014", "ms": [18.957], "read": 1.702, "puts": [1889]}
+{"run": "local10", "trial": 4, "side": "window10", "key": "0015", "ms": [22.185], "read": 1.937, "puts": [131409, 881]}
+{"run": "local10", "trial": 4, "side": "window10", "key": "0016", "ms": [18.16], "read": 1.827, "puts": [1558]}
+{"run": "local10", "trial": 4, "side": "window10", "key": "0017", "ms": [20.438, 20.009, 20.466, 20.49, 20.436, 20.072, 20.138, 20.185], "read": 1.789, "puts": [2030]}
+{"run": "local10", "trial": 4, "side": "window10", "key": "0025", "ms": [24.464, 24.879, 24.682, 24.585, 24.795, 24.359, 24.164, 24.784], "read": 1.699, "puts": [139772, 882]}
+{"run": "local10", "trial": 4, "side": "window10", "key": "0033", "ms": [18.585, 18.811, 18.38, 18.342, 18.37, 18.265, 18.642, 18.641], "read": 1.484, "puts": [2206]}
+{"run": "local10", "trial": 4, "side": "window10", "key": "0041", "ms": [22.64, 22.752, 22.244, 22.561, 22.227, 22.847, 22.586, 23.03], "read": 1.538, "puts": [131565, 882]}
+{"run": "local10", "trial": 0, "side": "current", "key": "0000", "ms": [3.993], "read": 1.226, "puts": [1109]}
+{"run": "local10", "trial": 4, "side": "current", "key": "0001", "ms": [3.209], "read": 1.111, "puts": [1178]}
+{"run": "local10", "trial": 4, "side": "current", "key": "0002", "ms": [3.14], "read": 1.029, "puts": [1230]}
+{"run": "local10", "trial": 4, "side": "current", "key": "0003", "ms": [3.073], "read": 0.952, "puts": [1294]}
+{"run": "local10", "trial": 4, "side": "current", "key": "0004", "ms": [3.006], "read": 0.979, "puts": [1346]}
+{"run": "local10", "trial": 4, "side": "current", "key": "0005", "ms": [3.119], "read": 1.001, "puts": [1418]}
+{"run": "local10", "trial": 4, "side": "current", "key": "0006", "ms": [3.294], "read": 1.106, "puts": [1486]}
+{"run": "local10", "trial": 4, "side": "current", "key": "0007", "ms": [3.647], "read": 1.072, "puts": [1530]}
+{"run": "local10", "trial": 4, "side": "current", "key": "0008", "ms": [3.337], "read": 1.02, "puts": [1598]}
+{"run": "local10", "trial": 4, "side": "current", "key": "0009", "ms": [3.342], "read": 1.09, "puts": [1664]}
+{"run": "local10", "trial": 4, "side": "current", "key": "0010", "ms": [3.579], "read": 1.08, "puts": [1712]}
+{"run": "local10", "trial": 4, "side": "current", "key": "0011", "ms": [3.305], "read": 1.053, "puts": [1760]}
+{"run": "local10", "trial": 4, "side": "current", "key": "0012", "ms": [3.512], "read": 1.108, "puts": [1801]}
+{"run": "local10", "trial": 4, "side": "current", "key": "0013", "ms": [4.037], "read": 1.36, "puts": [1845]}
+{"run": "local10", "trial": 4, "side": "current", "key": "0014", "ms": [4.249], "read": 1.213, "puts": [1889]}
+{"run": "local10", "trial": 4, "side": "current", "key": "0015", "ms": [6.546], "read": 1.12, "puts": [131409, 881]}
+{"run": "local10", "trial": 4, "side": "current", "key": "0016", "ms": [3.144], "read": 1.227, "puts": [1562]}
+{"run": "local10", "trial": 4, "side": "current", "key": "0017", "ms": [7.292, 7.305, 7.274, 6.841, 7.243, 4.248, 7.289, 7.157], "read": 1.333, "puts": [1630, 1990]}
+{"run": "local10", "trial": 4, "side": "current", "key": "0025", "ms": [11.961, 11.76, 11.521, 11.457, 12.016, 11.691, 4.936, 11.914], "read": 1.522, "puts": [2038, 139772, 882]}
+{"run": "local10", "trial": 4, "side": "current", "key": "0033", "ms": [8.206, 7.613, 7.745, 7.777, 7.857, 7.897, 7.821, 4.961], "read": 1.498, "puts": [1806, 2222]}
+{"run": "local10", "trial": 4, "side": "current", "key": "0041", "ms": [11.0, 10.593, 10.674, 10.44, 10.748, 10.787, 10.886, 4.805], "read": 1.515, "puts": [2274, 131565, 882]}
+{"run": "local10", "trial": 0, "side": "current", "key": "0000", "ms": [3.622], "read": 1.133, "puts": [1109]}
+{"run": "local10", "trial": 5, "side": "current", "key": "0001", "ms": [3.257], "read": 1.139, "puts": [1174]}
+{"run": "local10", "trial": 5, "side": "current", "key": "0002", "ms": [3.191], "read": 1.124, "puts": [1230]}
+{"run": "local10", "trial": 5, "side": "current", "key": "0003", "ms": [3.289], "read": 1.091, "puts": [1290]}
+{"run": "local10", "trial": 5, "side": "current", "key": "0004", "ms": [3.292], "read": 1.317, "puts": [1342]}
+{"run": "local10", "trial": 5, "side": "current", "key": "0005", "ms": [3.522], "read": 1.201, "puts": [1414]}
+{"run": "local10", "trial": 5, "side": "current", "key": "0006", "ms": [3.864], "read": 1.421, "puts": [1490]}
+{"run": "local10", "trial": 5, "side": "current", "key": "0007", "ms": [4.044], "read": 1.326, "puts": [1526]}
+{"run": "local10", "trial": 5, "side": "current", "key": "0008", "ms": [4.067], "read": 1.388, "puts": [1594]}
+{"run": "local10", "trial": 5, "side": "current", "key": "0009", "ms": [4.218], "read": 1.46, "puts": [1660]}
+{"run": "local10", "trial": 5, "side": "current", "key": "0010", "ms": [4.099], "read": 1.285, "puts": [1712]}
+{"run": "local10", "trial": 5, "side": "current", "key": "0011", "ms": [4.267], "read": 1.369, "puts": [1760]}
+{"run": "local10", "trial": 5, "side": "current", "key": "0012", "ms": [4.067], "read": 1.461, "puts": [1797]}
+{"run": "local10", "trial": 5, "side": "current", "key": "0013", "ms": [4.306], "read": 1.283, "puts": [1845]}
+{"run": "local10", "trial": 5, "side": "current", "key": "0014", "ms": [3.939], "read": 1.259, "puts": [1885]}
+{"run": "local10", "trial": 5, "side": "current", "key": "0015", "ms": [6.85], "read": 1.196, "puts": [131409, 881]}
+{"run": "local10", "trial": 5, "side": "current", "key": "0016", "ms": [3.397], "read": 1.292, "puts": [1554]}
+{"run": "local10", "trial": 5, "side": "current", "key": "0017", "ms": [7.698, 8.024, 7.618, 7.982, 7.882, 7.94, 7.998, 4.449], "read": 1.545, "puts": [1626, 1998]}
+{"run": "local10", "trial": 5, "side": "current", "key": "0025", "ms": [11.236, 11.312, 11.252, 11.379, 10.967, 11.398, 11.164, 5.195], "read": 1.302, "puts": [2054, 139772, 882]}
+{"run": "local10", "trial": 5, "side": "current", "key": "0033", "ms": [7.688, 7.743, 7.527, 7.532, 7.504, 7.459, 7.698, 4.795], "read": 1.4, "puts": [1810, 2230]}
+{"run": "local10", "trial": 5, "side": "current", "key": "0041", "ms": [11.301, 11.412, 11.401, 11.291, 11.545, 11.056, 4.959, 11.477], "read": 1.463, "puts": [2282, 131565, 882]}
+{"run": "local10", "trial": 0, "side": "window10", "key": "0000", "ms": [17.668], "read": 1.375, "puts": [1109]}
+{"run": "local10", "trial": 5, "side": "window10", "key": "0001", "ms": [16.563], "read": 1.233, "puts": [1178]}
+{"run": "local10", "trial": 5, "side": "window10", "key": "0002", "ms": [17.437], "read": 1.273, "puts": [1230]}
+{"run": "local10", "trial": 5, "side": "window10", "key": "0003", "ms": [17.681], "read": 1.468, "puts": [1294]}
+{"run": "local10", "trial": 5, "side": "window10", "key": "0004", "ms": [16.974], "read": 1.384, "puts": [1346]}
+{"run": "local10", "trial": 5, "side": "window10", "key": "0005", "ms": [17.165], "read": 1.463, "puts": [1418]}
+{"run": "local10", "trial": 5, "side": "window10", "key": "0006", "ms": [18.043], "read": 1.763, "puts": [1490]}
+{"run": "local10", "trial": 5, "side": "window10", "key": "0007", "ms": [17.175], "read": 1.619, "puts": [1530]}
+{"run": "local10", "trial": 5, "side": "window10", "key": "0008", "ms": [17.574], "read": 1.376, "puts": [1594]}
+{"run": "local10", "trial": 5, "side": "window10", "key": "0009", "ms": [18.474], "read": 1.656, "puts": [1660]}
+{"run": "local10", "trial": 5, "side": "window10", "key": "0010", "ms": [17.393], "read": 1.486, "puts": [1712]}
+{"run": "local10", "trial": 5, "side": "window10", "key": "0011", "ms": [16.705], "read": 1.716, "puts": [1760]}
+{"run": "local10", "trial": 5, "side": "window10", "key": "0012", "ms": [17.579], "read": 1.54, "puts": [1801]}
+{"run": "local10", "trial": 5, "side": "window10", "key": "0013", "ms": [19.055], "read": 1.385, "puts": [1845]}
+{"run": "local10", "trial": 5, "side": "window10", "key": "0014", "ms": [19.213], "read": 1.547, "puts": [1889]}
+{"run": "local10", "trial": 5, "side": "window10", "key": "0015", "ms": [22.526], "read": 1.915, "puts": [131409, 881]}
+{"run": "local10", "trial": 5, "side": "window10", "key": "0016", "ms": [17.47], "read": 1.898, "puts": [1558]}
+{"run": "local10", "trial": 5, "side": "window10", "key": "0017", "ms": [21.081, 21.24, 21.293, 20.964, 21.29, 21.2, 20.946, 21.738], "read": 2.07, "puts": [2010]}
+{"run": "local10", "trial": 5, "side": "window10", "key": "0025", "ms": [24.39, 24.539, 24.313, 24.017, 24.456, 24.043, 24.175, 24.64], "read": 1.659, "puts": [139772, 882]}
+{"run": "local10", "trial": 5, "side": "window10", "key": "0033", "ms": [18.653, 18.793, 18.864, 19.101, 18.887, 18.464, 18.892, 18.842], "read": 1.342, "puts": [2226]}
+{"run": "local10", "trial": 5, "side": "window10", "key": "0041", "ms": [22.513, 22.353, 22.423, 22.479, 22.25, 22.6, 22.306, 22.408], "read": 1.62, "puts": [131565, 882]}
+{"run": "minio", "trial": 0, "side": "current", "key": "0000", "ms": [3.647], "read": 1.271, "puts": [1113]}
+{"run": "minio", "trial": 1, "side": "current", "key": "0001", "ms": [3.491], "read": 1.357, "puts": [1174]}
+{"run": "minio", "trial": 1, "side": "current", "key": "0002", "ms": [3.817], "read": 1.446, "puts": [1230]}
+{"run": "minio", "trial": 1, "side": "current", "key": "0003", "ms": [3.685], "read": 1.177, "puts": [1294]}
+{"run": "minio", "trial": 1, "side": "current", "key": "0004", "ms": [3.641], "read": 1.256, "puts": [1342]}
+{"run": "minio", "trial": 1, "side": "current", "key": "0005", "ms": [3.46], "read": 1.181, "puts": [1422]}
+{"run": "minio", "trial": 1, "side": "current", "key": "0006", "ms": [3.527], "read": 1.136, "puts": [1490]}
+{"run": "minio", "trial": 1, "side": "current", "key": "0007", "ms": [3.641], "read": 1.185, "puts": [1526]}
+{"run": "minio", "trial": 1, "side": "current", "key": "0008", "ms": [3.567], "read": 1.045, "puts": [1594]}
+{"run": "minio", "trial": 1, "side": "current", "key": "0009", "ms": [3.503], "read": 1.103, "puts": [1660]}
+{"run": "minio", "trial": 1, "side": "current", "key": "0010", "ms": [3.785], "read": 1.195, "puts": [1712]}
+{"run": "minio", "trial": 1, "side": "current", "key": "0011", "ms": [3.35], "read": 0.983, "puts": [1760]}
+{"run": "minio", "trial": 1, "side": "current", "key": "0012", "ms": [3.417], "read": 0.997, "puts": [1797]}
+{"run": "minio", "trial": 1, "side": "current", "key": "0013", "ms": [3.757], "read": 1.231, "puts": [1845]}
+{"run": "minio", "trial": 1, "side": "current", "key": "0014", "ms": [3.827], "read": 1.007, "puts": [1889]}
+{"run": "minio", "trial": 1, "side": "current", "key": "0015", "ms": [7.244], "read": 1.285, "puts": [131409, 881]}
+{"run": "minio", "trial": 1, "side": "current", "key": "0016", "ms": [3.48], "read": 1.339, "puts": [1558]}
+{"run": "minio", "trial": 1, "side": "current", "key": "0017", "ms": [8.377, 8.035, 8.068, 8.125, 5.004, 8.037, 8.007, 8.543], "read": 1.202, "puts": [1626, 1986]}
+{"run": "minio", "trial": 1, "side": "current", "key": "0025", "ms": [11.513, 11.744, 11.631, 11.438, 11.408, 11.377, 11.669, 5.03], "read": 1.267, "puts": [2038, 139772, 882]}
+{"run": "minio", "trial": 1, "side": "current", "key": "0033", "ms": [7.904, 7.785, 7.42, 7.522, 7.378, 7.577, 7.66, 4.49], "read": 1.337, "puts": [1814, 2218]}
+{"run": "minio", "trial": 1, "side": "current", "key": "0041", "ms": [10.838, 10.74, 10.648, 10.769, 10.718, 10.581, 4.464, 11.015], "read": 1.26, "puts": [2270, 131565, 882]}
+{"run": "minio", "trial": 0, "side": "grouped", "key": "0000", "ms": [9.368], "read": 1.318, "puts": [1105]}
+{"run": "minio", "trial": 1, "side": "grouped", "key": "0001", "ms": [9.105], "read": 1.315, "puts": [1174]}
+{"run": "minio", "trial": 1, "side": "grouped", "key": "0002", "ms": [8.027], "read": 1.479, "puts": [1230]}
+{"run": "minio", "trial": 1, "side": "grouped", "key": "0003", "ms": [10.455], "read": 1.376, "puts": [1294]}
+{"run": "minio", "trial": 1, "side": "grouped", "key": "0004", "ms": [9.481], "read": 1.416, "puts": [1342]}
+{"run": "minio", "trial": 1, "side": "grouped", "key": "0005", "ms": [9.086], "read": 1.191, "puts": [1422]}
+{"run": "minio", "trial": 1, "side": "grouped", "key": "0006", "ms": [9.207], "read": 1.337, "puts": [1486]}
+{"run": "minio", "trial": 1, "side": "grouped", "key": "0007", "ms": [9.361], "read": 1.504, "puts": [1522]}
+{"run": "minio", "trial": 1, "side": "grouped", "key": "0008", "ms": [9.087], "read": 1.255, "puts": [1594]}
+{"run": "minio", "trial": 1, "side": "grouped", "key": "0009", "ms": [8.733], "read": 1.16, "puts": [1660]}
+{"run": "minio", "trial": 1, "side": "grouped", "key": "0010", "ms": [9.743], "read": 1.393, "puts": [1712]}
+{"run": "minio", "trial": 1, "side": "grouped", "key": "0011", "ms": [8.956], "read": 1.173, "puts": [1760]}
+{"run": "minio", "trial": 1, "side": "grouped", "key": "0012", "ms": [8.912], "read": 1.149, "puts": [1797]}
+{"run": "minio", "trial": 1, "side": "grouped", "key": "0013", "ms": [9.911], "read": 1.298, "puts": [1845]}
+{"run": "minio", "trial": 1, "side": "grouped", "key": "0014", "ms": [9.705], "read": 1.722, "puts": [1889]}
+{"run": "minio", "trial": 1, "side": "grouped", "key": "0015", "ms": [12.871], "read": 1.697, "puts": [131409, 881]}
+{"run": "minio", "trial": 1, "side": "grouped", "key": "0016", "ms": [9.148], "read": 1.364, "puts": [1558]}
+{"run": "minio", "trial": 1, "side": "grouped", "key": "0017", "ms": [9.581, 9.638, 9.928, 9.564, 9.386, 9.43, 9.551, 9.936], "read": 1.308, "puts": [1998]}
+{"run": "minio", "trial": 1, "side": "grouped", "key": "0025", "ms": [12.224, 12.444, 12.801, 12.47, 12.597, 12.514, 12.491, 12.271], "read": 1.413, "puts": [139772, 882]}
+{"run": "minio", "trial": 1, "side": "grouped", "key": "0033", "ms": [9.108, 8.816, 8.75, 8.61, 8.88, 8.393, 8.718, 9.186], "read": 1.457, "puts": [2222]}
+{"run": "minio", "trial": 1, "side": "grouped", "key": "0041", "ms": [13.172, 13.346, 13.281, 13.013, 13.42, 13.15, 13.177, 13.39], "read": 1.39, "puts": [131565, 882]}
+{"run": "minio", "trial": 0, "side": "grouped", "key": "0000", "ms": [9.229], "read": 1.323, "puts": [1105]}
+{"run": "minio", "trial": 2, "side": "grouped", "key": "0001", "ms": [8.458], "read": 1.303, "puts": [1174]}
+{"run": "minio", "trial": 2, "side": "grouped", "key": "0002", "ms": [9.074], "read": 1.403, "puts": [1230]}
+{"run": "minio", "trial": 2, "side": "grouped", "key": "0003", "ms": [8.721], "read": 1.193, "puts": [1290]}
+{"run": "minio", "trial": 2, "side": "grouped", "key": "0004", "ms": [8.813], "read": 1.351, "puts": [1342]}
+{"run": "minio", "trial": 2, "side": "grouped", "key": "0005", "ms": [8.823], "read": 1.427, "puts": [1422]}
+{"run": "minio", "trial": 2, "side": "grouped", "key": "0006", "ms": [9.198], "read": 1.263, "puts": [1486]}
+{"run": "minio", "trial": 2, "side": "grouped", "key": "0007", "ms": [8.754], "read": 1.176, "puts": [1526]}
+{"run": "minio", "trial": 2, "side": "grouped", "key": "0008", "ms": [8.707], "read": 1.193, "puts": [1594]}
+{"run": "minio", "trial": 2, "side": "grouped", "key": "0009", "ms": [9.25], "read": 1.533, "puts": [1660]}
+{"run": "minio", "trial": 2, "side": "grouped", "key": "0010", "ms": [8.929], "read": 1.184, "puts": [1716]}
+{"run": "minio", "trial": 2, "side": "grouped", "key": "0011", "ms": [8.91], "read": 1.208, "puts": [1760]}
+{"run": "minio", "trial": 2, "side": "grouped", "key": "0012", "ms": [9.745], "read": 1.319, "puts": [1797]}
+{"run": "minio", "trial": 2, "side": "grouped", "key": "0013", "ms": [8.926], "read": 1.264, "puts": [1849]}
+{"run": "minio", "trial": 2, "side": "grouped", "key": "0014", "ms": [9.079], "read": 1.233, "puts": [1889]}
+{"run": "minio", "trial": 2, "side": "grouped", "key": "0015", "ms": [12.838], "read": 1.296, "puts": [131409, 881]}
+{"run": "minio", "trial": 2, "side": "grouped", "key": "0016", "ms": [8.687], "read": 1.64, "puts": [1558]}
+{"run": "minio", "trial": 2, "side": "grouped", "key": "0017", "ms": [9.031, 9.142, 8.645, 9.067, 8.898, 8.886, 8.614, 9.015], "read": 1.578, "puts": [2006]}
+{"run": "minio", "trial": 2, "side": "grouped", "key": "0025", "ms": [12.018, 11.977, 11.933, 12.543, 11.999, 11.921, 12.189, 12.855], "read": 1.412, "puts": [139772, 882]}
+{"run": "minio", "trial": 2, "side": "grouped", "key": "0033", "ms": [8.497, 8.434, 8.121, 8.524, 8.355, 8.069, 7.944, 8.375], "read": 1.267, "puts": [2246]}
+{"run": "minio", "trial": 2, "side": "grouped", "key": "0041", "ms": [13.925, 13.635, 13.623, 13.827, 13.976, 13.714, 13.519, 13.882], "read": 1.604, "puts": [131565, 882]}
+{"run": "minio", "trial": 0, "side": "current", "key": "0000", "ms": [3.77], "read": 1.208, "puts": [1113]}
+{"run": "minio", "trial": 2, "side": "current", "key": "0001", "ms": [3.282], "read": 1.095, "puts": [1178]}
+{"run": "minio", "trial": 2, "side": "current", "key": "0002", "ms": [3.233], "read": 1.186, "puts": [1234]}
+{"run": "minio", "trial": 2, "side": "current", "key": "0003", "ms": [3.561], "read": 1.275, "puts": [1294]}
+{"run": "minio", "trial": 2, "side": "current", "key": "0004", "ms": [3.677], "read": 1.369, "puts": [1346]}
+{"run": "minio", "trial": 2, "side": "current", "key": "0005", "ms": [3.901], "read": 1.206, "puts": [1422]}
+{"run": "minio", "trial": 2, "side": "current", "key": "0006", "ms": [3.656], "read": 1.391, "puts": [1486]}
+{"run": "minio", "trial": 2, "side": "current", "key": "0007", "ms": [3.664], "read": 1.145, "puts": [1526]}
+{"run": "minio", "trial": 2, "side": "current", "key": "0008", "ms": [3.677], "read": 1.143, "puts": [1594]}
+{"run": "minio", "trial": 2, "side": "current", "key": "0009", "ms": [3.512], "read": 1.278, "puts": [1664]}
+{"run": "minio", "trial": 2, "side": "current", "key": "0010", "ms": [3.88], "read": 1.335, "puts": [1712]}
+{"run": "minio", "trial": 2, "side": "current", "key": "0011", "ms": [5.253], "read": 1.267, "puts": [1764]}
+{"run": "minio", "trial": 2, "side": "current", "key": "0012", "ms": [3.85], "read": 1.212, "puts": [1801]}
+{"run": "minio", "trial": 2, "side": "current", "key": "0013", "ms": [4.13], "read": 1.244, "puts": [1845]}
+{"run": "minio", "trial": 2, "side": "current", "key": "0014", "ms": [3.639], "read": 1.18, "puts": [1889]}
+{"run": "minio", "trial": 2, "side": "current", "key": "0015", "ms": [7.057], "read": 1.358, "puts": [131409, 881]}
+{"run": "minio", "trial": 2, "side": "current", "key": "0016", "ms": [3.788], "read": 1.281, "puts": [1562]}
+{"run": "minio", "trial": 2, "side": "current", "key": "0017", "ms": [8.526, 8.559, 8.408, 8.582, 8.549, 8.449, 8.501, 5.471], "read": 1.351, "puts": [1630, 2002]}
+{"run": "minio", "trial": 2, "side": "current", "key": "0025", "ms": [11.682, 11.315, 11.298, 11.311, 11.283, 11.431, 11.348, 5.194], "read": 1.312, "puts": [2050, 139772, 882]}
+{"run": "minio", "trial": 2, "side": "current", "key": "0033", "ms": [10.815, 11.088, 10.856, 10.834, 10.981, 10.612, 10.779, 7.74], "read": 1.308, "puts": [1810, 2214]}
+{"run": "minio", "trial": 2, "side": "current", "key": "0041", "ms": [10.716, 10.333, 10.381, 10.322, 10.395, 10.414, 10.408, 4.664], "read": 1.197, "puts": [2266, 131565, 882]}
+{"run": "minio", "trial": 0, "side": "current", "key": "0000", "ms": [4.396], "read": 1.447, "puts": [1109]}
+{"run": "minio", "trial": 3, "side": "current", "key": "0001", "ms": [3.987], "read": 1.445, "puts": [1174]}
+{"run": "minio", "trial": 3, "side": "current", "key": "0002", "ms": [4.042], "read": 1.254, "puts": [1230]}
+{"run": "minio", "trial": 3, "side": "current", "key": "0003", "ms": [4.18], "read": 1.647, "puts": [1294]}
+{"run": "minio", "trial": 3, "side": "current", "key": "0004", "ms": [4.353], "read": 1.596, "puts": [1342]}
+{"run": "minio", "trial": 3, "side": "current", "key": "0005", "ms": [4.008], "read": 1.789, "puts": [1418]}
+{"run": "minio", "trial": 3, "side": "current", "key": "0006", "ms": [4.822], "read": 1.466, "puts": [1490]}
+{"run": "minio", "trial": 3, "side": "current", "key": "0007", "ms": [4.757], "read": 1.407, "puts": [1530]}
+{"run": "minio", "trial": 3, "side": "current", "key": "0008", "ms": [4.661], "read": 1.233, "puts": [1598]}
+{"run": "minio", "trial": 3, "side": "current", "key": "0009", "ms": [4.081], "read": 1.216, "puts": [1664]}
+{"run": "minio", "trial": 3, "side": "current", "key": "0010", "ms": [3.836], "read": 1.497, "puts": [1716]}
+{"run": "minio", "trial": 3, "side": "current", "key": "0011", "ms": [4.172], "read": 1.328, "puts": [1760]}
+{"run": "minio", "trial": 3, "side": "current", "key": "0012", "ms": [4.083], "read": 1.25, "puts": [1801]}
+{"run": "minio", "trial": 3, "side": "current", "key": "0013", "ms": [4.079], "read": 1.179, "puts": [1845]}
+{"run": "minio", "trial": 3, "side": "current", "key": "0014", "ms": [4.239], "read": 1.16, "puts": [1889]}
+{"run": "minio", "trial": 3, "side": "current", "key": "0015", "ms": [6.524], "read": 1.234, "puts": [131409, 881]}
+{"run": "minio", "trial": 3, "side": "current", "key": "0016", "ms": [3.081], "read": 1.112, "puts": [1558]}
+{"run": "minio", "trial": 3, "side": "current", "key": "0017", "ms": [7.948, 7.574, 7.784, 7.772, 7.869, 7.87, 8.074, 4.66], "read": 1.381, "puts": [1626, 1990]}
+{"run": "minio", "trial": 3, "side": "current", "key": "0025", "ms": [11.161, 10.899, 11.272, 11.178, 11.304, 4.552, 11.081, 11.392], "read": 1.251, "puts": [2042, 139772, 882]}
+{"run": "minio", "trial": 3, "side": "current", "key": "0033", "ms": [7.789, 7.765, 7.576, 7.588, 7.688, 7.357, 7.848, 4.898], "read": 1.398, "puts": [1802, 2202]}
+{"run": "minio", "trial": 3, "side": "current", "key": "0041", "ms": [11.554, 11.403, 11.643, 11.731, 11.6, 11.646, 5.125, 11.856], "read": 1.513, "puts": [2254, 131565, 882]}
+{"run": "minio", "trial": 0, "side": "grouped", "key": "0000", "ms": [9.243], "read": 1.34, "puts": [1113]}
+{"run": "minio", "trial": 3, "side": "grouped", "key": "0001", "ms": [8.529], "read": 1.13, "puts": [1174]}
+{"run": "minio", "trial": 3, "side": "grouped", "key": "0002", "ms": [8.395], "read": 1.231, "puts": [1230]}
+{"run": "minio", "trial": 3, "side": "grouped", "key": "0003", "ms": [8.578], "read": 1.164, "puts": [1294]}
+{"run": "minio", "trial": 3, "side": "grouped", "key": "0004", "ms": [9.268], "read": 1.494, "puts": [1346]}
+{"run": "minio", "trial": 3, "side": "grouped", "key": "0005", "ms": [8.707], "read": 1.208, "puts": [1418]}
+{"run": "minio", "trial": 3, "side": "grouped", "key": "0006", "ms": [8.734], "read": 1.15, "puts": [1490]}
+{"run": "minio", "trial": 3, "side": "grouped", "key": "0007", "ms": [9.298], "read": 1.364, "puts": [1530]}
+{"run": "minio", "trial": 3, "side": "grouped", "key": "0008", "ms": [7.476], "read": 1.237, "puts": [1594]}
+{"run": "minio", "trial": 3, "side": "grouped", "key": "0009", "ms": [8.819], "read": 1.196, "puts": [1664]}
+{"run": "minio", "trial": 3, "side": "grouped", "key": "0010", "ms": [8.991], "read": 1.306, "puts": [1712]}
+{"run": "minio", "trial": 3, "side": "grouped", "key": "0011", "ms": [9.278], "read": 1.295, "puts": [1764]}
+{"run": "minio", "trial": 3, "side": "grouped", "key": "0012", "ms": [9.087], "read": 1.292, "puts": [1797]}
+{"run": "minio", "trial": 3, "side": "grouped", "key": "0013", "ms": [10.164], "read": 1.513, "puts": [1841]}
+{"run": "minio", "trial": 3, "side": "grouped", "key": "0014", "ms": [9.446], "read": 1.285, "puts": [1889]}
+{"run": "minio", "trial": 3, "side": "grouped", "key": "0015", "ms": [11.523], "read": 1.278, "puts": [131409, 881]}
+{"run": "minio", "trial": 3, "side": "grouped", "key": "0016", "ms": [9.062], "read": 1.276, "puts": [1558]}
+{"run": "minio", "trial": 3, "side": "grouped", "key": "0017", "ms": [9.505, 9.353, 9.27, 9.514, 9.113, 9.005, 9.215, 9.391], "read": 1.189, "puts": [1990]}
+{"run": "minio", "trial": 3, "side": "grouped", "key": "0025", "ms": [13.759, 13.549, 13.815, 13.826, 13.568, 13.458, 13.926, 13.624], "read": 1.518, "puts": [139772, 882]}
+{"run": "minio", "trial": 3, "side": "grouped", "key": "0033", "ms": [9.686, 9.466, 9.804, 9.649, 9.904, 9.693, 9.994, 10.183], "read": 1.281, "puts": [2206]}
+{"run": "minio", "trial": 3, "side": "grouped", "key": "0041", "ms": [11.971, 12.03, 11.948, 12.01, 12.025, 12.129, 12.057, 12.166], "read": 1.206, "puts": [131565, 882]}
+{"run": "minio", "trial": 0, "side": "grouped", "key": "0000", "ms": [8.766], "read": 1.155, "puts": [1105]}
+{"run": "minio", "trial": 4, "side": "grouped", "key": "0001", "ms": [9.052], "read": 1.369, "puts": [1174]}
+{"run": "minio", "trial": 4, "side": "grouped", "key": "0002", "ms": [8.564], "read": 1.252, "puts": [1230]}
+{"run": "minio", "trial": 4, "side": "grouped", "key": "0003", "ms": [8.713], "read": 1.352, "puts": [1294]}
+{"run": "minio", "trial": 4, "side": "grouped", "key": "0004", "ms": [9.453], "read": 1.295, "puts": [1342]}
+{"run": "minio", "trial": 4, "side": "grouped", "key": "0005", "ms": [8.782], "read": 1.249, "puts": [1422]}
+{"run": "minio", "trial": 4, "side": "grouped", "key": "0006", "ms": [8.791], "read": 1.234, "puts": [1490]}
+{"run": "minio", "trial": 4, "side": "grouped", "key": "0007", "ms": [9.193], "read": 1.284, "puts": [1530]}
+{"run": "minio", "trial": 4, "side": "grouped", "key": "0008", "ms": [8.986], "read": 1.226, "puts": [1594]}
+{"run": "minio", "trial": 4, "side": "grouped", "key": "0009", "ms": [8.889], "read": 1.138, "puts": [1664]}
+{"run": "minio", "trial": 4, "side": "grouped", "key": "0010", "ms": [9.177], "read": 1.335, "puts": [1712]}
+{"run": "minio", "trial": 4, "side": "grouped", "key": "0011", "ms": [8.968], "read": 1.118, "puts": [1760]}
+{"run": "minio", "trial": 4, "side": "grouped", "key": "0012", "ms": [9.103], "read": 1.239, "puts": [1797]}
+{"run": "minio", "trial": 4, "side": "grouped", "key": "0013", "ms": [9.172], "read": 1.66, "puts": [1845]}
+{"run": "minio", "trial": 4, "side": "grouped", "key": "0014", "ms": [9.587], "read": 1.308, "puts": [1889]}
+{"run": "minio", "trial": 4, "side": "grouped", "key": "0015", "ms": [12.558], "read": 1.309, "puts": [131409, 881]}
+{"run": "minio", "trial": 4, "side": "grouped", "key": "0016", "ms": [9.569], "read": 1.387, "puts": [1558]}
+{"run": "minio", "trial": 4, "side": "grouped", "key": "0017", "ms": [10.241, 9.935, 9.969, 10.04, 9.885, 10.034, 10.209, 10.169], "read": 1.3, "puts": [1990]}
+{"run": "minio", "trial": 4, "side": "grouped", "key": "0025", "ms": [13.154, 12.927, 13.382, 13.427, 13.198, 13.333, 13.369, 13.399], "read": 1.561, "puts": [139772, 882]}
+{"run": "minio", "trial": 4, "side": "grouped", "key": "0033", "ms": [9.018, 8.91, 9.274, 8.935, 9.062, 8.877, 8.772, 8.891], "read": 1.461, "puts": [2230]}
+{"run": "minio", "trial": 4, "side": "grouped", "key": "0041", "ms": [14.947, 14.99, 15.129, 15.224, 15.148, 14.706, 14.996, 15.149], "read": 1.481, "puts": [131565, 882]}
+{"run": "minio", "trial": 0, "side": "current", "key": "0000", "ms": [3.984], "read": 1.299, "puts": [1105]}
+{"run": "minio", "trial": 4, "side": "current", "key": "0001", "ms": [3.526], "read": 1.167, "puts": [1170]}
+{"run": "minio", "trial": 4, "side": "current", "key": "0002", "ms": [3.242], "read": 1.238, "puts": [1230]}
+{"run": "minio", "trial": 4, "side": "current", "key": "0003", "ms": [3.55], "read": 1.242, "puts": [1294]}
+{"run": "minio", "trial": 4, "side": "current", "key": "0004", "ms": [4.698], "read": 1.405, "puts": [1342]}
+{"run": "minio", "trial": 4, "side": "current", "key": "0005", "ms": [6.43], "read": 1.325, "puts": [1422]}
+{"run": "minio", "trial": 4, "side": "current", "key": "0006", "ms": [3.485], "read": 1.207, "puts": [1486]}
+{"run": "minio", "trial": 4, "side": "current", "key": "0007", "ms": [3.52], "read": 1.118, "puts": [1530]}
+{"run": "minio", "trial": 4, "side": "current", "key": "0008", "ms": [3.359], "read": 1.19, "puts": [1594]}
+{"run": "minio", "trial": 4, "side": "current", "key": "0009", "ms": [3.881], "read": 1.132, "puts": [1664]}
+{"run": "minio", "trial": 4, "side": "current", "key": "0010", "ms": [3.665], "read": 1.511, "puts": [1712]}
+{"run": "minio", "trial": 4, "side": "current", "key": "0011", "ms": [4.105], "read": 1.344, "puts": [1760]}
+{"run": "minio", "trial": 4, "side": "current", "key": "0012", "ms": [3.838], "read": 1.208, "puts": [1797]}
+{"run": "minio", "trial": 4, "side": "current", "key": "0013", "ms": [3.882], "read": 1.174, "puts": [1845]}
+{"run": "minio", "trial": 4, "side": "current", "key": "0014", "ms": [3.688], "read": 1.082, "puts": [1889]}
+{"run": "minio", "trial": 4, "side": "current", "key": "0015", "ms": [7.24], "read": 1.305, "puts": [131409, 881]}
+{"run": "minio", "trial": 4, "side": "current", "key": "0016", "ms": [3.588], "read": 1.175, "puts": [1558]}
+{"run": "minio", "trial": 4, "side": "current", "key": "0017", "ms": [5.078, 8.968, 8.978, 9.178, 9.346, 8.898, 8.899, 9.314], "read": 1.776, "puts": [1622, 1990]}
+{"run": "minio", "trial": 4, "side": "current", "key": "0025", "ms": [11.45, 11.464, 11.272, 11.107, 11.493, 11.042, 11.434, 5.308], "read": 1.687, "puts": [2042, 139772, 882]}
+{"run": "minio", "trial": 4, "side": "current", "key": "0033", "ms": [7.857, 7.641, 7.836, 7.624, 7.548, 7.338, 7.258, 4.555], "read": 1.52, "puts": [1806, 2226]}
+{"run": "minio", "trial": 4, "side": "current", "key": "0041", "ms": [11.364, 11.476, 11.131, 11.159, 11.248, 11.144, 11.271, 4.965], "read": 1.356, "puts": [2274, 131565, 882]}
+{"run": "minio", "trial": 0, "side": "current", "key": "0000", "ms": [3.746], "read": 1.282, "puts": [1105]}
+{"run": "minio", "trial": 5, "side": "current", "key": "0001", "ms": [3.915], "read": 1.346, "puts": [1170]}
+{"run": "minio", "trial": 5, "side": "current", "key": "0002", "ms": [3.673], "read": 1.195, "puts": [1226]}
+{"run": "minio", "trial": 5, "side": "current", "key": "0003", "ms": [3.561], "read": 1.212, "puts": [1290]}
+{"run": "minio", "trial": 5, "side": "current", "key": "0004", "ms": [3.299], "read": 1.153, "puts": [1342]}
+{"run": "minio", "trial": 5, "side": "current", "key": "0005", "ms": [3.265], "read": 1.179, "puts": [1422]}
+{"run": "minio", "trial": 5, "side": "current", "key": "0006", "ms": [3.289], "read": 1.214, "puts": [1486]}
+{"run": "minio", "trial": 5, "side": "current", "key": "0007", "ms": [3.516], "read": 1.129, "puts": [1526]}
+{"run": "minio", "trial": 5, "side": "current", "key": "0008", "ms": [6.883], "read": 1.334, "puts": [1594]}
+{"run": "minio", "trial": 5, "side": "current", "key": "0009", "ms": [3.711], "read": 1.094, "puts": [1660]}
+{"run": "minio", "trial": 5, "side": "current", "key": "0010", "ms": [3.789], "read": 1.192, "puts": [1712]}
+{"run": "minio", "trial": 5, "side": "current", "key": "0011", "ms": [3.522], "read": 1.041, "puts": [1760]}
+{"run": "minio", "trial": 5, "side": "current", "key": "0012", "ms": [3.563], "read": 1.057, "puts": [1801]}
+{"run": "minio", "trial": 5, "side": "current", "key": "0013", "ms": [3.715], "read": 1.099, "puts": [1841]}
+{"run": "minio", "trial": 5, "side": "current", "key": "0014", "ms": [3.444], "read": 1.023, "puts": [1885]}
+{"run": "minio", "trial": 5, "side": "current", "key": "0015", "ms": [7.851], "read": 1.432, "puts": [131409, 881]}
+{"run": "minio", "trial": 5, "side": "current", "key": "0016", "ms": [3.679], "read": 1.281, "puts": [1562]}
+{"run": "minio", "trial": 5, "side": "current", "key": "0017", "ms": [4.686, 7.542, 8.018, 7.713, 7.811, 7.821, 7.494, 7.728], "read": 1.307, "puts": [1626, 2002]}
+{"run": "minio", "trial": 5, "side": "current", "key": "0025", "ms": [12.204, 12.261, 12.098, 12.14, 11.993, 12.237, 12.34, 4.89], "read": 1.454, "puts": [2046, 139772, 882]}
+{"run": "minio", "trial": 5, "side": "current", "key": "0033", "ms": [8.134, 8.294, 8.257, 8.465, 8.069, 4.475, 8.179, 8.515], "read": 1.299, "puts": [1802, 2214]}
+{"run": "minio", "trial": 5, "side": "current", "key": "0041", "ms": [11.549, 11.044, 11.409, 11.148, 11.092, 11.259, 11.101, 5.065], "read": 1.369, "puts": [2262, 131565, 882]}
+{"run": "minio", "trial": 0, "side": "grouped", "key": "0000", "ms": [8.954], "read": 1.193, "puts": [1113]}
+{"run": "minio", "trial": 5, "side": "grouped", "key": "0001", "ms": [9.637], "read": 1.517, "puts": [1174]}
+{"run": "minio", "trial": 5, "side": "grouped", "key": "0002", "ms": [9.166], "read": 1.303, "puts": [1230]}
+{"run": "minio", "trial": 5, "side": "grouped", "key": "0003", "ms": [9.314], "read": 1.456, "puts": [1294]}
+{"run": "minio", "trial": 5, "side": "grouped", "key": "0004", "ms": [8.806], "read": 1.414, "puts": [1346]}
+{"run": "minio", "trial": 5, "side": "grouped", "key": "0005", "ms": [8.959], "read": 1.275, "puts": [1422]}
+{"run": "minio", "trial": 5, "side": "grouped", "key": "0006", "ms": [9.588], "read": 1.507, "puts": [1490]}
+{"run": "minio", "trial": 5, "side": "grouped", "key": "0007", "ms": [9.173], "read": 1.163, "puts": [1530]}
+{"run": "minio", "trial": 5, "side": "grouped", "key": "0008", "ms": [9.121], "read": 1.658, "puts": [1594]}
+{"run": "minio", "trial": 5, "side": "grouped", "key": "0009", "ms": [9.57], "read": 1.379, "puts": [1664]}
+{"run": "minio", "trial": 5, "side": "grouped", "key": "0010", "ms": [9.461], "read": 1.493, "puts": [1712]}
+{"run": "minio", "trial": 5, "side": "grouped", "key": "0011", "ms": [9.18], "read": 1.3, "puts": [1760]}
+{"run": "minio", "trial": 5, "side": "grouped", "key": "0012", "ms": [9.544], "read": 1.237, "puts": [1801]}
+{"run": "minio", "trial": 5, "side": "grouped", "key": "0013", "ms": [8.883], "read": 1.174, "puts": [1841]}
+{"run": "minio", "trial": 5, "side": "grouped", "key": "0014", "ms": [7.946], "read": 1.24, "puts": [1889]}
+{"run": "minio", "trial": 5, "side": "grouped", "key": "0015", "ms": [12.325], "read": 1.258, "puts": [131409, 881]}
+{"run": "minio", "trial": 5, "side": "grouped", "key": "0016", "ms": [8.743], "read": 1.276, "puts": [1558]}
+{"run": "minio", "trial": 5, "side": "grouped", "key": "0017", "ms": [8.207, 8.036, 8.232, 8.296, 8.205, 8.291, 8.007, 8.624], "read": 1.25, "puts": [1990]}
+{"run": "minio", "trial": 5, "side": "grouped", "key": "0025", "ms": [13.765, 13.746, 13.5, 13.335, 13.624, 13.683, 13.658, 13.568], "read": 1.383, "puts": [139772, 882]}
+{"run": "minio", "trial": 5, "side": "grouped", "key": "0033", "ms": [9.946, 10.001, 9.881, 10.213, 10.105, 9.868, 9.914, 10.135], "read": 1.465, "puts": [2206]}
+{"run": "minio", "trial": 5, "side": "grouped", "key": "0041", "ms": [12.678, 13.03, 13.218, 12.966, 12.734, 12.726, 13.065, 13.06], "read": 1.325, "puts": [131565, 882]}

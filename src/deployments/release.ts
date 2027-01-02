@@ -22,7 +22,7 @@ export type SchemaTransformation = {
 
 export type SchemaChange = { statements: string[]; losses: SchemaLoss[]; confirmation: string | null; transformations?: SchemaTransformation[] };
 
-export type ReleasePlan = { planId: string; projectId: string; expectedRevision: number; expectedSourcesRevision: number; expiresAt: number; schema?: SchemaChange; hostname?: string | null; url?: string | null; firstRelease?: boolean };
+export type ReleasePlan = { assets?: { files: number; bytes: number; sha256: string }; planId: string; projectId: string; expectedRevision: number; expectedSourcesRevision: number; expiresAt: number; schema?: SchemaChange; hostname?: string | null; url?: string | null; firstRelease?: boolean };
 
 export type ConfirmSchema = (change: SchemaChange) => Promise<boolean>;
 
@@ -46,6 +46,7 @@ export type ProjectIdentity = { id: string; name: string; slug: string; manifest
 type CarriedFiles = { files: Record<string, string>; encodings?: Record<string, string> };
 
 export type ReleaseContents = {
+  assets?: Uint8Array;
   sources: SourceFiles & { directories?: string[] };
   visibility: unknown;
   artifact: CarriedFiles & { serverArtifact?: ServerArtifact };
@@ -233,7 +234,13 @@ async function withReleasePlan<T>(client: ReleaseClient, contents: ReleaseConten
     transfers.push(sourcesTransfer);
     const releaseTransfer = await client.upload(payload, project.id);
     transfers.push(releaseTransfer);
-    const plan = await client.call<ReleasePlan>("release_plan", { transferId: releaseTransfer.transferId, sourcesTransferId: sourcesTransfer.transferId, observedSourcesRevision });
+    const assets = contents.assets && await client.upload(contents.assets, project.id, "assets");
+    if (assets) transfers.push(assets);
+    const plan = await client.call<ReleasePlan>("release_plan", {
+      transferId: releaseTransfer.transferId, sourcesTransferId: sourcesTransfer.transferId, observedSourcesRevision,
+      ...(assets && { assetsTransferId: assets.transferId }),
+    });
+    if (assets && plan.assets?.sha256 !== assets.sha256) throw Error("The release plan did not confirm the assets upload.");
     request.onPlan?.(plan);
     return await usePlan(plan);
   } catch (error) {

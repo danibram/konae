@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "functions": {
+    "plain-anon": {
+      "entry": "functions/api.js",
+      "mount": "/api/plain",
+      "methods": ["GET", "POST"],
+      "access": "anonymous",
+      "actions": []
+    },
+    "plain-auth": {
+      "entry": "functions/api.js",
+      "mount": "/api/me/plain",
+      "methods": ["GET", "POST"],
+      "access": "authenticated",
+      "actions": []
+    },
+    "data-anon": {
+      "entry": "functions/api.js",
+      "mount": "/api/data",
+      "methods": ["GET", "POST"],
+      "access": "anonymous",
+      "actions": ["public.read", "public.write"]
+    },
+    "data-auth": {
+      "entry": "functions/api.js",
+      "mount": "/api/me/data",
+      "methods": ["GET", "POST"],
+      "access": "authenticated",
+      "actions": ["member.read", "member.write"]
+    }
+  }
+}

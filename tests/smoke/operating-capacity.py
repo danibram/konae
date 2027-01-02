@@ -1,4 +1,4 @@
-"""Measure batching, file transfers and a second app using disposable loopback MinIO."""
+"""Measure batching, file transfers and a second app using disposable loopback RustFS."""
 import argparse
 import hashlib
 import json
@@ -235,8 +235,6 @@ def trial(args, gate, root, report):
 
 
 if __name__ == "__main__":
-    if not __debug__:
-        raise SystemExit("run without Python optimization")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--dormant", type=int, default=0, choices=range(10001), metavar="0..10000",

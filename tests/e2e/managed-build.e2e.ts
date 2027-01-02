@@ -34,9 +34,14 @@ async function signUpOwner(context: BrowserContext, baseURL: string | undefined)
   const client = new McpClient(endpoint, {
     fetch: (input, init) => fetch(input, {...init, headers: {...Object.fromEntries(new Headers(init?.headers)), cookie } }) });
   const session = await client.call<Session>("session_inspect");
-  expect(session, "The installation needs an available managed worker").toMatchObject({
-    managedBuilds: true, buildWorkerAvailable: true,
+  expect(session).toMatchObject({
+    managedBuilds: true,
     can: { write: true, createTokens: true, projectBuild: true, projectBuildCancel: true, projectBuildRead: true } });
+  if (!session.buildWorkerAvailable) {
+    await expect.poll(async () => (await client.call<Session>("session_inspect")).buildWorkerAvailable, {
+      message: "The installation needs an available managed worker", timeout: 60_000, intervals: [1000, 2000, 5000],
+    }).toBe(true);
+  }
   return { client, id: session.ownerId };
 }
 

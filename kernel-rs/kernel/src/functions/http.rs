@@ -21,7 +21,7 @@ use konae_functions_executor::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    path::PathBuf,
+    path::Path,
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -31,17 +31,20 @@ const MAX_AGGREGATE_PENDING_BODY_BYTES: usize = 8 * 1024 * 1024;
 static FUNCTION_BODY_BUDGET: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
 
 fn function_body_budget() -> Arc<tokio::sync::Semaphore> {
-    FUNCTION_BODY_BUDGET
-        .get_or_init(|| {
-            Arc::new(tokio::sync::Semaphore::new(
-                MAX_AGGREGATE_PENDING_BODY_BYTES,
-            ))
-        })
-        .clone()
+    FUNCTION_BODY_BUDGET.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_AGGREGATE_PENDING_BODY_BYTES))).clone()
 }
 
 enum BodyFrame {
     Data(Vec<u8>, bool, tokio::sync::OwnedSemaphorePermit),
+}
+impl BodyFrame {
+    fn chunk(self, maximum: usize) -> Result<konae_functions_executor::RequestBodyChunk, String> {
+        let Self::Data(bytes, last, permit) = self;
+        if bytes.len() > maximum {
+            return Err("worker_protocol_error".into());
+        }
+        Ok(konae_functions_executor::RequestBodyChunk::retaining(bytes, last, Box::new(permit)))
+    }
 }
 #[derive(Default)]
 struct BodyState {
@@ -67,33 +70,24 @@ struct IngressBody {
     reads: std::sync::atomic::AtomicUsize,
 }
 impl konae_functions_executor::RequestBody for IngressBody {
-    fn read_chunk(
-        &self,
-        maximum: usize,
-    ) -> Result<konae_functions_executor::RequestBodyChunk, String> {
+    fn read_chunk(&self, maximum: usize) -> Result<konae_functions_executor::RequestBodyChunk, String> {
         #[cfg(test)]
         self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match self.receiver.lock().unwrap().blocking_recv() {
-            Some(BodyFrame::Data(bytes, last, permit)) if bytes.len() <= maximum => {
-                Ok(konae_functions_executor::RequestBodyChunk::retaining(
-                    bytes,
-                    last,
-                    Box::new(permit),
-                ))
-            }
-            Some(BodyFrame::Data(_, _, _)) => Err("worker_protocol_error".into()),
+            Some(frame) => frame.chunk(maximum),
             None => {
                 let state = self.state.lock().unwrap();
                 match state.error {
                     Some(code) => Err(code.into()),
-                    None if state.complete => Ok(konae_functions_executor::RequestBodyChunk::new(
-                        Vec::new(),
-                        true,
-                    )),
+                    None if state.complete => Ok(konae_functions_executor::RequestBodyChunk::new(Vec::new(), true)),
                     None => Err("worker_protocol_error".into()),
                 }
             }
         }
+    }
+    fn arrived_chunk(&self, maximum: usize) -> Result<Option<konae_functions_executor::RequestBodyChunk>, String> {
+        let frame = self.receiver.lock().unwrap().try_recv().ok();
+        frame.map(|frame| frame.chunk(maximum)).transpose()
     }
     fn complete(&self) -> bool {
         let state = self.state.lock().unwrap();
@@ -135,8 +129,10 @@ impl IngressBody {
     }
     fn summary(&self) -> Option<(usize, [u8; 32])> {
         let state = self.state.lock().unwrap();
-        (state.complete && state.error.is_none())
-.then(|| (state.length, state.digest.clone().finalize().into())) } } struct BodyPump(tokio::task::JoinHandle<()>);
+        (state.complete && state.error.is_none()).then(|| (state.length, state.digest.clone().finalize().into()))
+    }
+}
+struct BodyPump(tokio::task::JoinHandle<()>);
 impl BodyPump {
     #[cfg(test)]
     async fn cancel(&mut self) {
@@ -150,12 +146,12 @@ impl Drop for BodyPump {
     }
 }
 
-async fn next_body_chunk(
-    stream: &mut BodyDataStream, budget: &Budget,
-) -> Result<Option<Bytes>, &'static str> {
+async fn next_body_chunk(stream: &mut BodyDataStream, budget: &Budget) -> Result<Option<Bytes>, &'static str> {
     tokio::time::timeout_at(tokio::time::Instant::from_std(budget.deadline()), stream.next())
-        .await.map_err(|_| "deadline_exceeded")?
-        .transpose().map_err(|_| "invalid_body")
+        .await
+        .map_err(|_| "deadline_exceeded")?
+        .transpose()
+        .map_err(|_| "invalid_body")
 }
 
 #[cfg(test)]
@@ -163,11 +159,7 @@ fn start_body_pump(body: Body, budget: Budget) -> (Arc<IngressBody>, BodyPump) {
     start_body_pump_with_length(body, budget, None)
 }
 
-fn start_body_pump_with_length(
-    body: Body,
-    budget: Budget,
-    declared: Option<usize>,
-) -> (Arc<IngressBody>, BodyPump) {
+fn start_body_pump_with_length(body: Body, budget: Budget, declared: Option<usize>) -> (Arc<IngressBody>, BodyPump) {
     let (sender, ingress) = IngressBody::channel(false);
     let state = ingress.clone();
     let task = tokio::spawn(async move {
@@ -176,7 +168,8 @@ fn start_body_pump_with_length(
             let item = tokio::time::timeout_at(
                 tokio::time::Instant::from_std(budget.deadline()),
                 http_body_util::BodyExt::frame(&mut body),
-).await;
+            )
+            .await;
             let frame = match item {
                 Err(_) => {
                     state.state.lock().unwrap().error = Some("deadline_exceeded");
@@ -197,8 +190,7 @@ fn start_body_pump_with_length(
             };
             let size = konae_functions_executor::protocol::BODY_CHUNK_BYTES;
             let received = state.state.lock().unwrap().length.saturating_add(chunk.len());
-            let ended = axum::body::HttpBody::is_end_stream(&body)
-                || declared.is_some_and(|length| received == length);
+            let ended = axum::body::HttpBody::is_end_stream(&body) || declared.is_some_and(|length| received == length);
             let total = chunk.len().div_ceil(size);
             for (index, bytes) in chunk.chunks(size).enumerate() {
                 let last = ended && index + 1 == total;
@@ -212,8 +204,7 @@ fn start_body_pump_with_length(
                         state.complete = true;
                     }
                 }
-                let permit = match function_body_budget().try_acquire_many_owned(bytes.len() as u32)
-                {
+                let permit = match function_body_budget().try_acquire_many_owned(bytes.len() as u32) {
                     Ok(permit) => permit,
                     Err(_) => {
                         state.state.lock().unwrap().error = Some("function.capacity");
@@ -222,16 +213,25 @@ fn start_body_pump_with_length(
                 };
                 let frame = BodyFrame::Data(bytes.to_vec(), last, permit);
                 if !matches!(
-                    tokio::time::timeout_at(
-                        tokio::time::Instant::from_std(budget.deadline()),
-                        sender.send(frame),
-).await, Ok(Ok(()))) { state.state.lock().unwrap().error = Some("deadline_exceeded");
+                    tokio::time::timeout_at(tokio::time::Instant::from_std(budget.deadline()), sender.send(frame),)
+                        .await,
+                    Ok(Ok(()))
+                ) {
+                    state.state.lock().unwrap().error = Some("deadline_exceeded");
                     return;
                 }
             }
         }
     });
     (ingress, BodyPump(task))
+}
+
+fn open_ingress(body: Body, budget: &Budget, declared: Option<usize>) -> (Arc<IngressBody>, Option<BodyPump>) {
+    if axum::body::HttpBody::is_end_stream(&body) {
+        return (IngressBody::channel(true).1, None);
+    }
+    let (ingress, pump) = start_body_pump_with_length(body, budget.clone(), declared);
+    (ingress, Some(pump))
 }
 
 struct Cancel(Budget);
@@ -282,10 +282,12 @@ impl ActionResources {
         tokio::time::timeout_at(tokio::time::Instant::from_std(budget.deadline()), async {
             let lock = {
                 let _phase = trace.phase("konae.function.action_lock_wait");
-                crate::action_lock(state, deployment, if method == "GET" { "query" } else { "mutation" }).await };
+                crate::action_lock(state, deployment, if method == "GET" { "query" } else { "mutation" }).await
+            };
             let slot = {
                 let _phase = trace.phase("konae.function.statement_wait");
-                state.guards.statement_permit(deployment).await.map_err(|_| "function.capacity")? };
+                state.guards.statement_permit(deployment).await.map_err(|_| "function.capacity")?
+            };
             Ok(Self { _slot: slot, _lock: lock })
         })
         .await
@@ -301,8 +303,7 @@ impl ActionResources {
         files: &FileResources<'_>,
     ) -> Result<Self, &'static str> {
         files.enter_actions(method);
-        tokio::runtime::Handle::current()
-            .block_on(Self::acquire(state, deployment, method, budget, trace))
+        tokio::runtime::Handle::current().block_on(Self::acquire(state, deployment, method, budget, trace))
     }
 }
 
@@ -317,19 +318,20 @@ struct InvocationLocks {
     _operation: Option<Operation>,
 }
 enum Prepared {
-    Replay(Timed),
-    Run(PreparedRun),
+    Replay(Box<Timed>),
+    Run(Box<PreparedRun>),
 }
 enum ReceiptPrelookup {
     Continue(Body),
-    Replay(Timed),
+    Replay(Box<Timed>),
 }
 async fn read_replay_body(body: Body, budget: &Budget) -> Result<(usize, [u8; 32]), Response> {
     let mut incoming = body.into_data_stream();
     let mut state = BodyState::default();
-    while let Some(chunk) = next_body_chunk(&mut incoming, budget).await.map_err(|code| {
-        if code == "deadline_exceeded" { executor_failure(code) } else { request_body_failure(code) }
-    })? {
+    while let Some(chunk) = next_body_chunk(&mut incoming, budget)
+        .await
+        .map_err(|code| if code == "deadline_exceeded" { executor_failure(code) } else { request_body_failure(code) })?
+    {
         state.record(&chunk).map_err(request_body_failure)?;
     }
     Ok((state.length, state.digest.finalize().into()))
@@ -355,7 +357,9 @@ impl Completion {
     }
 
     fn worker(error: &anyhow::Error, native: Option<function_data::Failure>, budget: &Budget) -> Self {
-        if let Some(error) = native { return Self::native(error); }
+        if let Some(error) = native {
+            return Self::native(error);
+        }
         let code = budget.failure_code().unwrap_or_else(|| executor_error_code(error));
         Self::failure(executor_failure(code), code, konae_functions_executor::error_detail(error).map(str::to_owned))
     }
@@ -377,8 +381,9 @@ impl Timed {
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 async fn prelookup_receipt(
-    database: &PathBuf,
+    database: &Path,
     locks: Option<Arc<InvocationLocks>>,
     actor: Option<&str>,
     function_name: &str,
@@ -390,7 +395,7 @@ async fn prelookup_receipt(
     budget: &Budget,
     started: Instant,
 ) -> Result<ReceiptPrelookup, Response> {
-    let database = database.clone();
+    let database = database.to_owned();
     let actor = actor.map(str::to_owned);
     let function_name = function_name.to_owned();
     let key = key.to_owned();
@@ -400,23 +405,19 @@ async fn prelookup_receipt(
         function_data::lookup_receipt(&database, actor.as_deref(), &function_name, &key, &lookup_budget)
     })
     .await
-.map_err(|_| failure(500, "receipt_lookup_failed", "The function receipt lookup failed."))?.map_err(data_refusal)?;
+    .map_err(|_| failure(500, "receipt_lookup_failed", "The function receipt lookup failed."))?
+    .map_err(data_refusal)?;
     let Some(stored_fingerprint) = candidate else {
         return Ok(ReceiptPrelookup::Continue(body));
     };
     let (body_len, body_digest) = read_replay_body(body, budget).await?;
     let fingerprint =
-        function_data::request_fingerprint_v3(method, path, body_len, &body_digest, headers)
-            .map_err(data_refusal)?;
+        function_data::request_fingerprint_v3(method, path, body_len, &body_digest, headers).map_err(data_refusal)?;
     if fingerprint != stored_fingerprint {
-        return Err(failure(
-            409,
-            "idempotency_conflict",
-            "Idempotency-Key was already used with a different request.",
-        ));
+        return Err(failure(409, "idempotency_conflict", "Idempotency-Key was already used with a different request."));
     }
     let replay = function_data::Failure::replay();
-    Ok(ReceiptPrelookup::Replay(Timed {
+    Ok(ReceiptPrelookup::Replay(Box::new(Timed {
         response: data_refusal(replay),
         queue: started.elapsed(),
         initialization: Duration::ZERO,
@@ -425,9 +426,8 @@ async fn prelookup_receipt(
         outcome: FunctionOutcome::Replayed,
         error_code: None,
         error_detail: None,
-    }))
+    })))
 }
-
 
 fn data_refusal(error: function_data::Failure) -> Response {
     failure(error.status, error.code, &error.message)
@@ -437,7 +437,8 @@ fn failure(status: u16, code: &str, message: &str) -> Response {
     let mut response = (
         StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
         Json(json!({"error":message,"code":code})),
-).into_response();
+    )
+        .into_response();
     response.extensions_mut().insert(ResponseCode(code.to_owned()));
     response
 }
@@ -446,10 +447,9 @@ fn executor_failure(code: &str) -> Response {
     let (status, message) = match code {
         "function.operation-forbidden" => (403, "The function cannot invoke this operation."),
         "authentication-required" => (401, "authentication-required"),
-        file_resources::AFTER_ACTION => (
-            409,
-            "Complete storage, OCR and document rendering before calling Server Actions in this request.",
-        ),
+        file_resources::AFTER_ACTION => {
+            (409, "Complete storage, OCR and document rendering before calling Server Actions in this request.")
+        }
         file_resources::SAVE_CONFLICT => (409, "This Files idempotency key already names a different save."),
         file_resources::DESTINATION_REFUSED => (403, "The app did not authorize this file destination."),
         file_resources::INVALID_INPUT => (400, "The file name, options or idempotency key are invalid."),
@@ -461,15 +461,22 @@ fn executor_failure(code: &str) -> Response {
             "The Function runner protocol is incompatible. Restart the service with a matching Kernel and runner pair.",
         ),
         "deadline_exceeded" | "cancelled" => (504, "The function exceeded its execution budget."),
-        "mutation_outcome_unknown" => (
-            409,
-            "The mutation outcome is unknown. Repeat this request with the same Idempotency-Key.",
-        ),
-        "function.runner-unavailable" | "containment_unavailable" | "function.capacity"
-        | "queue_full" | "cache_busy" => (503, "The function executor is unavailable."),
-        "worker_failed" | "worker_initialization_failed" | "worker_execution_failed"
-        | "worker_protocol_error" | "invalid_response" | "worker_memory_limit"
-        | "response_too_large" | "pending_work" => (502, "The function could not complete."),
+        "mutation_outcome_unknown" => {
+            (409, "The mutation outcome is unknown. Repeat this request with the same Idempotency-Key.")
+        }
+        "function.runner-unavailable"
+        | "containment_unavailable"
+        | "function.capacity"
+        | "queue_full"
+        | "cache_busy" => (503, "The function executor is unavailable."),
+        "worker_failed"
+        | "worker_initialization_failed"
+        | "worker_execution_failed"
+        | "worker_protocol_error"
+        | "invalid_response"
+        | "worker_memory_limit"
+        | "response_too_large"
+        | "pending_work" => (502, "The function could not complete."),
         _ => (500, "The function could not complete."),
     };
     failure(status, code, message)
@@ -513,16 +520,17 @@ fn abort_after_cancel_grace(budget: Budget) {
 
 fn interrupted(budget: &Budget, code: &str, started: Instant, progress: &RunProgress) -> Timed {
     let mutation = budget.cancel();
-    let code = if mutation.may_have_committed() {
-        "mutation_outcome_unknown" } else { code };
+    let code = if mutation.may_have_committed() { "mutation_outcome_unknown" } else { code };
     let now = Instant::now();
     let queue = progress
-.initialization_started.or(progress.execution_started).unwrap_or(now).saturating_duration_since(started);
+        .initialization_started
+        .or(progress.execution_started)
+        .unwrap_or(now)
+        .saturating_duration_since(started);
     let initialization = progress
         .initialization_started
-        .map(|at| {
-            progress
-.execution_started.or(progress.finished).unwrap_or(now).saturating_duration_since(at) }).unwrap_or_default();
+        .map(|at| progress.execution_started.or(progress.finished).unwrap_or(now).saturating_duration_since(at))
+        .unwrap_or_default();
     let execution = progress.execution_started.map(|at| now.saturating_duration_since(at)).unwrap_or_default();
     Timed {
         response: executor_failure(code),
@@ -571,7 +579,8 @@ fn record(
             name: "konae.function.receipt_replay",
             duration_us: timed.queue.as_micros().min(u64::MAX as u128) as u64,
             error_code: Some(function_data::IDEMPOTENCY_REPLAY_CODE),
-..TraceRecord::default() });
+            ..TraceRecord::default()
+        });
     }
     let outcome = timed.outcome.name();
     let data_root = state.data_root.clone();
@@ -583,7 +592,7 @@ fn record(
     trace::attach_response(&mut response, trace);
     response
 }
-fn declaration(deployment: &Deployment, path: &str) -> Option<(String, Function)> {
+fn declaration<'a>(deployment: &'a Deployment, path: &str) -> Option<(&'a str, &'a Function)> {
     deployment
         .server
         .as_ref()?
@@ -591,12 +600,10 @@ fn declaration(deployment: &Deployment, path: &str) -> Option<(String, Function)
         .functions
         .iter()
         .find(|(_, f)| {
-            f.access != "scheduled" && (path == f.mount
-                || path
-                    .strip_prefix(&f.mount)
-                    .is_some_and(|rest| rest.starts_with('/')))
+            f.access != "scheduled"
+                && (path == f.mount || path.strip_prefix(&f.mount).is_some_and(|rest| rest.starts_with('/')))
         })
-        .map(|(name, function)| (name.clone(), function.clone()))
+        .map(|(name, function)| (name.as_str(), function))
 }
 
 async fn http_actor(
@@ -607,39 +614,29 @@ async fn http_actor(
     headers: &HeaderMap,
     peer: Option<std::net::SocketAddr>,
 ) -> Result<Option<String>, Response> {
-    if !function
-        .methods
-        .iter()
-        .any(|allowed| allowed == method.as_str())
-    {
-        let mut response = failure(
-            405,
-            "function.method-not-allowed",
-            "The function does not declare this HTTP method.",
-        );
-        response.headers_mut().insert(
-            header::ALLOW,
-            HeaderValue::from_str(&function.methods.join(", ")).unwrap(),
-        );
+    if !function.methods.iter().any(|allowed| allowed == method.as_str()) {
+        let mut response =
+            failure(405, "function.method-not-allowed", "The function does not declare this HTTP method.");
+        response.headers_mut().insert(header::ALLOW, HeaderValue::from_str(&function.methods.join(", ")).unwrap());
         return Err(response);
     }
-    if !crate::same_origin(headers)
-        || crate::path::foreign_referer(state, headers, &deployment.id)
-    {
+    if !crate::same_origin(headers) || crate::path::foreign_referer(state, headers, &deployment.id) {
         return Err(failure(403, "function.origin-refused", "Cross-origin function request rejected."));
     }
-    if crate::runtime::bearer(headers).is_some_and(|token| token.starts_with("lbk_"))
-    {
+    if crate::runtime::bearer(headers).is_some_and(|token| token.starts_with("lbk_")) {
         return Err(failure(403, "function.key-refused", "Functions do not accept API keys."));
     }
     let actor = if crate::modules::is_on(&deployment.modules, "auth") {
-        crate::authenticate_deployment(state, deployment, headers).await? } else { None };
-    if (crate::is_private(deployment) || function.access == "authenticated") && actor.is_none()
-    {
+        crate::authenticate_deployment(state, deployment, headers).await?
+    } else {
+        None
+    };
+    if (crate::is_private(deployment) || function.access == "authenticated") && actor.is_none() {
         return Err(failure(401, "authentication-required", "authentication-required"));
     }
     let client = state.guards.client_ip(peer, headers);
-    let limited = state.guards.check_action(&deployment.id, actor.as_ref().map(|user| user.user_id.as_str()), || client);
+    let limited =
+        state.guards.check_action(&deployment.id, actor.as_ref().map(|user| user.user_id.as_str()), || client);
     limited.map_err(crate::http::rate_limited)?;
     Ok(actor.map(|user| user.user_id))
 }
@@ -647,6 +644,7 @@ async fn http_actor(
 #[derive(Clone, Copy)]
 pub(super) enum Trigger<'a> {
     Http,
+    Background(&'a super::background::Queue),
     Cron { id: &'a str, at: u64, manual: bool },
     Intake(&'a super::intake::IntakeEvent),
 }
@@ -654,21 +652,23 @@ pub(super) enum Trigger<'a> {
 #[derive(Clone)]
 pub(super) struct CronSkipped;
 
-pub(crate) async fn dispatch(state: &AppState, observed: &Deployment, mut request: Request) -> Result<Response, Request> {
+pub(crate) async fn dispatch(
+    state: &Arc<AppState>,
+    observed: &Deployment,
+    mut request: Request,
+) -> Result<Response, Request> {
     let Some((observed_name, function)) = declaration(observed, request.uri().path()) else {
         return Err(request);
     };
-    let verify_read_response = state.app_recovery.protects(&observed.id)
-        && request.method() == Method::GET && !function.actions.is_empty();
+    let verify_read_response =
+        state.app_recovery.protects(&observed.id) && request.method() == Method::GET && !function.actions.is_empty();
     let fenced_post = request.method() == Method::POST && !function.actions.is_empty();
     if verify_read_response {
         request.extensions_mut().insert(crate::server::DatabaseReadResponse);
-    } else if !fenced_post
-        && let Err(failure) = state.app_recovery.verify_available(&observed.id).await
-    {
+    } else if !fenced_post && let Err(failure) = state.app_recovery.verify_available(&observed.id).await {
         return Ok(crate::error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()));
     }
-    let mut response = invoke(state, observed, observed_name, request, Trigger::Http).await?;
+    let mut response = invoke(state, observed, observed_name.to_owned(), request, Trigger::Http).await?;
     if verify_read_response {
         response.extensions_mut().insert(crate::server::DatabaseReadResponse);
     }
@@ -676,7 +676,7 @@ pub(crate) async fn dispatch(state: &AppState, observed: &Deployment, mut reques
 }
 
 pub(super) async fn invoke(
-    state: &AppState,
+    state: &Arc<AppState>,
     observed: &Deployment,
     observed_name: String,
     request: Request,
@@ -684,26 +684,30 @@ pub(super) async fn invoke(
 ) -> Result<Response, Request> {
     let started = Instant::now();
     let verify_read_response = request.extensions().get::<crate::server::DatabaseReadResponse>().is_some();
-    let runner_kind = if super::runtime::wasm_selected() {
-        "wasm" } else { "deno" };
+    let runner_kind = if super::runtime::wasm_selected() { "wasm" } else { "deno" };
     let mut trace_context = TraceContext::from_headers(request.headers(), false);
     trace_context.sampled = state
         .otlp
         .as_ref()
-.map(|exporter| exporter.should_sample(&trace_context.trace_id)).unwrap_or(state.execution_mode.is_test());
+        .map(|exporter| exporter.should_sample(&trace_context.trace_id))
+        .unwrap_or(state.execution_mode.is_test());
     let exporter = state.otlp.clone().filter(|_| trace_context.sampled);
     let trace = TraceBuffer::new_with_exporter(trace_context, started, runner_kind, exporter);
-    let budget = Budget::until(started + state.functions.deadline);
+    let timeout = match trigger {
+        Trigger::Background(_) | Trigger::Intake(_) => {
+            state.functions.processing.deadline(&observed.id, state.functions.deadline)
+        }
+        _ => state.functions.deadline,
+    };
+    let budget = Budget::until(started + timeout);
     let _cancel = Cancel(budget.clone());
     let deadline = tokio::time::Instant::from_std(budget.deadline());
-    let preparation_timeout = || {
-        interrupted(&budget, "deadline_exceeded", started, &RunProgress::default()) };
-    let record_invocation = |deployment: &Deployment, name, timed| {
-        record(state, deployment, name, &budget, started, timed, &trace) };
+    let preparation_timeout = || interrupted(&budget, "deadline_exceeded", started, &RunProgress::default());
+    let record_invocation =
+        |deployment: &Deployment, name, timed| record(state, deployment, name, &budget, started, timed, &trace);
     let early_admission = if matches!(trigger, Trigger::Http)
         && !crate::is_private(observed)
-        && declaration(observed, request.uri().path())
-            .is_some_and(|(_, function)| function.access == "anonymous")
+        && declaration(observed, request.uri().path()).is_some_and(|(_, function)| function.access == "anonymous")
     {
         match state.functions.admit(&observed.id, &budget) {
             Ok(admission) => Some(admission),
@@ -714,23 +718,17 @@ pub(super) async fn invoke(
             Err(_) => None,
         }
     } else {
-        None };
+        None
+    };
     let skip_cron = || (StatusCode::NO_CONTENT, axum::Extension(CronSkipped)).into_response();
-    let intake_release_unavailable = || failure(
-        409,
-        "intake.release-unavailable",
-        "The accepted File intake release is unavailable.",
-    );
+    let intake_release_unavailable =
+        || failure(409, "intake.release-unavailable", "The accepted File intake release is unavailable.");
     let operation = request.extensions().get::<Operation>().cloned();
     let (locks, deployment) = match tokio::time::timeout_at(deadline, async {
         let generation = state.copies.generations.clone().read_owned().await;
         let publication = crate::AppLock::Publication.acquire(state, &observed.id, false).await;
         let deployment = state.deployments.read().await.shared_by_id(&observed.id);
-        let locks = InvocationLocks {
-            _publication: publication,
-            _generation: generation,
-            _operation: operation,
-        };
+        let locks = InvocationLocks { _publication: publication, _generation: generation, _operation: operation };
         (Arc::new(locks), deployment)
     })
     .await
@@ -754,8 +752,21 @@ pub(super) async fn invoke(
         return Ok(response);
     };
     let (name, function) = match trigger {
+        Trigger::Background(queue) => {
+            if observed.artifact_version != deployment.artifact_version || !queue.permitted(state, &deployment) {
+                return Ok(failure(409, "background.unavailable", "The background grant or release is unavailable."));
+            }
+            let Some((name, function)) = declaration(&deployment, request.uri().path()) else { return Err(request) };
+            if name != queue.function
+                || function.access != "authenticated"
+                || !function.methods.iter().any(|m| m == "POST")
+            {
+                return Err(request);
+            }
+            (name.to_owned(), function.clone())
+        }
         Trigger::Http => match declaration(&deployment, request.uri().path()) {
-            Some(function) => function,
+            Some((name, function)) => (name.to_owned(), function.clone()),
             None => return Err(request),
         },
         Trigger::Cron { id, at, manual } => {
@@ -765,9 +776,16 @@ pub(super) async fn invoke(
                 || state.execution_mode.is_test() != manual
                 || (!manual && !super::cron::released_before_slot(&deployment, at))
                 || crate::maintenance::pause(&state.data_root, &deployment.id).is_some()
-                || !crate::modules::is_on(&deployment.modules, "functions") { return Ok(skip_cron());
+                || !crate::modules::is_on(&deployment.modules, "functions")
+            {
+                return Ok(skip_cron());
             }
-            let Some(function) = server.manifest.functions.get(&cron.function).filter(|fn_def| fn_def.access == "scheduled" && fn_def.operations.is_empty()) else {
+            let Some(function) = server
+                .manifest
+                .functions
+                .get(&cron.function)
+                .filter(|fn_def| fn_def.access == "scheduled" && fn_def.operations.is_empty())
+            else {
                 return Ok(skip_cron());
             };
             (cron.function.clone(), function.clone())
@@ -776,11 +794,20 @@ pub(super) async fn invoke(
             if deployment.artifact_version != event.release_id {
                 return Ok(intake_release_unavailable());
             }
-            let Some(function) = deployment.server.as_ref()
+            let Some(function) = deployment
+                .server
+                .as_ref()
                 .and_then(|server| server.manifest.functions.get(&event.function))
-.filter(|function| function.access == "scheduled") else { return Ok(intake_release_unavailable());
+                .filter(|function| function.access == "scheduled")
+            else {
+                return Ok(intake_release_unavailable());
             };
-            (event.function.clone(), function.clone()) } };
+            (event.function.clone(), function.clone())
+        }
+    };
+    let require_replica = matches!(trigger, Trigger::Http)
+        && request.method() == Method::POST
+        && function.actions.iter().any(|action| state.copies.replica.requires(&deployment.id, action));
     let server_digest = super::pinned_release::release_digest(&deployment);
     if let Trigger::Cron { id, at, manual: false } = trigger {
         let folder = crate::layout::data(&state.data_root, &deployment.id);
@@ -788,7 +815,8 @@ pub(super) async fn invoke(
         let locks = locks.clone();
         let task = tokio::task::spawn_blocking(move || {
             let _locks = locks;
-            crate::usage::claim_cron(&folder, &name, super::cron::slot(at)) });
+            crate::usage::claim_cron(&folder, &name, super::cron::slot(at))
+        });
         match task.await {
             Ok(Ok(true)) => {}
             Ok(Ok(false)) => return Ok(skip_cron()),
@@ -810,6 +838,7 @@ pub(super) async fn invoke(
                 let peer = crate::request_peer(&request);
                 http_actor(state, &deployment, &function, request.method(), request.headers(), peer).await?
             }
+            Trigger::Background(queue) => Some(queue.user.clone()),
             Trigger::Cron { .. } | Trigger::Intake(_) => None,
         };
         let declared_length = crate::server::header_text(request.headers(), &header::CONTENT_LENGTH)
@@ -821,7 +850,9 @@ pub(super) async fn invoke(
             .into_iter()
             .filter_map(|name| {
                 crate::server::header_text(request.headers(), &name)
-.map(|value| (name.as_str().to_owned(), value.trim().to_owned())) }).collect::<Vec<_>>();
+                    .map(|value| (name.as_str().to_owned(), value.trim().to_owned()))
+            })
+            .collect::<Vec<_>>();
         let key = crate::server::header_text(request.headers(), "idempotency-key").map(str::to_owned);
         let path = request.uri().path_and_query().map(|value| value.as_str()).unwrap_or("/").to_owned();
         let method = request.method().as_str().to_owned();
@@ -832,18 +863,15 @@ pub(super) async fn invoke(
                 .map_err(|refused| crate::refusal_error(&refused))?;
         }
         let trigger_name = match trigger {
-            Trigger::Http => "http",
+            Trigger::Http | Trigger::Background(_) => "http",
             Trigger::Intake(_) => "intake",
             Trigger::Cron { .. } => "scheduled",
         };
         for operation in &function.operations {
             let module = super::module_for_trigger(operation, trigger_name)
                 .ok_or_else(|| executor_failure("function.operation-forbidden"))?;
-            crate::modules::check_requires(
-                "functions",
-                module,
-                crate::modules::is_on(&deployment.modules, module),
-).map_err(|refused| crate::refusal_error(&refused))?;
+            crate::modules::check_requires("functions", module, crate::modules::is_on(&deployment.modules, module))
+                .map_err(|refused| crate::refusal_error(&refused))?;
         }
         if has_data && method == "POST" {
             let key = function_data::required_receipt_key(key.as_deref()).map_err(data_refusal)?;
@@ -877,26 +905,29 @@ pub(super) async fn invoke(
             Some(
                 state
                     .guards
-                    .function_write_worker_permit(
-                        &deployment.id,
-                        state.functions.app_slots(),
-                        deadline,
-).await.map_err(|code| executor_failure(code))?) } else { None };
+                    .function_write_worker_permit(&deployment.id, state.functions.app_slots(), deadline)
+                    .await
+                    .map_err(executor_failure)?,
+            )
+        } else {
+            None
+        };
         let lease = {
             let _phase = trace.phase("konae.function.worker_wait");
-            state.functions.lease_admitted(cache_key, &budget, admission).await
-.map_err(|code| executor_failure(&code))? };
+            state
+                .functions
+                .lease_admitted(cache_key, &budget, admission)
+                .await
+                .map_err(|code| executor_failure(&code))?
+        };
         let (body, body_pump) = match trigger {
-            Trigger::Http | Trigger::Intake(_) => {
-                let (body, pump) = start_body_pump_with_length(
-                    request_body.unwrap(),
-                    budget.clone(),
-                    declared_length,
-                );
-                (body, Some(pump)) } Trigger::Cron {.. } => (IngressBody::channel(true).1, None), };
+            Trigger::Http | Trigger::Background(_) | Trigger::Intake(_) => {
+                open_ingress(request_body.unwrap(), &budget, declared_length)
+            }
+            Trigger::Cron { .. } => (IngressBody::channel(true).1, None),
+        };
         let program = crate::actions::checked_program(&state.data_root, &deployment)
-            .map_err(|_| {
-                failure(500, "function.program-invalid", "The published actions cannot be read.") })?;
+            .map_err(|_| failure(500, "function.program-invalid", "The published actions cannot be read."))?;
         let config = InvocationConfig {
             app_id: deployment.id.clone(),
             release_id: deployment.artifact_version.clone(),
@@ -912,27 +943,16 @@ pub(super) async fn invoke(
             headers,
             idempotency_key: key,
         };
-        Ok(Prepared::Run(PreparedRun {
-            _write_slot: write_slot,
-            lease,
-            config,
-            body,
-            body_pump,
-        })) };
+        Ok(Prepared::Run(Box::new(PreparedRun { _write_slot: write_slot, lease, config, body, body_pump })))
+    };
     let prepared = tokio::time::timeout_at(deadline, prepare).await;
-    let timed = match prepared {
+    let mut timed = match prepared {
         Err(_) => preparation_timeout(),
         Ok(Err(_)) if Instant::now() >= budget.deadline() => preparation_timeout(),
         Ok(Err(response)) => Timed::refusal(response, started.elapsed()),
-        Ok(Ok(Prepared::Replay(timed))) => timed,
-        Ok(Ok(Prepared::Run(PreparedRun {
-            _write_slot,
-            mut lease,
-            config,
-            body,
-            body_pump,
-        }))) => {
-            let _write_slot = _write_slot;
+        Ok(Ok(Prepared::Replay(timed))) => *timed,
+        Ok(Ok(Prepared::Run(run))) => {
+            let PreparedRun { _write_slot, mut lease, config, body, body_pump } = *run;
             let _body_pump = body_pump;
             let intake = match trigger {
                 Trigger::Intake(event) => Some(event.clone()),
@@ -961,8 +981,9 @@ pub(super) async fn invoke(
                     name: "konae.function.prepare",
                     start_us: worker_trace.elapsed_us().saturating_sub(prepare_us),
                     duration_us: prepare_us,
-                    error_code: bundles_result
-.as_ref().err().map(|_| "function.artifact-changed"),..TraceRecord::default() });
+                    error_code: bundles_result.as_ref().err().map(|_| "function.artifact-changed"),
+                    ..TraceRecord::default()
+                });
                 let bundles = match bundles_result {
                     Ok(bundles) => bundles,
                     Err(_) => {
@@ -1001,104 +1022,141 @@ pub(super) async fn invoke(
                 let mut admit_actions = |mut config: InvocationConfig, (body_len, body_digest): (usize, [u8; 32])| {
                     config.body_len = body_len;
                     config.fingerprint = function_data::request_fingerprint_v3(
-                        &config.method, &config.path, body_len, &body_digest, &config.headers,
-                    ).map_err(ActionAdmissionFailure::Data)?;
+                        &config.method,
+                        &config.path,
+                        body_len,
+                        &body_digest,
+                        &config.headers,
+                    )
+                    .map_err(ActionAdmissionFailure::Data)?;
                     if config.database.is_some() {
-                        action_resources = Some(ActionResources::in_worker(
-                            &state, &deployment.id, &config.method, &budget, &worker_trace, &files,
-                        ).map_err(ActionAdmissionFailure::Resource)?);
+                        action_resources = Some(
+                            ActionResources::in_worker(
+                                &state,
+                                &deployment.id,
+                                &config.method,
+                                &budget,
+                                &worker_trace,
+                                &files,
+                            )
+                            .map_err(ActionAdmissionFailure::Resource)?,
+                        );
                     }
                     function_data::admit_checked_program(
-                        config, budget.clone(), verify_read_response, Some(&worker_trace),
-).map_err(ActionAdmissionFailure::Data) };
+                        config,
+                        budget.clone(),
+                        verify_read_response,
+                        Some(&worker_trace),
+                    )
+                    .map_err(ActionAdmissionFailure::Data)
+                };
                 let mut ipc_sequence = 0u16;
                 let request_body: Arc<dyn konae_functions_executor::RequestBody> = body.clone();
                 let action_body = body.clone();
                 let action_trace = worker_trace.clone();
                 let handler_started = Instant::now();
-                let resources = (files_open || files_save || documents_render).then_some(&files as &dyn InvocationResources);
-                let run = lease.run_stream(&name, &bundles, input, request_body, resources, &budget, &mut |operation, args| {
-                    ipc_sequence = ipc_sequence.saturating_add(1);
-                    match operation {
-                        FILES_OPEN if files_open => {
-                            let _phase = action_trace.phase("konae.function.files_open");
-                            return match &intake {
-                                Some(event) => files.open_intake(event, args),
-                                None => files.open(args),
-                            };
-                        }
-                        FILES_SAVE_BEGIN if files_save => {
-                            let _phase = action_trace.phase("konae.function.files_save_begin");
-                            return files.begin_save(args);
-                        }
-                        FILES_SAVE_FINISH if files_save => {
-                            let _phase = action_trace.phase("konae.function.files_save_finish");
-                            return files.finish_save(args);
-                        }
-                        OCR_SCAN if ocr_scan => {
-                            let _phase = action_trace.phase("konae.function.ocr_scan");
-                            return match &intake {
-                                Some(event) => files.scan_intake(event, args),
-                                None => files.scan(args),
-                            };
-                        }
-                        DOCUMENTS_RENDER if documents_render => {
-                            let _phase = action_trace.phase("konae.function.documents_render");
-                            return files.render(args);
-                        }
-                        _ => {}
-                    }
-                    if operation != "action" {
-                        let _ = action_trace.push(TraceRecord {
-                            error_code: Some("function.operation-forbidden"),
-..TraceRecord::action("<unknown>", ipc_sequence, action_trace.elapsed_us()) });
-                        return Err("function.operation-forbidden".into());
-                    }
-                    if request_method == "POST" && intake.is_none() && !action_body.complete() {
-                        let error = function_data::Failure {
-                            code: "function.request-body-incomplete",
-                            message: "Consume the complete request body before calling a Server Action.".into(),
-                            status: 400,
-                        };
-                        return Err(native_failure.insert(error).code.to_owned());
-                    }
-                    let admission = if matches!(admitted_actions, Some(Admission::Run(_))) {
-                        admitted_actions.as_mut().unwrap()
-                    } else {
-                        let summary = action_body.request_fingerprint_input(&request_method, intake.as_ref())
-                            .ok_or("worker_protocol_error")?;
-                        let config = config.take().ok_or("worker_protocol_error")?;
-                        match admit_actions(config, summary) {
-                            Ok(admission) => admitted_actions.insert(admission),
-                            Err(failure) => {
-                                let error = match failure {
-                                    ActionAdmissionFailure::Data(error) => error,
-                                    ActionAdmissionFailure::Resource(code) => {
-                                        let (status, message) = if code == "function.capacity" {
-                                            (503, "The function could not acquire a data slot.")
-                                        } else {
-                                            (504, "The function exceeded its execution budget.") };
-                                        function_data::Failure { code, status, message: message.into() }
-                                    }
+                let resources =
+                    (files_open || files_save || documents_render).then_some(&files as &dyn InvocationResources);
+                let run = lease.run_stream(
+                    &name,
+                    &bundles,
+                    input,
+                    request_body,
+                    resources,
+                    &budget,
+                    &mut |operation, args| {
+                        ipc_sequence = ipc_sequence.saturating_add(1);
+                        match operation {
+                            FILES_OPEN if files_open => {
+                                let _phase = action_trace.phase("konae.function.files_open");
+                                return match &intake {
+                                    Some(event) => files.open_intake(event, args),
+                                    None => files.open(args),
                                 };
-                                return Err(native_failure.insert(error).code.to_owned());
                             }
+                            FILES_SAVE_BEGIN if files_save => {
+                                let _phase = action_trace.phase("konae.function.files_save_begin");
+                                return files.begin_save(args);
+                            }
+                            FILES_SAVE_FINISH if files_save => {
+                                let _phase = action_trace.phase("konae.function.files_save_finish");
+                                return files.finish_save(args);
+                            }
+                            OCR_SCAN if ocr_scan => {
+                                let _phase = action_trace.phase("konae.function.ocr_scan");
+                                return match &intake {
+                                    Some(event) => files.scan_intake(event, args),
+                                    None => files.scan(args),
+                                };
+                            }
+                            DOCUMENTS_RENDER if documents_render => {
+                                let _phase = action_trace.phase("konae.function.documents_render");
+                                return files.render(args);
+                            }
+                            _ => {}
                         }
-                    };
-                    let invocation = match admission {
-                        Admission::Run(invocation) => invocation,
-                        Admission::Replay(error) => return Err(error.code.to_owned()),
-                    };
-                    let Some(action) = args["name"].as_str() else {
-                        let _ = action_trace.push(TraceRecord {
-                            error_code: Some("function.input-invalid"),
-..TraceRecord::action("<unknown>", ipc_sequence, action_trace.elapsed_us()) });
-                        return Err("function.input-invalid".into());
-                    };
-                    match invocation.action_traced(action, args.get("input").unwrap_or(&Value::Null), &action_trace, ipc_sequence) {
-                        Ok(answer) => Ok(answer),
-                        Err(error) => {
-                            Err(native_failure.insert(error).code.to_owned()) } } });
+                        if operation != "action" {
+                            let _ = action_trace.push(TraceRecord {
+                                error_code: Some("function.operation-forbidden"),
+                                ..TraceRecord::action("<unknown>", ipc_sequence, action_trace.elapsed_us())
+                            });
+                            return Err("function.operation-forbidden".into());
+                        }
+                        if request_method == "POST" && intake.is_none() && !action_body.complete() {
+                            let error = function_data::Failure {
+                                code: "function.request-body-incomplete",
+                                message: "Consume the complete request body before calling a Server Action.".into(),
+                                status: 400,
+                            };
+                            return Err(native_failure.insert(error).code.to_owned());
+                        }
+                        let admission = if matches!(admitted_actions, Some(Admission::Run(_))) {
+                            admitted_actions.as_mut().unwrap()
+                        } else {
+                            let summary = action_body
+                                .request_fingerprint_input(&request_method, intake.as_ref())
+                                .ok_or("worker_protocol_error")?;
+                            let config = config.take().ok_or("worker_protocol_error")?;
+                            match admit_actions(config, summary) {
+                                Ok(admission) => admitted_actions.insert(admission),
+                                Err(failure) => {
+                                    let error = match failure {
+                                        ActionAdmissionFailure::Data(error) => error,
+                                        ActionAdmissionFailure::Resource(code) => {
+                                            let (status, message) = if code == "function.capacity" {
+                                                (503, "The function could not acquire a data slot.")
+                                            } else {
+                                                (504, "The function exceeded its execution budget.")
+                                            };
+                                            function_data::Failure { code, status, message: message.into() }
+                                        }
+                                    };
+                                    return Err(native_failure.insert(error).code.to_owned());
+                                }
+                            }
+                        };
+                        let invocation = match admission {
+                            Admission::Run(invocation) => invocation,
+                            Admission::Replay(error) => return Err(error.code.to_owned()),
+                        };
+                        let Some(action) = args["name"].as_str() else {
+                            let _ = action_trace.push(TraceRecord {
+                                error_code: Some("function.input-invalid"),
+                                ..TraceRecord::action("<unknown>", ipc_sequence, action_trace.elapsed_us())
+                            });
+                            return Err("function.input-invalid".into());
+                        };
+                        match invocation.action_traced(
+                            action,
+                            args.get("input").unwrap_or(&Value::Null),
+                            &action_trace,
+                            ipc_sequence,
+                        ) {
+                            Ok(answer) => Ok(answer),
+                            Err(error) => Err(native_failure.insert(error).code.to_owned()),
+                        }
+                    },
+                );
                 let worker_us = handler_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
                 let init_us = run.initialization.as_micros().min(u64::MAX as u128) as u64;
                 let handler_us = worker_us.saturating_sub(init_us);
@@ -1108,19 +1166,24 @@ pub(super) async fn invoke(
                     start_us: action_trace.elapsed_us().saturating_sub(worker_us),
                     duration_us: worker_us,
                     action_name: Some(if run.cold { "cold" } else { "warm" }),
-..TraceRecord::default() });
+                    ..TraceRecord::default()
+                });
                 let _ = action_trace.push(TraceRecord {
                     parent: Some(0),
                     name: "konae.function.handler",
                     start_us: action_trace.elapsed_us().saturating_sub(handler_us),
                     duration_us: handler_us,
-                    error_code: run.output.as_ref().err().map(executor_error_code),..TraceRecord::default() });
+                    error_code: run.output.as_ref().err().map(executor_error_code),
+                    ..TraceRecord::default()
+                });
                 if run.cold {
                     let _ = action_trace.push(TraceRecord {
                         parent: Some(0),
                         name: "konae.function.init",
-                        start_us: action_trace
-.elapsed_us().saturating_sub(handler_us).saturating_sub(init_us), duration_us: init_us,..TraceRecord::default() });
+                        start_us: action_trace.elapsed_us().saturating_sub(handler_us).saturating_sub(init_us),
+                        duration_us: init_us,
+                        ..TraceRecord::default()
+                    });
                 }
                 let _admission = lease.take_admission();
                 drop(lease);
@@ -1138,14 +1201,20 @@ pub(super) async fn invoke(
                 };
                 let ingress = body.drain().and_then(|()| {
                     if intake.as_ref().is_some_and(|event| body.summary() != event.request_body_summary()) {
-                        Err("invalid_body".into()) } else { Ok(()) } });
+                        Err("invalid_body".into())
+                    } else {
+                        Ok(())
+                    }
+                });
                 if let Err(code) = ingress {
                     if let Some(Admission::Run(mut invocation)) = admitted_actions.take() {
                         let _ = invocation.abort();
                     }
                     return timed(Completion::failure(request_body_failure(&code), &code, None));
                 }
-                if let Err(error) = &run.output && admitted_actions.is_none() {
+                if let Err(error) = &run.output
+                    && admitted_actions.is_none()
+                {
                     return timed(Completion::worker(error, native_failure, &budget));
                 }
                 let admission = if let Some(admission) = admitted_actions {
@@ -1167,7 +1236,9 @@ pub(super) async fn invoke(
                 };
                 let mut invocation = match admission {
                     Admission::Run(invocation) => invocation,
-                    Admission::Replay(error) => return timed(Completion::new(data_refusal(error), FunctionOutcome::Replayed)),
+                    Admission::Replay(error) => {
+                        return timed(Completion::new(data_refusal(error), FunctionOutcome::Replayed));
+                    }
                 };
                 let result = match run.output {
                     Ok(output) => match invocation.finish(output) {
@@ -1183,10 +1254,13 @@ pub(super) async fn invoke(
                     },
                     Err(error) => {
                         let _ = invocation.abort();
-                        Completion::worker(&error, native_failure, &budget) } };
+                        Completion::worker(&error, native_failure, &budget)
+                    }
+                };
                 drop(action_resources);
                 drop(_write_slot);
-                timed(result) });
+                timed(result)
+            });
             match tokio::time::timeout_at(deadline, task).await {
                 Ok(Ok(timed)) if Instant::now() < budget.deadline() => timed,
                 Ok(Err(_)) if Instant::now() < budget.deadline() => {
@@ -1196,13 +1270,20 @@ pub(super) async fn invoke(
                 _ => {
                     let progress = progress.lock().unwrap_or_else(|error| error.into_inner());
                     abort_after_cancel_grace(budget.clone());
-                    interrupted(&budget, "deadline_exceeded", started, &progress) } } } };
+                    interrupted(&budget, "deadline_exceeded", started, &progress)
+                }
+            }
+        }
+    };
+    if require_replica && matches!(timed.outcome, FunctionOutcome::Ok | FunctionOutcome::Replayed) {
+        timed.response.extensions_mut().insert(crate::copies::disk::RequireReplica);
+    }
     Ok(record_invocation(&deployment, name, timed))
 }
 
 fn pinned_bundle(
     state: &AppState,
-    deployment: &Deployment,
+    deployment: &Arc<Deployment>,
     name: &str,
 ) -> anyhow::Result<Arc<std::collections::BTreeMap<String, String>>> {
     super::pinned_release::pinned_bundle(state, deployment, name)
@@ -1211,10 +1292,7 @@ fn respond(output: Output) -> Response {
     let mut response = Response::new(Body::from(output.body));
     *response.status_mut() = StatusCode::from_u16(output.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     for (name, value) in output.headers {
-        if let (Ok(name), Ok(value)) = (
-            HeaderName::from_bytes(name.as_bytes()),
-            HeaderValue::from_str(&value),
-        ) {
+        if let (Ok(name), Ok(value)) = (HeaderName::from_bytes(name.as_bytes()), HeaderValue::from_str(&value)) {
             response.headers_mut().append(name, value);
         }
     }

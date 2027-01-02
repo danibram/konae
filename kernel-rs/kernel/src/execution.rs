@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -74,11 +74,9 @@ impl Default for Dispatcher {
     fn default() -> Self {
         let queues = crate::modules::work_resources()
             .map(|(resource, limits)| {
-                (resource, Arc::new(WorkQueue {
-                    limits,
-                    ready: Mutex::default(),
-                    changed: tokio::sync::Notify::new(),
-                })) }).collect();
+                (resource, Arc::new(WorkQueue { limits, ready: Mutex::default(), changed: tokio::sync::Notify::new() }))
+            })
+            .collect();
         Self { queues }
     }
 }
@@ -105,9 +103,12 @@ impl Dispatcher {
                 let mut queue = work.ready.lock().unwrap_or_else(|error| error.into_inner());
                 let eligible = (queue.active_total < limits.total.get())
                     .then(|| {
-                        queue.apps.iter().position(|app| {
-                            queue.active.get(app).copied().unwrap_or_default() < limits.per_app.get()
-                        }) }).flatten();
+                        queue
+                            .apps
+                            .iter()
+                            .position(|app| queue.active.get(app).copied().unwrap_or_default() < limits.per_app.get())
+                    })
+                    .flatten();
                 if let Some(app) = eligible.and_then(|index| queue.apps.remove(index)) {
                     queue.queued.remove(&app);
                     *queue.active.entry(app.clone()).or_default() += 1;
@@ -184,21 +185,38 @@ pub(crate) async fn serve_serial_work(
 
 #[derive(Default)]
 pub struct AppTimers {
-    deadlines: BTreeMap<String, Instant>,
+    deadlines: BTreeSet<(Instant, String)>,
+    by_app: HashMap<String, Instant>,
     retries: std::collections::HashMap<String, u32>,
 }
 
 impl AppTimers {
     pub fn schedule(&mut self, app: String, deadline: Instant) {
-        self.deadlines.entry(app).and_modify(|old| *old = (*old).min(deadline)).or_insert(deadline);
+        use std::collections::hash_map::Entry;
+        match self.by_app.entry(app) {
+            Entry::Occupied(mut entry) => {
+                if *entry.get() <= deadline {
+                    return;
+                }
+                let previous = (entry.insert(deadline), entry.key().clone());
+                self.deadlines.remove(&previous);
+                self.deadlines.insert((deadline, previous.1));
+            }
+            Entry::Vacant(entry) => {
+                self.deadlines.insert((deadline, entry.key().clone()));
+                entry.insert(deadline);
+            }
+        }
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        self.deadlines.values().copied().min()
+        self.deadlines.first().map(|(at, _)| *at)
     }
 
     pub fn cancel(&mut self, app: &str) {
-        self.deadlines.remove(app);
+        if let Some((id, at)) = self.by_app.remove_entry(app) {
+            self.deadlines.remove(&(at, id));
+        }
     }
 
     pub fn schedule_retry(&mut self, app: String, now: Instant) {
@@ -218,11 +236,19 @@ impl AppTimers {
     }
 
     fn take_due(&mut self, now: Instant) -> Vec<String> {
-        let due: Vec<String> = self
-.deadlines.iter().filter(|(_, deadline)| **deadline <= now).map(|(app, _)| app.clone()).collect();
-        for app in &due {
-            self.deadlines.remove(app);
+        let mut due = Vec::new();
+        if self.deadlines.last().is_some_and(|(at, _)| *at <= now) {
+            self.by_app.clear();
+            due.extend(std::mem::take(&mut self.deadlines).into_iter().map(|(_, app)| app));
+        } else {
+            while self.next_deadline().is_some_and(|at| at <= now) {
+                let (_, app) = self.deadlines.pop_first().unwrap();
+                self.by_app.remove(&app);
+                due.push(app);
+            }
         }
+        // Dispatch in app order even when several different deadlines have passed.
+        due.sort_unstable();
         due
     }
 }
@@ -342,25 +368,15 @@ impl Context {
         actor: Actor,
         operations: impl IntoIterator<Item = String>,
     ) -> Self {
-        Self {
-            app: app.into(),
-            release: release.into(),
-            actor,
-            operations: operations.into_iter().collect(),
-        }
+        Self { app: app.into(), release: release.into(), actor, operations: operations.into_iter().collect() }
     }
 
     pub(crate) fn operation(&self, name: &str) -> Option<PermittedOperation<'_>> {
-        Some(PermittedOperation {
-            name: self.operations.get(name)?,
-            actor: &self.actor,
-        })
+        Some(PermittedOperation { name: self.operations.get(name)?, actor: &self.actor })
     }
 
     pub fn authorize_action(&self, name: &str, access: &str) -> Result<AuthorizedAction<'_>, AuthorizationError> {
-        self.operation(name)
-            .ok_or(AuthorizationError::OperationNotAllowed)?
-            .authorize_action(access)
+        self.operation(name).ok_or(AuthorizationError::OperationNotAllowed)?.authorize_action(access)
     }
 }
 
@@ -374,20 +390,18 @@ impl<'a> PermittedOperation<'a> {
         match (actor, access) {
             (_, "anonymous") => Ok(()),
             (Actor::Job { .. }, "scheduled") => Ok(()),
-            (
-                Actor::Job {
-                    authority: JobAuthority::ScheduledAction,
-                    ..
-                },
-                "authenticated",
-            ) => Ok(()),
+            (Actor::Job { authority: JobAuthority::ScheduledAction, .. }, "authenticated") => Ok(()),
             (Actor::Human(_), "authenticated") => Ok(()),
             (Actor::Anonymous, "authenticated") | (Actor::Anonymous, "scheduled") => {
                 Err(AuthorizationError::AuthenticationRequired)
             }
-            (Actor::Human(_), "scheduled") | (Actor::Job { .. }, "authenticated")
+            (Actor::Human(_), "scheduled")
+            | (Actor::Job { .. }, "authenticated")
             | (Actor::ApiKey(_) | Actor::SignedRequest, "authenticated" | "scheduled") => {
-                Err(AuthorizationError::ActorNotAllowed) } _ => Err(AuthorizationError::InvalidAccess), }?;
+                Err(AuthorizationError::ActorNotAllowed)
+            }
+            _ => Err(AuthorizationError::InvalidAccess),
+        }?;
         Ok(AuthorizedAction { actor })
     }
 }
@@ -413,7 +427,8 @@ impl ExecutionMode {
         };
         if mode.is_test() && !super::is_local_host(bind) {
             anyhow::bail!(
-                "KONAE_EXECUTION_MODE=test requires a loopback KONAE_BIND. Set KONAE_BIND to 127.0.0.1 or ::1.");
+                "KONAE_EXECUTION_MODE=test requires a loopback KONAE_BIND. Set KONAE_BIND to 127.0.0.1 or ::1."
+            );
         }
         Ok(mode)
     }
@@ -434,8 +449,14 @@ mod context_tests {
         assert_eq!(human.app, "app-a");
         assert_eq!(human.release, "release-7");
         assert!(human.authorize_action("orders.read", "authenticated").is_ok());
-        assert_eq!(human.authorize_action("orders.write", "authenticated"), Err(AuthorizationError::OperationNotAllowed));
-        assert_eq!(Context::new("app-b", "release-7", Actor::Human("user-1".into()), ["orders.read".into()]).app, "app-b");
+        assert_eq!(
+            human.authorize_action("orders.write", "authenticated"),
+            Err(AuthorizationError::OperationNotAllowed)
+        );
+        assert_eq!(
+            Context::new("app-b", "release-7", Actor::Human("user-1".into()), ["orders.read".into()]).app,
+            "app-b"
+        );
         assert_eq!(human.authorize_action("orders.read", "scheduled"), Err(AuthorizationError::ActorNotAllowed));
     }
 
@@ -443,11 +464,14 @@ mod context_tests {
     fn anonymous_and_job_authority_remain_distinct() {
         let anonymous = Context::new("app", "r1", Actor::Anonymous, ["public.read".into()]);
         assert!(anonymous.authorize_action("public.read", "anonymous").is_ok());
-        assert_eq!(anonymous.authorize_action("public.read", "authenticated"), Err(AuthorizationError::AuthenticationRequired));
+        assert_eq!(
+            anonymous.authorize_action("public.read", "authenticated"),
+            Err(AuthorizationError::AuthenticationRequired)
+        );
         let job = Context::new(
             "app",
             "r1",
-            Actor::Job { id: "cron:daily".into(), authority: JobAuthority::ScheduledFunction, },
+            Actor::Job { id: "cron:daily".into(), authority: JobAuthority::ScheduledFunction },
             ["daily.run".into()],
         );
         assert!(job.authorize_action("daily.run", "scheduled").is_ok());
@@ -455,14 +479,17 @@ mod context_tests {
         let forged_name = Context::new(
             "app",
             "r1",
-            Actor::Job { id: "schedule:daily.run".into(), authority: JobAuthority::CallContinuation, },
+            Actor::Job { id: "schedule:daily.run".into(), authority: JobAuthority::CallContinuation },
             ["daily.run".into()],
         );
-        assert_eq!(forged_name.authorize_action("daily.run", "authenticated"), Err(AuthorizationError::ActorNotAllowed));
+        assert_eq!(
+            forged_name.authorize_action("daily.run", "authenticated"),
+            Err(AuthorizationError::ActorNotAllowed)
+        );
         let scheduled_action = Context::new(
             "app",
             "r1",
-            Actor::Job { id: "daily.run".into(), authority: JobAuthority::ScheduledAction, },
+            Actor::Job { id: "daily.run".into(), authority: JobAuthority::ScheduledAction },
             ["daily.run".into()],
         );
         assert!(scheduled_action.authorize_action("daily.run", "authenticated").is_ok());
@@ -471,10 +498,8 @@ mod context_tests {
     #[test]
     fn http_proofs_do_not_supply_an_authenticated_account() {
         let operation = "route.receive";
-        for (actor, expected_binding) in [
-            (Actor::ApiKey("key-1".into()), Some("key-1")),
-            (Actor::SignedRequest, None),
-        ] {
+        for (actor, expected_binding) in [(Actor::ApiKey("key-1".into()), Some("key-1")), (Actor::SignedRequest, None)]
+        {
             let context = Context::new("app", "r1", actor, [operation.into()]);
             let action = context.authorize_action(operation, "anonymous").unwrap();
             assert_eq!(action.binding_id(), expected_binding);
@@ -530,7 +555,12 @@ mod tests {
         }
         let scan = || -> Vec<String> {
             db.prepare("SELECT app FROM work WHERE pending=1 ORDER BY app")
-.unwrap().query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap() };
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
         for app in scan() {
             dispatcher.wake(WorkResource::Calls, app);
         }
@@ -545,6 +575,87 @@ mod tests {
         assert!(handled.contains("app-2084"));
         drop(db);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn timers_keep_app_order_across_reschedules_cancellation_and_drain() {
+        let start = Instant::now();
+        let later = start + std::time::Duration::from_secs(2);
+        let mut timers = AppTimers::default();
+        for app in ["c", "a", "b", "d"] {
+            timers.schedule(app.into(), later);
+        }
+        timers.schedule("c".into(), start);
+        timers.schedule("c".into(), later);
+        timers.schedule("b".into(), start);
+        timers.cancel("b");
+        timers.cancel("b");
+        timers.schedule("z".into(), later + std::time::Duration::from_secs(1));
+        assert_eq!(timers.next_deadline(), Some(start));
+        assert_eq!(timers.take_due(later), ["a", "c", "d"]);
+        assert!(timers.take_due(later).is_empty());
+        timers.cancel("z");
+        assert_eq!(timers.next_deadline(), None);
+        timers.schedule("b".into(), start);
+        assert_eq!(timers.take_due(start), ["b"]);
+        assert_eq!(timers.next_deadline(), None);
+    }
+
+    #[test]
+    #[ignore = "measures scheduling and dispatch for local worker deadlines"]
+    fn bench_round4_timers() {
+        use std::{hint::black_box, time::Duration};
+
+        for (case, count, due) in [
+            ("small", 8, 1),
+            ("idle_128", 10_000, 0),
+            ("single", 10_000, 1),
+            ("all", 10_000, 10_000),
+            ("mixed", 10_000, 10_000),
+        ] {
+            let now = Instant::now();
+            let apps = (0..count).map(|i| format!("app-{i:05}")).collect::<Vec<_>>();
+            let cutoff = if case == "mixed" { now + Duration::from_secs(89) } else { now };
+            let mut setup = Vec::new();
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let mut timers = AppTimers::default();
+                let start = Instant::now();
+                for (i, app) in apps.iter().enumerate() {
+                    let delay = if case == "mixed" {
+                        (i % 90) as u64
+                    } else if i < due {
+                        0
+                    } else {
+                        (i % 90 + 1) as u64
+                    };
+                    timers.schedule(app.clone(), now + Duration::from_secs(delay));
+                }
+                let scheduled = start.elapsed().as_nanos();
+                let start = Instant::now();
+                if due == 0 {
+                    for _ in 1..128 {
+                        black_box(black_box(&timers).next_deadline());
+                    }
+                }
+                let deadline = black_box(black_box(&timers).next_deadline());
+                let ready = if deadline.is_some_and(|at| at <= cutoff) { timers.take_due(cutoff) } else { Vec::new() };
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(ready, apps[..due]);
+                assert_eq!(deadline, Some(if due == 0 { now + Duration::from_secs(1) } else { now }));
+                assert_eq!(timers.next_deadline().is_none(), due == count);
+                if run >= 5 {
+                    setup.push(scheduled);
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("timers case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+            if case == "single" {
+                setup.sort_unstable();
+                eprintln!("timers case=schedule n=31 p50={} p95={} ns", setup[15], setup[29]);
+            }
+        }
     }
 
     #[test]
@@ -575,10 +686,10 @@ mod tests {
         let now = Instant::now();
         timers.schedule("app-a".into(), now);
         timers.schedule("app-a".into(), now + std::time::Duration::from_secs(30));
-        let retry = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            dispatcher.next_due_turn(resource, &mut timers),
-        ).await.unwrap();
+        let retry =
+            tokio::time::timeout(std::time::Duration::from_secs(2), dispatcher.next_due_turn(resource, &mut timers))
+                .await
+                .unwrap();
         assert_eq!(retry.app(), "app-a");
         assert_eq!(timers.next_deadline(), None);
         drop(retry);

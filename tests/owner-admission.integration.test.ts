@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { buildKernel } from "./kernel-harness";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -80,8 +81,7 @@ function withCookie(cookie: string) {
 }
 
 beforeAll(async () => {
-  const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], { stdout: "ignore", stderr: "inherit" });
-  expect(await build.exited).toBe(0);
+  await buildKernel();
   root = await mkdtemp(path.join(tmpdir(), "konae-admission-"));
   const port = Number(process.env.KONAE_ADMISSION_TEST_PORT) || 19400 + Math.floor(Math.random() * 90);
   url = `http://127.0.0.1:${port}`;

@@ -4,7 +4,7 @@ import type { DeploymentReceipt } from "../deployments/client";
 import type { CandidateProject } from "../deployments/source-digest-identity";
 import { checkSourceFiles } from "./source-rules";
 import { checkSourceUpload } from "./size";
-import { isEncoded } from "./source-files";
+import { changedSourcePaths, isEncoded } from "./source-files";
 
 export type ProjectMetadata = { id: string; name: string; slug: string; manifest?: MiniAppProject["manifest"]; directories?: string[]; updatedAt?: number; purpose?: string; sourceDigest?: string };
 type SourceResult = { revision: number; transfer: Parameters<McpClient["download"]>[0] | null; project?: ProjectMetadata; cancelled?: boolean };
@@ -32,14 +32,15 @@ export function sourceSavePayload(previous: MiniAppProject | undefined, next: Ca
   if (!previous || !hasSavedSources || (expectedRevision !== undefined && cachedRevision !== expectedRevision)) return next;
   const files: Record<string, string> = Object.create(null);
   const encodings: Record<string, "base64"> = Object.create(null);
-  for (const [path, contents] of Object.entries(next.files)) {
-    const wasEncoded = isEncoded(previous, path as never);
-    const nowEncoded = isEncoded(next, path as never);
-    if (previous.files[path as never] === contents && wasEncoded === nowEncoded) continue;
-    files[path] = contents;
-    if (nowEncoded) encodings[path] = "base64";
+  const removedPaths: string[] = [];
+  for (const path of changedSourcePaths(previous, next)) {
+    if (!Object.hasOwn(next.files, path)) {
+      removedPaths.push(path);
+      continue;
+    }
+    files[path] = next.files[path];
+    if (isEncoded(next, path)) encodings[path] = "base64";
   }
-  const removedPaths = Object.keys(previous.files).filter((path) => !Object.hasOwn(next.files, path));
   const { name, slug, directories, manifest, updatedAt, initialSettings } = next;
   const metadata = { name, slug, directories, manifest, updatedAt, ...(initialSettings ? { initialSettings } : {}) };
   return { format: "delta", metadata, files, ...(Object.keys(encodings).length ? { encodings } : {}), removedPaths };

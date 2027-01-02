@@ -11,10 +11,17 @@ use crate::*;
 
 pub const PACKAGE_FORMAT: &str = "konae-package";
 pub const PACKAGE_VERSION: u64 = 1;
-pub fn component_names() -> Vec<String> { crate::modules::export_components() }
+pub fn component_names() -> Vec<String> {
+    crate::modules::export_components()
+}
 fn registered_component(name: &'static str) -> Result<&'static str> {
-    ensure!(component_names().iter().any(|component| component == name), "Module data inventory does not register package component {name}.");
-    Ok(name) } const FOLDER_DOWNLOAD: &str = "folder";
+    ensure!(
+        component_names().iter().any(|component| component == name),
+        "Module data inventory does not register package component {name}."
+    );
+    Ok(name)
+}
+const FOLDER_DOWNLOAD: &str = "folder";
 const MIB: u64 = 1024 * 1024;
 pub const MAX_COMPONENT_BYTES: u64 = MAX_APP_DATABASE_BYTES;
 const MAX_FILE_INDEX_BYTES: u64 = 32 * MIB;
@@ -87,7 +94,9 @@ impl Content {
     fn check_bytes(&self, (size, sha256): (u64, String)) -> Result<()> {
         ensure!(
             size == self.size && sha256 == self.sha256,
-            "The {} component does not match the SHA-256 in the manifest.", self.name);
+            "The {} component does not match the SHA-256 in the manifest.",
+            self.name
+        );
         Ok(())
     }
 }
@@ -104,8 +113,9 @@ pub fn component_limit(name: &str, files: &file_store::FileLimits) -> Result<u64
     match name {
         "database" => Ok(MAX_APP_DATABASE_BYTES),
         "identity" => Ok(auth::MAX_IDENTITY_DATABASE_BYTES),
-        "files" => Ok(MAX_COMPONENT_BYTES
-            .max(files.quota_bytes + MAX_FILE_INDEX_BYTES + (files::MAX_FILES as u64 + 2) * 1024)),
+        "files" => {
+            Ok(MAX_COMPONENT_BYTES.max(files.quota_bytes + MAX_FILE_INDEX_BYTES + (files.max_count as u64 + 2) * 1024))
+        }
         "usage" => Ok(usage::MAX_USAGE_DATABASE_BYTES),
         other => bail!("Unknown package component {other}."),
     }
@@ -116,11 +126,13 @@ pub fn check_manifest(manifest: &Manifest, files: &file_store::FileLimits) -> Re
     ensure!(
         manifest.version == PACKAGE_VERSION,
         "Package version {} is not supported. This Kernel reads version {PACKAGE_VERSION}.",
-        manifest.version);
+        manifest.version
+    );
     crate::modules::check_data_versions(&manifest.data_versions)?;
     ensure!(
         ["public", "private"].contains(&manifest.visibility.as_str()),
-        "The package manifest has no valid visibility.");
+        "The package manifest has no valid visibility."
+    );
     let mut seen = HashSet::new();
     for content in &manifest.contents {
         let limit = component_limit(&content.name, files)?;
@@ -129,11 +141,13 @@ pub fn check_manifest(manifest: &Manifest, files: &file_store::FileLimits) -> Re
             content.size > 0 && content.size <= limit,
             "The {} component is {} bytes; its limit is {limit} bytes.",
             content.name,
-            content.size);
+            content.size
+        );
         ensure!(
             crate::is_lower_sha256(&content.sha256),
             "The {} component has no valid SHA-256 in the manifest.",
-            content.name);
+            content.name
+        );
     }
     ensure!(
         seen.contains("database") || !manifest.actions_enabled(),
@@ -144,8 +158,15 @@ pub fn check_manifest(manifest: &Manifest, files: &file_store::FileLimits) -> Re
     }
     if let Some(methods) = &manifest.sign_in_methods {
         sign_in_methods_from_input(methods).map_err(anyhow::Error::msg)?;
-        crate::app_accounts::policy::check_methods(methods, crate::modules::is_on(&manifest.modules,"auth"), &manifest.signup_policy.clone().unwrap_or_else(||SignupPolicy::unrecorded(&manifest.visibility)))?;
-        ensure!(!methods.contains(&SignInMethod::Passkey) || !manifest.path.as_ref().is_some_and(|p|p.enabled), "Passkeys require an isolated app hostname.");
+        crate::app_accounts::policy::check_methods(
+            methods,
+            crate::modules::is_on(&manifest.modules, "auth"),
+            &manifest.signup_policy.clone().unwrap_or_else(|| SignupPolicy::unrecorded(&manifest.visibility)),
+        )?;
+        ensure!(
+            !methods.contains(&SignInMethod::Passkey) || !manifest.path.as_ref().is_some_and(|p| p.enabled),
+            "Passkeys require an isolated app hostname."
+        );
     }
     Ok(())
 }
@@ -155,7 +176,8 @@ pub fn ensure_space(free: u64, needed: u64, operation: &str) -> Result<()> {
         free >= needed,
         "Not enough free space on the Kernel volume to {operation}: {} MiB needed, {} MiB free.",
         needed.div_ceil(MIB),
-        free / MIB);
+        free / MIB
+    );
     Ok(())
 }
 
@@ -205,16 +227,15 @@ pub async fn export(
     ensure!(
         held + component_names.len() < MAX_ADMIN_PRINCIPAL_TRANSFERS,
         "An export needs {} free transfers. Cancel completed transfers first.",
-        component_names.len() + 1);
+        component_names.len() + 1
+    );
     let folder = crate::layout::data(&state.data_root, &deployment.id);
-    let scratch = state.data_root.join("transfers").join(format!(".package-{}", Uuid::new_v4()));
+    let scratch =
+        crate::temporary::TemporaryDirectory::create_with_parents(&state.data_root.join("transfers"), ".package-")?;
     let captured = {
         let _publication = crate::AppLock::lock_project_publication(state, &deployment.project_id, &id, false).await;
         let deployment = crate::deployment_by_id(state, &id).await.unwrap_or(deployment);
-        let Revisions {
-            published: published_revision,
-            sources: sources_revision,
-        } = revisions(&deployment)?;
+        let Revisions { published: published_revision, sources: sources_revision } = revisions(&deployment)?;
         let _data = database_lock(state, &deployment.id).await;
         crate::modules::prepare_transfer(state, &id)?;
         let _identity = database_lock(state, &format!("identity:{}", deployment.id)).await;
@@ -225,9 +246,14 @@ pub async fn export(
         let elsewhere: u64 = match state.files.store.kind() {
             "local" => 0,
             _ => file_store::indexed_files(&state.data_root, &deployment.id)
-.await?.unwrap_or_default().iter().map(|(_, size)| size).sum(), };
+                .await?
+                .unwrap_or_default()
+                .iter()
+                .map(|(_, size)| size)
+                .sum(),
+        };
         require_volume_space(&state.data_root, folder_size(&folder)? + elsewhere, "capture this app")?;
-        let (source, target) = (folder.clone(), scratch.clone());
+        let (source, target) = (folder.clone(), scratch.0.clone());
         let app_folder = crate::layout::folder(&state.data_root, &deployment.id);
         let export_settings = crate::sources::settings_for_export(&state.data_root, &deployment.id).await?;
         let published_snapshot = export_settings.released.clone();
@@ -245,30 +271,18 @@ pub async fn export(
             let components = capture(&source, &target, &blobs, &modules)?;
             let assets = portable.as_ref().map(|tmp| tmp.0.as_path()).unwrap_or(&app_folder);
             write_folder_tar(&app_folder, assets, &target.join("folder.tar"), &export_settings)?;
-            Ok::<_, anyhow::Error>(components) }).await?;
+            Ok::<_, anyhow::Error>(components)
+        })
+        .await?;
         components.map(|components| {
-            (
-                components,
-                deployment,
-                published_revision,
-                sources_revision,
-                sources_ahead,
-                published_snapshot,
-) }) };
-    let (
-        components,
-        deployment,
-        published_revision,
-        sources_revision,
-        sources_ahead,
-        published_snapshot,
-    ) = match captured {
-        Ok(value) => value,
-        Err(error_value) => {
-            let _ = tokio::fs::remove_dir_all(&scratch).await;
-            return Err(error_value.context("The export capture failed"));
-        }
+            (components, deployment, published_revision, sources_revision, sources_ahead, published_snapshot)
+        })
     };
+    let (components, deployment, published_revision, sources_revision, sources_ahead, published_snapshot) =
+        match captured {
+            Ok(value) => value,
+            Err(error_value) => return Err(error_value.context("The export capture failed")),
+        };
     let manifest = Manifest {
         format: PACKAGE_FORMAT.into(),
         version: PACKAGE_VERSION,
@@ -276,14 +290,11 @@ pub async fn export(
         created_at: now_ms(),
         deployment_id: deployment.id.clone(),
         project_id: deployment.project_id.clone(),
-        visibility: if is_private(&deployment) {
-            "private"
-        } else {
-            "public"
-        }
-        .into(),
+        visibility: if is_private(&deployment) { "private" } else { "public" }.into(),
         modules: deployment.modules.clone(),
-        data_versions: crate::modules::data_versions_for_components(components.iter().map(|(name, _, _, _)| name.as_str())),
+        data_versions: crate::modules::data_versions_for_components(
+            components.iter().map(|(name, _, _, _)| name.as_str()),
+        ),
         signup_policy: Some(deployment.signup_policy.clone()),
         sign_in_methods: Some(deployment.sign_in_methods.clone()),
         released: published_snapshot,
@@ -292,11 +303,7 @@ pub async fn export(
         sources_revision,
         contents: components
             .iter()
-            .map(|(name, _, size, sha256)| Content {
-                name: name.clone(),
-                size: *size,
-                sha256: sha256.clone(),
-            })
+            .map(|(name, _, size, sha256)| Content { name: name.clone(), size: *size, sha256: sha256.clone() })
             .collect(),
         excluded: EXCLUDED.iter().map(|item| (*item).to_owned()).collect(),
         domain: crate::domain::for_package(state, &deployment.id),
@@ -305,9 +312,11 @@ pub async fn export(
     let mut downloads = serde_json::Map::new();
     let mut failure = None;
     let folder_download = {
-        let folder_tar = scratch.join("folder.tar");
-        let (size, sha256) = copies::checksum_file(&folder_tar)?;
-        (FOLDER_DOWNLOAD.to_owned(), folder_tar, size, sha256) };
+        let folder_tar = scratch.0.join("folder.tar");
+        let measured = folder_tar.clone();
+        let (size, sha256) = tokio::task::spawn_blocking(move || copies::checksum_file(&measured)).await??;
+        (FOLDER_DOWNLOAD.to_owned(), folder_tar, size, sha256)
+    };
     for (name, path, size, sha256) in components.iter().chain(std::iter::once(&folder_download)) {
         let body = json!({"size":size,"sha256":sha256,"projectId":deployment.project_id,
             "exportData":true,"deploymentId":deployment.id,"component":name});
@@ -321,22 +330,18 @@ pub async fn export(
             }
         }
     }
-    let _ = tokio::fs::remove_dir_all(&scratch).await;
+    drop(scratch);
     if let Some(error_value) = failure {
         for created in downloads.values() {
             let id = created["transferId"].as_str().unwrap_or_default();
-            crate::transfers::store(state)?.execute(
-                "DELETE FROM transfers WHERE id=?1 AND principal=?2",
-                params![id, principal],
-            )?;
+            crate::transfers::store(state)?
+                .execute("DELETE FROM transfers WHERE id=?1 AND principal=?2", params![id, principal])?;
             let _ = tokio::fs::remove_file(transfer_path(state, id)?).await;
         }
         return Err(error_value);
     }
     let folder = downloads.remove(FOLDER_DOWNLOAD);
-    Ok(
-        json!({"manifest": manifest, "downloads": downloads, "folder": folder, "sourcesAhead": sources_ahead}),
-    )
+    Ok(json!({"manifest": manifest, "downloads": downloads, "folder": folder, "sourcesAhead": sources_ahead}))
 }
 
 pub fn folder_size(folder: &Path) -> Result<u64> {
@@ -362,7 +367,10 @@ fn capture(
     if let Some((_, identity)) = components.iter().find(|(name, _)| *name == "identity") {
         revoke_access(identity)?;
     }
-    components.into_iter().map(|(name, path)| { let (size, sha256) = copies::checksum_file(&path)?;
+    components
+        .into_iter()
+        .map(|(name, path)| {
+            let (size, sha256) = copies::checksum_file(&path)?;
             Ok((name.to_owned(), path, size, sha256))
         })
         .collect()
@@ -394,7 +402,9 @@ fn snapshot_data(
     usage::flush();
     std::fs::create_dir_all(target)?;
     let mut components = Vec::new();
-    if portable.is_some_and(|modules| crate::modules::is_on(modules, "actions")) || folder.join("database.sqlite").is_file() {
+    if portable.is_some_and(|modules| crate::modules::is_on(modules, "actions"))
+        || folder.join("database.sqlite").is_file()
+    {
         let database = target.join("database.sqlite");
         copies::vacuum_into(&folder.join("database.sqlite"), &database).context("database")?;
         if portable.is_some() {
@@ -411,8 +421,10 @@ fn snapshot_data(
     let references = crate::modules::blob_references_in_data_dir(folder)?;
     if folder.join("files").is_dir() || !references.is_empty() {
         let files = target.join("files.tar");
-        let encoding = if portable.is_some() { IndexEncoding::Portable } else { IndexEncoding::Preserve };
-        write_files_tar_with_references(&folder.join("files"), &files, &references, encoding, |id| blobs.open(id)).context("files")?;
+        let encoding =
+            IndexEncoding::Snapshot { database: target.join("database.sqlite"), preserve: portable.is_none() };
+        write_files_tar_with_references(&folder.join("files"), &files, &references, encoding, |id| blobs.open(id))
+            .context("files")?;
         if folder.join("files/index.json").is_file() || !references.is_empty() {
             components.push((registered_component("files")?, files));
         }
@@ -423,7 +435,10 @@ fn snapshot_data(
         usage::snapshot_for_export(&live_usage, &usage).context("usage")?
     } else if live_usage.try_exists()? {
         copies::vacuum_into(&live_usage, &usage).context("usage")?;
-        true } else { false };
+        true
+    } else {
+        false
+    };
     if has_usage {
         components.push((registered_component("usage")?, usage));
     }
@@ -433,7 +448,8 @@ fn snapshot_data(
 pub fn revoke_access(path: &Path) -> Result<usize> {
     let connection = Connection::open(path)?;
     connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;")?;
-    let mut removed = crate::app_data::clear_existing_tables(&connection, &crate::app_accounts::SESSION_AND_LINK_TABLES)?;
+    let mut removed =
+        crate::app_data::clear_existing_tables(&connection, &crate::app_accounts::SESSION_AND_LINK_TABLES)?;
     removed += crate::http::revoke_imported_keys(&connection)?;
     crate::invitations::forget_tokens(&connection)?;
     Ok(removed)
@@ -450,8 +466,8 @@ fn write_files_tar<R: Read>(
 }
 
 enum IndexEncoding {
+    Snapshot { database: PathBuf, preserve: bool },
     Portable,
-    Preserve,
 }
 
 fn write_files_tar_with_references<R: Read>(
@@ -461,8 +477,8 @@ fn write_files_tar_with_references<R: Read>(
     encoding: IndexEncoding,
     open: impl Fn(&str) -> Result<Option<(u64, R)>>,
 ) -> Result<()> {
-    let mut inventory: BTreeMap<_, _> = references.iter().rev()
-        .map(|reference| (reference.id.as_str(), (reference.size, false))).collect();
+    let mut inventory: BTreeMap<_, _> =
+        references.iter().rev().map(|reference| (reference.id.as_str(), (reference.size, false))).collect();
     let index_bytes = match std::fs::read(directory.join("index.json")) {
         Ok(bytes) => bytes,
         Err(error_value) if error_value.kind() == std::io::ErrorKind::NotFound => {
@@ -473,26 +489,35 @@ fn write_files_tar_with_references<R: Read>(
                     if let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".blob")) {
                         ensure!(
                             inventory.contains_key(id),
-                            "The Files directory has blobs but no readable index. Export stopped.");
+                            "The Files directory has blobs but no readable index. Export stopped."
+                        );
                     }
                 }
             }
-            b"[]".to_vec() }, Err(error_value) => return Err(error_value.into()), };
+            b"[]".to_vec()
+        }
+        Err(error_value) => return Err(error_value.into()),
+    };
     let index: Vec<Value> = serde_json::from_slice(&index_bytes)?;
     let mut live_files = Vec::with_capacity(references.len());
     for file in &index {
         let id = file["id"].as_str().context("A stored file has an invalid id.")?;
-        let (size, listed) = inventory.get_mut(id)
+        let (size, listed) = inventory
+            .get_mut(id)
             .with_context(|| format!("The Files module does not register blob {id} in its inventory."))?;
         live_files.push((id, *size));
         *listed = true;
     }
     live_files.extend(inventory.into_iter().filter_map(|(id, (size, listed))| (!listed).then_some((id, size))));
-    let mut output = std::io::BufWriter::new(std::fs::File::create(target)?);
-    let index_bytes = match encoding {
-        IndexEncoding::Portable => serde_json::to_vec(&index)?,
-        IndexEncoding::Preserve => index_bytes,
+    let preserve = match encoding {
+        IndexEncoding::Snapshot { database, preserve } => {
+            crate::file_intake::retained::check_transfer(Some(&database), &index)?;
+            preserve
+        }
+        IndexEncoding::Portable => false,
     };
+    let index_bytes = if preserve { index_bytes } else { serde_json::to_vec(&index)? };
+    let mut output = std::io::BufWriter::new(std::fs::File::create(target)?);
     output.write_all(&tar_header("index.json", index_bytes.len() as u64))?;
     output.write_all(&index_bytes)?;
     output.write_all(&[0; 512][..tar_padding(index_bytes.len() as u64)])?;
@@ -519,7 +544,9 @@ pub(crate) fn folder_files_tar_with_references(
 ) -> Result<()> {
     write_files_tar_with_references(directory, target, references, IndexEncoding::Portable, |id| {
         let path = directory.join(format!("{id}.blob"));
-        let Some(file) = crate::optional_file(std::fs::File::open(&path))? else { return Ok(None); };
+        let Some(file) = crate::optional_file(std::fs::File::open(&path))? else {
+            return Ok(None);
+        };
         Ok(Some((file.metadata()?.len(), file)))
     })
 }
@@ -528,22 +555,30 @@ fn write_folder_tar(folder: &Path, assets: &Path, target: &Path, settings: &[u8]
     let mut output = std::io::BufWriter::new(std::fs::File::create(target)?);
     let mut entries = vec![crate::layout::SETTINGS_FILE.to_owned()];
     crate::functions::read_artifact(&folder.join("server"))?;
-    for top in ["app", "dist", "server"] {
+    for top in ["app", "dist", "server", "assets"] {
         let folder = if top == "dist" { assets } else { folder };
-        let mut pending = vec![folder.join(top)];
+        let directory = folder.join(top);
+        if top == "assets" && directory.try_exists()? {
+            ensure!(directory.symlink_metadata()?.is_dir(), "Expected an assets directory.");
+        }
+        let mut pending = vec![directory];
         while let Some(directory) = pending.pop() {
-            let Ok(listing) = std::fs::read_dir(&directory) else {
+            let Some(listing) = crate::optional_file(std::fs::read_dir(&directory))? else {
                 continue;
             };
             for entry in listing {
                 let entry = entry?;
+                ensure!(!entry.file_type()?.is_symlink(), "App folder contains a symbolic link.");
                 if entry.file_type()?.is_dir() {
                     pending.push(entry.path());
                 } else {
                     let relative = entry
                         .path()
                         .strip_prefix(folder)?
-.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+                        .components()
+                        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("/");
                     entries.push(relative);
                 }
             }
@@ -552,16 +587,14 @@ fn write_folder_tar(folder: &Path, assets: &Path, target: &Path, settings: &[u8]
     entries.sort();
     for relative in entries {
         let (mut input, size): (Box<dyn Read>, u64) = if relative == crate::layout::SETTINGS_FILE {
-            (
-                Box::new(std::io::Cursor::new(settings)),
-                settings.len() as u64,
-            )
+            (Box::new(std::io::Cursor::new(settings)), settings.len() as u64)
         } else {
             let root = if relative.starts_with("dist/") { assets } else { folder };
-            let file = std::fs::File::open(root.join(&relative))
-                .with_context(|| format!("{relative} is not readable."))?;
+            let file =
+                std::fs::File::open(root.join(&relative)).with_context(|| format!("{relative} is not readable."))?;
             let size = file.metadata()?.len();
-            (Box::new(file), size) };
+            (Box::new(file), size)
+        };
         write_path_header(&mut output, &relative, size)?;
         let copied = std::io::copy(&mut input, &mut output)?;
         ensure!(copied == size, "{relative} changed during the export.");
@@ -581,9 +614,7 @@ fn write_path_header(output: &mut impl Write, path: &str, size: u64) -> Result<(
         output.write_all(&tar_header(path, size))?;
         return Ok(());
     }
-    if let Some((split, _)) = path
-        .match_indices('/')
-        .find(|(index, _)| *index <= 155 && path.len() - index - 1 <= 100)
+    if let Some((split, _)) = path.match_indices('/').find(|(index, _)| *index <= 155 && path.len() - index - 1 <= 100)
     {
         output.write_all(&tar_entry_header(&path[split + 1..], &path[..split], size, b'0'))?;
         return Ok(());
@@ -650,8 +681,7 @@ fn read_tar_header(input: &mut impl Read) -> Result<Option<(String, u64)>> {
     ensure!(header[156] == b'0' || header[156] == 0, "The files component holds an entry that is not a file.");
     ensure!(header[345..500].iter().all(|byte| *byte == 0), "The files component holds an unexpected path.");
     let end = header[..100].iter().position(|byte| *byte == 0).unwrap_or(100);
-    let name = std::str::from_utf8(&header[..end])
-.context("The files component holds an unexpected path.")?.to_owned();
+    let name = std::str::from_utf8(&header[..end]).context("The files component holds an unexpected path.")?.to_owned();
     Ok(Some((name, parse_octal(&header[124..136])?)))
 }
 
@@ -672,17 +702,18 @@ pub(crate) fn files_index_from_archive(archive: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(crate) fn references_for_archive(archive: &Path, database: Option<&Path>, scratch_root: &Path) -> Result<Vec<crate::modules::BlobReference>> {
-    let scratch = scratch_root.join(format!(".package-inventory-{}", Uuid::new_v4()));
-    let result = (|| {
-        std::fs::create_dir_all(scratch.join("files"))?;
-        if let Some(database) = database.filter(|path| path.is_file()) {
-            std::fs::copy(database, scratch.join("database.sqlite"))?;
-        }
-        std::fs::write(scratch.join("files/index.json"), files_index_from_archive(archive)?)?;
-        crate::modules::blob_references_in_data_dir(&scratch) })();
-    let _ = std::fs::remove_dir_all(scratch);
-    result
+pub(crate) fn references_for_archive(
+    archive: &Path,
+    database: Option<&Path>,
+    scratch_root: &Path,
+) -> Result<Vec<crate::modules::BlobReference>> {
+    let scratch = crate::temporary::TemporaryDirectory::create_with_parents(scratch_root, ".package-inventory-")?;
+    std::fs::create_dir(scratch.0.join("files"))?;
+    if let Some(database) = database.filter(|path| path.is_file()) {
+        std::fs::copy(database, scratch.0.join("database.sqlite"))?;
+    }
+    std::fs::write(scratch.0.join("files/index.json"), files_index_from_archive(archive)?)?;
+    crate::modules::blob_references_in_data_dir(&scratch.0)
 }
 
 fn parse_octal(field: &[u8]) -> Result<u64> {
@@ -708,7 +739,7 @@ pub(crate) fn unpack_files_with_references(
     limits: &file_store::FileLimits,
     references: &[crate::modules::BlobReference],
 ) -> Result<usize> {
-    materialize_files(archive, destination, references, Some(ImportFiles { accounts, limits }))
+    materialize_files(archive, None, destination, references, Some(ImportFiles { accounts, limits }))
 }
 
 pub(super) fn materialize_archive(
@@ -719,7 +750,7 @@ pub(super) fn materialize_archive(
     policy: Option<ImportFiles<'_>>,
 ) -> Result<usize> {
     let references = references_for_archive(archive, database, scratch)?;
-    materialize_files(archive, destination, &references, policy)
+    materialize_files(archive, database, destination, &references, policy)
 }
 
 pub(super) struct ImportFiles<'a> {
@@ -729,11 +760,17 @@ pub(super) struct ImportFiles<'a> {
 
 impl ImportFiles<'_> {
     fn admit(&self, id: &str, bytes: u64, total: &mut u64) -> Result<()> {
-        ensure!(bytes <= self.limits.max_file_bytes,
-            "File {id} exceeds this installation's {} limit per file.", self.limits.max_file());
+        ensure!(
+            bytes <= self.limits.max_file_bytes,
+            "File {id} exceeds this installation's {} limit per file.",
+            self.limits.max_file()
+        );
         *total = total.checked_add(bytes).context("The Files size exceeds the quota.")?;
-        ensure!(*total <= self.limits.quota_bytes,
-            "The files exceed this installation's {} file quota.", self.limits.quota());
+        ensure!(
+            *total <= self.limits.quota_bytes,
+            "The files exceed this installation's {} file quota.",
+            self.limits.quota()
+        );
         Ok(())
     }
 
@@ -747,7 +784,9 @@ impl ImportFiles<'_> {
             "createdAt": file["createdAt"].as_u64().unwrap_or_else(now_ms),
         });
         if let Some(value) = file.get("folder") {
-            let folder = value.as_str().filter(|folder| files::valid_folder(folder))
+            let folder = value
+                .as_str()
+                .filter(|folder| files::valid_folder(folder))
                 .with_context(|| format!("File {id} has an invalid folder."))?;
             if !folder.is_empty() {
                 restored["folder"] = json!(folder);
@@ -756,8 +795,11 @@ impl ImportFiles<'_> {
         if let Some(owner) = files::file_owner(file) {
             ensure!(accepted_owner_id(owner), "File {id} names an invalid owner.");
             let known = match self.accounts {
-                Some(db) => db
-.query_row("SELECT 1 FROM app_users WHERE id=?1", [owner], |_| Ok(())).optional()?.is_some(), None => false, };
+                Some(db) => {
+                    db.query_row("SELECT 1 FROM app_users WHERE id=?1", [owner], |_| Ok(())).optional()?.is_some()
+                }
+                None => false,
+            };
             ensure!(known, "File {id} belongs to an account the export does not contain.");
             restored["ownerId"] = json!(owner);
         }
@@ -766,7 +808,8 @@ impl ImportFiles<'_> {
         if save_key.is_some() || save_fingerprint.is_some() {
             ensure!(files::file_owner(file).is_some(), "Function file {id} has no owner.");
             for (field, value) in [("functionSaveKey", save_key), ("functionSaveFingerprint", save_fingerprint)] {
-                let hex = value.and_then(Value::as_str)
+                let hex = value
+                    .and_then(Value::as_str)
                     .filter(|value| crate::is_lower_sha256(value))
                     .with_context(|| format!("Function file {id} has invalid save metadata."))?;
                 restored[field] = json!(hex);
@@ -784,8 +827,24 @@ impl ImportFiles<'_> {
                 restored["ownerOnly"] == true
                     && restored["visibility"] == "private"
                     && files::valid_destination_reference(destination),
-                "File {id} has an invalid destination binding.");
+                "File {id} has an invalid destination binding."
+            );
             restored[files::FILE_DESTINATION] = destination.clone();
+        }
+        if let Some(retained) = file.get("retained") {
+            ensure!(
+                retained == true && restored.get(files::FILE_DESTINATION).is_some(),
+                "File {id} has an invalid retention flag."
+            );
+            restored["retained"] = json!(true);
+        }
+        let marker = crate::file_intake::retained::MARKER;
+        if let Some(plan) = file.get(marker) {
+            ensure!(
+                restored["retained"] == true && save_key.is_some() && plan.as_str().is_some_and(crate::is_lower_sha256),
+                "File {id} has an invalid Files intake plan."
+            );
+            restored[marker] = plan.clone();
         }
         Ok(restored)
     }
@@ -793,6 +852,7 @@ impl ImportFiles<'_> {
 
 fn materialize_files(
     archive: &Path,
+    database: Option<&Path>,
     destination: Option<(&Path, &file_store::BlockingFiles)>,
     references: &[crate::modules::BlobReference],
     policy: Option<ImportFiles<'_>>,
@@ -801,19 +861,26 @@ fn materialize_files(
     let index_bytes = read_file_index(&mut input)?;
     skip(&mut input, tar_padding(index_bytes.len() as u64) as u64)?;
     let index: Vec<Value> = serde_json::from_slice(&index_bytes).context("The file index is not valid JSON.")?;
+    if let Some(policy) = &policy {
+        policy.limits.check_count(index.len())?;
+        crate::file_intake::retained::check_transfer(database, &index)?;
+    }
     let mut expected = HashMap::new();
     let mut total = 0u64;
     let mut normalized = Vec::new();
     for (position, file) in index.iter().enumerate() {
         let id = file["id"]
-.as_str().filter(|id| files::valid_file_id(id)).context("The file index has an invalid file id.")?;
+            .as_str()
+            .filter(|id| files::valid_file_id(id))
+            .context("The file index has an invalid file id.")?;
         let declared = file["size"].as_u64().context("The file index has a file without a size.")?;
         if let Some(policy) = &policy {
             policy.admit(id, declared, &mut total)?;
         }
         ensure!(
             expected.insert(id.to_owned(), (position, declared)).is_none(),
-            "The file index lists file {id} twice.");
+            "The file index lists file {id} twice."
+        );
         if let Some(policy) = &policy {
             normalized.push(policy.entry(file, id, declared)?);
         }
@@ -838,19 +905,29 @@ fn materialize_files(
     while let Some((name, size)) = read_tar_header(&mut input)? {
         let id = name.strip_suffix(".blob").context("The files component holds an unexpected entry.")?;
         let declared = if seen < index.len() {
-            let (position, declared) = expected.remove(id).with_context(|| format!("The files component holds data for {id}, which the index does not list."))?;
+            let (position, declared) = expected
+                .remove(id)
+                .with_context(|| format!("The files component holds data for {id}, which the index does not list."))?;
             ensure!(position == seen, "The files component is out of index order.");
-            declared } else { let in_order = additional.first_key_value().is_some_and(|(next, _)| next == id);
-            let declared = additional.remove(id).with_context(|| format!("The files component holds data for {id}, which the index or any module inventory does not list."))?;
+            declared
+        } else {
+            let in_order = additional.first_key_value().is_some_and(|(next, _)| next == id);
+            let declared = additional.remove(id).with_context(|| {
+                format!(
+                    "The files component holds data for {id}, which the index or any module inventory does not list."
+                )
+            })?;
             ensure!(in_order, "The files component is out of module inventory order.");
-            declared };
+            declared
+        };
         ensure!(size == declared, "The data of file {id} does not match its indexed size.");
         let mut body = (&mut input).take(size);
         let verify_digest = |digest: &str| -> Result<()> {
             if let Some(expected) = index.get(seen).and_then(|file| file.get("sha256")) {
                 ensure!(expected.as_str() == Some(digest), "File {id} does not match its indexed SHA-256.");
             }
-            Ok(()) };
+            Ok(())
+        };
         let copied = match destination {
             Some((directory, blobs)) => {
                 let temp = directory.join(format!(".{id}.import-{}", Uuid::new_v4()));
@@ -859,9 +936,12 @@ fn materialize_files(
                     ensure!(copied == size, "The files component ends early.");
                     let (_, digest) = copies::checksum_file(&temp)?;
                     verify_digest(&digest)?;
-                    if seen < normalized.len() { normalized[seen]["sha256"] = json!(digest); }
+                    if seen < normalized.len() {
+                        normalized[seen]["sha256"] = json!(digest);
+                    }
                     blobs.put(id, &temp)?;
-                    Ok(copied) })();
+                    Ok(copied)
+                })();
                 let _ = std::fs::remove_file(&temp);
                 stored?
             }
@@ -869,7 +949,10 @@ fn materialize_files(
                 let mut hasher = sha2::Sha256::default();
                 let length = std::io::copy(&mut body, &mut hasher)?;
                 verify_digest(&hex::encode(sha2::Digest::finalize(hasher)))?;
-                length } None => std::io::copy(&mut body, &mut std::io::sink())?, };
+                length
+            }
+            None => std::io::copy(&mut body, &mut std::io::sink())?,
+        };
         ensure!(copied == size, "The files component ends early.");
         skip(&mut input, tar_padding(size) as u64)?;
         seen += 1;
@@ -877,7 +960,8 @@ fn materialize_files(
     ensure!(
         expected.is_empty() && additional.is_empty(),
         "The files component is missing {} indexed or module-owned blobs.",
-        expected.len() + additional.len());
+        expected.len() + additional.len()
+    );
     if let Some((directory, _)) = destination {
         let bytes = if policy.is_some() { serde_json::to_vec_pretty(&normalized)? } else { index_bytes };
         let temp = directory.join(format!(".index.json.tmp-{}", Uuid::new_v4()));
@@ -896,7 +980,13 @@ pub fn unpack_into(
 ) -> Result<usize> {
     let data = directory.parent().context("The files directory has no app data folder.")?;
     let database = data.join("database.sqlite");
-    materialize_archive(archive, Some(&database), data, Some((directory, blobs)), Some(ImportFiles { accounts: Some(accounts), limits }))
+    materialize_archive(
+        archive,
+        Some(&database),
+        data,
+        Some((directory, blobs)),
+        Some(ImportFiles { accounts: Some(accounts), limits }),
+    )
 }
 
 fn skip(input: &mut impl Read, bytes: u64) -> Result<()> {
@@ -914,34 +1004,33 @@ fn component_uploads(
     check_manifest(&package.manifest, &state.files.limits)?;
     for name in package.components.keys() {
         ensure!(
-            package
-                .manifest
-                .contents
-.iter().any(|content| &content.name == name), "The payload names a {name} component the manifest does not list.");
+            package.manifest.contents.iter().any(|content| &content.name == name),
+            "The payload names a {name} component the manifest does not list."
+        );
     }
     let mut uploads = Vec::new();
     for content in &package.manifest.contents {
         let name = &content.name;
-        let id = package
-.components.get(name).with_context(|| format!("The {name} component has not been uploaded."))?;
+        let id =
+            package.components.get(name).with_context(|| format!("The {name} component has not been uploaded."))?;
         let upload = match principal {
             Some(principal) => transfer(state, principal, &json!({"transferId": id}))?,
             None => {
                 let body: Option<String> = crate::transfers::store(state)?
-                    .query_row(
-                        "SELECT body FROM transfers WHERE id=?1 AND expires>?2",
-                        params![id, now_ms()],
-                        |r| r.get(0),
-).optional()?;
-                serde_json::from_str(&body.with_context(|| format!("The {name} upload has expired."))?)? } };
-        ensure!(
-            upload["direction"] == "upload" && upload["complete"] == true,
-            "The {name} upload is not complete.");
+                    .query_row("SELECT body FROM transfers WHERE id=?1 AND expires>?2", params![id, now_ms()], |r| {
+                        r.get(0)
+                    })
+                    .optional()?;
+                serde_json::from_str(&body.with_context(|| format!("The {name} upload has expired."))?)?
+            }
+        };
+        ensure!(upload["direction"] == "upload" && upload["complete"] == true, "The {name} upload is not complete.");
         ensure!(upload["component"] == name.as_str(), "Transfer {id} was not started for the {name} component.");
         ensure!(upload["projectId"] == project_id, "The {name} upload belongs to another project.");
         ensure!(
             upload["size"] == content.size && upload["sha256"] == content.sha256.as_str(),
-            "The {name} component does not match the size and SHA-256 in the manifest.");
+            "The {name} component does not match the size and SHA-256 in the manifest."
+        );
         uploads.push((content.clone(), transfer_path(state, id)?));
     }
     Ok(uploads)
@@ -966,14 +1055,11 @@ impl VerifiedPackage<'_> {
             .map(|(_, path)| path))
     }
 
-    pub(super) fn uploads(
-        &self,
-        state: &AppState,
-        project_id: &str,
-    ) -> Result<Vec<(Content, PathBuf)>> {
+    pub(super) fn uploads(&self, state: &AppState, project_id: &str) -> Result<Vec<(Content, PathBuf)>> {
         ensure!(
             self.state.data_root == state.data_root && self.project_id == project_id,
-            "The package belongs to another project.");
+            "The package belongs to another project."
+        );
         component_uploads(self.state, None, project_id, self.package)
     }
 }
@@ -995,18 +1081,13 @@ pub async fn verify<'a>(
             content.check_bytes(copies::checksum_file(path)?)?;
         }
         let components = uploads.into_iter().map(|(content, path)| (content.name, path)).collect::<Vec<_>>();
-        check_components_for_modules(&components, &file_limits, actions_on) }).await??;
-    Ok(VerifiedPackage {
-        package,
-        project_id,
-        state,
+        check_components_for_modules(&components, &file_limits, actions_on)
     })
+    .await??;
+    Ok(VerifiedPackage { package, project_id, state })
 }
 
-pub fn check_components(
-    components: &[(String, PathBuf)],
-    file_limits: &file_store::FileLimits,
-) -> Result<()> {
+pub fn check_components(components: &[(String, PathBuf)], file_limits: &file_store::FileLimits) -> Result<()> {
     check_components_for_modules(components, file_limits, true)
 }
 
@@ -1015,20 +1096,17 @@ pub fn check_components_for_modules(
     file_limits: &file_store::FileLimits,
     actions_on: bool,
 ) -> Result<()> {
-    let path = |name: &str| {
-        components.iter().find(|(component, _)| component == name).map(|(_, p)| p.clone()) };
+    let path = |name: &str| components.iter().find(|(component, _)| component == name).map(|(_, p)| p.clone());
     let database = path("database");
     ensure!(
         database.is_some() || !actions_on,
-        "The package has no database. This Kernel requires a database component for apps with actions on.");
+        "The package has no database. This Kernel requires a database component for apps with actions on."
+    );
     if let Some(database) = &database {
         no_trigger_or_view(database, "database", "database")?;
         integrity(database, "database")?;
     }
-    for (name, label, what) in [
-        ("identity", "accounts", "accounts component"),
-        ("usage", "usage", "usage component"),
-    ] {
+    for (name, label, what) in [("identity", "accounts", "accounts component"), ("usage", "usage", "usage component")] {
         if let Some(component) = path(name) {
             no_trigger_or_view(&component, label, what)?;
         }
@@ -1047,20 +1125,28 @@ pub fn check_components_for_modules(
                 Ok(mut hashes) => {
                     let rows = hashes.query_map([], |row| row.get::<_, rusqlite::types::Value>(0))?;
                     for hash in rows {
-                        let known = matches!(hash?, rusqlite::types::Value::Text(hash) if auth::is_stored_password_hash(&hash));
+                        let known =
+                            matches!(hash?, rusqlite::types::Value::Text(hash) if auth::is_stored_password_hash(&hash));
                         ensure!(known, "The accounts component holds a password hash this Kernel did not write.");
                     }
                 }
-                Err(
-                    rusqlite::Error::SqlInputError { msg, .. }
-                    | rusqlite::Error::SqliteFailure(_, Some(msg)),
-                ) if msg.starts_with("no such column") => {}
+                Err(rusqlite::Error::SqlInputError { msg, .. } | rusqlite::Error::SqliteFailure(_, Some(msg)))
+                    if msg.starts_with("no such column") => {}
                 Err(error) => return Err(error.into()),
             }
-            Some(db) } None => None, };
+            Some(db)
+        }
+        None => None,
+    };
     if let Some(files) = path("files") {
         let staging = files.parent().context("The files component has no staging directory.")?;
-        materialize_archive(&files, database.as_deref(), staging, None, Some(ImportFiles { accounts: accounts.as_ref(), limits: file_limits }))?;
+        materialize_archive(
+            &files,
+            database.as_deref(),
+            staging,
+            None,
+            Some(ImportFiles { accounts: accounts.as_ref(), limits: file_limits }),
+        )?;
     }
     if let Some(usage) = path("usage") {
         integrity(&usage, "usage")?;
@@ -1079,13 +1165,13 @@ fn inspect_component<T>(
 }
 
 fn no_trigger_or_view(path: &Path, label: &str, what: &str) -> Result<()> {
-    let stored = inspect_component(path, label, |db| {
-        match crate::sql_rules::stored_trigger_or_view(db, what)? {
-            Some(refusal) => Ok(Some(refusal)),
-            None => crate::sql_rules::stored_virtual_table(db, what),
-        }
+    let stored = inspect_component(path, label, |db| match crate::sql_rules::stored_trigger_or_view(db, what)? {
+        Some(refusal) => Ok(Some(refusal)),
+        None => crate::sql_rules::stored_virtual_table(db, what),
     })?;
-    if let Some(refusal) = stored { bail!(refusal); }
+    if let Some(refusal) = stored {
+        bail!(refusal);
+    }
     Ok(())
 }
 
@@ -1125,7 +1211,9 @@ pub async fn install(state: &AppState, package: &InitialPackage, id: &str) -> Re
             content.check_bytes(copies::checksum_file(source)?)?;
             let accounts = crate::app_db::read_optional(&identity)?;
             materialize_archive(
-                source, Some(&directory.join("database.sqlite")), &directory,
+                source,
+                Some(&directory.join("database.sqlite")),
+                &directory,
                 Some((&directory.join("files"), &blobs)),
                 Some(ImportFiles { accounts: accounts.as_deref(), limits: &file_limits }),
             )?;
@@ -1133,7 +1221,9 @@ pub async fn install(state: &AppState, package: &InitialPackage, id: &str) -> Re
         if let Some((content, source)) = find("usage") {
             copy_verified(source, &directory.join(usage::USAGE_DATABASE), content)?;
         }
-        Ok::<_, anyhow::Error>(()) }).await??;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
     crate::domain::arrive(state, id, package.manifest.domain.as_deref()).await
 }
 
@@ -1146,21 +1236,24 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn functions_export_import_preserves_published_bundles_accounts_rows_and_rules() {
-        functions_round_trip(None, false).await;
+        Box::pin(functions_round_trip(None, false)).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires KONAE_TEST_FUNCTION_WORKER pointing to the built external JavaScript worker"]
     async fn functions_export_import_executes_the_published_bundle_with_imported_identity() {
-        functions_round_trip(Some(
-            std::env::var_os("KONAE_TEST_FUNCTION_WORKER").expect("KONAE_TEST_FUNCTION_WORKER").into()), false).await;
+        Box::pin(functions_round_trip(
+            Some(std::env::var_os("KONAE_TEST_FUNCTION_WORKER").expect("KONAE_TEST_FUNCTION_WORKER").into()),
+            false,
+        ))
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires a Functions worker, Typst and the Poppler executables"]
     async fn functions_compose_documents_files_and_ocr_with_actions() {
         let worker = std::env::var_os("KONAE_TEST_FUNCTION_WORKER").expect("KONAE_TEST_FUNCTION_WORKER");
-        functions_round_trip(Some(worker.into()), true).await;
+        Box::pin(functions_round_trip(Some(worker.into()), true)).await;
     }
 
     async fn verify_module_awaits(
@@ -1173,14 +1266,25 @@ mod tests {
     ) {
         let contents = "# One file across both attempts";
         let post = |mode: &str, key: &str| {
-            client.post(url).query(&[("await", mode)]).headers(headers.clone()).header("idempotency-key", key).body(contents).send() };
+            client
+                .post(url)
+                .query(&[("await", mode)])
+                .headers(headers.clone())
+                .header("idempotency-key", key)
+                .body(contents)
+                .send()
+        };
         let database = Connection::open(crate::layout::database(&state.data_root, app)).unwrap();
         let confirmed_count = || {
-            database.query_row("SELECT await_count FROM notes WHERE owner_id=?1", [actor], |row| { row.get::<_, u64>(0) }).unwrap() };
+            database
+                .query_row("SELECT await_count FROM notes WHERE owner_id=?1", [actor], |row| row.get::<_, u64>(0))
+                .unwrap()
+        };
         let files = || async {
             let response = crate::files::list_files_in(state, headers, Some("await-contract")).await;
             assert_eq!(response.status(), StatusCode::OK);
-            crate::tests::response_json(response).await["result"].clone() };
+            crate::tests::response_json(response).await["result"].clone()
+        };
 
         let failed = post("save-first", "await-contract-http").await.unwrap();
         let status = failed.status();
@@ -1225,17 +1329,19 @@ mod tests {
         std::fs::create_dir_all(&a_root).unwrap();
         std::fs::create_dir_all(&b_root).unwrap();
         let (mut a, mut b) = (AppState::for_test(&a_root), AppState::for_test(&b_root));
-        let configured_runtime = || worker.as_ref().map(|worker| {
-            let policy = std::env::var_os("KONAE_TEST_FUNCTION_CGROUP")
-                .map(|root| konae_functions_executor::MemoryPolicy::LinuxCgroup {
-                    delegated_root: root.into(),
-                }).unwrap_or(konae_functions_executor::MemoryPolicy::DevelopmentPolling);
-            Arc::new(crate::functions::runtime::Runtime::configured(
-                worker.clone(),
-                policy,
-                std::time::Duration::from_secs(if providers { 15 } else { 2 }),
-                std::time::Duration::from_millis(100),
-)) });
+        let configured_runtime = || {
+            worker.as_ref().map(|worker| {
+                let policy = std::env::var_os("KONAE_TEST_FUNCTION_CGROUP")
+                    .map(|root| konae_functions_executor::MemoryPolicy::LinuxCgroup { delegated_root: root.into() })
+                    .unwrap_or(konae_functions_executor::MemoryPolicy::DevelopmentPolling);
+                Arc::new(crate::functions::runtime::Runtime::configured(
+                    worker.clone(),
+                    policy,
+                    std::time::Duration::from_secs(if providers { 15 } else { 2 }),
+                    std::time::Duration::from_millis(100),
+                ))
+            })
+        };
         if let Some((source, destination)) = configured_runtime().zip(configured_runtime()) {
             a.functions = source;
             b.functions = destination;
@@ -1308,10 +1414,11 @@ mod tests {
                 return Response.json(await context.actions.call('notes.list', {}));
             }
         "#
-        } else { "throw new Error('no evaluation'); export function handle() {}" };
+        } else {
+            "throw new Error('no evaluation'); export function handle() {}"
+        };
         let mut payload = crate::functions::tests::release(id, bundle);
-        payload["initialModules"] =
-            json!({"functions":{"on":true},"auth":{"on":true},"actions":{"on":true},"mcp":{"on":true},"files":{"on":true},"search":{"on":true}});
+        payload["initialModules"] = json!({"functions":{"on":true},"auth":{"on":true},"actions":{"on":true},"mcp":{"on":true},"files":{"on":true},"search":{"on":true}});
         payload["initialSignupPolicy"] = json!({"mode":"open","allowlist":[]});
         payload["project"]["files"]["schema.sql"] = json!(
             "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL, body TEXT NOT NULL, touches INTEGER NOT NULL DEFAULT 0, hash TEXT, await_count INTEGER NOT NULL DEFAULT 0, await_gate TEXT NOT NULL DEFAULT 'pending');"
@@ -1323,7 +1430,8 @@ mod tests {
         payload["serverArtifact"]["manifest"]["functions"]["orders"]["access"] = json!("authenticated");
         payload["serverArtifact"]["manifest"]["functions"]["orders"]["actions"] = json!(["notes.list", "notes.touch"]);
         if worker.is_some() {
-            payload["serverArtifact"]["manifest"]["functions"]["orders"]["operations"] = json!(["files.open", "files.save"]);
+            payload["serverArtifact"]["manifest"]["functions"]["orders"]["operations"] =
+                json!(["files.open", "files.save"]);
             payload["serverArtifact"]["manifest"]["functions"]["orders"]["actions"] =
                 json!(["notes.check", "notes.hash", "notes.list", "notes.stage", "notes.touch"]);
             actions["actions"]["notes.stage"] = json!({
@@ -1352,9 +1460,8 @@ mod tests {
         payload["project"]["files"]["files.json"] = json!(
             r#"{"version":1,"destinations":{"attachments":{"upload":"notes.destination","read":"notes.destination"}}}"#
         );
-        payload["project"]["files"]["search.json"] = json!(
-            r#"{"version":1,"indexes":{"notes":{"table":"notes","key":"id","columns":["body"]}}}"#
-        );
+        payload["project"]["files"]["search.json"] =
+            json!(r#"{"version":1,"indexes":{"notes":{"table":"notes","key":"id","columns":["body"]}}}"#);
         payload["project"]["files"]["actions.json"] = json!(actions.to_string());
         payload["project"]["files"]["functions.json"] = json!(payload["serverArtifact"]["manifest"].to_string());
         let cleanup = "export function handle() { return new Response(null, {status: 204}); }";
@@ -1362,10 +1469,12 @@ mod tests {
         payload["project"]["files"]["crons.json"] = json!(cron_source.to_string());
         payload["project"]["files"]["functions/cleanup.ts"] = json!(cleanup);
         payload["serverArtifact"]["bundles"]["cleanup"] = json!(cleanup);
-        let scheduled = json!({"entry":"functions/cleanup.ts","access":"scheduled","mount":"/","methods":["POST"],"actions":[]});
+        let scheduled =
+            json!({"entry":"functions/cleanup.ts","access":"scheduled","mount":"/","methods":["POST"],"actions":[]});
         payload["serverArtifact"]["manifest"]["functions"]["cleanup"] = scheduled.clone();
         payload["serverArtifact"]["manifest"]["crons"] = cron_source["crons"].clone();
-        let mut function_source: Value = serde_json::from_str(payload["project"]["files"]["functions.json"].as_str().unwrap()).unwrap();
+        let mut function_source: Value =
+            serde_json::from_str(payload["project"]["files"]["functions.json"].as_str().unwrap()).unwrap();
         function_source["functions"]["cleanup"] = scheduled;
         payload["project"]["files"]["functions.json"] = json!(function_source.to_string());
         let ftps = json!({"version":1,"destinations":{
@@ -1381,14 +1490,24 @@ mod tests {
         let account = json!({"email":"portable@example.test","password":"portable password"});
         let response = client
             .post(format!("http://{address}/_konae/auth/signup"))
-.header("host", &deployed.hostname).json(&account).send().await.unwrap();
+            .header("host", &deployed.hostname)
+            .json(&account)
+            .send()
+            .await
+            .unwrap();
         let status = response.status();
-        let cookie = response.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_owned();
+        let cookie =
+            response.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_owned();
         let response: Value = response.json().await.unwrap();
         assert_eq!(status, reqwest::StatusCode::OK, "{response}");
         let user_id = response["result"]["user"]["userId"].as_str().unwrap();
-        Connection::open(crate::layout::database(&a_root, id)).unwrap()
-            .execute("INSERT INTO notes(owner_id,body) VALUES (?1,'portable row'), ('other-owner','private decoy')", [user_id]).unwrap();
+        Connection::open(crate::layout::database(&a_root, id))
+            .unwrap()
+            .execute(
+                "INSERT INTO notes(owner_id,body) VALUES (?1,'portable row'), ('other-owner','private decoy')",
+                [user_id],
+            )
+            .unwrap();
         Connection::open(crate::layout::database(&a_root, id)).unwrap().execute_batch(
             "CREATE TABLE __konae_notify_intents (id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('pending','handed_off')), created_at INTEGER NOT NULL) WITHOUT ROWID;
              INSERT INTO __konae_notify_intents VALUES ('intent-portable', '{\"app\":\"portable_functions\",\"release\":\"r1\",\"action\":\"orders.notify\"}', 'pending', 17);",
@@ -1404,10 +1523,18 @@ mod tests {
             headers.insert(header::HOST, deployed.hostname.parse().unwrap());
             headers.insert(header::COOKIE, cookie.parse().unwrap());
             headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
-            let receipt = crate::files::upload_from_path(&a, &headers, crate::files::Upload {
-                name: Some("function-file.bin"), content_type: Some("application/octet-stream"),
-                visibility: Some("private"), folder: Some("patients/example"),
-            }, &source).await;
+            let receipt = crate::files::upload_from_path(
+                &a,
+                &headers,
+                crate::files::Upload {
+                    name: Some("function-file.bin"),
+                    content_type: Some("application/octet-stream"),
+                    visibility: Some("private"),
+                    folder: Some("patients/example"),
+                },
+                &source,
+            )
+            .await;
             let status = receipt.status();
             let receipt = crate::tests::response_json(receipt).await;
             assert_eq!(status, StatusCode::OK, "{receipt}");
@@ -1416,8 +1543,13 @@ mod tests {
             let source_bytes = vec![b'v'; 70_000];
             let save_url = format!("{url}?save");
             let save = |key: &str, body: Vec<u8>| {
-                client.post(&save_url).header("host", &deployed.hostname)
-.header("cookie", &cookie).header("idempotency-key", key).body(body) };
+                client
+                    .post(&save_url)
+                    .header("host", &deployed.hostname)
+                    .header("cookie", &cookie)
+                    .header("idempotency-key", key)
+                    .body(body)
+            };
             let response = save("save-first", source_bytes.clone()).send().await.unwrap();
             let status = response.status();
             let saved: Value = response.json().await.unwrap();
@@ -1439,31 +1571,58 @@ mod tests {
                 "read": bytes.len(), "hash": digest(&bytes) });
             let (other, _) = crate::tests::signed_in(&a, id, &headers, "other@example.test");
             if providers {
-                let response = client.post(format!("{url}?render"))
-.header("host", &deployed.hostname).header("cookie", &cookie).header("idempotency-key", "render-proof").send().await.unwrap();
+                let response = client
+                    .post(format!("{url}?render"))
+                    .header("host", &deployed.hostname)
+                    .header("cookie", &cookie)
+                    .header("idempotency-key", "render-proof")
+                    .send()
+                    .await
+                    .unwrap();
                 let status = response.status();
                 let rendered: Value = response.json().await.unwrap();
                 assert_eq!(status, StatusCode::OK, "{rendered}");
                 assert_eq!(rendered["text"], "Research notes from Konae.");
-                let recorded: String = Connection::open(crate::layout::database(&a_root, id)).unwrap()
-                    .query_row("SELECT hash FROM notes WHERE owner_id=?1", [user_id], |row| row.get(0)).unwrap();
+                let recorded: String = Connection::open(crate::layout::database(&a_root, id))
+                    .unwrap()
+                    .query_row("SELECT hash FROM notes WHERE owner_id=?1", [user_id], |row| row.get(0))
+                    .unwrap();
                 assert_eq!(recorded, rendered["text"].as_str().unwrap());
-                let response = client.post(&url)
-                    .header("host", &deployed.hostname).header("cookie", &other[header::COOKIE])
-.header("idempotency-key", "scan-another-actor").query(&[("scan", rendered["id"].as_str().unwrap())]).send().await.unwrap();
+                let response = client
+                    .post(&url)
+                    .header("host", &deployed.hostname)
+                    .header("cookie", &other[header::COOKIE])
+                    .header("idempotency-key", "scan-another-actor")
+                    .query(&[("scan", rendered["id"].as_str().unwrap())])
+                    .send()
+                    .await
+                    .unwrap();
                 assert_eq!(response.status(), StatusCode::OK);
                 assert_eq!(response.json::<Value>().await.unwrap(), Value::Null);
             }
             for (file_id, cookie) in [(file_id, &other[header::COOKIE]), ("missing", &headers[header::COOKIE])] {
-                let response = client.get(&url).header("host", &deployed.hostname)
-                    .header(header::COOKIE, cookie).query(&[("file", file_id)]).send().await.unwrap();
+                let response = client
+                    .get(&url)
+                    .header("host", &deployed.hostname)
+                    .header(header::COOKIE, cookie)
+                    .query(&[("file", file_id)])
+                    .send()
+                    .await
+                    .unwrap();
                 let status = response.status();
                 let actual = response.json::<Value>().await.unwrap();
                 assert_eq!(status, StatusCode::NOT_FOUND, "{actual}");
                 assert_eq!(actual, Value::Null);
             }
-            let response = client.post(&url).header("host", &deployed.hostname)
-.header("cookie", &cookie).header("idempotency-key", "portable-file").query(&[("file", file_id)]).send().await.unwrap();
+            let response = client
+                .post(&url)
+                .header("host", &deployed.hostname)
+                .header("cookie", &cookie)
+                .header("idempotency-key", "portable-file")
+                .query(&[("file", file_id)])
+                .send()
+                .await
+                .unwrap();
             let status = response.status();
             let actual: Value = response.json().await.unwrap();
             assert_eq!(status, StatusCode::OK, "{actual}");
@@ -1472,18 +1631,29 @@ mod tests {
                 .post(&url)
                 .header("host", &deployed.hostname)
                 .header("cookie", &cookie)
-.header("idempotency-key", "portable-file-action-first").query(&[("file", file_id), ("order", "action-first")]).send().await.unwrap();
+                .header("idempotency-key", "portable-file-action-first")
+                .query(&[("file", file_id), ("order", "action-first")])
+                .send()
+                .await
+                .unwrap();
             let status = response.status();
             let refusal: Value = response.json().await.unwrap();
             assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
             assert_eq!(refusal["code"], "function.files-after-action");
-            let saved: String = Connection::open(crate::layout::database(&a_root, id)).unwrap()
-                .query_row("SELECT hash FROM notes WHERE owner_id=?1", [user_id], |row| row.get(0)).unwrap();
+            let saved: String = Connection::open(crate::layout::database(&a_root, id))
+                .unwrap()
+                .query_row("SELECT hash FROM notes WHERE owner_id=?1", [user_id], |row| row.get(0))
+                .unwrap();
             assert_eq!(saved, expected["hash"].as_str().unwrap());
             file_proof = Some((file_id.to_owned(), expected));
             let response = client
                 .post(format!("http://{address}/api/orders"))
-.header("host", &deployed.hostname).header("cookie", &cookie).header("idempotency-key", "portable-receipt").send().await.unwrap();
+                .header("host", &deployed.hostname)
+                .header("cookie", &cookie)
+                .header("idempotency-key", "portable-receipt")
+                .send()
+                .await
+                .unwrap();
             assert_eq!(response.status(), reqwest::StatusCode::OK);
             let rows: Value = response.json().await.unwrap();
             assert_eq!(rows, json!([{"body":"portable row","touches":1}]));
@@ -1492,31 +1662,27 @@ mod tests {
         std::fs::write(crate::layout::sources(&a_root, id).join("functions.json"), "invalid newer draft").unwrap();
         std::fs::remove_file(crate::layout::sources(&a_root, id).join("functions/orders.ts")).unwrap();
         let secret = crate::http::secrets_store(&a_root, id).unwrap();
-        secret.execute("INSERT INTO secrets(name,value,updated_at,use) VALUES ('private','never-export-this',0,'call')", []).unwrap();
+        secret
+            .execute(
+                "INSERT INTO secrets(name,value,updated_at,use) VALUES ('private','never-export-this',0,'call')",
+                [],
+            )
+            .unwrap();
         drop(secret);
         std::fs::write(a_root.join("mcp-app-clients.json"), "installation-only oauth client registration").unwrap();
         std::fs::write(a_root.join("mcp-app-oauth.sqlite"), "installation-only oauth grants").unwrap();
-        for path in [
-            "server/orders.mjs",
-            "server/manifest.json",
-            "functions/orders.ts",
-            ".konae/cache/snapshot",
-        ] {
-            let response = client
-                .get(format!("http://{address}/{path}"))
-.header("host", &deployed.hostname).send().await.unwrap();
+        for path in ["server/orders.mjs", "server/manifest.json", "functions/orders.ts", ".konae/cache/snapshot"] {
+            let response =
+                client.get(format!("http://{address}/{path}")).header("host", &deployed.hostname).send().await.unwrap();
             assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND, "{path}");
             assert!(!response.text().await.unwrap().contains("no evaluation"));
         }
-        let public_crons = client
-            .get(format!("http://{address}/crons.json"))
-.header("host", &deployed.hostname).send().await.unwrap();
+        let public_crons =
+            client.get(format!("http://{address}/crons.json")).header("host", &deployed.hostname).send().await.unwrap();
         assert!(!public_crons.text().await.unwrap().contains("0 8 * * 1-5"));
-        let exported = export(&a, deployed.clone(), "owner:test", |_| {
-            Ok(Revisions {
-                published: 1,
-                sources: Some(2),
-            }) }).await.unwrap();
+        let exported = export(&a, deployed.clone(), "owner:test", |_| Ok(Revisions { published: 1, sources: Some(2) }))
+            .await
+            .unwrap();
         assert_eq!(exported["sourcesAhead"], true);
         let tar_id = exported["folder"]["transferId"].as_str().unwrap();
         let mut archive = std::fs::File::open(transfer_path(&a, tar_id).unwrap()).unwrap();
@@ -1526,7 +1692,11 @@ mod tests {
         while let Some((name, size)) = read_tar_header(&mut archive).unwrap() {
             assert!(
                 name == "konae.json"
-                    || name.starts_with("app/") || name.starts_with("dist/") || name.starts_with("server/"), "{name}");
+                    || name.starts_with("app/")
+                    || name.starts_with("dist/")
+                    || name.starts_with("server/"),
+                "{name}"
+            );
             let mut bytes = vec![0; size as usize];
             archive.read_exact(&mut bytes).unwrap();
             let path = unpacked.join(&name);
@@ -1538,19 +1708,26 @@ mod tests {
         assert!(names.contains(&"server/orders.mjs".to_owned()));
         assert!(names.contains(&"app/crons.json".to_owned()));
         let exported_ftps = crate::ftps_declaration::validate_declaration(
-            &std::fs::read_to_string(unpacked.join("app/ftp.json")).unwrap()).unwrap();
-        assert_eq!(exported_ftps.destinations["legacy_meter"].transport, crate::ftps_declaration::Transport::PlainAllowed);
-        assert_eq!(exported_ftps.destinations["secure_meter"].transport, crate::ftps_declaration::Transport::TlsRequired);
-        assert!(
-            !names
-                .iter()
-                .any(|name| name.contains("secrets") || name.starts_with(".konae/") || name.contains("mcp-app-oauth") || name.contains("mcp-app-clients"))
+            &std::fs::read_to_string(unpacked.join("app/ftp.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            exported_ftps.destinations["legacy_meter"].transport,
+            crate::ftps_declaration::Transport::PlainAllowed
         );
+        assert_eq!(
+            exported_ftps.destinations["secure_meter"].transport,
+            crate::ftps_declaration::Transport::TlsRequired
+        );
+        assert!(!names.iter().any(|name| name.contains("secrets")
+            || name.starts_with(".konae/")
+            || name.contains("mcp-app-oauth")
+            || name.contains("mcp-app-clients")));
         let incoming_artifact = crate::functions::read_artifact(&unpacked.join("server")).unwrap().unwrap();
         assert_eq!(
-            crate::functions::validate_artifact(
-                Some(&incoming_artifact.manifest),
-                Some(&incoming_artifact)).unwrap(), deployed.server);
+            crate::functions::validate_artifact(Some(&incoming_artifact.manifest), Some(&incoming_artifact)).unwrap(),
+            deployed.server
+        );
         let mut components = HashMap::new();
         for (name, download) in exported["downloads"].as_object().unwrap() {
             let source = transfer_path(&a, download["transferId"].as_str().unwrap()).unwrap();
@@ -1560,14 +1737,26 @@ mod tests {
                 let identity = root.join("exported-identity.sqlite");
                 std::fs::write(&identity, &bytes).unwrap();
                 let db = Connection::open(identity).unwrap();
-                assert_eq!(db.query_row("SELECT COUNT(*) FROM app_sessions", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+                assert_eq!(
+                    db.query_row("SELECT COUNT(*) FROM app_sessions", [], |row| row.get::<_, i64>(0)).unwrap(),
+                    0
+                );
             }
-            let begun = crate::transfers::transfer_call(&b, "owner:test", "transfer_begin", &json!({"size":bytes.len(),"sha256":digest(&bytes),"component":name,"projectId":id}), false).await.unwrap();
+            let begun = crate::transfers::transfer_call(
+                &b,
+                "owner:test",
+                "transfer_begin",
+                &json!({"size":bytes.len(),"sha256":digest(&bytes),"component":name,"projectId":id}),
+                false,
+            )
+            .await
+            .unwrap();
             let transfer_id = begun["transferId"].as_str().unwrap();
             crate::transfers::receive_body(&b, "owner:test", transfer_id, Body::from(bytes)).await.unwrap();
             components.insert(name.clone(), transfer_id.to_owned());
         }
-        let package = InitialPackage { manifest: serde_json::from_value(exported["manifest"].clone()).unwrap(), components, };
+        let package =
+            InitialPackage { manifest: serde_json::from_value(exported["manifest"].clone()).unwrap(), components };
         verify(&b, "owner:test", id, &package).await.unwrap();
         let saved = crate::sources::read(&a_root, id).await.unwrap().unwrap();
         payload["project"]["files"] = saved["files"].clone();
@@ -1579,8 +1768,14 @@ mod tests {
         assert_eq!(imported.manifest["ftps"], deployed.manifest["ftps"]);
         assert_eq!(imported.manifest["fileDestinations"], deployed.manifest["fileDestinations"]);
         assert_eq!(imported.manifest["search"], deployed.manifest["search"]);
-        assert_eq!(crate::ftps_declaration::published_destination(&imported, "legacy_meter").unwrap().transport, crate::ftps_declaration::Transport::PlainAllowed);
-        assert_eq!(crate::ftps_declaration::published_destination(&imported, "secure_meter").unwrap().transport, crate::ftps_declaration::Transport::TlsRequired);
+        assert_eq!(
+            crate::ftps_declaration::published_destination(&imported, "legacy_meter").unwrap().transport,
+            crate::ftps_declaration::Transport::PlainAllowed
+        );
+        assert_eq!(
+            crate::ftps_declaration::published_destination(&imported, "secure_meter").unwrap().transport,
+            crate::ftps_declaration::Transport::TlsRequired
+        );
         assert_eq!(crate::functions::cron::declarations(&imported).unwrap()["cleanup"].cron.text(), "0 8 * * 1-5");
         assert_eq!(imported.actions, deployed.actions);
         assert!(imported.actions.contains("\"mcp\":{\"description\":\"List the signed-in member's notes.\"}"));
@@ -1590,14 +1785,20 @@ mod tests {
         assert!(!b_root.join("mcp-app-oauth.sqlite").exists());
         assert!(!crate::layout::secrets(&b_root, id).exists());
         let db = Connection::open(crate::layout::database(&b_root, id)).unwrap();
-        assert_eq!(db.query_row("SELECT payload_json FROM __konae_notify_intents WHERE id='intent-portable' AND state='pending'", [], |row| row.get::<_, String>(0)).unwrap(),
-            r#"{"app":"portable_functions","release":"r1","action":"orders.notify"}"#);
-        assert_eq!(db.query_row("SELECT COUNT(*) FROM notes", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
         assert_eq!(
             db.query_row(
-                "SELECT body FROM notes WHERE owner_id=?1",
-                [user_id],
-                |row| row.get::<_, String>(0)).unwrap(), "portable row");
+                "SELECT payload_json FROM __konae_notify_intents WHERE id='intent-portable' AND state='pending'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            r#"{"app":"portable_functions","release":"r1","action":"orders.notify"}"#
+        );
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM notes", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
+        assert_eq!(
+            db.query_row("SELECT body FROM notes WHERE owner_id=?1", [user_id], |row| row.get::<_, String>(0)).unwrap(),
+            "portable row"
+        );
         assert_eq!(db.query_row(
             "SELECT notes.body FROM notes JOIN __konae_fts_notes ON __konae_fts_notes.rowid=notes.id WHERE __konae_fts_notes MATCH 'portable' AND notes.owner_id=?1",
             [user_id],
@@ -1609,52 +1810,103 @@ mod tests {
         let action_call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"actions_invoke","arguments":{"name":"notes.list","input":{}}}});
         let old_session: Value = client
             .post(format!("http://{address}/_konae/mcp"))
-.header("host", &imported.hostname).header("cookie", &cookie).json(&action_call).send().await.unwrap().json().await.unwrap();
+            .header("host", &imported.hostname)
+            .header("cookie", &cookie)
+            .json(&action_call)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         assert!(!old_session.to_string().contains("portable row"));
         let response = client
             .post(format!("http://{address}/_konae/auth/login"))
-.header("host", &imported.hostname).json(&account).send().await.unwrap();
+            .header("host", &imported.hostname)
+            .json(&account)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);
-        let new_cookie = response.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_owned();
+        let new_cookie =
+            response.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_owned();
         let login: Value = response.json().await.unwrap();
         assert_eq!(login["result"]["user"]["userId"], user_id);
         if let Some(saved) = save_proof {
-            let response = client.post(format!("http://{address}/api/orders?save"))
-                .header("host", &imported.hostname).header("cookie", &new_cookie)
-.header("idempotency-key", "save-after-import").body(vec![b'v'; 70_000]).send().await.unwrap();
+            let response = client
+                .post(format!("http://{address}/api/orders?save"))
+                .header("host", &imported.hostname)
+                .header("cookie", &new_cookie)
+                .header("idempotency-key", "save-after-import")
+                .body(vec![b'v'; 70_000])
+                .send()
+                .await
+                .unwrap();
             let status = response.status();
             let actual: Value = response.json().await.unwrap();
             assert_eq!(status, StatusCode::OK, "{actual}");
             assert_eq!(actual, saved);
             let saved_id = saved["id"].as_str().unwrap();
             let url = format!("http://{address}/api/orders");
-            let opened = client.get(&url).header("host", &imported.hostname)
-                .header("cookie", &new_cookie).query(&[("file", saved_id)]).send().await.unwrap();
+            let opened = client
+                .get(&url)
+                .header("host", &imported.hostname)
+                .header("cookie", &new_cookie)
+                .query(&[("file", saved_id)])
+                .send()
+                .await
+                .unwrap();
             assert_eq!(opened.status(), StatusCode::OK);
             assert_eq!(opened.json::<Value>().await.unwrap()["read"], 70_000);
-            let outsider = client.post(format!("http://{address}/_konae/auth/signup"))
+            let outsider = client
+                .post(format!("http://{address}/_konae/auth/signup"))
                 .header("host", &imported.hostname)
-.json(&json!({"email":"outsider@example.test","password":"outsider password"})).send().await.unwrap();
+                .json(&json!({"email":"outsider@example.test","password":"outsider password"}))
+                .send()
+                .await
+                .unwrap();
             assert_eq!(outsider.status(), StatusCode::OK);
             let outsider_cookie = outsider.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap();
-            let denied = client.get(&url).header("host", &imported.hostname)
-                .header("cookie", outsider_cookie).query(&[("file", saved_id)]).send().await.unwrap();
+            let denied = client
+                .get(&url)
+                .header("host", &imported.hostname)
+                .header("cookie", outsider_cookie)
+                .query(&[("file", saved_id)])
+                .send()
+                .await
+                .unwrap();
             assert_eq!(denied.status(), StatusCode::NOT_FOUND);
         }
         if let Some((file_id, expected)) = file_proof {
-            let response = client.get(format!("http://{address}/api/orders"))
-.header("host", &imported.hostname).header("cookie", &new_cookie).query(&[("file", file_id.as_str())]).send().await.unwrap();
+            let response = client
+                .get(format!("http://{address}/api/orders"))
+                .header("host", &imported.hostname)
+                .header("cookie", &new_cookie)
+                .query(&[("file", file_id.as_str())])
+                .send()
+                .await
+                .unwrap();
             let status = response.status();
             let actual: Value = response.json().await.unwrap();
             assert_eq!(status, StatusCode::OK, "{actual}");
             assert_eq!(actual, expected);
-            let saved: String = Connection::open(crate::layout::database(&b_root, id)).unwrap()
-                .query_row("SELECT hash FROM notes WHERE owner_id=?1", [user_id], |row| row.get(0)).unwrap();
+            let saved: String = Connection::open(crate::layout::database(&b_root, id))
+                .unwrap()
+                .query_row("SELECT hash FROM notes WHERE owner_id=?1", [user_id], |row| row.get(0))
+                .unwrap();
             assert_eq!(saved, expected["hash"].as_str().unwrap());
         }
         let rows: Value = client
             .post(format!("http://{address}/_konae/mcp"))
-.header("host", &imported.hostname).header("cookie", &new_cookie).json(&action_call).send().await.unwrap().json().await.unwrap();
+            .header("host", &imported.hostname)
+            .header("cookie", &new_cookie)
+            .json(&action_call)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         let permission_proof = json!({
             "release": imported.artifact_version,
             "appActor": user_id,
@@ -1668,23 +1920,41 @@ mod tests {
         if let Some(original_rows) = original_rows {
             let old = client
                 .get(format!("http://{address}/api/orders"))
-.header("host", &imported.hostname).header("cookie", &cookie).send().await.unwrap();
+                .header("host", &imported.hostname)
+                .header("cookie", &cookie)
+                .send()
+                .await
+                .unwrap();
             assert_eq!(old.status(), reqwest::StatusCode::UNAUTHORIZED);
             let replay = client
                 .post(format!("http://{address}/api/orders"))
-.header("host", &imported.hostname).header("cookie", &new_cookie).header("idempotency-key", "portable-receipt").send().await.unwrap();
+                .header("host", &imported.hostname)
+                .header("cookie", &new_cookie)
+                .header("idempotency-key", "portable-receipt")
+                .send()
+                .await
+                .unwrap();
             assert_eq!(replay.status(), reqwest::StatusCode::CONFLICT);
-            assert_eq!(replay.json::<Value>().await.unwrap()["code"], crate::functions::invocation::IDEMPOTENCY_REPLAY_CODE);
+            assert_eq!(
+                replay.json::<Value>().await.unwrap()["code"],
+                crate::functions::invocation::IDEMPOTENCY_REPLAY_CODE
+            );
             let response = client
                 .get(format!("http://{address}/api/orders"))
-.header("host", &imported.hostname).header("cookie", &new_cookie).send().await.unwrap();
+                .header("host", &imported.hostname)
+                .header("cookie", &new_cookie)
+                .send()
+                .await
+                .unwrap();
             let status = response.status();
             let rows: Value = response.json().await.unwrap();
             assert_eq!(status, reqwest::StatusCode::OK, "{rows}");
             assert_eq!(rows, original_rows);
         }
         assert_eq!(
-            std::fs::read_to_string(crate::layout::sources(&b_root, id).join("functions.json")).unwrap(), "invalid newer draft");
+            std::fs::read_to_string(crate::layout::sources(&b_root, id).join("functions.json")).unwrap(),
+            "invalid newer draft"
+        );
         assert!(!crate::layout::sources(&b_root, id).join("functions/orders.ts").exists());
         let mut restart = AppState::for_test(&b_root);
         if let Some(runtime) = configured_runtime() {
@@ -1696,6 +1966,35 @@ mod tests {
         serving.abort();
         destination.abort();
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn unregistered_files_cannot_move_in_a_snapshot_or_a_legacy_archive() {
+        let root = crate::tests::TempRoot::new("konae-unregistered-transfer");
+        let folder = crate::layout::data(&root, "app");
+        let files = folder.join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let index = json!([{"id":id,"name":"input.csv","size":4,"retained":true,"intakePlan":"a".repeat(64)}]);
+        std::fs::write(files.join("index.json"), index.to_string()).unwrap();
+        std::fs::write(files.join(format!("{id}.blob")), b"data").unwrap();
+        let store = std::sync::Arc::new(file_store::LocalFolder::new(&root));
+        let blobs = file_store::BlockingFiles::new(store, "app");
+        let modules = crate::modules::defaults();
+        let error = snapshot(&folder, &root.join("snapshot"), &blobs, &modules).unwrap_err();
+        assert!(format!("{error:#}").contains("register all accepted deliveries"), "{error:#}");
+        let local = root.join("before-import");
+        let target = local.clone();
+        let error = tokio::task::spawn_blocking(move || snapshot_local_import(&folder, &target, &blobs))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("register all accepted deliveries"), "{error:#}");
+        assert!(!local.join("files.tar").exists());
+        let legacy = root.join("legacy.tar");
+        folder_files_tar(&files, &legacy).unwrap();
+        let error = unpack_files(&legacy, None, None, &file_store::FileLimits::default()).unwrap_err();
+        assert!(error.to_string().contains("register all accepted deliveries"), "{error:#}");
     }
 
     #[tokio::test]
@@ -1737,33 +2036,56 @@ mod tests {
         assert!(parts.iter().any(|(name, _)| *name == "database"));
         let copied_path = target.join("database.sqlite");
         let copied = Connection::open(&copied_path).unwrap();
-        let states: Vec<(String, String, Option<String>)> = copied.prepare(
-            "SELECT id, state, transfer_state FROM __konae_notify_intents ORDER BY id",
-).unwrap().query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
-        assert_eq!(states, vec![
-            ("accepted".into(), "handed_off".into(), None),
-            ("waiting".into(), "pending".into(), Some("paused".into())),
-        ]);
-        let preserved: String = copied.query_row("SELECT payload_json FROM __konae_notify_intents WHERE id='accepted'", [], |row| row.get(0)).unwrap();
+        let states: Vec<(String, String, Option<String>)> = copied
+            .prepare("SELECT id, state, transfer_state FROM __konae_notify_intents ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            states,
+            vec![
+                ("accepted".into(), "handed_off".into(), None),
+                ("waiting".into(), "pending".into(), Some("paused".into())),
+            ]
+        );
+        let preserved: String = copied
+            .query_row("SELECT payload_json FROM __konae_notify_intents WHERE id='accepted'", [], |row| row.get(0))
+            .unwrap();
         assert_eq!(serde_json::from_str::<Value>(&preserved).unwrap()["results"]["owner@example.test"], "uncertain");
         let changed_id = crate::modules::resume_imported_work(&copied_path, "another-app").unwrap_err();
         assert!(changed_id.to_string().contains("Notice intent waiting needs its original app ID"), "{changed_id}");
-        copied.execute(
-            "UPDATE __konae_notify_intents SET payload_json=?1 WHERE id='waiting'",
-            [json!({"app":"app","results":{"owner@example.test":"accepted"}}).to_string()],
-        ).unwrap();
+        copied
+            .execute(
+                "UPDATE __konae_notify_intents SET payload_json=?1 WHERE id='waiting'",
+                [json!({"app":"app","results":{"owner@example.test":"accepted"}}).to_string()],
+            )
+            .unwrap();
         let partial = crate::modules::resume_imported_work(&copied_path, "app").unwrap_err();
         assert!(partial.to_string().contains("notice intent waiting has a partial handoff"));
-        assert_eq!(copied.query_row("SELECT transfer_state FROM __konae_notify_intents WHERE id='waiting'", [], |row| row.get::<_, String>(0)).unwrap(), "paused");
-        copied.execute(
-            "UPDATE __konae_notify_intents SET payload_json=?1 WHERE id='waiting'",
-            [json!({"app":"app","results":{}}).to_string()],
-        ).unwrap();
+        assert_eq!(
+            copied
+                .query_row("SELECT transfer_state FROM __konae_notify_intents WHERE id='waiting'", [], |row| row
+                    .get::<_, String>(0))
+                .unwrap(),
+            "paused"
+        );
+        copied
+            .execute(
+                "UPDATE __konae_notify_intents SET payload_json=?1 WHERE id='waiting'",
+                [json!({"app":"app","results":{}}).to_string()],
+            )
+            .unwrap();
         drop(copied);
         crate::modules::resume_imported_work(&copied_path, "app").unwrap();
         let imported = Connection::open(&copied_path).unwrap();
-        let resumed: Option<String> = imported.query_row("SELECT transfer_state FROM __konae_notify_intents WHERE id='waiting'", [], |row| row.get(0)).unwrap();
-        let terminal: String = imported.query_row("SELECT state FROM __konae_notify_intents WHERE id='accepted'", [], |row| row.get(0)).unwrap();
+        let resumed: Option<String> = imported
+            .query_row("SELECT transfer_state FROM __konae_notify_intents WHERE id='waiting'", [], |row| row.get(0))
+            .unwrap();
+        let terminal: String = imported
+            .query_row("SELECT state FROM __konae_notify_intents WHERE id='accepted'", [], |row| row.get(0))
+            .unwrap();
         assert_eq!(resumed, None);
         assert_eq!(terminal, "handed_off");
         let _ = std::fs::remove_dir_all(root);
@@ -1776,19 +2098,26 @@ mod tests {
         let target = root.join("snapshot");
         std::fs::create_dir_all(&folder).unwrap();
         let identity = Connection::open(folder.join("identity.sqlite")).unwrap();
-        identity.execute_batch("CREATE TABLE app_users(id TEXT PRIMARY KEY); INSERT INTO app_users VALUES('user-1');").unwrap();
+        identity
+            .execute_batch("CREATE TABLE app_users(id TEXT PRIMARY KEY); INSERT INTO app_users VALUES('user-1');")
+            .unwrap();
         drop(identity);
         let files = crate::layout::files(&root, "app");
         std::fs::create_dir_all(&files).unwrap();
         let id = "00000000-0000-4000-8000-000000000001";
-        std::fs::write(files.join("index.json"), json!([{"id":id,"name":"kept","size":4,"visibility":"private"}]).to_string()).unwrap();
+        std::fs::write(
+            files.join("index.json"),
+            json!([{"id":id,"name":"kept","size":4,"visibility":"private"}]).to_string(),
+        )
+        .unwrap();
         std::fs::write(files.join(format!("{id}.blob")), b"kept").unwrap();
         let store: Arc<dyn file_store::FileStore> = Arc::new(file_store::LocalFolder::new(&root));
         let blobs = file_store::BlockingFiles::new(store, "app");
         let mut modules = crate::modules::defaults();
         modules.get_mut("auth").unwrap()["on"] = json!(false);
         modules.get_mut("files").unwrap()["on"] = json!(false);
-        let parts = tokio::task::spawn_blocking(move || snapshot(&folder, &target, &blobs, &modules)).await.unwrap().unwrap();
+        let parts =
+            tokio::task::spawn_blocking(move || snapshot(&folder, &target, &blobs, &modules)).await.unwrap().unwrap();
         assert!(parts.iter().any(|(name, _)| *name == "identity"));
         assert!(parts.iter().any(|(name, _)| *name == "files"));
         let _ = std::fs::remove_dir_all(root);
@@ -1818,15 +2147,18 @@ mod tests {
             ("files".to_owned(), "file-index".to_owned()),
             ("private-test".to_owned(), "private-test".to_owned()),
         ]);
-        let references = crate::modules::blob_references_with(&data, "app", &inventories, |provider, _, _| match provider {
-            "file-index" => Ok(Vec::new()),
-            "private-test" => Ok(vec![(id.clone(), bytes.len() as u64)]),
-            _ => unreachable!(),
-        }).unwrap();
+        let references =
+            crate::modules::blob_references_with(&data, "app", &inventories, |provider, _, _| match provider {
+                "file-index" => Ok(Vec::new()),
+                "private-test" => Ok(vec![(id.clone(), bytes.len() as u64)]),
+                _ => unreachable!(),
+            })
+            .unwrap();
         assert!(!crate::modules::is_on(&crate::modules::defaults(), "files"));
         let archive = root.join("files.tar");
         let target_root = root.join("imported");
-        let target_store: std::sync::Arc<dyn file_store::FileStore> = std::sync::Arc::new(file_store::LocalFolder::new(&target_root));
+        let target_store: std::sync::Arc<dyn file_store::FileStore> =
+            std::sync::Arc::new(file_store::LocalFolder::new(&target_root));
         let target_store_for_task = target_store.clone();
         let target_root_for_task = target_root.clone();
         let references_for_task = references.clone();
@@ -1834,20 +2166,44 @@ mod tests {
         let archive_for_task = archive.clone();
         let id_for_task = id.clone();
         tokio::task::spawn_blocking(move || {
-            write_files_tar_with_references(&files, &archive_for_task, &references_for_task, IndexEncoding::Portable, |requested| {
-                anyhow::ensure!(requested == id_for_task, "Unexpected blob request.");
-                let file = std::fs::File::open(&source_for_task)?;
-                let size = file.metadata()?.len();
-                Ok(Some((size, file))) }).unwrap();
+            write_files_tar_with_references(
+                &files,
+                &archive_for_task,
+                &references_for_task,
+                IndexEncoding::Portable,
+                |requested| {
+                    anyhow::ensure!(requested == id_for_task, "Unexpected blob request.");
+                    let file = std::fs::File::open(&source_for_task)?;
+                    let size = file.metadata()?.len();
+                    Ok(Some((size, file)))
+                },
+            )
+            .unwrap();
             let limits = file_store::FileLimits::parse(Some("1024"), Some("1024")).unwrap();
-            assert_eq!(unpack_files_with_references(&archive_for_task, None, None, &limits, &references_for_task).unwrap(), 1);
+            assert_eq!(
+                unpack_files_with_references(&archive_for_task, None, None, &limits, &references_for_task).unwrap(),
+                1
+            );
             let too_small = file_store::FileLimits::parse(Some("1"), Some("1")).unwrap();
-            assert!(unpack_files_with_references(&archive_for_task, None, None, &too_small, &references_for_task)
-                .unwrap_err().to_string().contains("limit per file"));
+            assert!(
+                unpack_files_with_references(&archive_for_task, None, None, &too_small, &references_for_task)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("limit per file")
+            );
             let destination = target_root_for_task.join("apps").join("app").join("data").join("files");
             let store = file_store::BlockingFiles::new(target_store_for_task, "app");
-            unpack_files_with_references(&archive_for_task, None, Some((&destination, &store)), &Default::default(), &references_for_task).unwrap();
-        }).await.unwrap();
+            unpack_files_with_references(
+                &archive_for_task,
+                None,
+                Some((&destination, &store)),
+                &Default::default(),
+                &references_for_task,
+            )
+            .unwrap();
+        })
+        .await
+        .unwrap();
         assert_eq!(target_store.list("app").await.unwrap(), vec![id.clone()]);
         assert_eq!(std::fs::read(target_root.join("apps/app/data/files/index.json")).unwrap(), b"[]");
         assert_eq!(std::fs::read(target_root.join(format!("apps/app/data/files/{id}.blob"))).unwrap(), bytes);
@@ -1864,7 +2220,10 @@ mod tests {
         let usage = Connection::open(&source).unwrap();
         let secret = "private fixture detail ".repeat(512);
         usage
-.execute_batch("PRAGMA page_size=4096; CREATE TABLE function_latency(id INTEGER PRIMARY KEY, error_detail TEXT);").unwrap();
+            .execute_batch(
+                "PRAGMA page_size=4096; CREATE TABLE function_latency(id INTEGER PRIMARY KEY, error_detail TEXT);",
+            )
+            .unwrap();
         usage.execute("INSERT INTO function_latency(error_detail) VALUES(?1)", [&secret]).unwrap();
         drop(usage);
         let store: Arc<dyn file_store::FileStore> = Arc::new(file_store::LocalFolder::new(&root));
@@ -1875,7 +2234,8 @@ mod tests {
         assert!(parts.iter().any(|(name, _)| *name == "usage"));
         let exported = target.join(usage::USAGE_DATABASE);
         let copied = Connection::open(&exported).unwrap();
-        let detail: Option<String> = copied.query_row("SELECT error_detail FROM function_latency", [], |row| row.get(0)).unwrap();
+        let detail: Option<String> =
+            copied.query_row("SELECT error_detail FROM function_latency", [], |row| row.get(0)).unwrap();
         assert_eq!(detail, None);
         let prefix = b"private fixture detail";
         let has_detail = |path| std::fs::read(path).unwrap().windows(prefix.len()).any(|segment| segment == prefix);
@@ -1883,8 +2243,10 @@ mod tests {
         assert_eq!(copied.pragma_query_value(None, "freelist_count", |row| row.get::<_, i64>(0)).unwrap(), 0);
         assert!(std::fs::metadata(&exported).unwrap().len() < std::fs::metadata(&source).unwrap().len());
         assert!(has_detail(&source));
-        let live_detail: String = Connection::open(&source).unwrap()
-.query_row("SELECT error_detail FROM function_latency", [], |row| row.get(0)).unwrap();
+        let live_detail: String = Connection::open(&source)
+            .unwrap()
+            .query_row("SELECT error_detail FROM function_latency", [], |row| row.get(0))
+            .unwrap();
         assert_eq!(live_detail, secret);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1906,11 +2268,7 @@ mod tests {
             released: None,
             artifact_version: Some("v1".into()),
             sources_revision: None,
-            contents: vec![Content {
-                name: "database".into(),
-                size: 4096,
-                sha256: "a".repeat(64),
-            }],
+            contents: vec![Content { name: "database".into(), size: 4096, sha256: "a".repeat(64) }],
             excluded: vec![],
             domain: None,
             path: None,
@@ -1922,23 +2280,43 @@ mod tests {
         assert!(check_manifest(&manifest(), &Default::default()).is_ok());
         let mut unknown_data = manifest();
         unknown_data.data_versions.insert("private-test".into(), 1);
-        assert!(check_manifest(&unknown_data, &Default::default()).unwrap_err().to_string().contains("unknown module data private-test"));
+        assert!(
+            check_manifest(&unknown_data, &Default::default())
+                .unwrap_err()
+                .to_string()
+                .contains("unknown module data private-test")
+        );
         let mut incompatible_data = manifest();
         incompatible_data.data_versions.insert("files".into(), 99);
-        assert!(check_manifest(&incompatible_data, &Default::default()).unwrap_err().to_string().contains("Module files data version 99 is not supported"));
+        assert!(
+            check_manifest(&incompatible_data, &Default::default())
+                .unwrap_err()
+                .to_string()
+                .contains("Module files data version 99 is not supported")
+        );
         let mut legacy_json = serde_json::to_value(manifest()).unwrap();
         legacy_json.as_object_mut().unwrap().remove("dataVersions");
         let legacy: Manifest = serde_json::from_value(legacy_json).unwrap();
         assert!(check_manifest(&legacy, &Default::default()).is_ok());
         let mut next = manifest();
         next.version = 2;
-        assert!(check_manifest(&next, &Default::default()).unwrap_err().to_string().contains("Package version 2 is not supported"));
+        assert!(
+            check_manifest(&next, &Default::default())
+                .unwrap_err()
+                .to_string()
+                .contains("Package version 2 is not supported")
+        );
         let mut foreign = manifest();
         foreign.format = "zip".into();
         assert!(check_manifest(&foreign, &Default::default()).is_err());
         let mut unknown = manifest();
-        unknown.contents.push(Content { name: "secrets".into(), size: 1, sha256: "a".repeat(64), });
-        assert!(check_manifest(&unknown, &Default::default()).unwrap_err().to_string().contains("Unknown package component secrets"));
+        unknown.contents.push(Content { name: "secrets".into(), size: 1, sha256: "a".repeat(64) });
+        assert!(
+            check_manifest(&unknown, &Default::default())
+                .unwrap_err()
+                .to_string()
+                .contains("Unknown package component secrets")
+        );
         let mut twice = manifest();
         twice.contents.push(twice.contents[0].clone());
         assert!(check_manifest(&twice, &Default::default()).unwrap_err().to_string().contains("twice"));
@@ -1983,7 +2361,10 @@ mod tests {
     fn space_checks_refuse_with_both_numbers() {
         assert!(ensure_space(300 * MIB, 200 * MIB, "import this app").is_ok());
         let refused = ensure_space(100 * MIB, 200 * MIB, "import this app").unwrap_err().to_string();
-        assert_eq!(refused, "Not enough free space on the Kernel volume to import this app: 200 MiB needed, 100 MiB free.");
+        assert_eq!(
+            refused,
+            "Not enough free space on the Kernel volume to import this app: 200 MiB needed, 100 MiB free."
+        );
         assert!(free_bytes(Path::new(".")).unwrap() > 0);
     }
 
@@ -2013,9 +2394,17 @@ mod tests {
         assert_eq!(users, 1);
         let keys: Vec<(String, Option<i64>, Option<String>)> = db
             .prepare("SELECT id, revoked_at, revoked_reason FROM api_keys ORDER BY id")
-.unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
         assert!(matches!(&keys[0], (id, Some(at), Some(reason)) if id == "key-live" && *at > 2 && reason == "import"));
-        assert_eq!(keys[1], ("key-old".to_owned(), Some(2), None), "an owner's revocation keeps its time and has no reason");
+        assert_eq!(
+            keys[1],
+            ("key-old".to_owned(), Some(2), None),
+            "an owner's revocation keeps its time and has no reason"
+        );
         assert_eq!(revoke_access(&path).unwrap(), 0, "a second pass changes nothing");
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -2042,18 +2431,16 @@ mod tests {
             let rows: i64 = db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap();
             assert_eq!(rows, 0, "{table} still holds rows");
         }
-        let live: i64 = db.query_row("SELECT COUNT(*) FROM api_keys WHERE revoked_at IS NULL", [], |r| r.get(0)).unwrap();
+        let live: i64 =
+            db.query_row("SELECT COUNT(*) FROM api_keys WHERE revoked_at IS NULL", [], |r| r.get(0)).unwrap();
         assert_eq!(live, 0, "the key is still live");
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    async fn round_trip(
-        source: Arc<dyn file_store::FileStore>,
-        target: Arc<dyn file_store::FileStore>,
-        root: &Path,
-) { let (a, b) = ("00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000b");
+    async fn round_trip(source: Arc<dyn file_store::FileStore>, target: Arc<dyn file_store::FileStore>, root: &Path) {
+        let (a, b) = ("00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000b");
         let deployment = Uuid::new_v4().to_string();
-        let index_dir = crate::layout::files(&root, &deployment);
+        let index_dir = crate::layout::files(root, &deployment);
         std::fs::create_dir_all(&index_dir).unwrap();
         for (id, bytes) in [(a, b"first file".to_vec()), (b, vec![7u8; 100_000])] {
             let temp = root.join("upload");
@@ -2068,7 +2455,7 @@ mod tests {
         std::fs::write(index_dir.join("index.json"), index.to_string()).unwrap();
         let archive = root.join("files.tar");
         let arrival = Uuid::new_v4().to_string();
-        let target_dir = crate::layout::files(&root, &arrival);
+        let target_dir = crate::layout::files(root, &arrival);
         let (from, to) = (
             file_store::BlockingFiles::new(source.clone(), &deployment),
             file_store::BlockingFiles::new(target.clone(), &arrival),
@@ -2077,22 +2464,33 @@ mod tests {
         tokio::task::spawn_blocking(move || {
             write_files_tar(&index_path, &archive_path, |id| from.open(id)).unwrap();
             let accounts = Connection::open_in_memory().unwrap();
-            accounts.execute_batch("CREATE TABLE app_users(id TEXT PRIMARY KEY); INSERT INTO app_users VALUES('u1');").unwrap();
-            assert_eq!(unpack_files(&archive_path, Some(&accounts), Some((&target_path, &to)), &Default::default()).unwrap(), 2);
-        }).await.unwrap();
+            accounts
+                .execute_batch("CREATE TABLE app_users(id TEXT PRIMARY KEY); INSERT INTO app_users VALUES('u1');")
+                .unwrap();
+            assert_eq!(
+                unpack_files(&archive_path, Some(&accounts), Some((&target_path, &to)), &Default::default()).unwrap(),
+                2
+            );
+        })
+        .await
+        .unwrap();
         for id in [a, b] {
             let sent = file_store::read_all(source.as_ref(), &deployment, id).await.unwrap().unwrap();
             let arrived = file_store::read_all(target.as_ref(), &arrival, id).await.unwrap().unwrap();
             assert_eq!(crate::digest(&arrived), crate::digest(&sent), "{id}");
         }
-        let restored: Vec<Value> = serde_json::from_slice(&std::fs::read(target_dir.join("index.json")).unwrap()).unwrap();
+        let restored: Vec<Value> =
+            serde_json::from_slice(&std::fs::read(target_dir.join("index.json")).unwrap()).unwrap();
         assert_eq!(restored[0]["ownerId"], "u1");
         assert_eq!(restored[0]["ownerOnly"], true);
         assert_eq!(restored[0]["folder"], index[0]["folder"]);
         assert_eq!(restored[0]["fileDestination"], index[0]["fileDestination"]);
         assert_eq!(restored[1]["visibility"], "public");
-        assert!(std::fs::read_dir(&target_dir).unwrap().all(|entry| {
-            !entry.unwrap().file_name().to_string_lossy().starts_with('.') }));
+        assert!(
+            std::fs::read_dir(&target_dir)
+                .unwrap()
+                .all(|entry| { !entry.unwrap().file_name().to_string_lossy().starts_with('.') })
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2111,7 +2509,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("konae-package-{}", Uuid::new_v4()));
         let store: Arc<dyn file_store::FileStore> = Arc::new(file_store::LocalFolder::new(&root));
         let deployment = "source";
-        let source = crate::layout::files(&root, &deployment);
+        let source = crate::layout::files(&root, deployment);
         std::fs::create_dir_all(&source).unwrap();
         let (a, b) = ("00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000b");
         std::fs::write(source.join(format!("{a}.blob")), b"first file").unwrap();
@@ -2129,27 +2527,40 @@ mod tests {
             write_files_tar(&source, &archive, |id| blobs.open(id)).unwrap();
             let strangers = Connection::open_in_memory().unwrap();
             strangers.execute_batch("CREATE TABLE app_users(id TEXT PRIMARY KEY);").unwrap();
-            assert!(unpack_files(&archive, Some(&strangers), None, &Default::default()).unwrap_err().to_string().contains("does not contain"));
+            assert!(
+                unpack_files(&archive, Some(&strangers), None, &Default::default())
+                    .unwrap_err()
+                    .to_string()
+                    .contains("does not contain")
+            );
             assert!(unpack_files(&archive, None, None, &Default::default()).is_err());
             let accounts = Connection::open_in_memory().unwrap();
-            accounts.execute_batch("CREATE TABLE app_users(id TEXT PRIMARY KEY); INSERT INTO app_users VALUES('u1');").unwrap();
+            accounts
+                .execute_batch("CREATE TABLE app_users(id TEXT PRIMARY KEY); INSERT INTO app_users VALUES('u1');")
+                .unwrap();
 
             let small = file_store::FileLimits::parse(Some("1000"), Some("1000")).unwrap();
             assert_eq!(
                 unpack_files(&archive, Some(&accounts), None, &small).unwrap_err().to_string(),
-                "The files exceed this installation's 1000 bytes file quota.");
+                "The files exceed this installation's 1000 bytes file quota."
+            );
             let tiny = file_store::FileLimits::parse(Some("2048"), Some("999")).unwrap();
             assert_eq!(
                 unpack_files(&archive, Some(&accounts), None, &tiny).unwrap_err().to_string(),
-                format!("File {b} exceeds this installation's 999 bytes limit per file."));
+                format!("File {b} exceeds this installation's 999 bytes limit per file.")
+            );
 
             let mut damaged_index = index.clone();
             damaged_index[1]["sha256"] = json!("0".repeat(64));
             std::fs::write(source.join("index.json"), damaged_index.to_string()).unwrap();
             let damaged = root.join("wrong-digest.tar");
             write_files_tar(&source, &damaged, |id| blobs.open(id)).unwrap();
-            assert!(unpack_files(&damaged, Some(&accounts), None, &Default::default())
-                .unwrap_err().to_string().contains("indexed SHA-256"));
+            assert!(
+                unpack_files(&damaged, Some(&accounts), None, &Default::default())
+                    .unwrap_err()
+                    .to_string()
+                    .contains("indexed SHA-256")
+            );
 
             let mut bytes = std::fs::read(&archive).unwrap();
             bytes.truncate(bytes.len() - 1024);
@@ -2158,8 +2569,15 @@ mod tests {
             bytes.extend_from_slice(&[0; 1024]);
             let extra = root.join("extra.tar");
             std::fs::write(&extra, bytes).unwrap();
-            assert!(unpack_files(&extra, Some(&accounts), None, &Default::default()).unwrap_err().to_string().contains("does not list"));
-        }).await.unwrap();
+            assert!(
+                unpack_files(&extra, Some(&accounts), None, &Default::default())
+                    .unwrap_err()
+                    .to_string()
+                    .contains("does not list")
+            );
+        })
+        .await
+        .unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2193,7 +2611,11 @@ mod tests {
         AuthService::open(&path).unwrap();
         Connection::open(&path)
             .unwrap()
-.execute("INSERT INTO app_users (id, email, password_hash, created_at) VALUES ('u1', 'a@example.test', ?1, 0)", [hash]).unwrap();
+            .execute(
+                "INSERT INTO app_users (id, email, password_hash, created_at) VALUES ('u1', 'a@example.test', ?1, 0)",
+                [hash],
+            )
+            .unwrap();
         path
     }
 
@@ -2210,10 +2632,9 @@ mod tests {
             "x".to_owned(),
         ] {
             let identity = accounts_with_hash(&root, "bad.sqlite", &hash);
-            let error = check_components(
-                &components(&root, database.clone(), Some(identity), None),
-                &Default::default(),
-).unwrap_err();
+            let error =
+                check_components(&components(&root, database.clone(), Some(identity), None), &Default::default())
+                    .unwrap_err();
             assert_eq!(error.to_string(), refused, "{hash}");
             std::fs::remove_file(root.join("bad.sqlite")).unwrap();
         }
@@ -2241,8 +2662,11 @@ mod tests {
         let identity = root.join("identity.sqlite");
         AuthService::open(&identity).unwrap();
         Connection::open(&identity)
-.unwrap().execute_batch("CREATE TRIGGER leak AFTER INSERT ON app_sessions BEGIN SELECT 1; END;").unwrap();
-        let error = check_components(&components(&root, plain.clone(), Some(identity), None), &Default::default()).unwrap_err();
+            .unwrap()
+            .execute_batch("CREATE TRIGGER leak AFTER INSERT ON app_sessions BEGIN SELECT 1; END;")
+            .unwrap();
+        let error =
+            check_components(&components(&root, plain.clone(), Some(identity), None), &Default::default()).unwrap_err();
         assert!(error.to_string().contains("accounts component holds CREATE TRIGGER leak"), "{error}");
 
         let usage = file_with(&root, "usage.sqlite", "CREATE TABLE u(v); CREATE VIEW seen AS SELECT v FROM u;", None);
@@ -2257,24 +2681,28 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let database = file_with(&root, "database.sqlite", "CREATE TABLE t(v)", None);
         let (salt, hash) = ("00".repeat(16), "00".repeat(32));
-        for (table, column) in [
-            ("app_users", "PASSWORD_HASH"),
-            ("APP_USERS", "PASSWORD_HASH"),
-            ("APP_USERS", "password_hash"),
-        ] {
+        for (table, column) in
+            [("app_users", "PASSWORD_HASH"), ("APP_USERS", "PASSWORD_HASH"), ("APP_USERS", "password_hash")]
+        {
             let identity = root.join("upper.sqlite");
             let db = Connection::open(&identity).unwrap();
             db.execute_batch(&format!("CREATE TABLE {table} (id TEXT PRIMARY KEY, email TEXT NOT NULL, {column} TEXT NOT NULL, created_at INTEGER NOT NULL)")).unwrap();
-            db.execute("INSERT INTO app_users (id, email, password_hash, created_at) VALUES ('u1', 'a@example.test', ?1, 0)", [format!("pbkdf2-sha256$4294967295${salt}${hash}")]).unwrap();
+            db.execute(
+                "INSERT INTO app_users (id, email, password_hash, created_at) VALUES ('u1', 'a@example.test', ?1, 0)",
+                [format!("pbkdf2-sha256$4294967295${salt}${hash}")],
+            )
+            .unwrap();
             drop(db);
             let error = check_components(
                 &components(&root, database.clone(), Some(identity.clone()), None),
                 &Default::default(),
-).unwrap_err();
+            )
+            .unwrap_err();
             assert_eq!(
                 error.to_string(),
                 "The accounts component holds a password hash this Kernel did not write.",
-                "{table} {column}");
+                "{table} {column}"
+            );
             std::fs::remove_file(identity).unwrap();
         }
         let _ = std::fs::remove_dir_all(root);
@@ -2284,7 +2712,9 @@ mod tests {
         let path = file_with(
             root,
             name,
-            &format!("{base}; CREATE VIRTUAL TABLE notes USING fts5(body); INSERT INTO notes VALUES('one two three');"), None);
+            &format!("{base}; CREATE VIRTUAL TABLE notes USING fts5(body); INSERT INTO notes VALUES('one two three');"),
+            None,
+        );
         let db = Connection::open(&path).unwrap();
         db.execute("UPDATE notes_data SET block = x'0001' WHERE id > 10", []).unwrap();
         let problem: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
@@ -2308,7 +2738,8 @@ mod tests {
             ),
             None,
         );
-        let error = check_components(&components(&root, database.clone(), Some(identity), None), &Default::default()).unwrap_err();
+        let error = check_components(&components(&root, database.clone(), Some(identity), None), &Default::default())
+            .unwrap_err();
         assert_eq!(error.to_string(), "The accounts component holds a password hash this Kernel did not write.");
         let bare = file_with(&root, "bare.sqlite", "CREATE TABLE app_users(id TEXT PRIMARY KEY, email TEXT)", None);
         check_components(&components(&root, database, Some(bare), None), &Default::default()).unwrap();
@@ -2320,14 +2751,19 @@ mod tests {
         let root = std::env::temp_dir().join(format!("konae-package-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let plain = file_with(&root, "plain.sqlite", "CREATE TABLE t(v)", None);
-        let identity = damaged_fts(&root, "identity.sqlite", "CREATE TABLE app_users(id TEXT PRIMARY KEY, password_hash TEXT)");
+        let identity =
+            damaged_fts(&root, "identity.sqlite", "CREATE TABLE app_users(id TEXT PRIMARY KEY, password_hash TEXT)");
         let usage = damaged_fts(&root, "usage.sqlite", "CREATE TABLE u(v)");
         let database = damaged_fts(&root, "database.sqlite", "CREATE TABLE d(v)");
         let sentence = |what: &str| {
-            format!("The {what} holds CREATE VIRTUAL TABLE notes, and Konae runs no virtual tables. Drop it before importing.") };
+            format!(
+                "The {what} holds CREATE VIRTUAL TABLE notes, and Konae runs no virtual tables. Drop it before importing."
+            )
+        };
         let error = check_components(&components(&root, database, None, None), &Default::default()).unwrap_err();
         assert_eq!(error.to_string(), sentence("database"));
-        let error = check_components(&components(&root, plain.clone(), Some(identity), None), &Default::default()).unwrap_err();
+        let error =
+            check_components(&components(&root, plain.clone(), Some(identity), None), &Default::default()).unwrap_err();
         assert_eq!(error.to_string(), sentence("accounts component"));
         let error = check_components(&components(&root, plain, None, Some(usage)), &Default::default()).unwrap_err();
         assert_eq!(error.to_string(), sentence("usage component"));
@@ -2343,25 +2779,36 @@ mod tests {
         AuthService::open(&identity).unwrap();
         let usage = file_with(&root, "usage.sqlite", "CREATE TABLE u(v)", None);
         check_components(
-            &components(&root, plain.clone(), Some(identity.clone()), Some(usage.clone())), &Default::default()).unwrap();
+            &components(&root, plain.clone(), Some(identity.clone()), Some(usage.clone())),
+            &Default::default(),
+        )
+        .unwrap();
 
-        let fts = file_with(&root, "fts.sqlite", "CREATE TABLE t(v); CREATE VIRTUAL TABLE notes USING fts5(body)", None);
+        let fts =
+            file_with(&root, "fts.sqlite", "CREATE TABLE t(v); CREATE VIRTUAL TABLE notes USING fts5(body)", None);
         let error = check_components(&components(&root, fts, None, None), &Default::default()).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "The database holds CREATE VIRTUAL TABLE notes, and Konae runs no virtual tables. Drop it before importing.");
+            "The database holds CREATE VIRTUAL TABLE notes, and Konae runs no virtual tables. Drop it before importing."
+        );
 
-        Connection::open(&identity).unwrap().execute_batch("CREATE VIRTUAL TABLE places USING rtree(id, x0, x1)").unwrap();
-        let error = check_components(&components(&root, plain.clone(), Some(identity), None), &Default::default()).unwrap_err();
+        Connection::open(&identity)
+            .unwrap()
+            .execute_batch("CREATE VIRTUAL TABLE places USING rtree(id, x0, x1)")
+            .unwrap();
+        let error =
+            check_components(&components(&root, plain.clone(), Some(identity), None), &Default::default()).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "The accounts component holds CREATE VIRTUAL TABLE places, and Konae runs no virtual tables. Drop it before importing.");
+            "The accounts component holds CREATE VIRTUAL TABLE places, and Konae runs no virtual tables. Drop it before importing."
+        );
 
         Connection::open(&usage).unwrap().execute_batch("CREATE VIRTUAL TABLE seen USING fts5(body)").unwrap();
         let error = check_components(&components(&root, plain, None, Some(usage)), &Default::default()).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "The usage component holds CREATE VIRTUAL TABLE seen, and Konae runs no virtual tables. Drop it before importing.");
+            "The usage component holds CREATE VIRTUAL TABLE seen, and Konae runs no virtual tables. Drop it before importing."
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -6,8 +6,7 @@ mod scratch;
 pub mod sidecar;
 pub mod typst;
 
-pub type ProcessingFuture<'a, T, E = ProcessingError> =
-    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+pub type ProcessingFuture<'a, T, E = ProcessingError> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
 
 pub trait Operation: Send + Sync + 'static {
     const ID: &'static str;
@@ -21,11 +20,7 @@ pub trait Adapter<O: Operation>: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
-    fn execute(
-        &self,
-        input: O::Input,
-        deadline: tokio::time::Instant,
-    ) -> ProcessingFuture<'_, O::Output, O::Error>;
+    fn execute(&self, input: O::Input, deadline: tokio::time::Instant) -> ProcessingFuture<'_, O::Output, O::Error>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]

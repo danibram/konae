@@ -9,8 +9,8 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
-    Batch, DAY_MS, MAX_ACCOUNT_ROWS, MAX_METRIC_ROWS, MAX_SCHEDULED_RUNS, MAX_SIGNALS,
-    MAX_USAGE_ROWS, USAGE_DATABASE, USAGE_DAYS, day, function_latency, parse_day, truncate,
+    Batch, DAY_MS, MAX_ACCOUNT_ROWS, MAX_METRIC_ROWS, MAX_SCHEDULED_RUNS, MAX_SIGNALS, MAX_USAGE_ROWS, USAGE_DATABASE,
+    USAGE_DAYS, day, function_latency, parse_day, truncate,
 };
 use crate::app_db::read_optional;
 
@@ -57,16 +57,10 @@ impl std::ops::DerefMut for UsageConnection {
 
 pub(super) fn read_only(path: &Path) -> Result<Option<UsageConnection>> {
     let file = REPLACEMENT.read().unwrap_or_else(|poisoned| poisoned.into_inner());
-    Ok(read_optional(path)?.map(|connection| UsageConnection {
-        connection,
-        _file: file,
-    }))
+    Ok(read_optional(path)?.map(|connection| UsageConnection { connection, _file: file }))
 }
 
-pub(super) fn read_snapshot<T>(
-    path: &Path,
-    read: impl FnOnce(Option<&Connection>) -> Result<T>,
-) -> Result<T> {
+pub(super) fn read_snapshot<T>(path: &Path, read: impl FnOnce(Option<&Connection>) -> Result<T>) -> Result<T> {
     let Some(mut database) = read_only(path)? else {
         return read(None);
     };
@@ -109,9 +103,11 @@ pub(super) fn open(path: &Path) -> Result<UsageConnection> {
     )?;
     let has_completed = {
         let mut columns = connection.prepare("PRAGMA table_info(schedule_state)")?;
-        columns.query_map([], |row| row.get::<_, String>(1))?
+        columns
+            .query_map([], |row| row.get::<_, String>(1))?
             .collect::<rusqlite::Result<Vec<_>>>()?
-            .iter().any(|column| column == "completed")
+            .iter()
+            .any(|column| column == "completed")
     };
     if !has_completed {
         connection.execute_batch(
@@ -138,14 +134,9 @@ pub(super) fn open(path: &Path) -> Result<UsageConnection> {
            PRIMARY KEY(day, account, kind));",
     )?;
     connection.execute("INSERT OR IGNORE INTO metric_meta VALUES('started_at', ?1)", [crate::now_ms() as i64])?;
-    connection.execute(
-        "INSERT OR IGNORE INTO metric_meta VALUES('accounts_started_at', ?1)",
-        [crate::now_ms() as i64],
-    )?;
-    Ok(UsageConnection {
-        connection,
-        _file: file,
-    })
+    connection
+        .execute("INSERT OR IGNORE INTO metric_meta VALUES('accounts_started_at', ?1)", [crate::now_ms() as i64])?;
+    Ok(UsageConnection { connection, _file: file })
 }
 
 pub struct Run<'a> {
@@ -168,8 +159,8 @@ pub(crate) fn reset_restored_schedule_baseline(path: &Path) -> Result<()> {
 pub fn schedule_slots(folder: &Path) -> Result<HashMap<String, (String, i64)>> {
     let db = open(&folder.join(USAGE_DATABASE))?;
     let mut query = db.prepare("SELECT action, schedule, slot FROM schedule_state")?;
-    let rows = query.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, (row.get::<_, String>(1)?, row.get::<_, i64>(2)?))) })?;
+    let rows =
+        query.query_map([], |row| Ok((row.get::<_, String>(0)?, (row.get::<_, String>(1)?, row.get::<_, i64>(2)?))))?;
     Ok(rows.collect::<rusqlite::Result<HashMap<_, _>>>()?)
 }
 
@@ -178,21 +169,17 @@ pub fn schedule_baseline(folder: &Path, action: &str, schedule: &str, slot: i64)
     write_schedule_slot(&db, action, schedule, slot)
 }
 
-pub(crate) fn prepare_schedule_slot(
-    folder: &Path,
-    action: &str,
-    schedule: &str,
-    slot: i64,
-) -> Result<Option<i64>> {
+pub(crate) fn prepare_schedule_slot(folder: &Path, action: &str, schedule: &str, slot: i64) -> Result<Option<i64>> {
     let db = open(&folder.join(USAGE_DATABASE))?;
     let previous: Option<(String, i64)> = db
-        .query_row(
-            "SELECT schedule, slot FROM schedule_state WHERE action=?1",
-            [action],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-).optional()?;
+        .query_row("SELECT schedule, slot FROM schedule_state WHERE action=?1", [action], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .optional()?;
     if let Some((stored_schedule, stored_slot)) = previous
-        && stored_schedule == schedule { return Ok((stored_slot < slot).then_some(stored_slot));
+        && stored_schedule == schedule
+    {
+        return Ok((stored_slot < slot).then_some(stored_slot));
     }
     write_schedule_slot(&db, action, schedule, slot)?;
     Ok(None)
@@ -218,11 +205,11 @@ pub(crate) fn record_manual_schedule_run(folder: &Path, run: &Run) -> Result<()>
 pub(crate) fn claim_cron(folder: &Path, name: &str, slot: i64) -> Result<bool> {
     let mut db = open(&folder.join(USAGE_DATABASE))?;
     let transaction = db.transaction()?;
-    let current: Option<(String, i64, bool)> = transaction.query_row(
-        "SELECT schedule, slot, completed FROM schedule_state WHERE action=?1",
-        [name],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    ).optional()?;
+    let current: Option<(String, i64, bool)> = transaction
+        .query_row("SELECT schedule, slot, completed FROM schedule_state WHERE action=?1", [name], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?;
     if let Some((schedule, current_slot, completed)) = current {
         if current_slot > slot {
             transaction.commit()?;
@@ -257,11 +244,16 @@ enum RunKind<'a> {
 fn record_scheduled_run(folder: &Path, run: &Run, kind: RunKind<'_>) -> Result<()> {
     let mut db = open(&folder.join(USAGE_DATABASE))?;
     let transaction = db.transaction()?;
-    let outcome = if run.changes.is_some() {
-        "ok" } else { "failed" };
+    let outcome = if run.changes.is_some() { "ok" } else { "failed" };
     transaction.execute(
         "INSERT INTO scheduled_runs(action, at, outcome, changes, error) VALUES(?1, ?2, ?3, ?4, ?5)",
-        params![run.action, run.at as i64, outcome, run.changes.unwrap_or(0) as i64, run.error.as_deref().map(|text| truncate(text, 500))],
+        params![
+            run.action,
+            run.at as i64,
+            outcome,
+            run.changes.unwrap_or(0) as i64,
+            run.error.as_deref().map(|text| truncate(text, 500))
+        ],
     )?;
     transaction.execute(
         "INSERT INTO usage_daily(day, kind, name, count) VALUES(?1, 'scheduled', ?2, 1)
@@ -281,10 +273,13 @@ fn record_scheduled_run(folder: &Path, run: &Run, kind: RunKind<'_>) -> Result<(
         "execution",
         run.action,
         "schedule",
-        if !matches!(kind, RunKind::Cron { .. }) && run.changes == Some(0) {
-            "unchanged" } else { outcome }, 1)?;
+        if !matches!(kind, RunKind::Cron { .. }) && run.changes == Some(0) { "unchanged" } else { outcome },
+        1,
+    )?;
     if let RunKind::Timer { schedule, slot } = kind
-        && run.changes.is_some() { write_schedule_slot(&transaction, run.action, schedule, slot)?;
+        && run.changes.is_some()
+    {
+        write_schedule_slot(&transaction, run.action, schedule, slot)?;
     }
     prune(&transaction, run.at)?;
     transaction.commit()?;
@@ -313,18 +308,11 @@ pub(super) fn write(folder: &Path, batch: &Batch, now: u64) -> Result<BatchWrite
             .prepare_cached(
                 "INSERT INTO usage_daily(day, kind, name, count) VALUES(?1, ?2, ?3, ?4)
              ON CONFLICT(day, kind, name) DO UPDATE SET count = count + excluded.count",
-)?.execute(params![day(utc_day * DAY_MS), kind, name, count])?;
+            )?
+            .execute(params![day(utc_day * DAY_MS), kind, name, count])?;
     }
     for (key, (count, last_at)) in &batch.executions {
-        metric(
-            &transaction,
-            *last_at,
-            "execution",
-            &key.name,
-            &key.origin,
-            &key.outcome,
-            *count,
-        )?;
+        metric(&transaction, *last_at, "execution", &key.name, &key.origin, &key.outcome, *count)?;
     }
     if !batch.function_timings.is_empty() {
         function_latency::initialize(&transaction)?;
@@ -367,14 +355,7 @@ pub(super) fn metric(
          ON CONFLICT(day, feature, name, origin, outcome) DO UPDATE SET
            count = count + excluded.count, last_at = max(last_at, excluded.last_at)",
     )?
-    .execute(params![
-        day(at),
-        feature,
-        name,
-        origin,
-        outcome,
-        count,
-        at as i64 ])?;
+    .execute(params![day(at), feature, name, origin, outcome, count, at as i64])?;
     Ok(())
 }
 
@@ -394,14 +375,24 @@ pub(super) fn prune(db: &Connection, now: u64) -> Result<()> {
 }
 
 fn prune_daily(db: &Connection, table: &str, limit: i64, cutoff: &str) -> Result<()> {
+    let needed: bool = db.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE day < ?1) OR (SELECT COUNT(*) FROM {table}) > ?2"),
+        params![cutoff, limit],
+        |row| row.get(0),
+    )?;
+    if !needed {
+        return Ok(());
+    }
+
+    prune_expired_or_excess(db, table, limit, cutoff)
+}
+
+fn prune_expired_or_excess(db: &Connection, table: &str, limit: i64, cutoff: &str) -> Result<()> {
     let predicate = format!(
         "day < ?1 OR rowid IN (SELECT rowid FROM {table} ORDER BY day LIMIT max(0, (SELECT COUNT(*) FROM {table}) - ?2))"
     );
-    let latest: Option<String> = db.query_row(
-        &format!("SELECT MAX(day) FROM {table} WHERE {predicate}"),
-        params![cutoff, limit],
-        |r| r.get(0),
-    )?;
+    let latest: Option<String> =
+        db.query_row(&format!("SELECT MAX(day) FROM {table} WHERE {predicate}"), params![cutoff, limit], |r| r.get(0))?;
     if let Some(latest) = latest {
         db.execute("INSERT INTO metric_meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = max(value, excluded.value)",
             params![format!("{table}_pruned_through"), parse_day(&latest).unwrap_or(0) * 86_400_000])?;
@@ -428,11 +419,8 @@ mod cron_claim_tests {
 
         assert!(claim_cron(&root, action, slot).unwrap());
         assert!(claim_cron(&root, action, slot).unwrap(), "an unfinished claim is recoverable");
-        record_cron(
-            &root,
-            &Run { action, at: slot as u64 * 60_000 + 1, changes: Some(0), error: None },
-            Some(slot),
-        ).unwrap();
+        record_cron(&root, &Run { action, at: slot as u64 * 60_000 + 1, changes: Some(0), error: None }, Some(slot))
+            .unwrap();
         assert!(!claim_cron(&root, action, slot).unwrap(), "a completed slot is deduplicated");
         assert!(claim_cron(&root, action, slot + 1).unwrap(), "the next slot remains claimable");
         std::fs::remove_dir_all(root).unwrap();
@@ -451,7 +439,8 @@ mod cron_claim_tests {
              INSERT INTO schedule_state VALUES('cron:done','cron',10);
              INSERT INTO schedule_state VALUES('cron:pending','cron',11);
              INSERT INTO scheduled_runs(action,at,outcome,changes) VALUES('cron:done',600123,'ok',0);",
-        ).unwrap();
+        )
+        .unwrap();
         drop(db);
 
         let _ = open(&path).unwrap();
@@ -460,3 +449,6 @@ mod cron_claim_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[cfg(test)]
+mod retention;

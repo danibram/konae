@@ -1,7 +1,7 @@
 """Compare real startup app-head reads before and after lazy durable app opens.
 
-Run through tests/smoke/with-minio.py with the 53111a7b Konae binary and the
-phase 3 Konae binary. The same local volume and MinIO bucket are reused for
+Run through tests/smoke/with-rustfs.py with the 53111a7b Konae binary and the
+phase 3 Konae binary. The same local volume and RustFS bucket are reused for
 the baseline, migration/backfill startup, and post-migration startup.
 """
 import argparse
@@ -91,7 +91,7 @@ def main():
         KONAE_DOMAIN="localhost", KONAE_PUBLIC_ORIGIN="http://app.localhost",
         KONAE_STORAGE_SECRET="synthetic durable startup fixture key",
         KONAE_SETUP_KEY=smoke.SETUP_KEY, KONAE_STORAGE_REVALIDATE_SECONDS="1",
-        KONAE_STORAGE_LEASE_SECONDS="15", TOKIO_WORKER_THREADS="4", RUST_MIN_STACK="16777216",
+        KONAE_STORAGE_LEASE_SECONDS="15", TOKIO_WORKER_THREADS="4",
     )
     env["KONAE_STORAGE_S3_ENDPOINT"] = os.environ["KONAE_TEST_S3_ENDPOINT"]
     for key in ("BUCKET", "ACCESS_KEY", "SECRET_KEY"):

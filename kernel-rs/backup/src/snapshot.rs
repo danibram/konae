@@ -1,7 +1,7 @@
-use anyhow::{bail, ensure, Result};
+use anyhow::{Result, bail, ensure};
 use rusqlite::{
-    backup::{Backup, StepResult},
     Connection, OpenFlags,
+    backup::{Backup, StepResult},
 };
 use std::{path::Path, time::Duration};
 
@@ -20,11 +20,7 @@ impl SqliteSnapshot {
         let mode: String = source.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
         let pages: u64 = source.query_row("PRAGMA page_count", [], |row| row.get(0))?;
         let size: u64 = source.query_row("PRAGMA page_size", [], |row| row.get(0))?;
-        Ok(Self {
-            source,
-            wal: mode == "wal",
-            bytes: pages * size,
-        })
+        Ok(Self { source, wal: mode == "wal", bytes: pages * size })
     }
 
     pub fn materialize(self, path: &Path, check: impl FnMut() -> Result<()>) -> Result<()> {

@@ -80,7 +80,7 @@ Antes de extenderla a carpetas completas o desplegar a gran escala quedan tres e
    privados y denegaciones. Una copia que omite el build solo se acepta con
    un corte autenticado que lo declara y fuentes verificadas. Comprobar que
    no se sirve código hasta reconstruir la versión publicada.
-2. **Concurrencia y fallos.** Con MinIO, forzar relevo del escritor,
+2. **Concurrencia y fallos.** Con RustFS, forzar relevo del escritor,
    respuesta perdida y caída durante el borrado. Combinar copia, poda,
    operación de owner y worker en curso. Comprobar que el punto anterior
    sigue siendo restaurable y que una app eliminada nunca vuelve a servir.
@@ -124,7 +124,7 @@ Antes de extenderla a carpetas completas o desplegar a gran escala quedan tres e
 
 Los siguientes valores son hipótesis para el VPS compartido de 2 vCPU y
 4 GiB. La línea base y cada candidato se ejecutan sobre el mismo historial,
-primero en MinIO y luego con el proveedor de despliegue. Registrar commit,
+primero en RustFS y luego con el proveedor de despliegue. Registrar commit,
 configuración, tamaño de app, tráfico y latencia de red junto a cada resultado.
 
 | Medición | Objetivo inicial |

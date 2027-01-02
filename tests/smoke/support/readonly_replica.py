@@ -1,4 +1,4 @@
-"""Mirror a stationary synthetic MinIO repository using only emergency read access."""
+"""Mirror a stationary synthetic RustFS repository using only emergency read access."""
 import json
 import os
 from pathlib import Path
@@ -12,6 +12,7 @@ def mirror(mc, prefix, destination):
     endpoint = urlsplit(os.environ["KONAE_TEST_S3_ENDPOINT"])
     admin = urlsplit(os.environ["MC_HOST_lab"])
     assert endpoint.scheme == admin.scheme == "http" and endpoint.hostname == admin.hostname == "127.0.0.1"
+    assert endpoint.port and endpoint.port == admin.port
     bucket = "konae-test"
     assert os.environ["KONAE_TEST_S3_BUCKET"] == bucket
     assert prefix.startswith("copies-v3/") and prefix.endswith("/")

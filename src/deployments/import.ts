@@ -1,5 +1,6 @@
 import { verifyServerFolder } from "../kernel/functions";
-import { cancelTransfers, platformMcp, type Transfer } from "../mcp/client";
+import { encodeAssetBundle } from "../lib/project-assets";
+import { cancelTransfers, checksum, platformMcp, type Transfer } from "../mcp/client";
 import { dataManifest, sourcesPayload, type ImportedFolder } from "../lib/import-folder";
 import { checkArtifact, checkRelease } from "../lib/size";
 import { checkSourceFiles } from "../lib/source-rules";
@@ -35,6 +36,14 @@ export async function importFolder(input: {
       const transfer = await platformMcp.upload(bytes, project.id);
       transfers.push(transfer);
       args.transferId = transfer.transferId;
+      const assets = folder.assets;
+      if (assets && Object.keys(assets).length) {
+        const index = await Promise.all(Object.entries(assets).map(async ([path, bytes]) => ({ path, size: bytes.length, sha256: await checksum(bytes) })));
+        const bundle = await encodeAssetBundle(index, file => assets[file.path]);
+        const upload = await platformMcp.upload(bundle, project.id, "assets");
+        transfers.push(upload);
+        args.assetsTransferId = upload.transferId;
+      }
     }
     if (replace !== "sources") {
       const manifest = await dataManifest(folder, project.id);

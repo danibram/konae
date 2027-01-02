@@ -15,7 +15,7 @@ export KONAE_STORAGE_MODE=disk-async KONAE_STORAGE_S3_SCOPE=all KONAE_STORAGE_SY
 export KONAE_STORAGE_SECRET=synthetic-disposable-power-lab-secret-key
 export KONAE_STORAGE_S3_ENDPOINT=http://127.0.0.1:9100 KONAE_STORAGE_S3_BUCKET=konae-test
 export KONAE_STORAGE_S3_ACCESS_KEY=synthetic KONAE_STORAGE_S3_SECRET_KEY=synthetic
-export RUST_MIN_STACK=16777216 RUST_BACKTRACE=1
+export RUST_BACKTRACE=1
 device=/dev/vda
 case "$konae_step" in
     mirror)

@@ -10,10 +10,10 @@ The editor keeps an app's configuration in the **Settings** tab. Its sections ar
 | The address that receives notices to the owner | Settings > General | No deploy needed |
 | Who can open the app | Settings > Access > Rules | At once on a published app |
 | Who can run each action | Settings > Access > Rules | At the next deploy |
-| Whether the app has accounts | Settings > Access > Sign-in | No deploy needed |
-| Who can create an account | Settings > Access > Sign-in | No deploy needed |
-| Passkeys and Continue with Google | Settings > Access > Sign-in | No deploy needed |
-| Invitations, suspended accounts and lost passkeys | Settings > Access > Users | No deploy needed |
+| Whether the app has accounts | Settings > Access > Users | No deploy needed |
+| Who can create an account | Settings > Access > Users | No deploy needed |
+| Passkeys and Continue with Google | Settings > Access > Users | No deploy needed |
+| Invitations, account verification, suspensions and lost passkeys | Settings > Access > Users | No deploy needed |
 | The app's address, your own domain or a path address | Settings > Addresses | No deploy needed |
 | File uploads, and who can read them | Settings > Features > File storage | No deploy needed |
 | See the files people uploaded | Uploads > Live app | Read only |
@@ -49,10 +49,10 @@ An outside agent reads and changes the same options over the owner's MCP.
 
 | Section | Read | Change |
 | --- | --- | --- |
-| Sign-in and Features | `modules_read` | `module_set` |
+| Signup and sign-in under Users, and Features | `modules_read` | `module_set` |
 | General | `contact_email_read`, `maintenance_read` | `contact_email_set`, `maintenance_set`, `project_delete` |
 | Addresses | `domain_read`, `path_read` | `hostname_set`, `domain_set`, `path_set` |
 | Connections | `secrets_list`, `api_keys_list` | `secret_set`, `api_keys_create` |
 | Move the app | `project_inspect` | `project_export`, `project_import` |
 
-[Manage app modules](./manage-modules.md) covers the modules behind Features and Sign-in.
+[Manage app modules](./manage-modules.md) covers the modules behind Features and Users.

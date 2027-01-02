@@ -1,6 +1,6 @@
 # Compare the installation copy writers
 
-Run on an idle macOS lab host. Use Python 3.11 or later, Bun, Rust 1.91.0, the locked Cargo dependencies, MinIO and its matching mc client. Set PATH to include both MinIO executables. Each remote run below starts a separate loopback server with generated credentials and an empty bucket. The tests use disposable synthetic accounts. Keep the source fixture stopped.
+Run on an idle macOS lab host. Use Python 3.11 or later, Bun, Rust 1.91.0, the locked Cargo dependencies, and [RustFS with the `mc` client](../../README.md#tests) on PATH. Each remote run below starts a separate loopback server with generated credentials and an empty bucket. The tests use disposable synthetic accounts. Keep the source fixture stopped.
 
 ## Build and seed
 
@@ -30,9 +30,9 @@ The generator publishes six apps through MCP. Each has two app users, a row and 
 ## Capture and restore
 
 ```sh
-minio_run() { python3 tests/smoke/with-minio.py "$@"; }
+rustfs_run() { python3 tests/smoke/with-rustfs.py "$@"; }
 pilot() { ops/tests/writer-pilot.sh --mc "$(command -v mc)" "$@"; }
-remote() { minio_run ops/tests/writer-pilot.sh --mc "$(command -v mc)" "$@"; }
+remote() { rustfs_run ops/tests/writer-pilot.sh --mc "$(command -v mc)" "$@"; }
 
 remote --binary "$bin/konae" --profile draft --store unversioned --report "$lab/reports/draft.json"
 remote --binary "$bin/kernel" --profile standalone --store versioned --second-cut 12 --report "$lab/reports/kernel.json"
@@ -44,7 +44,7 @@ remote --binary "$old/konae" --historical --legacy-s3-only --profile six --six "
   --store unversioned --report "$lab/reports/historical.json"
 ```
 
-The script requires the exact set of destinations for each case. It prints skipped destinations in local and single-writer runs. A missing MinIO endpoint, failed destination, inventory discrepancy or missing access check fails the run. Use a new report path for each attempt.
+The script requires the exact set of destinations for each case. It prints skipped destinations in local and single-writer runs. A missing RustFS endpoint, failed destination, inventory discrepancy or missing access check fails the run. Use a new report path for each attempt.
 
 Both integrated writers receive one staged image. The driver checks the point ID and cut timestamp. A local live file store can publish to both directory formats. Configuring the S3 copy bucket also selects S3 for live files. The `replay` case captures local files once and passes that directory point to the two S3 writers through an ignored Rust lab test. Replay measures the cold format writers and readers independently of the S3 live cut. It does not run the scheduled S3 writer or its pruning pass.
 
@@ -58,13 +58,13 @@ The six-app case checks the 255 files against their external hashes, lengths and
 
 ```sh
 python3 ops/tests/writer-latency.py --binary "$bin/konae" --six "$six" --report "$lab/reports/latency-local.json"
-minio_run python3 ops/tests/writer-latency.py --binary "$bin/konae" --six "$six" --store unversioned \
+rustfs_run python3 ops/tests/writer-latency.py --binary "$bin/konae" --six "$six" --store unversioned \
   --interval 15 --mc "$(command -v mc)" --report "$lab/reports/latency-s3.json"
 ```
 
-For the versioned-origin load test use `--store versioned --interval 70` and another empty MinIO. For the historical S3 comparison use the release under `$old`, `--store unversioned --interval 60` and `--modes control legacy`. Choose an interval longer than the first capture for a writer expected to publish. Each trial uses a fresh clone, six authenticated clients and 216 sequential writes. The driver checks each mutation through its query action, waits 55 ms, then moves to the next client. A timed write includes the MCP round trip. The report keeps the observations in operation order, the nearest-rank p99, its difference from control and the p99 of differences at matching positions. The latter is a paired latency estimate across runs. Each case records its UTC start and end and the host load averages at both times. The server log provides the measured barrier and drain. A refused capture keeps its latency samples and fails the publication criterion.
+For the versioned-origin load test use `--store versioned --interval 70` and another empty RustFS bucket. For the historical S3 comparison use the release under `$old`, `--store unversioned --interval 60` and `--modes control legacy`. Choose an interval longer than the first capture for a writer expected to publish. Each trial uses a fresh clone, six authenticated clients and 216 sequential writes. The driver checks each mutation through its query action, waits 55 ms, then moves to the next client. A timed write includes the MCP round trip. The report keeps the observations in operation order, the nearest-rank p99, its difference from control and the p99 of differences at matching positions. The latter is a paired latency estimate across runs. Each case records its UTC start and end and the host load averages at both times. The server log provides the measured barrier and drain. A refused capture keeps its latency samples and fails the publication criterion.
 
-MinIO Prometheus deltas count requests and traffic per phase. Server trace records split shared publication traffic by prefix. The trace and Prometheus count different portions of the protocol. Directory repository size counts logical file bytes. Neither counter measures physical SSD reads. The sampler sums live SQLite WAL file lengths and staging file lengths and counts the writer's open descriptors about every 100 ms. Reported maxima are sampled lower bounds. The stage budget is 1 GiB and the reader budget is 512. Apply the operator's unit prices to the operation counts, retained byte-months and chargeable traffic. Supply an independent failure domain, custody keys, remote alerting and elapsed retention time for a production decision.
+The loopback proxy counts requests by HTTP method and body bytes in each direction. The report groups them by phase in `proxyCounters` and by phase and object prefix in `traffic`. These counts exclude HTTP headers. Directory size counts logical file bytes. The sampler sums live SQLite WAL file lengths and staging file lengths and counts the writer's open descriptors about every 100 ms. Reported maxima are sampled lower bounds. The stage budget is 1 GiB and the reader budget is 512. Apply the operator's unit prices to the operation counts, retained byte-months and chargeable traffic. Supply an independent failure domain, custody keys, remote alerting and elapsed retention time for a production decision.
 
 ## Check that a slow GET stays outside the cut
 
@@ -73,7 +73,7 @@ remote --binary "$bin/kernel" --profile standalone --store versioned --legacy-s3
   --report "$lab/reports/one-file.json"
 ```
 
-The relay holds the live GET of one 512-byte private file for 2.2 s. The test sends a write when the GET reaches the relay and requires a response within 250 ms. The cut must follow that write. Restore the point after removing the live files and check that the acknowledged row and all file bytes and permissions survived. Repeat with `--store unversioned` in an empty MinIO.
+The relay holds the live GET of one 512-byte private file for 2.2 s. The test sends a write when the GET reaches the relay and requires a response within 250 ms. The cut must follow that write. Restore the point after removing the live files and check that the acknowledged row and all file bytes and permissions survived. Repeat with `--store unversioned` in an empty RustFS bucket.
 
 Use `--profile six --s3-only` to run v2 and v3 from one cut and restore each from S3. A new process with an empty repository starts cold. Use `--second-cut 95` to measure a second publication in the same process. Read preparation, pause and materialization separately in the report, and compare the live file GET and HEAD counts between publication phases.
 

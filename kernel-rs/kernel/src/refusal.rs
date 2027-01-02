@@ -8,10 +8,7 @@ pub struct Refusal {
 }
 
 pub fn refuse(code: &'static str, message: impl Into<String>) -> Refusal {
-    Refusal {
-        code,
-        message: message.into(),
-    }
+    Refusal { code, message: message.into() }
 }
 
 pub fn check_setting_expected(
@@ -23,7 +20,10 @@ pub fn check_setting_expected(
         let message = if can_read {
             format!(
                 "The setting changed since you read it. Its current value is {current}. Read it again before changing it."
-) } else { "The setting changed since you read it. Read it again before changing it.".to_owned() };
+            )
+        } else {
+            "The setting changed since you read it. Read it again before changing it.".to_owned()
+        };
         return Err(refuse("setting.changed", message));
     }
     Ok(())
@@ -70,8 +70,7 @@ impl std::error::Error for Refusal {}
 pub fn table() -> &'static Map<String, Value> {
     static TABLE: OnceLock<Map<String, Value>> = OnceLock::new();
     TABLE.get_or_init(|| {
-        serde_json::from_str(include_str!("refusal-codes.json"))
-            .expect("refusal-codes.json is a JSON object")
+        serde_json::from_str(include_str!("refusal-codes.json")).expect("refusal-codes.json is a JSON object")
     })
 }
 
@@ -138,16 +137,17 @@ mod tests {
     fn refusal_cases() -> Vec<(String, String, Option<String>)> {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files: Vec<_> = std::fs::read_dir(&dir)
-.unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).filter(|name| name.ends_with("-cases.json")).collect();
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with("-cases.json"))
+            .collect();
         files.sort();
         let mut cases = Vec::new();
         for file in files {
             let value: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(&file)).unwrap()).unwrap();
             let list = value.get("cases").cloned().unwrap_or(value);
             for case in list.as_array().unwrap() {
-                if case["error"].is_string()
-                    || case["code"].is_string() && case["message"].is_string()
-                {
+                if case["error"].is_string() || case["code"].is_string() && case["message"].is_string() {
                     let name = case["case"].as_str().or_else(|| case["name"].as_str()).unwrap_or("");
                     cases.push((file.clone(), name.to_owned(), case["code"].as_str().map(str::to_owned)));
                 }
@@ -163,8 +163,9 @@ mod tests {
             assert!(GROUPS.contains(&group), "{code} is not in a known group");
             assert!(
                 !rule.is_empty()
-                    && rule.chars().all(|c| c.is_ascii_lowercase()
-                        || c.is_ascii_digit() || c == '-' || c == '.'), "{code} is not lowercase dotted");
+                    && rule.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.'),
+                "{code} is not lowercase dotted"
+            );
             assert!(matches!(row["fix"].as_str(), Some("capsule" | "owner" | "operator")), "{code} has no fix");
             let remedy = row["remedy"].as_str().unwrap_or("");
             assert!(!remedy.is_empty() && !remedy.contains('\n'), "{code} has no one-line remedy");
@@ -177,13 +178,17 @@ mod tests {
         assert!(cases.len() > 300);
         for (file, case, code) in cases {
             let code = code.unwrap_or_else(|| panic!("{file}: the refusal case \"{case}\" names no code"));
-            assert!(super::table().contains_key(&code), "{file}: \"{case}\" names {code}, which refusal-codes.json does not hold");
+            assert!(
+                super::table().contains_key(&code),
+                "{file}: \"{case}\" names {code}, which refusal-codes.json does not hold"
+            );
         }
     }
 
     #[test]
     fn every_code_in_the_table_has_a_case() {
-        let used: std::collections::HashSet<String> = refusal_cases().into_iter().filter_map(|(_, _, code)| code).collect();
+        let used: std::collections::HashSet<String> =
+            refusal_cases().into_iter().filter_map(|(_, _, code)| code).collect();
         let unused: Vec<&String> = super::table().keys().filter(|code| !used.contains(*code)).collect();
         assert!(unused.is_empty(), "no refusal case uses {unused:?}");
     }
@@ -200,13 +205,17 @@ mod tests {
                     dirs.push(path);
                 } else if path.extension().is_some_and(|extension| extension == "rs") {
                     let source = std::fs::read_to_string(&path).unwrap();
-                    for part in source.split("refuse(\"").skip(1) {
-                        let code = &part[..part.find('"').unwrap()];
+                    for part in source.split(concat!("refuse", "(")).skip(1) {
+                        let Some((code, _)) = part.trim_start().strip_prefix('"').and_then(|rest| rest.split_once('"'))
+                        else {
+                            continue;
+                        };
                         named += 1;
                         assert!(
                             super::table().contains_key(code),
                             "{} names {code}, which refusal-codes.json does not hold",
-                            path.display());
+                            path.display()
+                        );
                     }
                 }
             }
@@ -228,13 +237,15 @@ mod tests {
     #[test]
     fn a_joined_refusal_keeps_the_first_code_and_every_sentence() {
         let joined = super::Refusal::join(vec![
-            super::refuse(
-                "signature.header-invalid",
-                "Action a.b has an invalid signature header.",
-            ),
-            super::refuse("signature.secret-invalid", "Action a.b names an invalid signature secret."), ]).unwrap();
+            super::refuse("signature.header-invalid", "Action a.b has an invalid signature header."),
+            super::refuse("signature.secret-invalid", "Action a.b names an invalid signature secret."),
+        ])
+        .unwrap();
         assert_eq!(joined.code, "signature.header-invalid");
-        assert_eq!(joined.to_string(), "Action a.b has an invalid signature header. Action a.b names an invalid signature secret.");
+        assert_eq!(
+            joined.to_string(),
+            "Action a.b has an invalid signature header. Action a.b names an invalid signature secret."
+        );
         assert_eq!(joined.to_json()["hint"]["fix"], "capsule");
     }
 
@@ -269,7 +280,7 @@ mod tests {
         use super::{Refusal, of};
         use axum::response::IntoResponse;
 
-        let future = Refusal { code: "fixture.future-check", message: "This app needs a newer check.".to_owned(), };
+        let future = Refusal { code: "fixture.future-check", message: "This app needs a newer check.".to_owned() };
         let error = crate::runtime::response_value(crate::refusal_error(&future)).await.unwrap_err();
         assert_eq!(of(&error), Some(&future));
         assert!(of(&error).unwrap().to_json()["hint"].is_null());

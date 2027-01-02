@@ -8,11 +8,15 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use aws_sdk_s3::Client;
+use futures_util::FutureExt;
 use konae_backup::database_log::BucketLayout;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use super::{bucket_image::{self, MissingBuild}, deleted_projects};
+use super::{
+    bucket_image::{self, MissingBuild},
+    deleted_projects,
+};
 use crate::{
     app_recovery::{StorageConfig, Store},
     file_store::{self, S3Settings},
@@ -68,7 +72,8 @@ impl Conversion {
         Ok(Self {
             endpoint: config.s3.endpoint.clone(),
             bucket: config.s3.bucket.clone(),
-            databases: databases.into_iter()
+            databases: databases
+                .into_iter()
                 .map(|stored| {
                     let contents = stored.contents()?;
                     Ok((stored.identity, SourceDatabase { app: stored.app, contents }))
@@ -95,7 +100,8 @@ impl Conversion {
 
     pub fn write(&self, db: &Connection) -> Result<()> {
         db.execute_batch(&format!(
-            "CREATE TABLE IF NOT EXISTS {TABLE}(id INTEGER PRIMARY KEY CHECK(id=1), record TEXT NOT NULL)"))?;
+            "CREATE TABLE IF NOT EXISTS {TABLE}(id INTEGER PRIMARY KEY CHECK(id=1), record TEXT NOT NULL)"
+        ))?;
         db.execute(
             &format!("INSERT INTO {TABLE} VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET record=excluded.record"),
             [serde_json::to_string(self)?],
@@ -131,10 +137,13 @@ impl Conversion {
 
     pub async fn check_source_unchanged(&self, config: &StorageConfig) -> Result<()> {
         let heads = self.source_heads(config).await?;
-        let changed: Vec<_> = heads.iter().filter(|(_, state)| **state != SourceHead::Unchanged).map(|(id, _)| *id).collect();
-        ensure!(changed.is_empty(),
+        let changed: Vec<_> =
+            heads.iter().filter(|(_, state)| **state != SourceHead::Unchanged).map(|(id, _)| *id).collect();
+        ensure!(
+            changed.is_empty(),
             "The installation wrote to its bucket after stage-s3, in {}. Stop it and run stage-s3 again into an empty directory.",
-            changed.join(", "));
+            changed.join(", ")
+        );
         Ok(())
     }
 }
@@ -142,7 +151,8 @@ impl Conversion {
 /// A copy made before the conversion names objects of layout 1. This makes its
 /// staged installation name objects that layout 2 has.
 pub(crate) async fn adopt_copy(config: &StorageConfig, current: &Path, staged: &Path) -> Result<()> {
-    let read = |root| Conversion::read(&*database::open_with_flags(database::path(root), OpenFlags::SQLITE_OPEN_READ_ONLY)?);
+    let read =
+        |root| Conversion::read(&*database::open_with_flags(database::path(root), OpenFlags::SQLITE_OPEN_READ_ONLY)?);
     let Some(conversion) = read(current)?.filter(|conversion| conversion.is_in(&config.s3)) else { return Ok(()) };
     if read(staged)?.is_some() {
         return Ok(());
@@ -176,15 +186,24 @@ impl Claim {
         let interrupted = present.remove(CLAIM);
         ensure!(
             present.iter().all(|key| FOLDERS.iter().any(|folder| key.starts_with(folder))),
-            "Use an empty bucket. The source must stay intact.");
-        ensure!(interrupted || present.is_empty(),
-            "The bucket already holds objects under installation/ or apps/, and no unfinished to-s3 wrote them. Use another bucket or remove them yourself.");
+            "Use an empty bucket. The source must stay intact."
+        );
+        ensure!(
+            interrupted || present.is_empty(),
+            "The bucket already holds objects under installation/ or apps/, and no unfinished to-s3 wrote them. Use another bucket or remove them yourself."
+        );
         let previous = if interrupted { claim.read().await?.map(|(etag, _)| etag) } else { None };
-        let request = claim.client.put_object().bucket(&claim.bucket).key(CLAIM).body(claim.attempt.clone().into_bytes().into());
-        konae_backup::put_if_current(request, previous.as_deref()).send().await
+        let request =
+            claim.client.put_object().bucket(&claim.bucket).key(CLAIM).body(claim.attempt.clone().into_bytes().into());
+        konae_backup::put_if_current(request, previous.as_deref())
+            .send()
+            .boxed()
+            .await
             .context("The bucket could not be reserved for this conversion. Check that no other to-s3 is running.")?;
-        ensure!(!config.repository(Store::Installation)?.has_head().await?,
-            "Another to-s3 finished in this bucket. Start Konae on an empty volume to recover it.");
+        ensure!(
+            !config.repository(Store::Installation)?.has_head().await?,
+            "Another to-s3 finished in this bucket. Start Konae on an empty volume to recover it."
+        );
         // Listed under the claim, so this also finds what another attempt wrote until now.
         let mut left = BTreeSet::new();
         for prefix in FOLDERS {
@@ -196,7 +215,7 @@ impl Claim {
     }
 
     async fn read(&self) -> Result<Option<(String, String)>> {
-        let object = match self.client.get_object().bucket(&self.bucket).key(CLAIM).send().await {
+        let object = match self.client.get_object().bucket(&self.bucket).key(CLAIM).send().boxed().await {
             Ok(object) => object,
             Err(error) if konae_backup::s3_status(&error) == Some(404) => return Ok(None),
             Err(error) => return Err(anyhow::Error::new(error).context("The conversion claim could not be read.")),
@@ -207,8 +226,10 @@ impl Claim {
     }
 
     pub async fn check_held(&self) -> Result<()> {
-        ensure!(self.read().await?.is_some_and(|(_, attempt)| attempt == self.attempt),
-            "Another to-s3 took over this bucket. Let it finish.");
+        ensure!(
+            self.read().await?.is_some_and(|(_, attempt)| attempt == self.attempt),
+            "Another to-s3 took over this bucket. Let it finish."
+        );
         Ok(())
     }
 }
@@ -221,12 +242,14 @@ pub(super) async fn release_claim(config: &StorageConfig) -> Result<()> {
 /// Deletes keys one by one because not every provider confirms a batch per key.
 /// A key that is already gone counts as deleted.
 pub(super) async fn delete_objects(
-    client: &Client, bucket: &str, keys: impl IntoIterator<Item = String>,
+    client: &Client,
+    bucket: &str,
+    keys: impl IntoIterator<Item = String>,
 ) -> Result<()> {
     use futures_util::{StreamExt, TryStreamExt};
     futures_util::stream::iter(keys)
         .map(|key| async move {
-            match client.delete_object().bucket(bucket).key(&key).send().await {
+            match client.delete_object().bucket(bucket).key(&key).send().boxed().await {
                 Ok(_) => Ok(()),
                 Err(error) if konae_backup::s3_status(&error) == Some(404) => Ok(()),
                 Err(error) => Err(anyhow::Error::new(error).context(format!("Could not delete {key}."))),

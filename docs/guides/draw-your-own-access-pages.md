@@ -260,7 +260,7 @@ The paths below start at the app's sources. In a folder made with `konae init`, 
 - Sign in from a page other than the front page and check that you return to it.
 - Ask for a recovery link. On `konae dev`, `konae events --dir <folder>` lists the email with its link.
 - Invite an address and open its link. [Invite people](./invite-people.md) has the steps.
-- Change **Settings > Access > Sign-in** on the published app and reload the page.
+- Change **Settings > Access > Users** on the published app and reload the page.
 - Turn on Google only after its [client is set](../accounts-and-access.md#sign-in-with-google), then sign in once with it.
 
 If a page fails, delete its file and publish. Konae's page returns, and the links already sent keep working.

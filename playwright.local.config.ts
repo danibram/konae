@@ -1,6 +1,7 @@
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { defineConfig } from "playwright/test";
+import { localTestWorkers } from "./scripts/local-test-workers";
 
 const baseURL = process.env.KONAE_EDITOR_URL ?? "http://127.0.0.1:4176";
 const editorPort = new URL(baseURL).port || "4176";
@@ -11,7 +12,8 @@ process.env.KONAE_E2E_DATA_DIR = dataRoot;
 export default defineConfig({
   testDir: "./tests/e2e",
   testMatch: ["**/publish-access.e2e.ts", "**/local-platform.e2e.ts", "**/page-paths.e2e.ts", "**/database-studio.e2e.ts"],
-  workers: 1,
+  fullyParallel: true,
+  workers: localTestWorkers,
   timeout: 90_000,
   expect: { timeout: 15_000 },
   use: {

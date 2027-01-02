@@ -3,9 +3,9 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { initLocal } from "./konae";
+import { useLocalKernel } from "./local-integration";
 
-const kernelBinary = process.env.KONAE_KERNEL_BIN;
-const integrationTest = kernelBinary ? test : test.skip;
+const kernelBinary = useLocalKernel();
 
 async function freePort() {
   const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
@@ -16,7 +16,7 @@ async function freePort() {
 
 function cli(root: string, args: string[], input?: string) {
   return Bun.spawn([process.execPath, path.resolve("scripts/konae.ts"), ...args, "--dir", root], {
-    env: { ...process.env, KONAE_KERNEL_BIN: kernelBinary! },
+    env: { ...process.env, KONAE_KERNEL_BIN: kernelBinary },
     stdin: input === undefined ? "ignore" : new Blob([input]), stdout: "pipe", stderr: "pipe" });
 }
 
@@ -32,7 +32,7 @@ function countIs(value: unknown, expected: number): boolean {
   return row.count === expected || Object.values(row).some((entry) => countIs(entry, expected));
 }
 
-integrationTest("real local test controls preserve retry state and run one paused schedule", async () => {
+test("real local test controls preserve retry state and run one paused schedule", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "konae-local-test-integration-"));
   let dev: ReturnType<typeof Bun.spawn> | undefined;
   let outputReaders: Promise<void>[] = [];
@@ -68,7 +68,7 @@ integrationTest("real local test controls preserve retry state and run one pause
     let eventsPort = await freePort();
     while (eventsPort === port) eventsPort = await freePort();
     dev = Bun.spawn([process.execPath, path.resolve("scripts/konae.ts"), "dev", "--dir", root, "--port", String(port), "--events-port", String(eventsPort)], {
-      env: {...process.env, KONAE_KERNEL_BIN: kernelBinary! }, stdout: "pipe", stderr: "pipe" });
+      env: {...process.env, KONAE_KERNEL_BIN: kernelBinary }, stdout: "pipe", stderr: "pipe" });
     outputReaders = [record(dev.stdout), record(dev.stderr)];
     let appUrl: string | undefined;
     for (let attempt = 0; attempt < 300; attempt++) {

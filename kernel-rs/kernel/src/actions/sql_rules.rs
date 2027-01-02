@@ -1,11 +1,10 @@
-use crate::refusal::{refuse, Refusal};
-use super::{sql_policy, sql_tokens, ActionDefinition, SqlTokKind};
+use super::{ActionDefinition, SqlTokKind, sql_policy, sql_tokens};
+use crate::refusal::{Refusal, refuse};
 
 pub use sql_policy::refused_schema_statements;
 
 pub fn check_statement(name: &str, action: &ActionDefinition) -> Result<(), Refusal> {
-    sql_policy::check_statement(name, &action.kind, &action.statement)
-        .map_err(|(code, message)| refuse(code, message))
+    sql_policy::check_statement(name, &action.kind, &action.statement).map_err(|(code, message)| refuse(code, message))
 }
 
 pub fn schema_refusal(schema: &str) -> Option<Refusal> {
@@ -23,7 +22,8 @@ pub fn stored_trigger_or_view(db: &rusqlite::Connection, what: &str) -> rusqlite
 }
 
 pub fn stored_virtual_table(db: &rusqlite::Connection, what: &str) -> rusqlite::Result<Option<String>> {
-    let mut statement = db.prepare("SELECT name, rootpage, sql FROM sqlite_master WHERE lower(type) = 'table' ORDER BY name")?;
+    let mut statement =
+        db.prepare("SELECT name, rootpage, sql FROM sqlite_master WHERE lower(type) = 'table' ORDER BY name")?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
         let (name, rootpage, sql): (String, Option<i64>, Option<String>) = (row.get(0)?, row.get(1)?, row.get(2)?);
@@ -32,19 +32,27 @@ pub fn stored_virtual_table(db: &rusqlite::Connection, what: &str) -> rusqlite::
         let mut words = tokens.iter().filter(|token| token.kind == SqlTokKind::Word);
         let create = words.next().is_some_and(|word| word.is_word("CREATE"));
         let kind = words.next();
-        let plain_prefix = sql.get(..12).is_some_and(|prefix| prefix.eq_ignore_ascii_case("create table")) && sql[12..].starts_with(|c: char| c.is_ascii_whitespace());
-        let is_table = rootpage.is_some_and(|page| page != 0) && plain_prefix
-            && create && kind.is_some_and(|word| word.is_word("TABLE"));
+        let plain_prefix = sql.get(..12).is_some_and(|prefix| prefix.eq_ignore_ascii_case("create table"))
+            && sql[12..].starts_with(|c: char| c.is_ascii_whitespace());
+        let is_table = rootpage.is_some_and(|page| page != 0)
+            && plain_prefix
+            && create
+            && kind.is_some_and(|word| word.is_word("TABLE"));
         if is_table {
             continue;
         }
-        let virtual_table = rootpage == Some(0) || (create
-            && kind.is_some_and(|word| word.is_word("VIRTUAL"))
-            && words.next().is_some_and(|word| word.is_word("TABLE")));
+        let virtual_table = rootpage == Some(0)
+            || (create
+                && kind.is_some_and(|word| word.is_word("VIRTUAL"))
+                && words.next().is_some_and(|word| word.is_word("TABLE")));
         return Ok(Some(if virtual_table {
-            format!("The {what} holds CREATE VIRTUAL TABLE {name}, and Konae runs no virtual tables. Drop it before importing.")
+            format!(
+                "The {what} holds CREATE VIRTUAL TABLE {name}, and Konae runs no virtual tables. Drop it before importing."
+            )
         } else {
-            format!("The {what} holds a table {name} that does not read as CREATE TABLE, and Konae runs no virtual tables. Drop it before importing.")
+            format!(
+                "The {what} holds a table {name} that does not read as CREATE TABLE, and Konae runs no virtual tables. Drop it before importing."
+            )
         }));
     }
     Ok(None)
@@ -67,7 +75,8 @@ mod tests {
                     serde_json::from_value(serde_json::json!({"version": 1, "actions": case["actions"]})).unwrap();
                 let mut names = program.actions.keys().collect::<Vec<_>>();
                 names.sort();
-                names.into_iter().try_for_each(|name| super::super::validate_action(name, &program.actions[name])) };
+                names.into_iter().try_for_each(|name| super::super::validate_action(name, &program.actions[name]))
+            };
             crate::refusal::assert_case(&case, outcome);
         }
     }
@@ -76,7 +85,11 @@ mod tests {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         db.execute_batch(&format!("CREATE VIRTUAL TABLE {rows} USING fts5(body)")).unwrap();
         db.execute_batch("PRAGMA writable_schema=ON").unwrap();
-        db.execute("UPDATE sqlite_master SET sql = ?1, rootpage = ?2 WHERE name = ?3", rusqlite::params![sql, rootpage, rows]).unwrap();
+        db.execute(
+            "UPDATE sqlite_master SET sql = ?1, rootpage = ?2 WHERE name = ?3",
+            rusqlite::params![sql, rootpage, rows],
+        )
+        .unwrap();
         db
     }
 
@@ -90,11 +103,16 @@ mod tests {
             "CREATE VIRTUAL TABLE notes USING fts5(body)",
         ] {
             let db = hand_edited("notes", sql, 2);
-            let refusal = stored_virtual_table(&db, "accounts component").unwrap().unwrap_or_else(|| panic!("{sql:?} was accepted"));
+            let refusal = stored_virtual_table(&db, "accounts component")
+                .unwrap()
+                .unwrap_or_else(|| panic!("{sql:?} was accepted"));
             assert!(refusal.contains("notes") && refusal.contains("Drop it before importing."), "{refusal}");
         }
         let db = hand_edited("notes", "CREATE TABLE notes(body)", 0);
-        assert!(stored_virtual_table(&db, "usage component").unwrap().is_some(), "a table row with no b-tree of its own is virtual");
+        assert!(
+            stored_virtual_table(&db, "usage component").unwrap().is_some(),
+            "a table row with no b-tree of its own is virtual"
+        );
     }
 
     #[test]
@@ -108,8 +126,15 @@ mod tests {
              CREATE TABLE IF NOT EXISTS main.q(k, v);
              CREATE INDEX a_v ON a(v);
              ANALYZE;",
-).unwrap();
-        let names: i64 = db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('sqlite_sequence', 'sqlite_stat1')", [], |row| row.get(0)).unwrap();
+        )
+        .unwrap();
+        let names: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('sqlite_sequence', 'sqlite_stat1')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert_eq!(names, 2, "the internal tables are in the file the test checks");
         assert_eq!(stored_virtual_table(&db, "database").unwrap(), None);
     }

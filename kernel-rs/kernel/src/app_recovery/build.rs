@@ -45,18 +45,20 @@ fn public_identity(app: &Deployment) -> Result<Option<String>> {
 async fn manifest(repo: &Repository, app: &str, reference: &Reference) -> Result<Manifest> {
     let bytes = repo.read_source_object(&reference.manifest).await?;
     let manifest: Manifest = serde_json::from_slice(&bytes)?;
-    ensure!(
-        manifest.app == app,
-        "Published assets belong to another app."
-    );
+    ensure!(manifest.app == app, "Published assets belong to another app.");
     ensure!(
         !manifest.files.is_empty()
-            && manifest.files.iter().all(|(path, hash)| crate::safe_relative_path(path) && crate::is_lower_sha256(hash))
+            && manifest
+                .files
+                .iter()
+                .all(|(path, hash)| crate::safe_relative_path(path) && crate::is_lower_sha256(hash))
             && crate::folder::version_of_digests(&manifest.files) == reference.static_digest,
         "Published manifest differs from the static artifact."
     );
-    ensure!(manifest.server.is_some() == reference.server_digest.is_some(),
-            "Published manifest differs from the server artifact.");
+    ensure!(
+        manifest.server.is_some() == reference.server_digest.is_some(),
+        "Published manifest differs from the server artifact."
+    );
     Ok(manifest)
 }
 
@@ -69,9 +71,7 @@ pub(crate) async fn capture(
     server_digest: Option<String>,
     previous: Option<&AppCutReuse>,
 ) -> Result<Reference> {
-    let app = settings
-        .clone()
-        .deployment(installed.clone(), "https://localhost");
+    let app = settings.clone().deployment(installed.clone(), "https://localhost");
     let public = public_identity(&app)?;
     let old = previous
         .and_then(|cut| cut.metadata().get("publishedBuild"))
@@ -82,12 +82,7 @@ pub(crate) async fn capture(
         && old.static_digest == static_digest
         && old.server_digest == server_digest
     {
-        return Ok(Reference {
-            manifest: old.manifest.clone(),
-            static_digest,
-            server_digest,
-            public,
-        });
+        return Ok(Reference { manifest: old.manifest.clone(), static_digest, server_digest, public });
     }
     let old = match old {
         Some(reference) => Some(manifest(repo, &app.id, &reference).await?),
@@ -96,22 +91,18 @@ pub(crate) async fn capture(
     let mut files = BTreeMap::new();
     let mut sizes = BTreeMap::new();
     let dist = crate::folder::read_dist(&folder.join("dist"))?;
-    ensure!(
-        crate::folder::version_of(&dist) == static_digest,
-        "Published files changed during capture."
-    );
+    ensure!(crate::folder::version_of(&dist) == static_digest, "Published files changed during capture.");
+    let mut added = BTreeMap::new();
     for (path, bytes) in dist {
-        ensure!(
-            crate::safe_relative_path(&path),
-            "Invalid static artifact path."
-        );
+        ensure!(crate::safe_relative_path(&path), "Invalid static artifact path.");
         let digest = crate::digest(&bytes);
-        if old.as_ref().and_then(|m| m.files.get(&path)) != Some(&digest) {
-            repo.put_source_object(&bytes).await?;
-        }
         sizes.insert(path.clone(), bytes.len() as u64);
+        if old.as_ref().and_then(|m| m.files.get(&path)) != Some(&digest) {
+            added.insert(digest.clone(), bytes);
+        }
         files.insert(path, digest);
     }
+    repo.put_source_objects(added.into_values()).await?;
     let server = if let Some(server) = functions::read_artifact(&folder.join("server"))? {
         let bytes = serde_json::to_vec(&server)?;
         let digest = crate::digest(&bytes);
@@ -122,19 +113,9 @@ pub(crate) async fn capture(
     } else {
         None
     };
-    let bytes = serde_json::to_vec(&Manifest {
-        app: app.id,
-        files,
-        sizes,
-        server,
-    })?;
+    let bytes = serde_json::to_vec(&Manifest { app: app.id, files, sizes, server })?;
     let manifest = repo.put_source_object(&bytes).await?;
-    Ok(Reference {
-        manifest,
-        static_digest,
-        server_digest,
-        public,
-    })
+    Ok(Reference { manifest, static_digest, server_digest, public })
 }
 
 pub(crate) async fn materialize_static(repo: &Repository, root: &Path, app: &str, record: &str) -> Result<()> {
@@ -169,32 +150,17 @@ pub(crate) async fn objects(repo: &Repository, app: &str, record: &str) -> Resul
     Ok(build.files.into_values().chain(build.server).chain([reference.manifest]).collect())
 }
 
-pub(crate) async fn restore(
-    repo: &Repository,
-    root: &Path,
-    app: &str,
-    value: &Value,
-) -> Result<()> {
+pub(crate) async fn restore(repo: &Repository, root: &Path, app: &str, value: &Value) -> Result<()> {
     let reference: Reference = serde_json::from_value(value.clone())?;
     let manifest = manifest(repo, app, &reference).await?;
     let folder = layout::folder(root, app);
-    ensure!(
-        !folder.join("dist").exists() && !folder.join("server").exists(),
-        "Expected an empty build destination."
-    );
+    ensure!(!folder.join("dist").exists() && !folder.join("server").exists(), "Expected an empty build destination.");
     if let Some(digest) = manifest.server {
         let bytes = repo.read_source_object(&digest).await?;
-        functions::stage(
-            &folder.join("server"),
-            Some(&serde_json::from_slice(&bytes)?),
-        )
-        .await?;
+        functions::stage(&folder.join("server"), Some(&serde_json::from_slice(&bytes)?)).await?;
     }
     super::repository::verify_remote_build(root, app, &reference)?;
-    tokio::fs::remove_file(
-        layout::private(root, app).join(installation::source_objects::REBUILD_PENDING),
-    )
-    .await?;
+    tokio::fs::remove_file(layout::private(root, app).join(installation::source_objects::REBUILD_PENDING)).await?;
     Ok(())
 }
 
@@ -212,20 +178,19 @@ impl PublicFile {
     }
 
     pub async fn current(&self, state: &AppState, app: &Deployment) -> Result<bool> {
-        Ok(
-            installation::app_catalog::published_build(state, &app.id, &app.hostname)
-                .await?
-                .as_ref()
-                == Some(&self.record),
-        )
+        Ok(installation::app_catalog::published_build(state, &app.id, &app.hostname).await?.as_ref()
+            == Some(&self.record))
     }
 }
 
 async fn installed_manifest(state: &AppState, app: &Deployment) -> Result<(Repository, String, Manifest)> {
     let record = installation::app_catalog::published_build(state, &app.id, &app.hostname)
-        .await?.context("No confirmed publication for this route.")?;
+        .await?
+        .context("No confirmed publication for this route.")?;
     let reference: Reference = serde_json::from_str(&record)?;
-    let repo = super::StorageConfig::from_env()?.context("Storage unavailable.")?.repository(crate::app_recovery::Store::App(&app.id))?;
+    let repo = super::StorageConfig::from_env()?
+        .context("Storage unavailable.")?
+        .repository(crate::app_recovery::Store::App(&app.id))?;
     let manifest = manifest(&repo, &app.id, &reference).await?;
     Ok((repo, record, manifest))
 }
@@ -250,7 +215,8 @@ pub(crate) async fn installed_asset(state: &AppState, app: &Deployment, path: &s
 }
 
 pub(crate) async fn portable_build(
-    state: &AppState, app: &Deployment,
+    state: &AppState,
+    app: &Deployment,
 ) -> Result<Option<crate::temporary::TemporaryDirectory>> {
     let folder = layout::folder(&state.data_root, &app.id);
     if folder.join("dist").try_exists()? || state.files.store.kind() != "s3" {
@@ -269,6 +235,27 @@ pub(crate) async fn portable_build(
     Ok(Some(scratch))
 }
 
+pub(crate) enum InstalledDist {
+    Local(std::path::PathBuf),
+    Fetched(crate::temporary::TemporaryDirectory),
+}
+
+impl InstalledDist {
+    pub(crate) async fn open(state: &AppState, app: &Deployment) -> Result<Self> {
+        Ok(match portable_build(state, app).await? {
+            Some(fetched) => Self::Fetched(fetched),
+            None => Self::Local(layout::dist(&state.data_root, &app.id)),
+        })
+    }
+
+    pub(crate) fn path(&self) -> std::path::PathBuf {
+        match self {
+            Self::Local(path) => path.clone(),
+            Self::Fetched(directory) => directory.0.join("dist"),
+        }
+    }
+}
+
 pub(crate) async fn public_file(
     state: &AppState,
     app: &Deployment,
@@ -277,9 +264,7 @@ pub(crate) async fn public_file(
     let Some(identity) = public_identity(app)? else {
         return Ok(None);
     };
-    let Some(record) =
-        installation::app_catalog::published_build(state, &app.id, &app.hostname).await?
-    else {
+    let Some(record) = installation::app_catalog::published_build(state, &app.id, &app.hostname).await? else {
         return Ok(None);
     };
     let reference: Reference = serde_json::from_str(&record)?;
@@ -293,13 +278,7 @@ pub(crate) async fn public_file(
     for path in candidates {
         if let Some(digest) = manifest.files.get(&path) {
             let size = manifest.sizes.get(&path).copied();
-            return Ok(Some(PublicFile {
-                repo,
-                record,
-                digest: digest.clone(),
-                path,
-                size,
-            }));
+            return Ok(Some(PublicFile { repo, record, digest: digest.clone(), path, size }));
         }
     }
     Ok(None)

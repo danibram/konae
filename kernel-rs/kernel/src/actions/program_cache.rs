@@ -39,19 +39,16 @@ struct Cache<T> {
 
 impl<T> Cache<T> {
     fn new(max_source_bytes: usize, max_program_bytes: usize) -> Self {
-        Self {
-            entries: VecDeque::new(),
-            source_bytes: 0,
-            max_source_bytes,
-            max_program_bytes,
-        }
+        Self { entries: VecDeque::new(), source_bytes: 0, max_source_bytes, max_program_bytes }
     }
 
     fn hit(&mut self, data_root: &std::path::Path, deployment: &Deployment) -> Option<Arc<T>> {
         let index = self.entries.iter().position(|entry| {
             entry.data_root == data_root
                 && entry.deployment == deployment.id
-                && entry.revision == deployment.artifact_version && entry.source == deployment.actions })?;
+                && entry.revision == deployment.artifact_version
+                && entry.source == deployment.actions
+        })?;
         let entry = self.entries.remove(index).expect("located cache entry");
         let program = entry.program.clone();
         self.entries.push_back(entry);
@@ -64,14 +61,17 @@ impl<T> Cache<T> {
         deployment: &Deployment,
         load: impl FnOnce(&str) -> Result<T, E>,
     ) -> Result<Arc<T>, E> {
-        let lock = || {
-            cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) };
-        if let Some(program) = lock().hit(data_root, deployment) { return Ok(program); }
+        let lock = || cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(program) = lock().hit(data_root, deployment) {
+            return Ok(program);
+        }
 
         let program = Arc::new(load(&deployment.actions)?);
         let mut cache = lock();
         if deployment.actions.len() <= cache.max_program_bytes {
-            if let Some(program) = cache.hit(data_root, deployment) { return Ok(program); }
+            if let Some(program) = cache.hit(data_root, deployment) {
+                return Ok(program);
+            }
             while cache.entries.len() >= MAX_ENTRIES
                 || cache.source_bytes + deployment.actions.len() > cache.max_source_bytes
             {
@@ -102,10 +102,7 @@ pub(crate) fn get(
     Cache::get_or_load(cache, data_root, deployment, parse)
 }
 
-pub(crate) fn checked(
-    data_root: &std::path::Path,
-    deployment: &Deployment,
-) -> anyhow::Result<Arc<ActionProgram>> {
+pub(crate) fn checked(data_root: &std::path::Path, deployment: &Deployment) -> anyhow::Result<Arc<ActionProgram>> {
     static CACHE: OnceLock<Mutex<Cache<ActionProgram>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(Cache::new(8 * 1024 * 1024, 4 * 1024 * 1024)));
     Cache::get_or_load(cache, data_root, deployment, super::shape::read)
@@ -113,20 +110,18 @@ pub(crate) fn checked(
 
 fn parse(source: &str) -> Result<CachedProgram, serde_json::Error> {
     let program: ActionProgram = serde_json::from_str(source)?;
-    let raw = if program
-        .actions
-.values().any(|action| action.issue.is_some()) { serde_json::from_str(source)? } else { serde_json::Value::Null };
+    let raw = if program.actions.values().any(|action| action.issue.is_some()) {
+        serde_json::from_str(source)?
+    } else {
+        serde_json::Value::Null
+    };
     let mut continuations = crate::calls::continuations(&program).collect::<Vec<_>>();
     continuations.sort_unstable_by_key(|(name, _)| *name);
     let mut direct_continuations = BTreeMap::new();
     for (name, action) in continuations {
         direct_continuations.entry(action).or_insert_with(|| name.to_owned());
     }
-    Ok(CachedProgram {
-        program,
-        raw,
-        direct_continuations,
-    })
+    Ok(CachedProgram { program, raw, direct_continuations })
 }
 #[cfg(test)]
 mod tests {
@@ -179,19 +174,14 @@ mod tests {
         let changed_declaration = deployment(
             "app",
             "r1",
-            r#"{"version":1,"actions":{"x":{"kind":"query","access":"anonymous","bindings":[]}}}"#
-                .into(),
+            r#"{"version":1,"actions":{"x":{"kind":"query","access":"anonymous","bindings":[]}}}"#.into(),
         );
         assert!(!std::sync::Arc::ptr_eq(&cached, &get(root_a, &changed_declaration).unwrap()));
         assert!(!std::sync::Arc::ptr_eq(&cached, &get(root_b, &first).unwrap()));
 
         let invalid = deployment("app", "r1", "{".into());
         assert!(get(root_a, &invalid).is_err());
-        let duplicate = deployment(
-            "app",
-            "r1",
-            r#"{"version":1,"actions":{},"actions":{}}"#.into(),
-        );
+        let duplicate = deployment("app", "r1", r#"{"version":1,"actions":{},"actions":{}}"#.into());
         assert!(get(root_a, &duplicate).is_err());
     }
 
@@ -269,8 +259,7 @@ mod tests {
         }
     }
 
-    const STARTER_ACTIONS: &str =
-        include_str!("../../../../examples/showcase/starter/actions.json");
+    const STARTER_ACTIONS: &str = include_str!("../../../../examples/showcase/starter/actions.json");
 
     #[test]
     fn resolves_the_starter_continuation_owner() {

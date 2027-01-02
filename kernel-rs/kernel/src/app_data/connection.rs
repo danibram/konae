@@ -1,10 +1,9 @@
-
 use rusqlite::Connection;
-use std::time::{Duration, Instant};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 pub(crate) fn database_entry_present(path: &Path) -> anyhow::Result<bool> {
     use anyhow::Context;
@@ -90,7 +89,9 @@ pub(crate) fn with_kernel_effect_access<T>(token: &Arc<std::sync::atomic::Atomic
     token.store(true, std::sync::atomic::Ordering::SeqCst);
     struct Reset(Arc<std::sync::atomic::AtomicBool>);
     impl Drop for Reset {
-        fn drop(&mut self) { self.0.store(false, std::sync::atomic::Ordering::SeqCst); }
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
     }
     let _reset = Reset(token.clone());
     work()
@@ -142,25 +143,24 @@ impl Drop for AppConnection {
 pub fn open(path: &Path) -> anyhow::Result<AppConnection> {
     let (connection, kernel_effects, durability, file) = if crate::app_recovery::protects_path(path) {
         let protected = crate::app_recovery::open_read_write(path)?;
+        let token = configure_connection(&protected)?;
         let (connection, durability) = protected.into_parts();
-        let token = configure_connection(&connection)?;
-        (connection, token, durability, None) } else { let before = file_id(path);
+        (connection, token, durability, None)
+    } else {
+        let before = file_id(path);
         match before.and_then(|file| take(path, file, Profile::App)) {
             Some(kept) => (kept.connection, kept.kernel_effects, None, Some(kept.file)),
             None => {
                 let connection = Connection::open(path)?;
                 let token = configure_connection(&connection)?;
                 let file = before.filter(|expected| file_id(path) == Some(*expected));
-                (connection, token, None, file) } } };
+                (connection, token, None, file)
+            }
+        }
+    };
     crate::app_data::arm_deadline(&connection)?;
     unsafe { rusqlite::ffi::sqlite3_set_last_insert_rowid(connection.handle(), 0) };
-    Ok(AppConnection {
-        connection: Some(connection),
-        path: path.to_owned(),
-        file,
-        kernel_effects,
-        durability,
-    })
+    Ok(AppConnection { connection: Some(connection), path: path.to_owned(), file, kernel_effects, durability })
 }
 
 fn configure_connection(connection: &Connection) -> anyhow::Result<Arc<std::sync::atomic::AtomicBool>> {
@@ -193,14 +193,18 @@ pub(crate) fn read_current_identity<T>(
     };
     let kept = {
         let mut readers = IDENTITY_READERS.lock().unwrap_or_else(|error| error.into_inner());
-        readers.iter().rposition(|entry| entry.path == path && entry.file == file)
-.and_then(|index| readers.remove(index)) };
+        readers
+            .iter()
+            .rposition(|entry| entry.path == path && entry.file == file)
+            .and_then(|index| readers.remove(index))
+    };
     let (result, idle) = crate::app_recovery::read_identity(path, kept.map(|entry| entry.db), read)?;
     if let Some(db) = idle.filter(|_| file_id(path) == Some(file)) {
         let evicted = {
             let mut readers = IDENTITY_READERS.lock().unwrap_or_else(|error| error.into_inner());
             readers.push_back(IdleIdentityReader { returned: Instant::now(), path: path.to_owned(), file, db });
-            (readers.len() > MAX_KEPT).then(|| readers.pop_front()).flatten() };
+            (readers.len() > MAX_KEPT).then(|| readers.pop_front()).flatten()
+        };
         drop(evicted);
     }
     Ok(result)
@@ -220,11 +224,7 @@ impl FunctionPoolSlot {
         Some(Self {
             path: path.to_owned(),
             file: file_id(path)?,
-            profile: if read_only {
-                Profile::FunctionRead
-            } else {
-                Profile::FunctionWrite
-            },
+            profile: if read_only { Profile::FunctionRead } else { Profile::FunctionWrite },
         })
     }
 
@@ -233,11 +233,7 @@ impl FunctionPoolSlot {
         Some((kept.connection, kept.kernel_effects))
     }
 
-    pub(crate) fn give_back(
-        self,
-        connection: Connection,
-        receipts: Arc<std::sync::atomic::AtomicBool>,
-    ) {
+    pub(crate) fn give_back(self, connection: Connection, receipts: Arc<std::sync::atomic::AtomicBool>) {
         if file_id(&self.path) == Some(self.file) {
             give_back(
                 &self.path,
@@ -329,7 +325,8 @@ pub fn forget(path: &Path) {
         pool.order.retain(|other| other != path);
         let dropped = pool.by_path.remove(path);
         pool.total -= dropped.as_ref().map_or(0, Vec::len);
-        dropped };
+        dropped
+    };
     drop(dropped);
     let expired = {
         let mut readers = IDENTITY_READERS.lock().unwrap_or_else(|error| error.into_inner());
@@ -342,7 +339,8 @@ pub fn forget(path: &Path) {
                 index += 1;
             }
         }
-        expired };
+        expired
+    };
     drop(expired);
 }
 #[cfg(test)]
@@ -374,7 +372,9 @@ mod tests {
             while pool().by_path.contains_key(&path) {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         drop(timer);
         assert_eq!(count(&path), 1);
         forget(&path);
@@ -390,13 +390,16 @@ mod tests {
         Connection::open(&identity).unwrap().execute_batch("CREATE TABLE users(id)").unwrap();
         let active = open(&path).unwrap();
         assert_eq!(count(&path), 1);
-        read_current_identity(&identity, |db| db.query_row("SELECT count(*) FROM users", [], |row| row.get::<_, i64>(0))).unwrap();
+        read_current_identity(&identity, |db| {
+            db.query_row("SELECT count(*) FROM users", [], |row| row.get::<_, i64>(0))
+        })
+        .unwrap();
         let has_reader = || IDENTITY_READERS.lock().unwrap().iter().any(|entry| entry.path == identity);
         close_idle(root, Duration::from_secs(60));
         assert!(pool().by_path.contains_key(&path) && has_reader());
         close_idle(root, Duration::ZERO);
         assert!(!pool().by_path.contains_key(&path) && !has_reader());
-        assert_eq!(active.query_row("SELECT x FROM t", [], |row| row.get::<_,i64>(0)).unwrap(), 1);
+        assert_eq!(active.query_row("SELECT x FROM t", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
         drop(active);
         close_idle(root, Duration::ZERO);
         assert_eq!(count(&path), 1);
@@ -424,7 +427,10 @@ mod tests {
         Connection::open(&path).unwrap().execute_batch("CREATE TABLE t(x)").unwrap();
         assert_eq!(count(&path), 0);
         let replacement = path.with_extension("next.sqlite");
-        Connection::open(&replacement).unwrap().execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1), (2)").unwrap();
+        Connection::open(&replacement)
+            .unwrap()
+            .execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1), (2)")
+            .unwrap();
         crate::replace_database_file(&replacement, &path).unwrap();
         assert_eq!(count(&path), 2, "the kept connection to the old file is not lent");
     }
@@ -433,21 +439,23 @@ mod tests {
     fn an_in_flight_reader_keeps_its_file_while_replacement_gets_a_new_connection() {
         let path = scratch("in-flight-replacement");
         crate::initialize_database(&path).unwrap();
-        Connection::open(&path).unwrap().execute_batch(
-            "CREATE TABLE t(x); INSERT INTO t VALUES (1)",
-        ).unwrap();
+        Connection::open(&path).unwrap().execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1)").unwrap();
         let reader = open(&path).unwrap();
         reader.execute_batch("BEGIN").unwrap();
         assert_eq!(reader.query_row("SELECT count(*) FROM t", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
 
         let replacement = path.with_extension("replacement.sqlite");
-        Connection::open(&replacement).unwrap().execute_batch(
-            "CREATE TABLE t(x); INSERT INTO t VALUES (1), (2)",
-        ).unwrap();
+        Connection::open(&replacement)
+            .unwrap()
+            .execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1), (2)")
+            .unwrap();
         crate::replace_database_file(&replacement, &path).unwrap();
 
-        assert_eq!(reader.query_row("SELECT count(*) FROM t", [], |row| row.get::<_, i64>(0)).unwrap(), 1,
-            "the open read remains on the original inode");
+        assert_eq!(
+            reader.query_row("SELECT count(*) FROM t", [], |row| row.get::<_, i64>(0)).unwrap(),
+            1,
+            "the open read remains on the original inode"
+        );
         drop(reader);
         assert_eq!(count(&path), 2, "a new borrow opens the replacement inode");
         forget(&path);

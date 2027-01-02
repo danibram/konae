@@ -15,7 +15,7 @@ import { sdkRequired } from "../lib/module-use";
 import { bundleFunctionEntries, functionBuildPlugins, nodeCompatBuildError, nodeCompatGlobals, pinnedPackageVersion } from "../lib/node-compat.js";
 import { actionsModuleBody } from "../sdk/functions";
 
-let initialized: Promise<void> | undefined;
+const worker: { initialized?: Promise<void> } = import.meta.hot?.data ?? {};
 
 export async function buildProjectInBrowser(project: MiniAppProject): Promise<BuildArtifact> {
   requireStandardRecipe(project);
@@ -94,11 +94,11 @@ async function bundleInBrowser(project: MiniAppProject, files: Record<string, st
 ): Promise<esbuild.BuildResult<{ metafile: true; write: false }>> {
   const server = kind === "server";
   const release = kind !== "preview";
-  initialized ??= esbuild.initialize({ wasmURL: wasmUrl, worker: true }).catch((error) => {
-    initialized = undefined;
+  worker.initialized ??= esbuild.initialize({ wasmURL: wasmUrl, worker: true }).catch((error) => {
+    worker.initialized = undefined;
     throw error;
   });
-  await initialized;
+  await worker.initialized;
   try { return await esbuild.build({
     entryPoints,
     bundle: true,

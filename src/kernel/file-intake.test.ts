@@ -25,14 +25,18 @@ test("the Validation Gate uses the shared declaration cases", async () => {
   for (const item of cases) {
     const result = await gate.validate({
       "index.html": "<!doctype html><title>Intake</title>",
-      "schema.sql": "",
-      "actions.json": JSON.stringify({ version: 1, actions: {} }),
+      "schema.sql": "CREATE TABLE IF NOT EXISTS arrivals(id INTEGER PRIMARY KEY);",
+      "files.json": JSON.stringify({ version: 1, destinations: { nas: { upload: "nas.folder", read: "nas.folder", retain: true } } }),
+      "actions.json": JSON.stringify({ version: 1, actions: {
+        "nas.folder": { kind: "query", access: "authenticated", statement: "SELECT ?1 AS folder LIMIT 1", bindings: [{ source: "actor", field: "id" }] },
+        "nas.record": { kind: "mutation", access: "scheduled", statement: "INSERT INTO arrivals DEFAULT VALUES", bindings: [] },
+      } }),
       "functions/read.ts": "export function handle() { return new Response(); }",
       "functions.json": JSON.stringify({
         version: 1, functions: { parse: { entry: "functions/read.ts", access: "scheduled" } },
       }),
       "file-intake.json": intakeSource(item),
-    }, { state: "absent" }, { modules: { actions: { on: true }, functions: { on: true }, "file-intake": { on: true } } });
+    }, { state: "absent" }, { modules: { auth: { on: true }, files: { on: true }, actions: { on: true }, functions: { on: true }, "file-intake": { on: true } } });
     expect(result.errors.some((error) => error.message.includes("file-intake.json") || error.message.includes("File intake")), item.case).toBe(!item.valid);
     if ("message" in item) expect(result.errors.map(({ message }) => message)).toContain(item.message);
   }
@@ -124,4 +128,49 @@ test("FTPS defaults to TLS and preserves explicit transport policies", () => {
     existing: { kind: "device" }, legacy: { kind: "device", transport: "plain-allowed" } } });
   expect(parsed.destinations.existing.transport).toBe("tls-required");
   expect(parsed.destinations.legacy.transport).toBe("plain-allowed");
+});
+
+test("Files events require retention and a scheduled mutation", async () => {
+  const gate = createCapsuleValidator(() => initSqlJs());
+  for (const [retain, access, reason] of [
+    [false, "scheduled", "a retained Files destination"],
+    [true, "authenticated", "a scheduled Files action"],
+  ] as const) {
+    const result = await gate.validate({
+      "index.html": "<!doctype html><title>Inbox</title>",
+      "schema.sql": "CREATE TABLE IF NOT EXISTS arrivals(id INTEGER PRIMARY KEY);",
+      "files.json": JSON.stringify({ version: 1, destinations: { nas: { upload: "nas.folder", read: "nas.folder", retain } } }),
+      "actions.json": JSON.stringify({ version: 1, actions: {
+        "nas.folder": { kind: "query", access: "authenticated", statement: "SELECT ?1 AS folder LIMIT 1", bindings: [{ source: "actor", field: "id" }] },
+        "nas.record": { kind: "mutation", access, statement: "INSERT INTO arrivals DEFAULT VALUES", bindings: [] },
+      } }),
+      "file-intake.json": JSON.stringify({ version: 1, sources: [], consumers: [{ id: "inbox", source: "files:nas", action: "nas.record" }] }),
+    }, { state: "absent" }, { modules: { auth: { on: true }, files: { on: true }, actions: { on: true }, "file-intake": { on: true } } });
+    expect(result.errors.map(error => error.message)).toContain(`File intake consumer inbox requires ${reason}.`);
+  }
+});
+
+test("Files processors can submit Markdown but cannot run a mutation themselves", async () => {
+  const gate = createCapsuleValidator(() => initSqlJs());
+  for (const actions of [[], ["nas.record"]]) {
+    const result = await gate.validate({
+      "index.html": "<!doctype html><title>Inbox</title>",
+      "schema.sql": "CREATE TABLE IF NOT EXISTS arrivals(id INTEGER PRIMARY KEY);",
+      "files.json": JSON.stringify({ version: 1, destinations: { nas: { upload: "nas.folder", read: "nas.folder", retain: true } } }),
+      "actions.json": JSON.stringify({ version: 1, actions: {
+        "nas.folder": { kind: "query", access: "authenticated", statement: "SELECT ?1 AS folder LIMIT 1", bindings: [{ source: "actor", field: "id" }] },
+        "nas.record": { kind: "mutation", access: "scheduled", statement: "INSERT INTO arrivals DEFAULT VALUES", bindings: [] },
+      } }),
+      "functions/read.ts": "export function handle() { return Response.json({markdown:'sample',fields:{}}); }",
+      "functions.json": JSON.stringify({ version: 1, functions: { read: {
+        entry: "functions/read.ts", access: "scheduled", actions, operations: ["ocr.scan"],
+      } } }),
+      "file-intake.json": JSON.stringify({ version: 1, sources: [], consumers: [
+        { id: "inbox", source: "files:nas", function: "read", publish: ["nas.record"] },
+      ] }),
+    }, { state: "absent" }, { modules: { auth: { on: true }, files: { on: true }, actions: { on: true },
+      functions: { on: true }, ocr: { on: true }, "file-intake": { on: true } } });
+    if (actions.length) expect(result.errors.map(error => error.message)).toContain("File intake consumer inbox may only compute a result with optional ocr.scan.");
+    else expect(result.errors).toEqual([]);
+  }
 });

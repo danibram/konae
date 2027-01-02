@@ -1,15 +1,15 @@
-pub mod historical_restore;
-pub mod configuration;
-pub mod source_objects;
-pub(crate) mod saved_sources;
-pub mod database;
 pub(crate) mod app_catalog;
 pub(crate) mod app_wakes;
+pub mod configuration;
+pub mod database;
+pub mod historical_restore;
 pub mod inventory;
-pub mod maintenance;
 pub mod mail;
+pub mod maintenance;
 pub mod queue_migration;
 pub mod recovery;
+pub(crate) mod saved_sources;
+pub mod source_objects;
 
 mod stores;
 
@@ -18,7 +18,11 @@ pub use stores::{AccountDatabase, Installation, RevocationStore, RootDatabase};
 /// Deleting a project removes its access. Its stored rows, uploads and sources
 /// stay, and this record says whose they were and which sources were current.
 pub fn keep_deleted_project(
-    tx: &rusqlite::Transaction<'_>, project: &str, app: &str, owner: &str, body: &serde_json::Value,
+    tx: &rusqlite::Transaction<'_>,
+    project: &str,
+    app: &str,
+    owner: &str,
+    body: &serde_json::Value,
 ) -> anyhow::Result<()> {
     let [draft, released] = source_objects::references(tx, project)?;
     tx.execute_batch(
@@ -52,12 +56,15 @@ pub async fn was_deleted(state: &crate::AppState, id: &str) -> anyhow::Result<bo
         Ok(crate::exact_table_exists(db, "installation_deleted_projects")?
             && db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM installation_deleted_projects WHERE project=?1 OR app=?1)",
-                [&id], |row| row.get(0),
+                [&id],
+                |row| row.get(0),
             )?)
-    }).await
+    })
+    .await
 }
 
 pub fn delete_app_records(tx: &rusqlite::Transaction<'_>, app: &str) -> anyhow::Result<()> {
+    crate::functions::forget_release(app);
     source_objects::delete_app(tx, app)?;
     app_catalog::delete_app(tx, app)?;
     app_wakes::delete_app(tx, app)?;

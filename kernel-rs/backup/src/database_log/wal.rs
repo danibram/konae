@@ -13,9 +13,7 @@ const SEGMENT_HEADER_BYTES: u64 = MAGIC.len() as u64 + 8;
 const COMMIT_HEADER_BYTES: u64 = 8;
 
 fn encoded_bytes(page_size: u32, frames: u32, commits: usize) -> u64 {
-    SEGMENT_HEADER_BYTES
-        + COMMIT_HEADER_BYTES * commits as u64
-        + (4 + u64::from(page_size)) * u64::from(frames)
+    SEGMENT_HEADER_BYTES + COMMIT_HEADER_BYTES * commits as u64 + (4 + u64::from(page_size)) * u64::from(frames)
 }
 
 #[derive(Clone, Copy)]
@@ -63,16 +61,8 @@ impl WalCursor {
         ensure!(page_size_valid(page_size), "SQLite WAL has invalid page size.");
         let mut checksum = [0; 2];
         add_checksum(order, &mut checksum, &header[..24]);
-        ensure!(
-            checksum == [be(&header[24..28]), be(&header[28..32])],
-            "SQLite WAL header checksum does not match.");
-        Ok(Self {
-            header,
-            order,
-            checksum,
-            frames: 0,
-            page_size,
-        })
+        ensure!(checksum == [be(&header[24..28]), be(&header[28..32])], "SQLite WAL header checksum does not match.");
+        Ok(Self { header, order, checksum, frames: 0, page_size })
     }
 
     pub(super) fn plan_segments<'a>(&self, frames: &'a [u32]) -> Result<Vec<&'a [u32]>> {
@@ -84,9 +74,10 @@ impl WalCursor {
             ensure!(end > previous, "SQLite WAL commit boundaries must advance the cursor.");
             ensure!(
                 encoded_bytes(self.page_size, end - previous, 1) <= MAX_SEGMENT_BYTES as u64,
-                "SQLite WAL commit exceeds the segment limit.");
-            if encoded_bytes(self.page_size, end - start_frame, index - start + 1)
-                > MAX_SEGMENT_BYTES as u64 { segments.push(&frames[start..index]);
+                "SQLite WAL commit exceeds the segment limit."
+            );
+            if encoded_bytes(self.page_size, end - start_frame, index - start + 1) > MAX_SEGMENT_BYTES as u64 {
+                segments.push(&frames[start..index]);
                 start = index;
                 start_frame = previous;
             }
@@ -98,21 +89,12 @@ impl WalCursor {
         Ok(segments)
     }
 
-    pub(super) fn capture_commits(
-        &mut self,
-        input: &mut (impl Read + Seek),
-        boundaries: &[u32],
-    ) -> Result<Segment> {
+    pub(super) fn capture_commits(&mut self, input: &mut (impl Read + Seek), boundaries: &[u32]) -> Result<Segment> {
         let last = *boundaries.last().context("SQLite WAL segment has no commit boundaries.")?;
-        self.capture_to(input, last, Some(boundaries))?
-            .context("SQLite WAL segment has no new frames.")
+        self.capture_to(input, last, Some(boundaries))?.context("SQLite WAL segment has no new frames.")
     }
 
-    pub fn capture(
-        &mut self,
-        input: &mut (impl Read + Seek),
-        committed_frames: u32,
-    ) -> Result<Option<Segment>> {
+    pub fn capture(&mut self, input: &mut (impl Read + Seek), committed_frames: u32) -> Result<Option<Segment>> {
         self.capture_to(input, committed_frames, None)
     }
 
@@ -132,9 +114,9 @@ impl WalCursor {
             return Ok(None);
         }
         ensure!(
-            encoded_bytes(self.page_size, pending, boundaries.map_or(1, <[u32]>::len))
-                <= MAX_SEGMENT_BYTES as u64,
-            "SQLite WAL capture exceeds the segment limit.");
+            encoded_bytes(self.page_size, pending, boundaries.map_or(1, <[u32]>::len)) <= MAX_SEGMENT_BYTES as u64,
+            "SQLite WAL capture exceeds the segment limit."
+        );
         let stride = FRAME_HEADER as u64 + u64::from(self.page_size);
         input.seek(SeekFrom::Start(WAL_HEADER as u64 + u64::from(self.frames) * stride))?;
 
@@ -152,51 +134,49 @@ impl WalCursor {
             input.read_exact(&mut content)?;
             add_checksum(self.order, &mut checksum, &frame[..8]);
             add_checksum(self.order, &mut checksum, &content);
-            ensure!(
-                checksum == [be(&frame[16..20]), be(&frame[20..24])],
-                "SQLite WAL frame checksum does not match.");
+            ensure!(checksum == [be(&frame[16..20]), be(&frame[20..24])], "SQLite WAL frame checksum does not match.");
             let database_pages = be(&frame[4..8]);
             let ends_commit = if let Some(boundaries) = boundaries {
                 let reported = boundaries.get(commits.len()) == Some(&index);
                 if let Some(marker) = sector_padding_marker {
                     let previous = pages.last().expect("commit frame");
                     ensure!(
-                        database_pages == marker
-                            && number == previous.number
-                            && content == previous.content,
-                        "SQLite WAL commit marker differs from the reported boundaries.");
+                        database_pages == marker && number == previous.number && content == previous.content,
+                        "SQLite WAL commit marker differs from the reported boundaries."
+                    );
                 }
                 ensure!(
                     !reported || database_pages != 0,
-                    "SQLite WAL commit marker differs from the reported boundaries.");
+                    "SQLite WAL commit marker differs from the reported boundaries."
+                );
                 sector_padding_marker = (database_pages != 0 && !reported).then_some(database_pages);
-                reported } else { database_pages != 0 };
+                reported
+            } else {
+                database_pages != 0
+            };
             pages.push(Page { number, content });
             if ends_commit {
-                commits.push(Commit {
-                    database_pages,
-                    pages: std::mem::take(&mut pages),
-                });
+                commits.push(Commit { database_pages, pages: std::mem::take(&mut pages) });
             }
         }
         ensure!(pages.is_empty(), "SQLite WAL capture must end at a commit marker.");
         ensure!(
             encoded_bytes(self.page_size, pending, commits.len()) <= MAX_SEGMENT_BYTES as u64,
-            "SQLite WAL capture exceeds the segment limit.");
+            "SQLite WAL capture exceeds the segment limit."
+        );
         self.checksum = checksum;
         self.frames = committed_frames;
-        Ok(Some(Segment {
-            page_size: self.page_size,
-            commits,
-        }))
+        Ok(Some(Segment { page_size: self.page_size, commits }))
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct Page {
     number: u32,
     content: Vec<u8>,
 }
 
+#[derive(PartialEq, Eq)]
 struct Commit {
     database_pages: u32,
     pages: Vec<Page>,
@@ -212,13 +192,41 @@ impl Segment {
         self.commits.len() as u32
     }
 
-    pub(super) fn encode(&self) -> Vec<u8> {
+    pub(super) fn encoded_len(&self) -> usize {
         let frames = self.commits.iter().map(|commit| commit.pages.len() as u32).sum();
-        let mut bytes = Vec::with_capacity(encoded_bytes(self.page_size, frames, self.commits.len()) as usize);
+        encoded_bytes(self.page_size, frames, self.commits.len()) as usize
+    }
+
+    pub(super) fn encode(&self) -> Vec<u8> {
+        self.encode_commits(&[])
+    }
+
+    pub(super) fn remove_prefix(&mut self, prefix: &Self) -> Result<()> {
+        ensure!(
+            self.page_size == prefix.page_size
+                && self.commits.len() > prefix.commits.len()
+                && self.commits.starts_with(&prefix.commits),
+            "Cached WAL commits differ from the remote segment."
+        );
+        self.commits.drain(..prefix.commits.len());
+        Ok(())
+    }
+
+    pub(super) fn encode_with(&self, next: &Self, limit: usize) -> Result<Option<Vec<u8>>> {
+        ensure!(self.page_size == next.page_size, "WAL page sizes differ.");
+        let size = self.encoded_len() + next.encoded_len() - SEGMENT_HEADER_BYTES as usize;
+        Ok((size <= limit.min(MAX_SEGMENT_BYTES)).then(|| self.encode_commits(&next.commits)))
+    }
+
+    fn encode_commits(&self, more: &[Commit]) -> Vec<u8> {
+        let commits = self.commits.iter().chain(more);
+        let frames = commits.clone().map(|commit| commit.pages.len() as u32).sum();
+        let count = self.commits.len() + more.len();
+        let mut bytes = Vec::with_capacity(encoded_bytes(self.page_size, frames, count) as usize);
         bytes.extend(MAGIC);
         bytes.extend(self.page_size.to_be_bytes());
-        bytes.extend(self.commit_count().to_be_bytes());
-        for commit in &self.commits {
+        bytes.extend((count as u32).to_be_bytes());
+        for commit in commits {
             bytes.extend(commit.database_pages.to_be_bytes());
             bytes.extend((commit.pages.len() as u32).to_be_bytes());
             for page in &commit.pages {
@@ -230,9 +238,7 @@ impl Segment {
     }
 
     pub(super) fn decode(bytes: &[u8]) -> Result<Self> {
-        ensure!(
-            bytes.len() <= MAX_SEGMENT_BYTES && bytes.starts_with(MAGIC),
-            "Invalid SQLite WAL segment format.");
+        ensure!(bytes.len() <= MAX_SEGMENT_BYTES && bytes.starts_with(MAGIC), "Invalid SQLite WAL segment format.");
         let mut reader = Cursor::new(&bytes[8..]);
         let page_size = read_number(&mut reader)?;
         ensure!(page_size_valid(page_size), "Invalid SQLite segment page size.");
@@ -244,9 +250,7 @@ impl Segment {
             let frame_count = read_number(&mut reader)?;
             ensure!(database_pages != 0 && frame_count != 0, "Invalid commit boundary in SQLite segment.");
             let remaining = reader.get_ref().len() as u64 - reader.position();
-            ensure!(
-                u64::from(frame_count) * (4 + u64::from(page_size)) <= remaining,
-                "Incomplete SQLite WAL segment.");
+            ensure!(u64::from(frame_count) * (4 + u64::from(page_size)) <= remaining, "Incomplete SQLite WAL segment.");
             let mut pages = Vec::new();
             for _ in 0..frame_count {
                 let number = read_number(&mut reader)?;
@@ -255,10 +259,7 @@ impl Segment {
                 reader.read_exact(&mut content)?;
                 pages.push(Page { number, content });
             }
-            commits.push(Commit {
-                database_pages,
-                pages,
-            });
+            commits.push(Commit { database_pages, pages });
         }
         ensure!(reader.position() == (bytes.len() - 8) as u64, "SQLite WAL segment has trailing bytes.");
         Ok(Self { page_size, commits })
@@ -301,7 +302,13 @@ mod tests {
 
     #[test]
     fn plans_segments_at_the_exact_encoded_limit() -> Result<()> {
-        let cursor = WalCursor { header: [0; WAL_HEADER], order: ByteOrder::Little, checksum: [0; 2], frames: 10, page_size: 512, };
+        let cursor = WalCursor {
+            header: [0; WAL_HEADER],
+            order: ByteOrder::Little,
+            checksum: [0; 2],
+            frames: 10,
+            page_size: 512,
+        };
         assert!(cursor.plan_segments(&[])?.is_empty());
         assert!(cursor.plan_segments(&[10]).is_err());
         assert!(cursor.plan_segments(&[11, 12, 11]).is_err());
@@ -338,7 +345,8 @@ mod tests {
         std::fs::copy(&path, &restored)?;
         db.wal_hook(Some(|_, frames| {
             FRAMES.set(frames as u32);
-            Ok(()) }));
+            Ok(())
+        }));
         db.execute("INSERT INTO items VALUES (17)", [])?;
         let frames = FRAMES.get();
         let wal_path = root.0.join("source.sqlite-wal");
@@ -358,12 +366,18 @@ mod tests {
         db.execute("INSERT INTO items VALUES (100)", [])?;
         let third_boundary = FRAMES.get();
         let mut wal = File::open(&wal_path)?;
-        let raw_markers = reader.clone().capture(&mut wal, third_boundary)?.context("Missing WAL frames.")?.commit_count();
+        let raw_markers =
+            reader.clone().capture(&mut wal, third_boundary)?.context("Missing WAL frames.")?.commit_count();
         assert!(raw_markers > 2);
         assert!(reader.capture_commits(&mut wal, &[third_boundary]).is_err());
         assert!(reader.capture_commits(&mut wal, &[second_boundary, third_boundary + 1]).is_err());
         let next = reader.capture_commits(&mut wal, &[second_boundary, third_boundary])?;
         assert_eq!(next.commit_count(), 2);
+        assert!(first.encode_with(&next, first.encoded_len())?.is_none());
+        let mut joined = Segment::decode(&first.encode_with(&next, MAX_SEGMENT_BYTES)?.unwrap())?;
+        assert!(joined.remove_prefix(&next).is_err());
+        joined.remove_prefix(&first)?;
+        assert_eq!(joined.encode(), next.encode());
         assert_eq!(next.encode().len() as u64, encoded_bytes(reader.page_size, third_boundary - frames, 2));
         db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         db.execute("INSERT INTO items VALUES (123)", [])?;
