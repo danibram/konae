@@ -1045,7 +1045,9 @@ Set `KONAE_PROCESSING_TIMEOUT_MS=30000` and mount a read-only JSON file at the a
 ]
 ```
 
-The Kernel accepts up to 64 grants in 64 KiB, one per account in each app. Grants for the same app must specify the same timeout. The worker visits those accounts in turn, with one active job per app and two across the installation. It waits three seconds after an idle pass. The app must enable auth, actions and functions. Both selectors are authenticated queries with an actor ID binding, no inputs, no pagination and at most one row. The ready row must fit in 2 MiB of JSON.
+The Kernel accepts up to 64 grants in 64 KiB, one per account in each app. Grants for the same app must specify the same timeout. The worker visits those accounts in turn, with one active job per app and two across the installation. It waits three seconds after an idle pass. Each check can reopen a sleeping S3 app and reset its idle timer, even if the account has no work. Leave `KONAE_BACKGROUND_FILE` unset to avoid these checks. Kernel test mode skips the worker. See [ADR-0029](./adr/0029-background-work-for-an-app-account.md).
+
+The app must enable auth, actions and functions. Both selectors are authenticated queries with an actor ID binding, no inputs, no pagination and at most one row. The ready row must fit in 2 MiB of JSON.
 
 The worker posts that row to the named authenticated Function using `?op=background&phase=claim&key=UUID`. A 204 ends the step. A 200 starts the run phase with the same key and body. A non-success response from run triggers the fail phase. Each phase has a separate idempotency key and deadline. Check the actor, job version, lease and page in the app's mutations. HTTP clients can also call this route. Use an expiring lease so another worker can recover after a restart.
 
@@ -1266,9 +1268,10 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_FUNCTIONS_INSTANCES` | `8` | Maximum number of worker processes for the installation. |
 | `KONAE_FUNCTIONS_APP_SLOTS` | `2` | Maximum number of worker processes for one Deployment. Worker reservations queue in arrival order, and mutating Functions with Actions use at most half the Deployment's slots (1 to 4) at once so reads keep headroom. A slow request body holds one slot until its deadline. |
 | `KONAE_FUNCTIONS_ADMISSION` | `64` | Maximum number of authenticated, rate-limited function requests admitted at once, including requests waiting for a body or a worker. |
+| `KONAE_EXTRACT_BIN` | `konae-extract` on PATH | Absolute path to the [document extractor](./guides/extract-text-from-files.md#read-a-page-range). Set it where OCR runs, in the sidecar when using one. |
 | `KONAE_BACKGROUND_FILE` | unset | Absolute path to the installation's [background grants](#let-a-trusted-app-process-work-after-sign-out). No grants by default. |
 | `KONAE_PROCESSING_TIMEOUT_MS` | Functions timeout | Maximum duration in milliseconds for Intake and background invocations. Set 1 to 300000. A grant can lower it per app. |
-| `KONAE_FUNCTIONS_TIMEOUT_MS` | `1000` | Deadline for each function request, including queueing, body upload, worker initialization and handler execution. |
+| `KONAE_FUNCTIONS_TIMEOUT_MS` | `1000` | Deadline for HTTP and cron invocations, including queueing, body upload, worker initialization and handler execution. Intake and background work inherit this value unless configured separately. |
 | `KONAE_OTLP_TRACES_ENDPOINT` | unset | Full OTLP/HTTP traces URL. When set, the Kernel exports sampled function traces as JSON. The Kernel refuses an invalid URL at startup and does not follow redirects. |
 | `KONAE_OTLP_TRACES_HEADERS` | unset | JSON object of HTTP header names and values for the collector. The Kernel does not log header values. |
 | `KONAE_OTLP_TRACES_SAMPLE_RATE` | `1` | Trace sampling rate from `0` to `1`. Sampling affects export only. Usage and local event capture keep their own records. |

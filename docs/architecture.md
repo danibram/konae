@@ -215,6 +215,8 @@ This table covers synchronous S3 storage. In [disk-async mode](./adr/0025-serve-
 | Ordinary S3 startup | Recover the installation and load routes and deadlines. Migration, pending operations and source recovery can still require work. | `konae.sqlite`, installation configuration and the catalog |
 | Eligible public asset on a sleeping app's primary host | Check the stored publication and serve the requested asset without opening the app databases. | The published manifest and its referenced objects |
 | Dynamic request, owner operation or due job | Concurrent callers share the opening. Check each S3 head and the publication before serving the app. | Four independent histories for business data, identity, Usage and secrets |
+| Mail retry or receipt due | The [mail worker](./adr/0012-email-leaves-through-one-queue-to-addresses-the-app-has-proved.md#waking-the-worker) opens one app at a time. | The installation queue holds the job and its deadline. |
+| [Background grant](./adr/0029-background-work-for-an-app-account.md) | The worker can reopen the app to check for jobs even after sign-out. | The app owns the queue. The installation owns the grant. |
 | Protected write | Commit locally and publish the confirmed change to S3 before reporting success. | The corresponding head references its snapshot and WAL history |
 | Last operation finishes | After the idle window, drain Usage, release owned leases and close the databases. Only recoverable images enter the disk cache. | The same confirmed histories, even if the cache is empty |
 | Scheduled round on layout 2 | Skip unchanged sleeping apps. Save references when the app state changes. | A point in the app folder and a point for the installation |
@@ -475,7 +477,7 @@ A dependency follows a declared operation. A Function that calls a Server Action
 | --- | --- |
 | Issue a document | An Actions mutation returns the document ID, recipient and snapshot. Before commit, Documents records the pending issue on the same SQLite connection and pins the template, fonts, assets and compiler version. Rollback cancels both writes. After commit a worker renders the PDF. Retries publish one result per issue ID. Downloads run the app's access query for the current actor and serve the stored PDF. |
 | Receive a file | One FTPS listener maps each credential to one app destination. A member destination requires auth and Files, issues a 10-minute credential for one confirmed upload, and keeps the Files object private to its owner. A device destination issues a permanent rotatable credential for one destination and records uploads as durable Intake data without enabling `file-intake` or `actions`. The legacy listener still accepts credentials bound to a published File intake source. |
-| Process a file | A direct Action consumer commits its mutation and completion in one transaction. A Function consumer gets one automatic attempt against the release recorded at acceptance. After an interrupted attempt, Intake records an uncertain outcome. |
+| Process a file | A direct Action consumer commits its mutation and completion in one transaction. An ordinary Function consumer runs once against the accepted release. An interruption can leave an uncertain outcome. A [retained Markdown computation](./file-intake.md#publish-markdown-without-a-session) can retry up to three attempts because the Kernel controls publication. |
 
 See [File intake](file-intake.md) for source and consumer declarations and [FTPS](ftps.md) for destination rules.
 

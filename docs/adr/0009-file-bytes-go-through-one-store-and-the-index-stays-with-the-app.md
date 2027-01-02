@@ -16,6 +16,14 @@ Uploads can outgrow the Kernel's disk. Moving bytes to a bucket must preserve fi
 
 Bytes never change under an ID. An ETag based on ID and size allows revalidation without reading the store. `private, no-cache` permits storage but requires a fresh check. A positive cache lifetime could expose a file after revocation. Signing out cannot erase bytes a device already cached. The Kernel sends active content such as HTML and SVG as `application/octet-stream`.
 
+### Retained Files and Intake
+
+When a signed-in Function saves to a retained destination with an Intake consumer, the file index records the consumer digest. The dispatcher registers the version and its jobs together in SQLite. Intake reuses the Files ID and bytes. A restart can finish registration from the index. A direct upload or a later change to the declaration does not enqueue old files.
+
+A [Markdown computation](../file-intake.md#publish-markdown-without-a-session) has no user actor or Action grant. The Kernel checks the original and the release again before publishing the result. It can retry the computation because the job's save key identifies the derivative and the publication mutations commit with the effect record and job completion. The file write is separate. A read rule that requires a committed revision keeps an unfinished derivative out of other users' results.
+
+[Transfer and restore](../file-intake.md#move-and-recover) must pair every indexed delivery with its Intake version. Replacing only the database requires checking the index that will stay in place. Otherwise the dispatcher could treat a completed delivery as new.
+
 ### Storage and failure order
 
 `FileStore` handles writes, ranged reads, deletion and listing per Deployment. Bytes live in `data/files/` or a private bucket. With [one folder per app](0027-each-app-has-one-folder-in-the-bucket.md), the key is `apps/<app>/files/<file id>`. Only the earlier layout supports [named S3 keys](../operate.md#put-existing-files-under-named-s3-keys). Public or presigned object URLs would bypass the Kernel's access, integrity, quota and audit checks.

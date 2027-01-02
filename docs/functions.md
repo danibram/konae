@@ -1,6 +1,6 @@
 # Server functions
 
-A Function is JavaScript or TypeScript that the Kernel runs for an HTTP request, a cron job or a File intake version. Functions are experimental.
+A Function is JavaScript or TypeScript that the Kernel runs for an HTTP request, a cron job, a File intake version or a [background job](#work-after-sign-out). Functions are experimental.
 
 Start with a [Server Action](./server-actions.md). Use a Function when you need code between the request and the rows, such as parsing a payload, a loop or an npm package, or when several Actions must commit together. A Function cannot run SQL. It calls the Server Actions its declaration allows, and the Kernel checks each call against the caller as if the page had made it. [Server Actions or Functions](./what-konae-offers.md#server-actions-or-functions) shows how to choose.
 
@@ -414,9 +414,17 @@ Authenticated functions require a valid app session from a same-origin client. F
 
 ## Identity, actions and request rules
 
-The Kernel authenticates the request before it starts the function. Authenticated functions require an app user session. Anonymous functions may run without one on a public Deployment. The module must be on, the runner must be available, the method and mount must match, and the caller must pass the deployment's request protections. An app API key is refused for Functions. A disabled module or a path that matches no function does not create a worker. The Kernel starts a worker on the first admitted request and retires it after its idle timeout.
+The Kernel authenticates the request before it starts the function. An HTTP client needs an app user session to call an authenticated Function. Anonymous functions may run without one on a public Deployment. The module must be on, the runner must be available, the method and mount must match, and the caller must pass the deployment's request protections. An app API key is refused for Functions. A disabled module or a path that matches no function does not create a worker. The Kernel starts a worker on the first admitted request and retires it after its idle timeout.
 
 The handler sees `context.actor.userId`, with `null` for an anonymous request. The Kernel checks each action's access and bindings against the actor fixed at request admission. Keep row access rules in `actions.json`, and do not trust a user ID from the request body. A `GET` function may call queries only. The Kernel keeps the HTTP `Idempotency-Key` private to the invocation.
+
+### Work after sign-out
+
+For a single retained file, a [scheduled Intake Function](./file-intake.md#publish-markdown-without-a-session) can compute Markdown without an app user. The Kernel saves the result and runs the declared publication mutations.
+
+For a queue of private jobs, the operator can [authorize one account](./operate.md#let-a-trusted-app-process-work-after-sign-out) to run an authenticated POST Function after sign-out. The Kernel supplies that account's ID in `context.actor.userId`. Check the actor, job version and lease in your Actions. A signed-in client can call the same route with the same query parameters.
+
+The grant stays on the installation. Review the [background work decision](./adr/0029-background-work-for-an-app-account.md) before moving the queue or changing its processor.
 
 ### Retry a POST after a lost response
 
@@ -465,7 +473,9 @@ Reuse the same `idempotencyKey` in `files.save` with the same actor, bytes and o
 
 #### `ocr.scan`
 
-Returns the extracted text. An HTTP Function gets `null` for a missing or unreadable file. An Intake Function can scan its accepted file or its email attachments. Other IDs return `null`.
+Pass a file ID to get text. Pass `{ id, first, last }` to get a [page report](./guides/extract-text-from-files.md#read-a-page-range) with text and extraction method per page. Both forms use the `ocr.scan` grant.
+
+An HTTP Function gets `null` for a missing or unreadable file. An Intake Function can scan its accepted file or its email attachments. Other IDs return `null`.
 
 The scan produces text in the invocation. The app decides where to store the text.
 
@@ -503,7 +513,8 @@ Other limits remain independent.
 
 | Limit | Value |
 | --- | --- |
-| Total request deadline, `KONAE_FUNCTIONS_TIMEOUT_MS` | Positive milliseconds, `1000` by default |
+| HTTP and cron deadline, `KONAE_FUNCTIONS_TIMEOUT_MS` | Positive milliseconds, `1000` by default |
+| Intake and background deadline, `KONAE_PROCESSING_TIMEOUT_MS` | Defaults to the Functions deadline. Set 1 to 300,000 ms. A background grant sets the app's deadline for both kinds of work within that limit. Each phase gets its own deadline. |
 | How long an unused worker stays alive, `KONAE_FUNCTIONS_IDLE_MS` | Milliseconds, `60000` by default |
 | Worker heap and RSS | 64 MiB heap and 256 MiB RSS by default |
 | One serialized action operation | 1 MiB after JSON escaping, at most 64 operations |
@@ -521,7 +532,7 @@ Function response bodies must be valid UTF-8. Use text or JSON for responses and
 
 ## Export and move an app
 
-The export carries `app/functions.json`, source files and package metadata, the published `server/` bundles, app data and app accounts. The `server/` bundle is separate from public `dist/`. Session tokens and installation secrets do not travel.
+The export carries `app/functions.json`, source files and package metadata, the published `server/` bundles, app data and app accounts. The `server/` bundle is separate from public `dist/`. Session tokens, installation secrets and background grants do not travel.
 
 When the published artifact contains functions, `compose.yaml` selects the StarlingMonkey runner and preparation helper in the matching Kernel image. The destination Kernel prepares the bundles in its own cache before it serves the app. Copy `.env.example` to `.env`, then run `docker compose up -d`. The generated Compose file keeps the original service settings when the published artifact has no functions.
 

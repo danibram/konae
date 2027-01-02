@@ -2,9 +2,9 @@
 
 File intake stores each new version of a file that arrives from a declared source. A consumer can record the version with a mutation or process it with a TypeScript Function.
 
-Pick File intake when a source sends new versions of a path. Choose a direct Action for a SQL mutation that must commit exactly once per version and consumer. A Function runs once automatically. If that run is interrupted after it starts, inspect its outcome before reprocessing. Retrying the same delivery recovers the version without enqueuing a second attempt. A person on the app's page uses Files, and a device that only speaks FTP uses an [FTP destination that allows unencrypted transfers](./ftps.md#declare-destinations). [What Konae offers](./what-konae-offers.md#get-files-into-the-app) compares the three.
+Pick File intake when a source sends new versions of a path. Choose a direct Action for a SQL mutation that must commit exactly once per version and consumer. A Function that can call Actions gets one automatic run. Inspect an interrupted run before reprocessing. A [retained Files computation](#publish-markdown-without-a-session) can retry because the Kernel controls publication. Retrying the same delivery recovers the version without enqueuing a second attempt. A person on the app's page uses Files, and a device that only speaks FTP uses an [FTP destination that allows unencrypted transfers](./ftps.md#declare-destinations). [What Konae offers](./what-konae-offers.md#get-files-into-the-app) compares the three.
 
-The Kernel stores each accepted version in the app's shared blob store. File intake works with the Files, Functions and Calls modules turned off. It adds no `miniapp.files` SDK method, and it defines no transport or network listener. This page describes version 1 of the declaration.
+The Kernel stores each accepted version in the app's shared blob store. A direct Action on a declared source works with Files, Functions and Calls turned off. [Retained destinations](#record-a-file-saved-by-a-signed-in-function) also require Files, Auth and Functions. It adds no `miniapp.files` SDK method, and it defines no transport or network listener. This page describes version 1 of the declaration.
 
 ## Declare a source and consumer
 
@@ -170,7 +170,9 @@ For a Function consumer, the Kernel saves the accepted release ID with the job. 
 
 The dispatcher retries a failed Action job after 5 seconds and doubles the wait each time, up to one hour. Other jobs of the app run in the meantime.
 
-The dispatcher starts pending jobs after a restart. Each Function job runs once automatically. If the Function could not start because its queue was full or the accepted file could not be opened, the job waits and tries again, up to 20 times. If the Kernel stops after the start has been recorded, it records the outcome as uncertain on recovery. A timeout can also leave an uncertain outcome. Check the app rows and any external effects before sending another delivery. Reusing the same delivery key returns the original version and job.
+The dispatcher starts pending jobs after a restart. A [retained Files computation](#publish-markdown-without-a-session) can retry a temporary failure or an interrupted run for up to three attempts.
+
+For other Function jobs, the dispatcher runs the handler once automatically. If the Function could not start because its queue was full or the accepted file could not be opened, the job waits and tries again, up to 20 times. If the Kernel stops after the start has been recorded, it records the outcome as uncertain on recovery. A timeout can also leave an uncertain outcome. Check the app rows and any external effects before sending another delivery. Reusing the same delivery key returns the original version and job.
 
 ## Move and recover
 
