@@ -163,7 +163,6 @@ async fn prepare_published(
 /// Takes no data directory lock, so an operator can fill the cache for a new
 /// version while the current Kernel serves the same directory.
 pub(super) async fn prepare_published_functions(root: &Path) -> Result<()> {
-    ensure!(functions::runtime::wasm_selected(), "prepare-functions needs the StarlingMonkey runner.");
     let runtime = functions::runtime::Runtime::from_env()?;
     let mut refused = Vec::new();
     for id in published_folders(root)? {
@@ -221,6 +220,7 @@ async fn state_from_configuration(
     conversion: Option<&crate::app_recovery::StorageConfig>,
 ) -> Result<(AppState, Option<copies::CopyConfig>)> {
     let replica = copies::disk::Replica::from_env()?;
+    let functions = Arc::new(functions::runtime::Runtime::from_env()?);
     let data_root = startup.data_root.clone();
     let public_origin = startup.hosts.public_origin.clone();
     tokio::fs::create_dir_all(crate::layout::apps(&data_root)).await?;
@@ -342,7 +342,7 @@ async fn state_from_configuration(
         path_origin: startup.hosts.path_origin.clone(),
         guards: Arc::new(Guards::new(trusted_proxies(&std::env::var("KONAE_TRUSTED_PROXIES").unwrap_or_default())?)),
         accounts: account_settings,
-        functions: Arc::new(functions::runtime::Runtime::from_env()?),
+        functions,
         email_webhooks: Arc::default(),
         ocr: crate::ocr::configured(&data_root)?,
         documents: crate::documents::local_renderer(&data_root),
@@ -1186,7 +1186,6 @@ mod function_tests {
         drop(probe);
         let origin = format!("http://127.0.0.1:{port}");
         let log = root.join("stderr");
-        let wasm = std::env::var("KONAE_FUNCTIONS_RUNNER_KIND").as_deref() != Ok("deno");
         let mut command = Command::new(&konae);
         command
             .env_clear()
@@ -1203,10 +1202,7 @@ mod function_tests {
             .env("KONAE_FUNCTIONS_TIMEOUT_MS", "5000")
             .stdout(Stdio::null())
             .stderr(fs::File::create(&log).unwrap());
-        if !wasm {
-            command.env("KONAE_FUNCTIONS_RUNNER_KIND", "deno");
-        }
-        if wasm {
+        {
             let _serving = file_store::hold_kernel_lock(&root).unwrap();
             let warmed = Command::new(&konae)
                 .arg("prepare-functions")
@@ -1245,15 +1241,13 @@ mod function_tests {
         assert!(page.text().await.unwrap().contains("<p>public</p>"));
         assert!(fs::read_to_string(&log).unwrap().contains("Not serving functions for apps/bad"));
 
-        if wasm {
-            let alias = fs::read_dir(&cache)
-                .unwrap()
-                .map(|entry| entry.unwrap())
-                .find(|entry| entry.file_name().to_string_lossy().starts_with(".alias-"))
-                .unwrap()
-                .path();
-            fs::remove_file(&alias).unwrap();
-        }
+        let alias = fs::read_dir(&cache)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .find(|entry| entry.file_name().to_string_lossy().starts_with(".alias-"))
+            .unwrap()
+            .path();
+        fs::remove_file(&alias).unwrap();
         let reply = get(&good.hostname, "/api/orders").send().await.unwrap();
         let status = reply.status();
         let body = reply.text().await.unwrap();

@@ -99,10 +99,10 @@ Put [RustFS and `mc`](../README.md#tests) on PATH. The harness strips storage cr
 ```sh
 python3 tests/smoke/with-rustfs.py python3 tests/smoke/disk-scopes.py "$binary"
 python3 tests/smoke/with-rustfs.py python3 tests/smoke/disk-async.py "$binary" --previous "$old_binary" --outage 120 --clinic-source "$clinic/app"
-python3 tests/smoke/with-rustfs.py python3 tests/smoke/disk-clinic.py "$binary" "$clinic" "$deno_runner"
+python3 tests/smoke/with-rustfs.py python3 tests/smoke/disk-clinic.py "$binary" "$clinic" "$runner" "$preparer"
 ```
 
-The last test needs Playwright, Chromium and a matching development runner. These drills cover process death. Test physical power loss, exclusive volume attachment and loss of the machine with the selected provider before any live rollout.
+The last test needs Playwright, Chromium, and a runner and preparer from the same build. These drills cover process death. Test physical power loss, exclusive volume attachment and loss of the machine with the selected provider before any live rollout.
 
 ## Check the failure boundary
 

@@ -190,7 +190,6 @@ run tar -xf "${work}/src.tar" -C "$context"
 runner_bundle="${work}/functions-runner"
 run sh "${context}/scripts/build-functions-runner.sh" amd64 "$runner_bundle"
 runner_sha256=$(shasum -a 256 "${runner_bundle}/konae-functions-runner-wasm" | awk '{print $1}')
-deno_runner_sha256=$(shasum -a 256 "${runner_bundle}/konae-functions-runner-deno" | awk '{print $1}')
 preparer_sha256=$(shasum -a 256 "${runner_bundle}/konae-functions-prepare" | awk '{print $1}')
 
 if [ "$PUSH" -eq 1 ]; then
@@ -206,7 +205,6 @@ build() {
     --platform "$PLATFORM" \
     --build-context "functions-runner=${runner_bundle}" \
     --build-arg "FUNCTIONS_RUNNER_SHA256=${runner_sha256}" \
-    --build-arg "FUNCTIONS_DENO_RUNNER_SHA256=${deno_runner_sha256}" \
     --build-arg "FUNCTIONS_PREPARER_SHA256=${preparer_sha256}" \
     --file "${context}/${dockerfile}" \
     --tag "${image}:${version}" \

@@ -223,7 +223,7 @@ Read app/styles.css for the selected design and accent. Reuse .ui-page, .ui-titl
 
 ## Rules the Kernel checks
 
-A function exports \`handle(request, context)\` and returns a \`Response\`. Use \`await context.actions.call(name, input)\` for a query or mutation in its declared action allowlist. For HTTP Functions in an app without cron jobs, enable \`functions\` in \`konae.json\`. Authenticated functions need \`auth\`, and a nonempty action allowlist needs \`actions\`. The editor preview does not execute server functions. StarlingMonkey is the default production runner. Try \`konae dev\` or a published Deployment with its matching runner and preparer.
+A function exports \`handle(request, context)\` and returns a \`Response\`. Use \`await context.actions.call(name, input)\` for a query or mutation in its declared action allowlist. For HTTP Functions in an app without cron jobs, enable \`functions\` in \`konae.json\`. Authenticated functions need \`auth\`, and a nonempty action allowlist needs \`actions\`. The editor preview does not execute server functions. StarlingMonkey runs Functions. Try \`konae dev\` or a published Deployment with its matching runner and preparer.
 
 Declare cron jobs in \`app/crons.json\`, with \`version: 1\` and a \`crons\` map from each job ID to \`{ cron, function }\`. Use a five-field UTC expression. The target in \`app/functions.json\` needs \`access: "scheduled"\`. Omit its \`mount\` and \`methods\`. The declaration enables Functions and any Actions the target needs for this release. Read the changed source, run \`konae build\`, and use \`konae test schedule cron:<id>\` on \`konae dev\` to verify the Function with the configured runner.
 

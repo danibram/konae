@@ -163,9 +163,7 @@ fn command(root: &Path) -> Result<tokio::process::Command> {
         .kill_on_drop(true);
     for name in [
         "KONAE_FUNCTIONS_RUNNER",
-        "KONAE_FUNCTIONS_RUNNER_KIND",
         "KONAE_FUNCTIONS_PREPARER",
-        "KONAE_FUNCTIONS_CGROUP",
         "KONAE_FUNCTIONS_UID",
         "KONAE_FUNCTIONS_GID",
         "KONAE_FUNCTIONS_DEVELOPMENT",

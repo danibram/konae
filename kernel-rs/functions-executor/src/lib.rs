@@ -1,19 +1,18 @@
 pub mod budget;
-mod containment;
 pub mod protocol;
 mod resources;
-pub mod sandbox;
+#[cfg(target_os = "linux")]
+mod sandbox;
 mod supervisor;
 #[cfg(feature = "webcrypto")]
 pub mod webcrypto;
 
 pub use budget::{Budget, BudgetError, MutationOutcomeState};
-pub use containment::MemoryPolicy;
 pub use protocol::{Input, Output, WorkerLimits};
+#[cfg(target_os = "linux")]
+pub use sandbox::drop_privileges;
 use std::{sync::Arc, time::Instant};
-pub use supervisor::{
-    Worker, WorkerError, error_code, error_detail, validate_linux_worker_containment, validate_linux_worker_identity,
-};
+pub use supervisor::{Worker, WorkerError, WorkerPolicy, error_code, error_detail, validate_linux_worker_identity};
 
 pub struct RequestBodyChunk {
     pub bytes: Vec<u8>,
