@@ -6,6 +6,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.37.0] - 2027-01-02
+
 ### Added
 
 - A [retained Files destination](./docs/file-intake.md#record-a-file-saved-by-a-signed-in-function) can send an original to File intake without copying its bytes. A scheduled Function can compute a Markdown revision for the Kernel to publish.
@@ -15,6 +17,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Changed
 
+- The Kernel caches Server Action definitions up to 256 KiB within the same 1 MiB budget. It keeps separate search indexes when queries alternate between different sets of columns.
 - Publication checks for unregistered Files deliveries, pending retained Intake Functions and outstanding work for granted accounts. [Transfers and restores](./docs/file-intake.md#move-and-recover) check that the database matches the retained deliveries in the Files index.
 - A request to a [Function](./docs/functions.md) uses less CPU in the Kernel and in the worker. A reply travels in one frame with its body as raw bytes, and the start of a POST body travels with the request. The worker builds the URL and the headers of a request when the handler first reads them. Each request still gets a new instance.
 - A Kernel with open apps and no requests wakes less often. The timer that stops idle workers sleeps until the next worker expires, and a request that waits for a worker no longer wakes every 5 ms.
@@ -27,6 +30,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Fixed
 
+- A database restore now invalidates cached search results even when the restored snapshot has the same bytes and clearing the write-ahead log leaves the same sequence number.
 - A Function can keep `new URL(request.url).searchParams` and use it after reading a large POST body. StarlingMonkey could lose the parameters or return `500 handler_error` when it collected the temporary URL.
 - Large builds can reuse package files inside each guest through hard links. Keeping a second copy could exhaust the guest's memory and stop `konae build` with `ENOSPC`.
 - `konae build` accepts dependency ranges that combine versions with a release tag, such as `>=3.0.0 || insiders` in Tailwind CSS plugins.
