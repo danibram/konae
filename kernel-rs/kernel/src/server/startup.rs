@@ -136,6 +136,7 @@ pub async fn start_locked(
         mail::spawn_worker(queue, state.copies.clone(), state.clone());
     }
     crate::modules::start_durable_work(&state);
+    functions::background::spawn(&state);
     let app_closer = state.start_app_closer(idle);
     Ok(Running {
         #[cfg(unix)]

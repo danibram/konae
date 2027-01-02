@@ -644,6 +644,7 @@ async fn http_actor(
 #[derive(Clone, Copy)]
 pub(super) enum Trigger<'a> {
     Http,
+    Background(&'a super::background::Queue),
     Cron { id: &'a str, at: u64, manual: bool },
     Intake(&'a super::intake::IntakeEvent),
 }
@@ -692,7 +693,13 @@ pub(super) async fn invoke(
         .unwrap_or(state.execution_mode.is_test());
     let exporter = state.otlp.clone().filter(|_| trace_context.sampled);
     let trace = TraceBuffer::new_with_exporter(trace_context, started, runner_kind, exporter);
-    let budget = Budget::until(started + state.functions.deadline);
+    let timeout = match trigger {
+        Trigger::Background(_) | Trigger::Intake(_) => {
+            state.functions.processing.deadline(&observed.id, state.functions.deadline)
+        }
+        _ => state.functions.deadline,
+    };
+    let budget = Budget::until(started + timeout);
     let _cancel = Cancel(budget.clone());
     let deadline = tokio::time::Instant::from_std(budget.deadline());
     let preparation_timeout = || interrupted(&budget, "deadline_exceeded", started, &RunProgress::default());
@@ -745,6 +752,19 @@ pub(super) async fn invoke(
         return Ok(response);
     };
     let (name, function) = match trigger {
+        Trigger::Background(queue) => {
+            if observed.artifact_version != deployment.artifact_version || !queue.permitted(state, &deployment) {
+                return Ok(failure(409, "background.unavailable", "The background grant or release is unavailable."));
+            }
+            let Some((name, function)) = declaration(&deployment, request.uri().path()) else { return Err(request) };
+            if name != queue.function
+                || function.access != "authenticated"
+                || !function.methods.iter().any(|m| m == "POST")
+            {
+                return Err(request);
+            }
+            (name.to_owned(), function.clone())
+        }
         Trigger::Http => match declaration(&deployment, request.uri().path()) {
             Some((name, function)) => (name.to_owned(), function.clone()),
             None => return Err(request),
@@ -818,6 +838,7 @@ pub(super) async fn invoke(
                 let peer = crate::request_peer(&request);
                 http_actor(state, &deployment, &function, request.method(), request.headers(), peer).await?
             }
+            Trigger::Background(queue) => Some(queue.user.clone()),
             Trigger::Cron { .. } | Trigger::Intake(_) => None,
         };
         let declared_length = crate::server::header_text(request.headers(), &header::CONTENT_LENGTH)
@@ -842,7 +863,7 @@ pub(super) async fn invoke(
                 .map_err(|refused| crate::refusal_error(&refused))?;
         }
         let trigger_name = match trigger {
-            Trigger::Http => "http",
+            Trigger::Http | Trigger::Background(_) => "http",
             Trigger::Intake(_) => "intake",
             Trigger::Cron { .. } => "scheduled",
         };
@@ -900,7 +921,9 @@ pub(super) async fn invoke(
                 .map_err(|code| executor_failure(&code))?
         };
         let (body, body_pump) = match trigger {
-            Trigger::Http | Trigger::Intake(_) => open_ingress(request_body.unwrap(), &budget, declared_length),
+            Trigger::Http | Trigger::Background(_) | Trigger::Intake(_) => {
+                open_ingress(request_body.unwrap(), &budget, declared_length)
+            }
             Trigger::Cron { .. } => (IngressBody::channel(true).1, None),
         };
         let program = crate::actions::checked_program(&state.data_root, &deployment)

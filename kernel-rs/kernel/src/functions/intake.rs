@@ -14,6 +14,7 @@ use super::http::{ResponseCode, Trigger, invoke};
 #[derive(Clone)]
 pub(crate) struct IntakeEvent {
     pub job_id: String,
+    pub consumer_id: String,
     pub function: String,
     pub release_id: String,
     pub version_id: String,
@@ -46,14 +47,18 @@ impl IntakeEvent {
     }
 
     pub(super) fn content_type(&self) -> &'static str {
-        let extension = self.path.rsplit_once('.').map(|(_, extension)| extension).unwrap_or_default();
+        Self::path_content_type(&self.path)
+    }
+
+    fn path_content_type(path: &str) -> &'static str {
+        let extension = path.rsplit_once('.').map(|(_, extension)| extension).unwrap_or_default();
         match extension.to_ascii_lowercase().as_str() {
             "pdf" => "application/pdf",
             "png" => "image/png",
             "jpg" | "jpeg" => "image/jpeg",
             "tif" | "tiff" => "image/tiff",
             "webp" => "image/webp",
-            _ => "application/octet-stream",
+            ext => konae_processing::ocr::document_content_type(ext).unwrap_or("application/octet-stream"),
         }
     }
 
@@ -81,6 +86,7 @@ impl IntakeEvent {
 
 pub(crate) enum IntakeResult {
     Done(u16),
+    Computed(Bytes),
     Blocked(String),
     Uncertain(Option<u16>, String),
     NotStarted(String),
@@ -102,9 +108,11 @@ pub(crate) async fn run_intake(state: &AppState, app: &str, operation: Operation
             Ok(blob) => blob,
             Err(outcome) => return outcome,
         };
-        let index =
-            tokio::time::timeout(state.functions.deadline, EmailIndex::read_verified(blob, &event.version_id, digest))
-                .await;
+        let index = tokio::time::timeout(
+            state.functions.processing.deadline(app, state.functions.deadline),
+            EmailIndex::read_verified(blob, &event.version_id, digest),
+        )
+        .await;
         event.body = match index {
             Ok(Ok(index)) => {
                 let metadata = Bytes::from(index.json(event.accepted_at));
@@ -135,6 +143,12 @@ pub(crate) async fn run_intake(state: &AppState, app: &str, operation: Operation
     };
     let status = response.status();
     let code = response.extensions().get::<ResponseCode>().map(|code| code.0.as_str());
+    if event.source_id.starts_with("files:") && status.is_success() {
+        return match axum::body::to_bytes(response.into_body(), 512 * 1024).await {
+            Ok(bytes) => IntakeResult::Computed(bytes),
+            Err(_) => IntakeResult::Failed(Some(422), "Invalid derivative response.".into()),
+        };
+    }
     if status.as_u16() < 400 || code == Some(super::invocation::IDEMPOTENCY_REPLAY_CODE) {
         return IntakeResult::Done(status.as_u16());
     }
@@ -164,12 +178,15 @@ async fn open_accepted_blob(
     deployment: &Deployment,
     event: &IntakeEvent,
 ) -> Result<Blob, IntakeResult> {
-    tokio::time::timeout(state.functions.deadline, event.open_blob(state, deployment))
-        .await
-        .map_err(|_| {
-            IntakeResult::NotStarted("The Kernel could not open the accepted Intake blob before the deadline.".into())
-        })?
-        .map_err(|error| IntakeResult::NotStarted(format!("{error:#}")))
+    tokio::time::timeout(
+        state.functions.processing.deadline(&deployment.id, state.functions.deadline),
+        event.open_blob(state, deployment),
+    )
+    .await
+    .map_err(|_| {
+        IntakeResult::NotStarted("The Kernel could not open the accepted Intake blob before the deadline.".into())
+    })?
+    .map_err(|error| IntakeResult::NotStarted(format!("{error:#}")))
 }
 
 async fn intake_request(
@@ -211,4 +228,14 @@ async fn intake_request(
         .header("idempotency-key", format!("intake:{}", event.job_id))
         .body(body)
         .map_err(|error| IntakeResult::Failed(None, error.to_string()))
+}
+
+#[test]
+fn office_intake_uses_the_same_content_type_as_a_files_upload() {
+    assert_eq!(IntakeEvent::path_content_type("nas/invoice.CSV"), "text/csv");
+    assert_eq!(
+        IntakeEvent::path_content_type("nas/invoice.docx"),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    );
+    assert_eq!(IntakeEvent::path_content_type("nas/invoice.bin"), "application/octet-stream");
 }

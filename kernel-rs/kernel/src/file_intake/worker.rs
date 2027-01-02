@@ -49,6 +49,15 @@ pub(crate) fn spawn_worker(state: AppState) {
                 }
             }
         }
+        if !state.app_recovery.protects(crate::app_recovery::storage::INSTALLATION_ID) {
+            for id in crate::deployments::deployment_ids(&state).await {
+                if let Some(app) = crate::deployments::deployment_by_id(&state, &id).await
+                    && super::retained::enabled(&app)
+                {
+                    state.dispatcher.wake(resource, id);
+                }
+            }
+        }
         serve_serial_work(&state, resource, TimerOnWake::Keep, timers, async |state, app| {
             if !crate::deployments::deployment_exists(state, app).await {
                 return NextTurn::Disabled;
@@ -60,7 +69,7 @@ pub(crate) fn spawn_worker(state: AppState) {
                     return NextTurn::Retry;
                 }
             };
-            match run_one_held(state, app).await {
+            match drain_or_reconcile(state, app).await {
                 Ok(true) => NextTurn::Rescan,
                 Ok(false) if crate::maintenance::pause(&state.data_root, app).is_some() => NextTurn::Retry,
                 Ok(false) => match intake_deadline_held(state, app).await {
@@ -84,6 +93,13 @@ pub(crate) fn spawn_worker(state: AppState) {
     });
 }
 
+async fn drain_or_reconcile(state: &AppState, app: &str) -> Result<bool> {
+    if run_one_held(state, app).await? {
+        return Ok(true);
+    }
+    super::retained::reconcile(state, app).await
+}
+
 async fn recover_legacy_wakes(state: &AppState, timers: &mut AppTimers) -> Result<()> {
     let resource = WorkResource::FileIntake;
     let mut apps = crate::deployments::deployment_ids(state).await;
@@ -94,7 +110,8 @@ async fn recover_legacy_wakes(state: &AppState, timers: &mut AppTimers) -> Resul
             state.app_recovery.allow_store_change(id, "backfill File intake deadlines")?;
             reset_expired_action_leases(state, id).await?;
             let deadline = intake_deadline_held(state, id).await?;
-            app_wakes::record_backfill(state, resource, id, deadline).await?;
+            // The probe already persisted its result. A new upload can reserve a wake before the cursor advances.
+            app_wakes::advance_reconciled_backfill(state, resource, id).await?;
             if let Some(at) = deadline {
                 timers.schedule(id.clone(), app_wakes::instant(at));
             }
@@ -142,24 +159,63 @@ async fn reset_expired_action_leases(state: &AppState, app: &str) -> Result<()> 
 async fn intake_deadline_held(state: &AppState, app: &str) -> Result<Option<i64>> {
     let _operation = state.copies.operations.read().await;
     app_wakes::reconcile(state, WorkResource::FileIntake, app, async || {
+        let retained =
+            crate::deployments::deployment_by_id(state, app).await.as_ref().is_some_and(super::retained::enabled);
         let path = crate::layout::database(&state.data_root, app);
-        tokio::task::spawn_blocking(move || -> Result<Option<i64>> {
-            let Some(db) = crate::app_db::read_optional(&path)? else { return Ok(None) };
-            if !crate::exact_table_exists(&db, "__konae_intake_jobs")? {
-                return db.verified_read(None);
-            }
-            let due = db.query_row(
-                "SELECT MIN(CASE WHEN action='' AND state='leased' THEN 0
-                    ELSE MAX(next_attempt_at,COALESCE(leased_until+1,0)) END)
-                 FROM __konae_intake_jobs WHERE state IN ('pending','leased')",
-                [],
-                |row| row.get(0),
-            )?;
-            db.verified_read(due)
-        })
-        .await?
+        let index = retained.then(|| crate::layout::files(&state.data_root, app).join("index.json"));
+        tokio::task::spawn_blocking(move || intake_deadline(&path, index.as_deref())).await?
     })
     .await
+}
+
+fn intake_deadline(path: &std::path::Path, index: Option<&std::path::Path>) -> Result<Option<i64>> {
+    let db = crate::app_db::read_optional(path)?;
+    let mut due: Option<i64> = None;
+    if let Some(db) = &db
+        && crate::exact_table_exists(db, "__konae_intake_jobs")?
+    {
+        due = db.query_row(
+            "SELECT MIN(CASE WHEN action='' AND state='leased' THEN 0
+                ELSE MAX(next_attempt_at,COALESCE(leased_until+1,0)) END)
+             FROM __konae_intake_jobs WHERE state IN ('pending','leased')",
+            [],
+            |row| row.get(0),
+        )?;
+    }
+    if let Some(index) = index
+        && super::retained::needs_registration(db.as_deref(), index)?
+    {
+        let retry = crate::now_ms() as i64 + FIRST_RETRY_MS;
+        due = Some(due.map_or(retry, |at| at.min(retry)));
+    }
+    if let Some(db) = db {
+        db.verify_read()?;
+    }
+    Ok(due)
+}
+
+#[test]
+fn an_intent_saved_after_the_last_scan_keeps_a_deadline_and_blocks_transfer() {
+    let root = crate::tests::TempRoot::new("konae-intent-wake");
+    std::fs::create_dir_all(&root.0).unwrap();
+    let index = root.0.join("index.json");
+    let database = root.0.join("database.sqlite");
+    assert_eq!(intake_deadline(&database, Some(&index)).unwrap(), None);
+    let files = [serde_json::json!({"id":"original", "intakePlan":"pinned"})];
+    std::fs::write(&index, serde_json::to_vec(&files).unwrap()).unwrap();
+    assert!(intake_deadline(&database, Some(&index)).unwrap().is_some());
+    assert!(super::retained::check_transfer(Some(&database), &files).is_err());
+    let db = Connection::open(&database).unwrap();
+    super::accept::ensure_schema(&db).unwrap();
+    assert!(intake_deadline(&database, Some(&index)).unwrap().is_some());
+    db.execute(
+        "INSERT INTO __konae_intake_versions(id,source_id,source_version,path,sha256,size,created_at)
+        VALUES('original','files:nas',1,'a.pdf','hash',12,0)",
+        [],
+    )
+    .unwrap();
+    assert_eq!(intake_deadline(&database, Some(&index)).unwrap(), None);
+    super::retained::check_transfer(Some(&database), &files).unwrap();
 }
 
 #[cfg(test)]
@@ -175,7 +231,14 @@ async fn run_one_held(state: &AppState, app: &str) -> Result<bool> {
         return Ok(false);
     }
     if let Some(job) = claim_function(state, app).await? {
-        let result = crate::functions::intake::run_intake(state, app, operation.clone(), &job).await;
+        let result = if job.source_id.starts_with("files:") {
+            match super::derive::run(state, app, operation.clone(), &job).await {
+                Ok(()) => return Ok(true),
+                Err(result) => result,
+            }
+        } else {
+            crate::functions::intake::run_intake(state, app, operation.clone(), &job).await
+        };
         finish_function(state, app, job.job_id, result).await?;
         return Ok(true);
     }
@@ -219,6 +282,12 @@ pub(super) async fn claim_function(state: &AppState, app: &str) -> Result<Option
 fn claim_in_transaction(transaction: &rusqlite::Transaction<'_>) -> Result<Option<IntakeEvent>> {
     let now = crate::now_ms() as i64;
     transaction.execute(
+        "UPDATE __konae_intake_jobs SET state='pending',leased_until=NULL
+         WHERE action='' AND state='leased' AND attempts<3 AND version_id IN
+           (SELECT id FROM __konae_intake_versions WHERE source_id GLOB 'files:*')",
+        [],
+    )?;
+    transaction.execute(
         "UPDATE __konae_intake_function_jobs SET outcome='uncertain',reason='The Kernel stopped before recording the Function outcome.',finished_at=?1
          WHERE job_id IN (SELECT id FROM __konae_intake_jobs WHERE action='' AND state='leased')",
         [now],
@@ -228,7 +297,7 @@ fn claim_in_transaction(transaction: &rusqlite::Transaction<'_>) -> Result<Optio
         [],
     )?;
     let job = transaction.query_row(
-        "SELECT j.id,f.function_name,f.release_id,v.id,v.source_id,v.source_version,v.path,v.sha256,v.size,v.created_at,j.input
+        "SELECT j.id,f.function_name,f.release_id,v.id,v.source_id,v.source_version,v.path,v.sha256,v.size,v.created_at,j.input,j.consumer_id
          FROM __konae_intake_jobs j JOIN __konae_intake_function_jobs f ON f.job_id=j.id JOIN __konae_intake_versions v ON v.id=j.version_id
          WHERE j.id=(
            SELECT id FROM __konae_intake_jobs
@@ -239,6 +308,7 @@ fn claim_in_transaction(transaction: &rusqlite::Transaction<'_>) -> Result<Optio
         [now],
         |row| Ok(IntakeEvent {
             job_id: row.get(0)?,
+            consumer_id: row.get(11)?,
             function: row.get(1)?,
             release_id: row.get(2)?,
             version_id: row.get(3)?,
@@ -292,10 +362,26 @@ fn requeue_unstarted(transaction: &rusqlite::Transaction<'_>, job: &str, reason:
     Ok(true)
 }
 
+fn retry_computation(tx: &rusqlite::Transaction<'_>, job: &str, now: i64) -> Result<bool> {
+    Ok(tx.execute(
+        "UPDATE __konae_intake_jobs SET state='pending',leased_until=NULL,
+           next_attempt_at=?2+CASE attempts WHEN 1 THEN 1500 ELSE 5000 END
+         WHERE id=?1 AND action='' AND state='leased' AND attempts<3 AND version_id IN
+           (SELECT id FROM __konae_intake_versions WHERE source_id GLOB 'files:*')",
+        params![job, now],
+    )? == 1)
+}
+
 async fn finish_function(state: &AppState, app: &str, job: String, result: IntakeResult) -> Result<()> {
     let _write = crate::database_lock(state, app).await;
     write_intake(state, app, (), move |transaction| {
+        if matches!(&result, IntakeResult::Failed(None | Some(429 | 500..=599), _) | IntakeResult::Uncertain(_, _))
+            && retry_computation(transaction, &job, crate::now_ms() as i64)?
+        {
+            return Ok(());
+        }
         let (job_state, outcome, status, reason) = match result {
+            IntakeResult::Computed(_) => anyhow::bail!("Unexpected derivative result."),
             IntakeResult::NotStarted(reason) if requeue_unstarted(transaction, &job, &reason)? => return Ok(()),
             IntakeResult::NotStarted(reason) => ("failed", "failed", None, Some(reason)),
             IntakeResult::Done(status) => ("done", "done", Some(status), None),
@@ -495,4 +581,35 @@ pub(crate) fn pause_export(path: &std::path::Path) -> Result<()> {
 
 pub(crate) fn resume_import(path: &std::path::Path) -> Result<()> {
     pause_export(path)
+}
+
+#[test]
+fn retry_only_pure_files_jobs_with_a_bounded_delay() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let tx = db.transaction().unwrap();
+    super::accept::ensure_schema(&tx).unwrap();
+    tx.execute_batch(super::accept::FUNCTION_JOBS_SCHEMA).unwrap();
+    for (id, source) in [("photo", "files:inbox"), ("device", "ftps:scanner")] {
+        tx.execute("INSERT INTO __konae_intake_versions VALUES (?1,?2,1,'test.pdf','hash',12,0)", params![id, source])
+            .unwrap();
+        tx.execute("INSERT INTO __konae_intake_jobs VALUES (?1,?1,'consume','','{}','{}','leased',1,0,NULL,0)", [id])
+            .unwrap();
+        tx.execute(
+            "INSERT INTO __konae_intake_function_jobs(job_id,function_name,release_id) VALUES (?1,'read','release')",
+            [id],
+        )
+        .unwrap();
+    }
+    assert!(!retry_computation(&tx, "device", 100).unwrap());
+    assert!(retry_computation(&tx, "photo", 100).unwrap());
+    let due = || {
+        tx.query_row("SELECT next_attempt_at FROM __konae_intake_jobs WHERE id='photo'", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(due(), 1600);
+    tx.execute("UPDATE __konae_intake_jobs SET state='leased', attempts=2 WHERE id='photo'", []).unwrap();
+    assert!(retry_computation(&tx, "photo", 200).unwrap());
+    assert_eq!(due(), 5200);
+    tx.execute("UPDATE __konae_intake_jobs SET state='leased', attempts=3 WHERE id='photo'", []).unwrap();
+    assert!(!retry_computation(&tx, "photo", 300).unwrap());
 }

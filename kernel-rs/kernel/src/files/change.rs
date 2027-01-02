@@ -30,7 +30,7 @@ async fn change(state: &AppState, headers: &HeaderMap, id: &str, change: Change<
         return Err(not_found());
     }
     let mut index = super::index::WritableFileIndex::open(state, &deployment).await?;
-    let files = &mut index.files;
+    let files = index.entries_mut();
     let actor_id = actor.user_id.as_str();
     let position = files.iter().position(|file| file["id"].as_str() == Some(id)).ok_or_else(not_found)?;
     if !super::FileReader::AppUser(actor_id)
@@ -42,6 +42,9 @@ async fn change(state: &AppState, headers: &HeaderMap, id: &str, change: Change<
     }
     if file_owner(&files[position]) != Some(actor_id) {
         return Err(error(StatusCode::FORBIDDEN, NOT_UPLOADER));
+    }
+    if super::destinations::retained(&deployment, &files[position]) {
+        return Err(error(StatusCode::FORBIDDEN, "This file is retained. It cannot be deleted or change visibility."));
     }
     if files[position]["ownerOnly"] == true && matches!(&change, Change::Visibility(value) if *value != "private") {
         return Err(error(StatusCode::BAD_REQUEST, "This file is restricted to its owner."));

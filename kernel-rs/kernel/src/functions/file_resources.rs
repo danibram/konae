@@ -21,8 +21,35 @@ const MAX_FILE_OPEN_ATTEMPTS: u32 = 64;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ScanArgs {
-    id: String,
+    id: ScanTarget,
     language: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum ScanTarget {
+    Whole(String),
+    Pages { id: String, first: u32, last: u32 },
+}
+
+impl ScanTarget {
+    fn parts(&self) -> (&str, Option<konae_processing::ocr::PageRange>) {
+        match self {
+            Self::Whole(id) => (id, None),
+            Self::Pages { id, first, last } => {
+                (id, Some(konae_processing::ocr::PageRange { first: *first, last: *last }))
+            }
+        }
+    }
+
+    fn result(&self, text: Option<String>) -> Result<Value, String> {
+        match (self, text) {
+            (Self::Pages { .. }, Some(report)) => {
+                serde_json::from_str(&report).map_err(|_| "function.ocr-unavailable".into())
+            }
+            (_, value) => Ok(json!(value)),
+        }
+    }
 }
 
 pub(super) struct FileResources<'a> {
@@ -131,15 +158,17 @@ impl<'a> FileResources<'a> {
         self.resources.borrow().check_storage()?;
         let actor = self.post_actor()?;
         let args: ScanArgs = serde_json::from_value(args).map_err(|_| "function.input-invalid")?;
+        let (id, range) = args.id.parts();
         let text = self.wait_for_storage(crate::ocr::scan(
             self.state,
             self.deployment,
             actor,
-            &args.id,
+            id,
             args.language.as_deref(),
+            range,
             self.budget,
         ))??;
-        Ok(json!(text))
+        args.id.result(text)
     }
 
     pub(super) fn open_intake(&self, event: &super::intake::IntakeEvent, args: Value) -> Result<Value, String> {
@@ -175,13 +204,14 @@ impl<'a> FileResources<'a> {
     pub(super) fn scan_intake(&self, event: &super::intake::IntakeEvent, args: Value) -> Result<Value, String> {
         self.resources.borrow().check_storage()?;
         let args: ScanArgs = serde_json::from_value(args).map_err(|_| "function.input-invalid")?;
+        let (id, range) = args.id.parts();
         let text = self.wait_for_storage(async {
-            let Some(file) = self.intake_file(event, &args.id, u64::MAX).await? else {
+            let Some(file) = self.intake_file(event, id, u64::MAX).await? else {
                 return Ok(None);
             };
-            crate::ocr::scan_input(self.state, file, args.language.as_deref(), self.budget).await
+            crate::ocr::scan_input(self.state, file, args.language.as_deref(), range, self.budget).await
         })??;
-        Ok(json!(text))
+        args.id.result(text)
     }
 
     pub(super) fn render(&self, args: Value) -> Result<Value, String> {

@@ -1,0 +1,12 @@
+[workspace]
+
+[package]
+name = "konae-extract"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+anydoc = "=0.1.7"
+zip = { version = "8.6.0", default-features = false, features = ["deflate"] }

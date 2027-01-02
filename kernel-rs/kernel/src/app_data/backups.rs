@@ -179,18 +179,21 @@ impl<'a> BackupRestore<'a> {
         let backup_path = backup_dir(state, id).join(format!("{backup_id}.sqlite"));
         let live = database_path(state, id);
         let image = RestoreImage::stage(backup_path, live.with_extension("restore.sqlite"), record.size_bytes).await?;
-        create_backup_held(state, id, "Before restore").await?;
         let checked = image.0.clone();
-        let integrity = tokio::task::spawn_blocking(move || -> Result<String> {
+        let files = layout::files(&state.data_root, id);
+        tokio::task::spawn_blocking(move || {
             let check = Connection::open_with_flags(&checked, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            Ok(konae_backup::sqlite_files::integrity_check(&check)?)
+            let integrity = konae_backup::sqlite_files::integrity_check(&check)?;
+            anyhow::ensure!(integrity == "ok", "The backup failed SQLite's integrity check.");
+            drop(check);
+            crate::file_intake::retained::check_kept_files(&checked, &files)
         })
         .await??;
-        anyhow::ensure!(integrity == "ok", "The backup failed SQLite's integrity check.");
         if let Some(app) = &active {
             super::search::restore_projection(&image.0, app)
                 .context("Could not rebuild search indexes for the backup.")?;
         }
+        create_backup_held(state, id, "Before restore").await?;
         let _generation = state.copies.generations.read().await;
         replace_database_file(&image.0, &live)?;
         Ok(json!({"id":backup_id,"sizeBytes":record.size_bytes}))
@@ -234,6 +237,33 @@ mod tests {
         fs::write(backup_dir(&state, &id).join("damaged.json"), b"{\"id\":")?;
         let listed = list_backups(&state, &id).await?;
         assert_eq!(listed.iter().map(|backup| backup["id"].as_str()).collect::<Vec<_>>(), [Some(record.id.as_str())]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn restoring_old_sqlite_cannot_forget_retained_deliveries() -> Result<()> {
+        let root = TempRoot::new("konae-retained-restore");
+        let (state, id, record) = local_backup(&root, 1).await?;
+        let files = layout::files(&root, &id);
+        fs::create_dir_all(&files)?;
+        let live = database_path(&state, &id);
+        let db = Connection::open(&live)?;
+        db.execute_batch(include_str!("../file_intake/schema.sql"))?;
+        let mut index = Vec::new();
+        for digest in ["a", "b"] {
+            let version = Uuid::new_v4().to_string();
+            db.execute(
+                "INSERT INTO __konae_intake_versions VALUES(?1,'files:nas',1,'input.csv','hash',4,0)",
+                [&version],
+            )?;
+            index.push(json!({"id":version, "retained":true, "intakePlan":digest.repeat(64)}));
+        }
+        drop(db);
+        fs::write(files.join("index.json"), serde_json::to_vec(&index)?)?;
+        let error = restore_backup(&state, &id, &record.id).await.unwrap_err();
+        assert!(error.to_string().contains("retained deliveries"), "{error:#}");
+        assert_eq!(payload_bytes(&live)?, 1);
+        assert!(!live.with_extension("restore.sqlite").exists());
         Ok(())
     }
 

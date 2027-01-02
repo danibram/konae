@@ -274,14 +274,24 @@ fn validate_release_inner(
         }
     }
     let program = crate::action_shape::read(actions_source)?;
+    let mut pinned_files = json!({});
     if let Some(source) = destinations {
         crate::files::require_destination_modules(&candidate_modules)?;
-        crate::files::pin_destinations(&mut json!({}), Some(source), &program)?;
+        crate::files::pin_destinations(&mut pinned_files, Some(source), &program)?;
     }
     let search = search.with_enabled(crate::modules::is_on(&candidate_modules, "search"));
     search.check_actions(&program)?;
     if let Some(raw) = intake_source {
         let declaration = crate::file_intake::validate_declaration(raw)?;
+        for consumer in &declaration.consumers {
+            if let Some(id) = consumer.source.strip_prefix("files:") {
+                anyhow::ensure!(
+                    pinned_files[crate::files::MANIFEST_KEY]["destinations"][id]["retain"] == true,
+                    "File intake consumer {} requires a retained Files destination.",
+                    consumer.id
+                );
+            }
+        }
         crate::file_intake::validate_consumers(&declaration, &program)?;
         crate::file_intake::validate_function_consumers(&declaration, functions.as_ref(), ftps_declaration.as_ref())?;
     }

@@ -199,7 +199,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
       }
       if (program && intakeDeclaration) {
         try {
-          validateFileIntakeConsumers(intakeDeclaration, program.actions);
+          validateFileIntakeConsumers(intakeDeclaration, program.actions, fileDestinations);
           validateFileIntakeFunctions(intakeDeclaration, functionManifest, ftpsDeclaration);
         } catch (error) {
           errors.push({ stage: "actions", message: describe(error) });

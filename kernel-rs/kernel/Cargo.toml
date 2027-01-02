@@ -42,7 +42,7 @@ oxc_parser = "=0.67.0"
 oxc_span = "=0.67.0"
 oxc_syntax = "=0.67.0"
 serde = { workspace = true, features = ["rc"] }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 smtp-proto = "0.2.5"
 subtle = "2"

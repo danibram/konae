@@ -44,9 +44,15 @@ fn index_version(_: &std::fs::Metadata) -> Option<IndexVersion> {
     None
 }
 
+#[derive(Clone)]
+enum CachedRow {
+    Metadata(Value),
+    Location { start: u64, len: usize },
+}
+
 struct CachedIndex {
     version: IndexVersion,
-    files: HashMap<String, Value>,
+    files: HashMap<String, CachedRow>,
     bytes: usize,
     #[cfg(test)]
     hits: std::cell::Cell<usize>,
@@ -75,7 +81,7 @@ fn cache() -> std::sync::MutexGuard<'static, IndexCache> {
     CACHE.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn cached_file(path: &Path, version: IndexVersion, id: &str) -> Option<Option<Value>> {
+fn cached_file(path: &Path, version: IndexVersion, id: &str) -> Option<Option<CachedRow>> {
     let mut cache = cache();
     let position = cache.entries.iter().position(|(key, entry)| key == path && entry.version == version)?;
     let (key, entry) = cache.entries.remove(position)?;
@@ -86,7 +92,7 @@ fn cached_file(path: &Path, version: IndexVersion, id: &str) -> Option<Option<Va
     Some(result)
 }
 
-fn cache_index(path: &Path, version: IndexVersion, files: HashMap<String, Value>, bytes: usize) {
+fn cache_index(path: &Path, version: IndexVersion, files: HashMap<String, CachedRow>, bytes: usize) {
     let mut cache = cache();
     cache.retain(|entry| entry != path);
     cache.bytes = cache.bytes.saturating_add(bytes);
@@ -149,7 +155,21 @@ async fn list_visible_files(
     let mut files = super::destinations::filter_readable(state, &deployment, actor_id, candidates)
         .await
         .map_err(|failure| super::permissions_unavailable(&failure))?;
+    crate::file_intake::retained::owner_status(state, &deployment, actor_id, &mut files)
+        .await
+        .map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE, "Cannot read file processing status."))?;
+    let mut originals = HashMap::new();
     for file in &mut files {
+        if actor_id.is_some()
+            && file["ownerId"].as_str() == actor_id
+            && super::destinations::retained(&deployment, file)
+            && let Some(digest) = file["sha256"].as_str().filter(|s| s.len() == 64)
+        {
+            let first = originals.entry(digest.to_owned()).or_insert_with(|| file["id"].clone());
+            if file["id"] != *first {
+                file["duplicateOf"] = first.clone();
+            }
+        }
         super::policy::redact_file_view(&deployment, file, actor_id);
     }
     let mut response = json!({});
@@ -218,6 +238,9 @@ pub async fn owner_files(
         let mut view = json!({
             "id": file["id"], "name": file["name"], "size": file["size"], "contentType": file["type"], "createdAt": file["createdAt"],
             "uploadedBy": owner, "uploadedByEmail": owner.and_then(|id| emails.get(id)) });
+        if super::destinations::retained(deployment, file) {
+            view["retained"] = json!(true);
+        }
         view.as_object_mut().unwrap().extend(readers.as_object().unwrap().clone());
         view
     }).collect::<Vec<_>>();
@@ -242,25 +265,66 @@ pub(super) async fn find_file_metadata(state: &AppState, deployment: &str, id: &
         return Ok(None);
     };
     let version = file.metadata().await.ok().and_then(|metadata| index_version(&metadata));
-    if let Some(version) = version
-        && let Some(file) = cached_file(&path, version, id)
-    {
-        return Ok(file);
+    if let Some(version) = version {
+        match cached_file(&path, version, id) {
+            Some(None) => return Ok(None),
+            Some(Some(CachedRow::Metadata(row))) => return Ok(Some(row)),
+            Some(Some(CachedRow::Location { start, len })) => {
+                use tokio::io::{AsyncReadExt, AsyncSeekExt};
+                file.seek(std::io::SeekFrom::Start(start)).await?;
+                let mut bytes = vec![0; len];
+                file.read_exact(&mut bytes).await?;
+                let row: Value = serde_json::from_slice(&bytes)?;
+                anyhow::ensure!(row["id"].as_str() == Some(id), "File index changed during lookup");
+                return Ok(Some(row));
+            }
+            None => {}
+        }
     }
     let mut bytes = Vec::new();
     tokio::io::AsyncReadExt::read_to_end(&mut file, &mut bytes).await?;
+    if let Some(version) = version.filter(|_| bytes.len() > INDEX_CACHE_BYTES) {
+        return index_locations(&path, version, &bytes, id);
+    }
     let rows = serde_json::from_slice::<Vec<Value>>(&bytes)?;
-    let Some(version) = version.filter(|_| bytes.len() <= INDEX_CACHE_BYTES) else {
+    let Some(version) = version else {
         return Ok(rows.into_iter().find(|row| row["id"].as_str() == Some(id)));
     };
     let mut files = HashMap::with_capacity(rows.len());
     for row in rows {
         if let Some(row_id) = row["id"].as_str() {
-            files.entry(row_id.to_owned()).or_insert(row);
+            files.entry(row_id.to_owned()).or_insert(CachedRow::Metadata(row));
         }
     }
-    let found = files.get(id).cloned();
+    let found = match files.get(id) {
+        Some(CachedRow::Metadata(row)) => Some(row.clone()),
+        _ => None,
+    };
     cache_index(&path, version, files, bytes.len());
+    Ok(found)
+}
+
+fn index_locations(path: &Path, version: IndexVersion, bytes: &[u8], id: &str) -> anyhow::Result<Option<Value>> {
+    let rows: Vec<&serde_json::value::RawValue> = serde_json::from_slice(bytes)?;
+    let mut files = HashMap::with_capacity(rows.len());
+    let mut cost = files.capacity() * std::mem::size_of::<(String, CachedRow)>();
+    let mut found = None;
+    for raw in rows {
+        let text = raw.get();
+        let row: Value = serde_json::from_str(text)?;
+        if let Some(key) = row["id"].as_str() {
+            if found.is_none() && key == id {
+                found = Some(row.clone());
+            }
+            cost += key.len();
+            // RawValue borrows its exact JSON spelling from the open file's byte buffer.
+            let start = text.as_ptr() as usize - bytes.as_ptr() as usize;
+            files.entry(key.to_owned()).or_insert(CachedRow::Location { start: start as u64, len: text.len() });
+        }
+    }
+    if cost <= INDEX_CACHE_BYTES {
+        cache_index(path, version, files, cost);
+    }
     Ok(found)
 }
 
@@ -270,19 +334,26 @@ fn cached_hits(path: &Path) -> usize {
 }
 
 pub(super) async fn read_file_index(directory: &Path) -> Result<Vec<Value>, Response> {
-    match tokio::fs::read(directory.join("index.json")).await {
-        Ok(bytes) => serde_json::from_slice::<Vec<Value>>(&bytes)
-            .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "File index is invalid.")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string())),
-    }
+    Ok(read_snapshot(directory).await?.0)
+}
+
+async fn read_snapshot(directory: &Path) -> Result<(Vec<Value>, Vec<u8>), Response> {
+    let bytes = match tokio::fs::read(directory.join("index.json")).await {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => b"[]".to_vec(),
+        Err(e) => return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string())),
+    };
+    let files = serde_json::from_slice::<Vec<Value>>(&bytes)
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "File index is invalid."))?;
+    Ok((files, bytes))
 }
 
 pub(super) struct WritableFileIndex<'a> {
     state: &'a AppState,
     app: &'a str,
     directory: PathBuf,
-    pub(super) files: Vec<Value>,
+    files: Vec<Value>,
+    snapshot: Option<Vec<u8>>,
     _guard: NamedLockGuard,
 }
 
@@ -302,12 +373,23 @@ impl<'a> WritableFileIndex<'a> {
             .await
             .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
         let directory = crate::layout::files(&state.data_root, app);
-        let files = read_file_index(&directory).await?;
-        Ok(Self { state, app, directory, files, _guard: guard })
+        let (files, bytes) = read_snapshot(&directory).await?;
+        Ok(Self { state, app, directory, files, snapshot: Some(bytes), _guard: guard })
+    }
+
+    pub(super) fn entries(&self) -> &[Value] {
+        &self.files
+    }
+
+    pub(super) fn entries_mut(&mut self) -> &mut Vec<Value> {
+        self.snapshot = None;
+        &mut self.files
     }
 
     pub(super) async fn check_room(&self, size: u64) -> Result<(), Response> {
-        check_file_room(self.state, self.app, &self.files, size).await.map_err(FileRoomError::into_response)
+        check_file_room_with_snapshot(self.state, self.app, &self.files, size, self.snapshot.as_deref())
+            .await
+            .map_err(FileRoomError::into_response)
     }
 
     pub(super) async fn sync(&self) -> Result<(), Response> {
@@ -320,12 +402,37 @@ impl<'a> WritableFileIndex<'a> {
     }
 
     pub(super) async fn publish(self) -> Result<(), Response> {
-        self.publish_upload(None).await
+        self.write_index(None, None).await
     }
 
-    pub(super) async fn publish_upload(self, staged: Option<(&str, &Path)>) -> Result<(), Response> {
-        let index = serde_json::to_vec_pretty(&self.files)
-            .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
+    pub(super) async fn prepend(self, file: Value, staged: Option<(&str, &Path)>) -> Result<(), Response> {
+        self.write_index(Some(file), staged).await
+    }
+
+    async fn write_index(mut self, new: Option<Value>, staged: Option<(&str, &Path)>) -> Result<(), Response> {
+        let invalid = |e: serde_json::Error| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+        let index = match (new, self.snapshot.take()) {
+            (Some(file), Some(bytes))
+                if !self.files.is_empty() && bytes.starts_with(b"[") && bytes.len() <= INDEX_CACHE_BYTES =>
+            {
+                // The lock still covers the validated array. Reuse its tail only for a pure insertion.
+                let mut out = Vec::with_capacity(bytes.len() + 8192);
+                out.push(b'[');
+                serde_json::to_writer(&mut out, &file).map_err(invalid)?;
+                out.push(b',');
+                out.extend_from_slice(&bytes[1..]);
+                out
+            }
+            (new, _) => {
+                if let Some(file) = new {
+                    self.files.insert(0, file);
+                }
+                serde_json::to_vec(&self.files).map_err(invalid)?
+            }
+        };
+        if index.len() > 32 * 1024 * 1024 {
+            return Err(error(StatusCode::PAYLOAD_TOO_LARGE, "The file index has reached its export limit."));
+        }
         write_atomic(&self.directory.join("index.json"), &index)
             .await
             .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
@@ -353,7 +460,7 @@ pub(crate) async fn apply_placement_folders(
         .await
         .map_err(|response| anyhow::anyhow!("Opening the Files index returned HTTP {}.", response.status()))?;
     let mut changed = 0;
-    for file in &mut index.files {
+    for file in index.entries_mut() {
         let Some(path) = file["id"].as_str().and_then(|id| paths.get(id)) else {
             continue;
         };
@@ -376,14 +483,15 @@ pub(crate) async fn apply_placement_folders(
 pub(super) enum FileRoomError {
     Inventory(String),
     Quota(String),
-    Count,
+    Count(usize),
 }
 
 impl std::fmt::Display for FileRoomError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::Inventory(message) | Self::Quota(message) => message,
-            Self::Count => TOO_MANY_FILES,
+            Self::Count(MAX_FILES) => TOO_MANY_FILES,
+            Self::Count(count) => return write!(formatter, "This deployment has reached its limit of {count} files."),
         })
     }
 }
@@ -394,7 +502,7 @@ impl FileRoomError {
     fn into_response(self) -> Response {
         let status = match self {
             Self::Inventory(_) => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::Quota(_) | Self::Count => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::Quota(_) | Self::Count(_) => StatusCode::PAYLOAD_TOO_LARGE,
         };
         error(status, &self.to_string())
     }
@@ -406,6 +514,16 @@ pub(super) async fn check_file_room(
     files: &[Value],
     size: u64,
 ) -> Result<(), FileRoomError> {
+    check_file_room_with_snapshot(state, app, files, size, None).await
+}
+
+async fn check_file_room_with_snapshot(
+    state: &AppState,
+    app: &str,
+    files: &[Value],
+    size: u64,
+    snapshot: Option<&[u8]>,
+) -> Result<(), FileRoomError> {
     let root = state.data_root.clone();
     let app = app.to_owned();
     let used = tokio::task::spawn_blocking(move || crate::modules::blob_bytes(&root, &app))
@@ -415,8 +533,16 @@ pub(super) async fn check_file_room(
     if used.saturating_add(size) > state.files.limits.quota_bytes {
         return Err(FileRoomError::Quota(state.files.limits.quota_reached()));
     }
-    if files.len() >= MAX_FILES {
-        return Err(FileRoomError::Count);
+    // Reserve room for one bounded metadata entry before storing its blob.
+    if files.len() >= MAX_FILES
+        && snapshot.is_none_or(|b| b.len() > 32 * 1024 * 1024 - 8192)
+        && serde_json::to_vec(files).map_err(|e| FileRoomError::Inventory(e.to_string()))?.len()
+            > 32 * 1024 * 1024 - 8192
+    {
+        return Err(FileRoomError::Quota("The file index has reached its export limit.".into()));
+    }
+    if files.len() >= state.files.limits.max_count {
+        return Err(FileRoomError::Count(state.files.limits.max_count));
     }
     Ok(())
 }
@@ -605,6 +731,120 @@ mod tests {
         assert!(file_readable(&deployment, &replaced, Some("bobby")));
         invalidate_file_index(&directory);
         let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn large_catalog_reads_offsets_from_the_same_file_version() -> anyhow::Result<()> {
+        let root = crate::tests::TempRoot::new("konae-large-catalog");
+        let state = AppState::for_test(&root);
+        let directory = crate::layout::files(&root, "app");
+        tokio::fs::create_dir_all(&directory).await?;
+        let path = directory.join("index.json");
+        let a = Uuid::new_v4().to_string();
+        let b = Uuid::new_v4().to_string();
+        let mut contents = vec![b' '; INDEX_CACHE_BYTES];
+        contents.extend(serde_json::to_vec_pretty(&json!([
+            {"id": a, "name": "índice"}, {"id": b, "name": "first"}, {"id": b, "name": "second"}
+        ]))?);
+        tokio::fs::write(&path, contents).await?;
+        assert_eq!(find_file_metadata(&state, "app", &a).await?.unwrap()["name"], "índice");
+        assert_eq!(find_file_metadata(&state, "app", &b).await?.unwrap()["name"], "first");
+        assert!(find_file_metadata(&state, "app", &Uuid::new_v4().to_string()).await?.is_none());
+        assert_eq!(cached_hits(&path), 2);
+        let next = directory.join("replacement");
+        tokio::fs::write(&next, json!([{"id": b, "name": "updated"}]).to_string()).await?;
+        tokio::fs::rename(next, path).await?;
+        assert_eq!(find_file_metadata(&state, "app", &b).await?.unwrap()["name"], "updated");
+        invalidate_file_index(&directory);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn insertion_keeps_the_validated_tail_until_an_entry_changes() -> anyhow::Result<()> {
+        let root = crate::tests::TempRoot::new("konae-index-prepend");
+        let (state, _) = crate::tests::login_test_state(&root, "private").await;
+        let deployment = state.deployments.read().await.values().next().cloned().unwrap();
+        let directory = crate::layout::files(&root, &deployment.id);
+        tokio::fs::create_dir_all(&directory).await?;
+        for bytes in ["[]", " [ ] ", "[ { \"id\": \"old\" } ]", " [ {\"id\":\"old\"} ] "] {
+            tokio::fs::write(directory.join("index.json"), bytes).await?;
+            let mut expected: Vec<Value> = serde_json::from_str(bytes)?;
+            let first = json!({"id":"first", "name":"línea\n[]"});
+            expected.insert(0, first.clone());
+            let catalog = WritableFileIndex::open(&state, &deployment).await.unwrap();
+            catalog.prepend(first, None).await.unwrap();
+            assert_eq!(read_file_index(&directory).await.unwrap(), expected);
+            let mut catalog = WritableFileIndex::open(&state, &deployment).await.unwrap();
+            catalog.entries_mut()[0]["name"] = json!("edited");
+            catalog.prepend(json!({"id":"next"}), None).await.unwrap();
+            assert_eq!(read_file_index(&directory).await.unwrap()[1]["name"], "edited");
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "manual Files catalog benchmark, run with --release and --nocapture"]
+    async fn bench_retained_catalog_at_capacity() {
+        let root = crate::tests::TempRoot::new("konae-retained-bench");
+        let (state, _) = crate::tests::login_test_state(&root, "private").await;
+        let deployment = state.deployments.read().await.values().next().cloned().unwrap();
+        let directory = crate::layout::files(&root, &deployment.id);
+        tokio::fs::create_dir_all(&directory).await.unwrap();
+        let path = directory.join("index.json");
+        let owner = Uuid::new_v4().to_string();
+        let row = |number: usize| {
+            let ticket = format!("u-{:064x}", number);
+            json!({
+                "id": Uuid::new_v4().to_string(), "ownerId": owner, "ownerOnly": true,
+                "visibility": "private", "retained": true, "createdAt": 1750000000000u64 + number as u64,
+                "name": format!("{}.md", Uuid::new_v4()), "type":"text/markdown", "size":4096,
+                "folder":format!("archive/{owner}/{ticket}"), "sha256":format!("{number:064x}"),
+                "fileDestination":{"id":"vault","input":{"owner":owner,"ticket":ticket}},
+                "saveKey":format!("{number:064x}"), "saveFingerprint":format!("{number:064x}")
+            })
+        };
+        for size in [1000, 10000, 20000] {
+            let rows = (0..size).map(row).collect::<Vec<_>>();
+            let id = rows.last().unwrap()["id"].as_str().unwrap().to_owned();
+            let bytes = serde_json::to_vec(&rows).unwrap();
+            assert!(bytes.len() <= 32 * 1024 * 1024);
+            tokio::fs::write(&path, &bytes).await.unwrap();
+            invalidate_file_index(&directory);
+            drop(rows);
+            let mut timings = [vec![], vec![], vec![], vec![], vec![]];
+            for index in 0..30 {
+                let started = Instant::now();
+                let mut catalog = WritableFileIndex::open(&state, &deployment).await.unwrap();
+                assert_eq!(catalog.files.len(), size);
+                timings[0].push(started.elapsed().as_micros());
+                catalog.entries_mut()[index] = row(index);
+                let started = Instant::now();
+                catalog.publish().await.unwrap();
+                timings[1].push(started.elapsed().as_micros());
+                for slot in &mut timings[2..4] {
+                    let started = Instant::now();
+                    let entry = find_file_metadata(&state, &deployment.id, &id).await.unwrap().unwrap();
+                    assert_eq!(entry["id"], id);
+                    slot.push(started.elapsed().as_micros());
+                }
+            }
+            let almost_full: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+            let shorter = serde_json::to_vec(&almost_full[1..]).unwrap();
+            for index in 0..30 {
+                tokio::fs::write(&path, &shorter).await.unwrap();
+                let catalog = WritableFileIndex::open(&state, &deployment).await.unwrap();
+                let started = Instant::now();
+                catalog.prepend(row(index), None).await.unwrap();
+                timings[4].push(started.elapsed().as_micros());
+            }
+            for (name, mut samples) in ["open", "publish", "cold", "hot", "prepend"].into_iter().zip(timings) {
+                samples.sort_unstable();
+                eprintln!("rows={size} bytes={} {name} p50_us={} p95_us={}", bytes.len(), samples[14], samples[28]);
+            }
+        }
+        invalidate_file_index(&directory);
     }
 
     #[cfg(unix)]

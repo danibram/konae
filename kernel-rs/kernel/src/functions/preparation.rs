@@ -307,7 +307,11 @@ async fn check_ocr_adapter(state: &crate::AppState, artifact: &ServerArtifact) -
         .any(|function| function.operations.iter().any(|operation| operation == OCR_SCAN));
     if requires_ocr {
         state.ocr.check().await.map_err(|error| {
-            anyhow::anyhow!("The configured OCR adapter could not confirm {} ({error:?}).", Scan::ID)
+            anyhow::anyhow!(
+                "The configured OCR adapter could not confirm {} and {} ({error:?}).",
+                Scan::ID,
+                konae_processing::sidecar::PAGES_ID
+            )
         })?;
     }
     Ok(())

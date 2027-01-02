@@ -24,6 +24,15 @@ const LISTING_TIME: Duration = Duration::from_secs(10);
 struct Destination {
     upload: String,
     read: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    retain: bool,
+}
+
+pub(super) fn retained(deployment: &Deployment, file: &Value) -> bool {
+    file["retained"] == true
+        || file[FILE_DESTINATION]["id"]
+            .as_str()
+            .is_some_and(|id| deployment.manifest[MANIFEST_KEY]["destinations"][id]["retain"] == true)
 }
 
 type Destinations = BTreeMap<String, Destination>;

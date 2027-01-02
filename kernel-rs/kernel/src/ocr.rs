@@ -6,7 +6,7 @@ use std::{
 use konae_functions_executor::{Budget, protocol::BODY_CHUNK_BYTES};
 use konae_processing::{
     Adapter, ProcessingError,
-    ocr::{LocalOcr, MAX_INPUT_BYTES, Scan, ScanInput, default_language},
+    ocr::{LocalOcr, MAX_INPUT_BYTES, PageRange, Scan, ScanInput, default_language},
     sidecar::UnixOcr,
 };
 
@@ -36,6 +36,7 @@ pub(crate) async fn scan(
     actor: &str,
     id: &str,
     language: Option<&str>,
+    range: Option<PageRange>,
     budget: &Budget,
 ) -> Result<Option<String>, String> {
     let files = FileReads::open(state, deployment).map_err(|error| error.code)?;
@@ -46,13 +47,14 @@ pub(crate) async fn scan(
     else {
         return Ok(None);
     };
-    scan_input(state, file, language, budget).await
+    scan_input(state, file, language, range, budget).await
 }
 
 pub(crate) async fn scan_input(
     state: &AppState,
     file: OpenFile,
     language: Option<&str>,
+    range: Option<PageRange>,
     budget: &Budget,
 ) -> Result<Option<String>, String> {
     let size = file.size;
@@ -65,7 +67,8 @@ pub(crate) async fn scan_input(
         let (bytes, done) = file.read_chunk(BODY_CHUNK_BYTES).await?;
         Ok(Some((axum::body::Bytes::from(bytes), (!done).then_some(file))))
     });
-    let input = ScanInput { body: Box::pin(tokio_util::io::StreamReader::new(stream)), size, content_type, language };
+    let input =
+        ScanInput { range, body: Box::pin(tokio_util::io::StreamReader::new(stream)), size, content_type, language };
     budget.check().map_err(|error| error.code())?;
     state.ocr.execute(input, tokio::time::Instant::from_std(budget.deadline())).await.map(Some).map_err(|error| {
         match error {
@@ -102,7 +105,7 @@ mod tests {
         let index = json!([{"id":id, "name":"scan.pdf", "size":size, "ownerId":"owner", "type":"application/pdf"}]);
         tokio::fs::write(directory.join("index.json"), index.to_string()).await.unwrap();
         let budget = Budget::new(std::time::Duration::from_secs(5));
-        let http = scan(&state, &deployment, "owner", &id, None, &budget).await;
+        let http = scan(&state, &deployment, "owner", &id, None, None, &budget).await;
         let file = OpenFile::from_blob(
             id,
             "scan.pdf".into(),
@@ -110,7 +113,7 @@ mod tests {
             None,
             crate::file_store::Blob { length: size, reader: Box::pin(tokio::io::empty()) },
         );
-        let intake = scan_input(&state, file, None, &budget).await;
+        let intake = scan_input(&state, file, None, None, &budget).await;
         assert_eq!(http.unwrap_err(), "function.ocr-limit");
         assert_eq!(intake.unwrap_err(), "function.ocr-limit");
     }
@@ -153,9 +156,9 @@ mod tests {
         let id = saved["result"]["id"].as_str().unwrap();
         let budget = Budget::new(std::time::Duration::from_secs(10));
         assert_eq!(
-            scan(&state, &deployment, &owner, id, None, &budget).await.unwrap(),
+            scan(&state, &deployment, &owner, id, None, None, &budget).await.unwrap(),
             Some("The trail is open.".into())
         );
-        assert_eq!(scan(&state, &deployment, &other, id, None, &budget).await.unwrap(), None);
+        assert_eq!(scan(&state, &deployment, &other, id, None, None, &budget).await.unwrap(), None);
     }
 }

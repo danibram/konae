@@ -54,6 +54,20 @@ Upload a small image with a word you can recognize and check that it appears in 
 
 With no language argument, the scan uses the installation default, usually `eng`. To read Spanish and English in the same file, pass `{ language: "spa+eng" }` when both models are installed.
 
+## Read a page range
+
+Use the same grant, actor and file ID. Pass a range to get a versioned report. The string overload still returns plain text.
+
+```ts
+const report = await ctx.ocr.scan({ id: fileId, first: 70, last: 71 }, { language: "spa+eng" });
+if (!report) return new Response(null, { status: 404 });
+return Response.json(report);
+```
+
+A version 1 report includes `total` and `pages`. Each page has a one-based `page`, a `method` of `native` or `ocr`, a `status` of `ok` or `empty`, and `text`. A failed range raises an error. Save the last confirmed page before moving on. Each inclusive range covers at most 32 pages. The final range stops at the last page. A starting page outside the document fails. PDF input can contain up to 1,000 pages. The report must fit in 512 KiB, including JSON. Use a smaller range for dense pages.
+
+For DOCX, PPTX, XLSX, ODT, ODS, ODP, EPUB, RTF and CSV, use the standard MIME type and the range overload. Page 1 contains the native Markdown. The following pages correspond to embedded images in extraction order. A scan of page 2 repeats the OCR of the first image. Unsupported embedded image formats fail the operation. The installation needs `konae-extract` on PATH or an absolute path in `KONAE_EXTRACT_BIN`. Build the helper with `cargo build --locked --release --manifest-path kernel-rs/processing/office/Cargo.toml`. Use the OCR sidecar with networking disabled when processing untrusted files.
+
 ## Scan files from a device or mailbox
 
 For a file version from a device or an IMAP mailbox, use a [File intake Function](../file-intake.md#process-a-version-with-a-function) and pass its `versionId` to `ctx.ocr.scan`. For an [email event](../file-intake.md#declare-the-email-trigger-in-the-app), pass an ID from `email.attachments`. The grant limits each scan to the file or attachments of the current event. Complete OCR before the first Server Action. See [what each await guarantees](../functions.md#what-each-await-guarantees) before you combine scanning, file writes, and row updates.

@@ -71,7 +71,56 @@ impl Operation for Scan {
     type Error = Error;
 }
 
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PageRange {
+    pub first: u32,
+    pub last: u32,
+}
+
+impl PageRange {
+    fn bounds(self, total: u32) -> Result<std::ops::RangeInclusive<u32>, Error> {
+        if self.first == 0 || self.first > total || self.last < self.first {
+            return Err(Error::Invalid);
+        }
+        if self.last - self.first >= MAX_PAGES || total > 1000 {
+            return Err(Error::Limit);
+        }
+        Ok(self.first..=self.last.min(total))
+    }
+}
+
+fn page_record(page: u32, method: &str, text: &str) -> serde_json::Value {
+    serde_json::json!({"page":page,"method":method,"text":text,
+        "status":if text.is_empty() {"empty"} else {"ok"}})
+}
+
+fn page_report(total: u32, records: Vec<serde_json::Value>) -> Result<String, Error> {
+    let report = serde_json::json!({"version":1,"total":total,"pages":records}).to_string();
+    if report.len() > MAX_TEXT_BYTES {
+        return Err(Error::Limit);
+    }
+    Ok(report)
+}
+
+const DOCUMENT_FORMATS: &[(&str, &str)] = &[
+    ("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+    ("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+    ("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+    ("odt", "application/vnd.oasis.opendocument.text"),
+    ("ods", "application/vnd.oasis.opendocument.spreadsheet"),
+    ("odp", "application/vnd.oasis.opendocument.presentation"),
+    ("epub", "application/epub+zip"),
+    ("rtf", "application/rtf"),
+    ("csv", "text/csv"),
+];
+
+pub fn document_content_type(extension: &str) -> Option<&'static str> {
+    DOCUMENT_FORMATS.iter().find(|(ext, _)| extension.eq_ignore_ascii_case(ext)).map(|(_, mime)| *mime)
+}
+
 pub struct ScanInput {
+    pub range: Option<PageRange>,
     pub body: Pin<Box<dyn AsyncRead + Send>>,
     pub size: u64,
     pub content_type: String,
@@ -91,12 +140,18 @@ impl ScanInput {
         {
             return Err(Error::Invalid);
         }
+        if let Some(range) = self.range {
+            range.bounds(if self.content_type.starts_with("image/") { 1 } else { 1000 })?;
+        }
         match self.content_type.as_str() {
             "application/pdf" => Ok("pdf"),
             "image/png" => Ok("png"),
             "image/jpeg" => Ok("jpg"),
             "image/tiff" => Ok("tiff"),
             "image/webp" => Ok("webp"),
+            mime if self.range.is_some() => {
+                DOCUMENT_FORMATS.iter().find(|(_, value)| *value == mime).map(|(ext, _)| *ext).ok_or(Error::Invalid)
+            }
             _ => Err(Error::Invalid),
         }
     }
@@ -126,9 +181,15 @@ impl LocalOcr {
         output.flush().await.map_err(|_| Error::Unavailable)?;
         drop(output);
         if extension == "pdf" {
-            pdf_text(scratch.path(), &source, &input.language, deadline).await
+            pdf_text(scratch.path(), &source, &input.language, input.range, deadline).await
+        } else if !input.content_type.starts_with("image/") {
+            office_pages(scratch.path(), &source, &input.language, input.range.ok_or(Error::Invalid)?, deadline).await
         } else {
-            image_text(scratch.path(), &source, &input.language, deadline).await
+            let text = image_text(scratch.path(), &source, &input.language, deadline).await?;
+            match input.range {
+                Some(_) => page_report(1, vec![page_record(1, "ocr", &text)]),
+                None => Ok(text),
+            }
         }
     }
 }
@@ -139,7 +200,51 @@ impl Adapter<Scan> for LocalOcr {
     }
 }
 
-async fn pdf_text(directory: &Path, input: &Path, language: &str, deadline: Instant) -> Result<String, Error> {
+async fn office_pages(
+    directory: &Path,
+    input: &Path,
+    language: &str,
+    requested: PageRange,
+    deadline: Instant,
+) -> Result<String, Error> {
+    #[derive(serde::Deserialize)]
+    struct Extraction {
+        markdown: String,
+        images: u32,
+    }
+    let mut extract = command(("KONAE_EXTRACT_BIN", "konae-extract"), directory);
+    extract.arg(input);
+    let output = read_document(extract, deadline).await?;
+    let result: Extraction = serde_json::from_str(&output).map_err(|_| Error::Invalid)?;
+    if result.images > 32 {
+        return Err(Error::Limit);
+    }
+    let total = 1 + result.images;
+    let mut records = Vec::new();
+    let mut bytes = 0;
+    for page in requested.bounds(total)? {
+        let (method, content) = if page == 1 {
+            ("native", result.markdown.clone())
+        } else {
+            let image = directory.join(format!("image-{}", page - 1));
+            ("ocr", image_text(directory, &image, language, deadline).await?)
+        };
+        bytes += content.len();
+        if bytes > MAX_TEXT_BYTES {
+            return Err(Error::Limit);
+        }
+        records.push(page_record(page, method, content.trim()));
+    }
+    page_report(total, records)
+}
+
+async fn pdf_text(
+    directory: &Path,
+    input: &Path,
+    language: &str,
+    requested: Option<PageRange>,
+    deadline: Instant,
+) -> Result<String, Error> {
     let mut info = command(PDF_INFO, directory);
     info.arg(input);
     let info = read_document(info, deadline).await?;
@@ -148,19 +253,22 @@ async fn pdf_text(directory: &Path, input: &Path, language: &str, deadline: Inst
         .find_map(|line| line.strip_prefix("Pages:"))
         .and_then(|value| value.trim().parse().ok())
         .ok_or(Error::Invalid)?;
-    if pages == 0 || pages > MAX_PAGES {
+    if pages == 0 || (requested.is_none() && pages > MAX_PAGES) {
         return Err(Error::Limit);
     }
     let raster = directory.join("page");
     let image = raster.with_extension("png");
     let mut result = String::new();
-    for page in 1..=pages {
-        let page = page.to_string();
+    let mut records = Vec::new();
+    let bounds = requested.unwrap_or(PageRange { first: 1, last: pages }).bounds(pages)?;
+    for number in bounds {
+        let page = number.to_string();
         let range = ["-f", &page, "-l", &page];
         let mut extract = command(PDF_TEXT, directory);
         extract.args(range).args(["-layout", "-nopgbrk"]).arg(input).arg("-");
         let extracted = read_document(extract, deadline).await?;
-        let page_text = if extracted.trim().is_empty() {
+        let needs_ocr = extracted.trim().is_empty();
+        let page_text = if needs_ocr {
             let mut render = command(PDF_IMAGE, directory);
             render.args(range).args(["-scale-to", "2048", "-png", "-singlefile"]).arg(input).arg(&raster);
             read_document(render, deadline).await?;
@@ -170,6 +278,9 @@ async fn pdf_text(directory: &Path, input: &Path, language: &str, deadline: Inst
         } else {
             extracted
         };
+        if requested.is_some() {
+            records.push(page_record(number, if needs_ocr { "ocr" } else { "native" }, page_text.trim()));
+        }
         if !result.is_empty() {
             result.push('\n');
         }
@@ -177,6 +288,9 @@ async fn pdf_text(directory: &Path, input: &Path, language: &str, deadline: Inst
         if result.len() > MAX_TEXT_BYTES {
             return Err(Error::Limit);
         }
+    }
+    if requested.is_some() {
+        return page_report(pages, records);
     }
     Ok(result)
 }
@@ -274,6 +388,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("konae-ocr-slots-{}", uuid::Uuid::new_v4()));
         let ocr = LocalOcr::new(root.clone());
         let scan = || ScanInput {
+            range: None,
             body: Box::pin(tokio::io::empty()),
             size: 1,
             content_type: "image/png".into(),
@@ -287,5 +402,40 @@ mod tests {
         });
         assert_eq!(waited, Err(Error::Invalid));
         let _ = tokio::fs::remove_dir_all(root).await;
+    }
+}
+
+#[cfg(test)]
+mod range_tests {
+    use super::*;
+    #[test]
+    fn intake_and_files_select_the_same_document_extractor_for_ranges() {
+        for &(ext, mime) in DOCUMENT_FORMATS {
+            let from_path = document_content_type(&ext.to_ascii_uppercase()).unwrap();
+            assert_eq!(from_path, mime);
+            let mut input = ScanInput {
+                body: Box::pin(tokio::io::empty()),
+                size: 0,
+                content_type: from_path.into(),
+                language: "eng".into(),
+                range: Some(PageRange { first: 1, last: 1 }),
+            };
+            assert_eq!(input.extension(), Ok(ext));
+            input.range = None;
+            assert_eq!(input.extension(), Err(Error::Invalid));
+        }
+    }
+
+    #[test]
+    fn page_windows_are_inclusive_and_bounded() {
+        for total in [32, 33, 100] {
+            let window = |first, last| PageRange { first, last }.bounds(total);
+            assert_eq!(window(1, 32).unwrap(), 1..=32);
+            assert_eq!(window(1, 33), Err(Error::Limit));
+            assert_eq!(window(total, total + 1).unwrap(), total..=total);
+            assert_eq!(window(0, 1), Err(Error::Invalid));
+            assert_eq!(window(total + 1, total + 1), Err(Error::Invalid));
+            assert_eq!(window(2, 1), Err(Error::Invalid));
+        }
     }
 }

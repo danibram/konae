@@ -30,6 +30,9 @@ use crate::{
     ocr::{LocalOcr, MAX_SCAN_DURATION, MAX_TEXT_BYTES, Scan, ScanInput, bounded_scan, supports_language},
 };
 
+pub const PAGES_ID: &str = "ocr.pages/1";
+const PAGES_PATH: &str = "/v1/ocr/pages";
+const RANGE: &str = "x-konae-ocr-pages";
 const SCAN_PATH: &str = "/v1/ocr/scan";
 const CAPABILITIES_PATH: &str = "/v1/capabilities";
 const BUDGET: &str = "x-konae-budget-ms";
@@ -63,7 +66,7 @@ impl UnixOcr {
             .map_err(|_| Error::Unavailable)??;
         let capabilities: Capabilities = serde_json::from_slice(&response).map_err(|_| Error::Unavailable)?;
         if status == StatusCode::OK
-            && capabilities.operations.iter().any(|id| id == Scan::ID)
+            && [Scan::ID, PAGES_ID].iter().all(|required| capabilities.operations.iter().any(|id| id == required))
             && supports_language(&capabilities.languages, &self.language)
         {
             Ok(())
@@ -94,7 +97,11 @@ impl UnixOcr {
         let _slot = self.slots.acquire().await.map_err(|_| Error::Unavailable)?;
         let provisioned_ms =
             deadline.saturating_duration_since(Instant::now()).as_millis().clamp(1, MAX_BUDGET_MS.into());
-        let request = Request::post(SCAN_PATH)
+        let mut request = Request::post(if input.range.is_some() { PAGES_PATH } else { SCAN_PATH });
+        if let Some(range) = input.range {
+            request = request.header(RANGE, serde_json::to_string(&range).map_err(|_| Error::Invalid)?);
+        }
+        let request = request
             .header(header::HOST, "konae-ocr")
             .header(header::CONTENT_TYPE, &input.content_type)
             .header(header::CONTENT_LENGTH, input.size)
@@ -132,10 +139,11 @@ impl Adapter<Scan> for UnixOcr {
 }
 
 fn router(processor: Arc<dyn Adapter<Scan>>, languages: Vec<String>) -> Router {
-    let capabilities = Capabilities { operations: vec![Scan::ID.into()], languages };
+    let capabilities = Capabilities { operations: vec![Scan::ID.into(), PAGES_ID.into()], languages };
     Router::new()
         .route(CAPABILITIES_PATH, get(move || async move { Json(capabilities) }))
         .route(SCAN_PATH, post(scan))
+        .route(PAGES_PATH, post(scan))
         .with_state(processor)
 }
 
@@ -161,6 +169,11 @@ async fn run_scan(processor: Arc<dyn Adapter<Scan>>, request: Request) -> Result
         size,
         content_type: get(header::CONTENT_TYPE.as_str())?.to_owned(),
         language: get(LANGUAGE)?.to_owned(),
+        range: if parts.uri.path() == PAGES_PATH {
+            Some(serde_json::from_str(get(RANGE)?).map_err(|_| Error::Invalid)?)
+        } else {
+            None
+        },
     };
     input.extension()?;
     timeout_at(deadline, processor.execute(input, deadline)).await.map_err(|_| Error::Deadline)?
@@ -239,6 +252,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_scan_only_sidecar_cannot_serve_the_range_overload() {
+        let socket = Path::new("/tmp").join(format!("legacy-ocr-{}.sock", uuid::Uuid::new_v4().simple()));
+        let listener = listen(&socket).await.unwrap();
+        let app = Router::new().route(
+            CAPABILITIES_PATH,
+            get(|| async { Json(Capabilities { operations: vec![Scan::ID.into()], languages: vec!["eng".into()] }) }),
+        );
+        let worker = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let result = UnixOcr::new(socket.clone(), "eng".into()).check().await;
+        worker.abort();
+        tokio::fs::remove_file(socket).await.unwrap();
+        assert_eq!(result, Err(Error::Unavailable));
+    }
+
+    #[tokio::test]
     async fn scan_bounds_the_utf8_response_on_the_wire() {
         let root = Path::new("/tmp").join(format!("ocr-limit-{}", uuid::Uuid::new_v4().simple()));
         tokio::fs::create_dir(&root).await.unwrap();
@@ -265,6 +293,7 @@ mod tests {
         let result = client
             .execute(
                 ScanInput {
+                    range: None,
                     body: Box::pin(tokio::io::empty()),
                     size: 0,
                     content_type: "image/png".into(),
@@ -299,6 +328,7 @@ mod tests {
                 client
                     .execute(
                         ScanInput {
+                            range: None,
                             body: Box::pin(&b"authorized bytes"[..]),
                             size: 16,
                             content_type: "image/png".into(),
