@@ -43,8 +43,8 @@
       "authenticated": true,
       "method": "POST",
       "await": {
-        "resolves": "Returns the extracted text. An HTTP Function gets `null` for a missing or unreadable file. An Intake Function can scan its accepted file or its email attachments. Other IDs return `null`.",
-        "effect": "The scan produces text in the invocation. The app decides where to store the text.",
+        "resolves": "Pass a file ID for text or `{ id, first, last }` for a [page report](./guides/extract-text-from-files.md#read-a-page-range) with text and extraction method per page. Both forms use the `ocr.scan` grant. An HTTP Function gets `null` for a missing or unreadable file. An Intake Function can scan its accepted file or its email attachments. Other IDs return `null`.",
+        "effect": "The scan returns its result to the handler. The app decides whether to store it.",
         "retry": "Call again with the same ID and options to run OCR again. The Kernel checks access to the input on each call."
       }
     },

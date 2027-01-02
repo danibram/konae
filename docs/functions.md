@@ -473,11 +473,9 @@ Reuse the same `idempotencyKey` in `files.save` with the same actor, bytes and o
 
 #### `ocr.scan`
 
-Pass a file ID to get text. Pass `{ id, first, last }` to get a [page report](./guides/extract-text-from-files.md#read-a-page-range) with text and extraction method per page. Both forms use the `ocr.scan` grant.
+Pass a file ID for text or `{ id, first, last }` for a [page report](./guides/extract-text-from-files.md#read-a-page-range) with text and extraction method per page. Both forms use the `ocr.scan` grant. An HTTP Function gets `null` for a missing or unreadable file. An Intake Function can scan its accepted file or its email attachments. Other IDs return `null`.
 
-An HTTP Function gets `null` for a missing or unreadable file. An Intake Function can scan its accepted file or its email attachments. Other IDs return `null`.
-
-The scan produces text in the invocation. The app decides where to store the text.
+The scan returns its result to the handler. The app decides whether to store it.
 
 Call again with the same ID and options to run OCR again. The Kernel checks access to the input on each call.
 
