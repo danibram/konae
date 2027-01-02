@@ -559,9 +559,24 @@ struct SegmentMetadata {
     prev: Option<SegmentRef>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
 struct VersionedHead {
     head: Head,
     etag: String,
+}
+
+pub(super) struct InstallationCheck {
+    repository: Repository,
+    confirmed: VersionedHead,
+    window: Duration,
+}
+
+impl InstallationCheck {
+    pub(super) async fn verify(&self) -> Result<Option<tokio::time::Instant>> {
+        let started = tokio::time::Instant::now();
+        let observed = self.repository.read_head().await?;
+        Ok((observed.as_ref() == Some(&self.confirmed)).then_some(started + self.window))
+    }
 }
 
 #[derive(Debug)]
@@ -1475,6 +1490,11 @@ impl Repository {
     pub(super) async fn is_owner(&self, lease: &Lease) -> Result<bool> {
         let Some(VersionedHead { head, .. }) = self.read_head().await? else { return Ok(false) };
         Ok(head.owner == lease.version.head.owner || (self.node.is_some() && head.node == self.node))
+    }
+
+    pub(super) fn installation_check(&self, lease: &Lease) -> Option<InstallationCheck> {
+        let window = self.installation_read_window?;
+        Some(InstallationCheck { repository: self.clone(), confirmed: lease.version.clone(), window })
     }
 
     pub(super) async fn revalidate_image(&self, lease: &mut Lease) -> Result<()> {
@@ -2428,9 +2448,7 @@ impl Repository {
             lease.fence();
             bail!("Durable database head is missing.");
         };
-        if (observed.etag == lease.version.etag && observed.head == lease.version.head)
-            || lease.pending().is_some_and(|p| observed.head == *p.proposed)
-        {
+        if observed == lease.version || lease.pending().is_some_and(|p| observed.head == *p.proposed) {
             return Ok(observed);
         }
         lease.fence();
@@ -2511,8 +2529,12 @@ impl Repository {
         Ok(())
     }
 
+    pub(super) fn renewal_due(&self, lease: &Lease) -> bool {
+        lease.remaining() <= self.duration / 2
+    }
+
     pub(super) async fn renew_if_due(&self, lease: &mut Lease) -> Result<()> {
-        if lease.remaining() <= self.duration / 2 {
+        if self.renewal_due(lease) {
             self.renew(lease).await?;
         }
         Ok(())

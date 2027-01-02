@@ -211,6 +211,9 @@ impl Database {
             self.external.record_skipped();
             return Ok(());
         }
+        if self.external.verify_during_publication().await? {
+            return Ok(());
+        }
         self.run(async |writer| writer.verify_read_head().await).await
     }
 

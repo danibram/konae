@@ -21,6 +21,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 ### Fixed
 
 - On S3, the Kernel reopens a sleeping app when an email retry or a notice receipt is due. Delivery used to wait for the next visitor.
+- The editor disables the switch between live and test rows while a save is in progress. It used to ignore clicks on the switch until the save finished.
+- When the installation's S3 read window expires during a write, other apps can verify the last confirmed head without waiting for the write to finish.
 - With StarlingMonkey on Linux, a Function worker that died could be reported as `worker_memory_limit`. It is now reported as `worker_failed`, and a [File intake](./docs/file-intake.md) job whose worker died records an uncertain outcome where it could record a failed one.
 
 ### Upgrade
