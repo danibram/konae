@@ -55,6 +55,12 @@ struct ProtectedApp {
     reader_generation: uuid::Uuid,
 }
 
+impl Drop for ProtectedApp {
+    fn drop(&mut self) {
+        crate::actions::search::release_generation(self.reader_generation);
+    }
+}
+
 static PROTECTED_DATABASES: OnceLock<Mutex<HashMap<PathBuf, Weak<ProtectedApp>>>> = OnceLock::new();
 
 fn protected_databases() -> MutexGuard<'static, HashMap<PathBuf, Weak<ProtectedApp>>> {

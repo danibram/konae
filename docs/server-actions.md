@@ -102,7 +102,9 @@ Declare `search` on a query action. Name a table with `id INTEGER PRIMARY KEY`, 
 
 In the statement, use the numbered search binding exactly once in the `id IN (SELECT value FROM json_each(?N))` predicate. Keep the conditions that decide which rows the caller can see. Here `owner_id=?1` filters out other people's notes.
 
-The Kernel keeps derived indexes in memory and rebuilds them when the database revision changes. An app folder carries the declaration and the rows. The destination Kernel builds its own index on the first search. Each index can read up to 50,000 rows and 8 MiB of text. A phrase can use up to 1,024 UTF-8 bytes.
+The Kernel keeps up to eight derived indexes across all apps. It can reuse different indexes for the same table when queries alternate between columns. Each lookup checks the database generation, table, ordered columns and revision. The Action still filters rows for the current actor. Closing the local connection or releasing the last handle to a protected database removes its indexes from the cache.
+
+An app folder carries the declaration and the rows. The destination Kernel builds its own index on the first search. Each index can read up to 50,000 rows and 8 MiB of text. A phrase can use up to 1,024 UTF-8 bytes.
 
 The editor validates the declaration and the query. Run searches with `konae dev` or on a Deployment.
 
