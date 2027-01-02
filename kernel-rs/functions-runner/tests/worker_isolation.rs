@@ -430,6 +430,11 @@ fn both_runners_follow_the_portable_web_contract() {
     let mut bodies = worker(&bundles, timeout);
     let cases = [
         (
+            "/params?tag=caf%C3%A9&tag=a+b",
+            vec![vec![b'x'; 3 << 20]],
+            json!({"size": 3 << 20, "tags": ["café", "a b"], "updated": "updated"}),
+        ),
+        (
             "/body?mode=json",
             vec![br#"{"a":1}"#.to_vec()],
             json!({"json": true, "bodyUsed": true, "after": false, "locked": true}),

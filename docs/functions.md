@@ -493,6 +493,8 @@ The Kernel authenticates each retry before looking up its receipt. A confirmed r
 
 ### Request state and workers
 
+You can keep `const params = new URL(request.url).searchParams` across an `await`. For example, after `await request.arrayBuffer()`, `params.getAll("tag")` still returns every `tag` in the query, in order.
+
 Each request gets fresh JavaScript state, even when the Kernel reuses the worker process. The runner drops that state as soon as it sends the response, so no global, timer or allocation outlives its request. Use Server Actions to commit rows in the app database. Files saves are independent. A saved file survives a later SQL rollback. The supervisor can kill a worker that fails to respond to cancellation.
 
 A worker that retires runs no app code. The supervisor kills and reaps the process. The runner calls only `handle`, so an export named `shutdown` is an ordinary export that never runs. Killing a worker does not roll back a transaction that already committed.
