@@ -1,6 +1,7 @@
 """Run k6 against disposable Kernel containers on a Linux benchmark host."""
 import argparse
 import contextlib
+import hashlib
 import http.client
 import json
 import os
@@ -152,12 +153,16 @@ def main():
         parser.error("Use one or two Kernel images and an unprivileged port below 65535")
     if os.geteuid() != 0:
         parser.error("Run inside a disposable Linux VM as root to set the Kernel volume owner")
-    if any(f.is_symlink() or f.name in (".konae", "data") for f in args.fixture.rglob("*")):
+    if args.fixture.is_symlink() or any(f.is_symlink() or f.name in (".konae", "data") for f in args.fixture.rglob("*")):
         parser.error("Use a fresh export without data, local settings or links")
     for source in (HERE / "app").rglob("*"):
         if source.is_file() and source.read_bytes() != (args.fixture / source.relative_to(HERE)).read_bytes():
             parser.error("The fixture does not match the benchmark sources")
-    if json.loads((args.fixture / "konae.json").read_text())["id"] != "app_fnbench":
+    settings = json.loads((args.fixture / "konae.json").read_text())
+    manifest = (args.fixture / "server/manifest.json").read_bytes()
+    if (settings.get("id") != "app_fnbench" or settings.get("slug") != "fnbench"
+            or settings.get("visibility") != "public" or set(settings.get("modules", {})) != {"auth", "actions", "functions"}
+            or json.loads(manifest)["manifest"] != json.loads((HERE / "app/functions.json").read_text())):
         parser.error("Expected the exported Functions bench fixture")
     rounds, vus, seconds, warm, accounts = (1, 2, 0, 0, 4) if args.smoke else (8, 8, 5, 2, 512)
     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
@@ -166,6 +171,7 @@ def main():
         for kernel in kernels:
             kernel.seed(accounts)
         report = {"profile": "smoke" if args.smoke else "http-unpinned", "images": args.images,
+                  "server_manifest_sha256": hashlib.sha256(manifest).hexdigest(),
                   "image_ids": [k.image_id for k in kernels], "k6": command("k6", "version"), "vus": vus, "seconds": seconds,
                   "accounts": accounts, "rounds": rounds, "warmup_seconds": warm, "cases": {}}
         for index, case in enumerate(CASES):
