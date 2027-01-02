@@ -28,6 +28,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Fixed
 
+- Large builds can reuse package files inside each guest through hard links. Keeping a second copy could exhaust the guest's memory and stop `konae build` with `ENOSPC`.
+- `konae build` accepts dependency ranges that combine versions with a release tag, such as `>=3.0.0 || insiders` in Tailwind CSS plugins.
 - On S3, the Kernel reopens a sleeping app when an email retry or a notice receipt is due. Delivery used to wait for the next visitor.
 - The editor disables the switch between live and test rows while a save is in progress. It used to ignore clicks on the switch until the save finished.
 - When the installation's S3 read window expires during a write, other apps can verify the last confirmed head without waiting for the write to finish.
@@ -35,6 +37,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Upgrade
 
+- Run the first [guest build](./docs/cli.md#build) with registry access before using `--offline`. The updated install command changes the package cache key.
 - Upgrade the [OCR sidecar](./docs/operate.md#deploy-ocr-as-a-sidecar) before the Kernel. Publication and import check both `ocr.scan/1` and `ocr.pages/1` for the shared `ocr.scan` grant. Match the file count limit on recovery targets before importing.
 - The new version prepares every published Function again. Run [`prepare-functions`](./docs/operate.md#prepare-functions-before-an-upgrade) with the new image before you change it, so the Functions are ready at the first start.
 - The Kernel and the Functions runner now speak `konae-functions-ipc/8`. Install the Kernel, the runner and the preparer from the same release, and restart the service. Mixing the StarlingMonkey runner and Kernel from this release and 0.36.0 returns `503 worker_protocol_mismatch` before the Function runs.

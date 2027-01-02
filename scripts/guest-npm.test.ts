@@ -34,7 +34,7 @@ test("validates the manifest and every lock entry before admitting a guest or us
     { ...app, manifest: "[]" }, { ...app, lock: undefined },
     { ...app, lock: JSON.stringify({ ...JSON.parse(lock()), lockfileVersion: 2, dependencies: { [pkg]: { ...entry, resolved: "file:local" } } }) },
     { ...app, manifest: '{"workspaces":[]}' }, { ...app, manifest: '{"overrides":{"picocolors":"file:vendor"}}' },
-    ...["file:vendor", "vendor.tgz", "workspace:*", "git+https://example.test/lib", "https://example.test/lib.tgz", "org/repo"].map(spec => (
+    ...["file:vendor", "vendor.tgz", "workspace:*", "git+https://example.test/lib", "https://example.test/lib.tgz", "org/repo", ">=1 || file:vendor"].map(spec => (
       { ...app, manifest: JSON.stringify({ devDependencies: { color: spec } }) }
     )),
     ...[{ resolved: "https://example.test/archive.tgz" }, { resolved: "https://registry.npmjs.org:444/a.tgz" },
@@ -45,6 +45,11 @@ test("validates the manifest and every lock entry before admitting a guest or us
     expect(() => offlineInstallScript([root])).toThrow();
   }
   expect(() => offlineInstallScript([app, app])).toThrow("Duplicate");
+});
+
+test("accepts a dependency range that also names a release tag", () => {
+  const range = ">=3.0.0 || insiders || >=4.0.0-alpha.20";
+  expect(() => offlineInstallScript([{ ...app, lock: lock({ peerDependencies: { tailwindcss: range } }) }])).not.toThrow();
 });
 
 test("a static root skips npm and dependency-free lifecycle hooks run offline", async () => {
@@ -69,11 +74,12 @@ test("the registry guest receives only install metadata and never runs package s
       dependencies: { [pkg]: "1.1.1" }, trustedDependencies: [pkg],
     });
     expect(request.command).toContain("--ignore-scripts");
+    expect(request.command).toContain("--backend=hardlink");
     expect(request.command).not.toContain("npm run");
     return Buffer.from("archive");
   } });
   const offline = offlineInstallScript([root]);
-  expect(offline).toMatch(/bun install --frozen-lockfile.*--offline/);
+  expect(offline).toMatch(/bun install --frozen-lockfile.*--backend=hardlink.*--offline/);
   expect(offline.indexOf("npm run")).toBeGreaterThan(offline.indexOf("node_modules"));
 });
 

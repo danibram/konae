@@ -33,8 +33,8 @@ When the installation enables managed builds, the editor, agent and CLI use `pro
 
 The installation worker and [packaged CLI](../cli.md#build) isolate package resolution from script execution in two disposable, unprivileged Linux guests with pinned tools.
 
-1. The first guest runs `npm ci --ignore-scripts --no-audit --no-fund` against the public registry to fill a verified cache. The supervisor destroys that guest.
-2. The second guest gets the cache and a private copy of the Capsule. It has no network, Kernel credentials or Kernel sockets. The supervisor limits CPU, memory, disk, processes and time. The guest runs `npm ci --offline --foreground-scripts` and the standard builder or `app/build.json` recipe. Version 1 delegates pages to the recipe. Version 2 can delegate both trees with `server: "recipe"`.
+1. The first guest converts the npm lockfile to a temporary Bun lockfile and runs `bun install --frozen-lockfile --ignore-scripts` against the public npm registry. The supervisor caches the resulting archive under a key that includes the manifests, locks, toolchain and install command. The supervisor destroys that guest.
+2. The second guest gets the cache and a private copy of the Capsule. It has no network, Kernel credentials or Kernel sockets. The supervisor limits CPU, memory, disk, processes and time. The guest runs `bun install --offline --frozen-lockfile` and uses `npm run` for root lifecycle hooks. Both guests use hard links within their own filesystems to avoid a second copy of package files. The offline guest runs the standard builder or the `app/build.json` recipe. Version 1 delegates pages to the recipe. Version 2 can delegate both trees with `server: "recipe"`.
 
 The supervisor validates both outputs outside the guest and destroys it. Clients can resume logs by cursor with `project_build_read` and inspect structured diagnostics. Cancellation terminates the process tree and yields no publishable result.
 

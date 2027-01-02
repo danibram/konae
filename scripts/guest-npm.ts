@@ -43,7 +43,8 @@ function registrySpec(spec: unknown): boolean {
   return registryRange(spec);
 }
 
-function registryRange(spec: string) {
+function registryRange(spec: string): boolean {
+  if (spec.includes("||")) return spec.split("||").every(part => registryRange(part.trim()));
   if (/^[.]|[.](?:tgz|tar[.]gz|tar)$/i.test(spec)) return false;
   return semver.validRange(spec) !== null || /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(spec);
 }
@@ -160,7 +161,7 @@ function inspect(roots: GuestDependencyRoot[]) {
   return roots.map(root => inspectRoot(root, false));
 }
 
-const bunInstall = "/opt/konae/bin/bun install --frozen-lockfile --no-env-file --backend=copyfile --linker=hoisted --registry=https://registry.npmjs.org/";
+const bunInstall = "/opt/konae/bin/bun install --frozen-lockfile --no-env-file --backend=hardlink --linker=hoisted --registry=https://registry.npmjs.org/";
 const cacheRoot = (root: GuestDependencyRoot) => "/tmp/npm-cache/" + (root.dir === "." ? "recipe" : "app");
 
 export function needsNodeForHooks(roots: GuestDependencyRoot[]) {
