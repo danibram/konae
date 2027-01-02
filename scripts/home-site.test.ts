@@ -44,3 +44,28 @@ describe("the Konae home", () => {
     expect(script).toContain('`${links.invite}?lang=${lang}`');
   });
 });
+
+test("the public site keeps its WebMCP tools and legal downloads", async () => {
+  const { registerSiteTools } = await import("../examples/site/webmcp.js");
+  const tools = new Map();
+  const window = {
+    addEventListener() {},
+    toolManager: { registerTool(tool: { name: string }) { tools.set(tool.name, tool); } },
+    miniapp: { actions: { async call(name: string, input: { q: string }) {
+      expect(name).toBe("docs.search");
+      expect(input).toEqual({ q: "functions" });
+      return [{ path: "functions#limits", title: "Limits", snippet: "Request limits" }];
+    } } },
+  };
+  const links = { docs: "https://konae.es/docs/", invite: "https://konae.app/p/invitation/",
+    editor: "https://app.konae.es/", "first-app": "first", cli: "cli" };
+  registerSiteTools(window, links, "es");
+  await Promise.resolve();
+  const { matches } = await tools.get("search_konae_docs").execute({ query: " functions " });
+  expect(matches[0].url).toBe("https://konae.es/docs/functions#limits");
+  expect((await tools.get("konae_get_started").execute()).invitation).toBe(links.invite + "?lang=es");
+  for (const page of ["politica-de-privacidad", "terminos-y-condiciones"]) {
+    expect(readFileSync(path.join(home, "pages", page + ".html"), "utf8")).toContain('href="' + page + '.md"');
+    expect(readFileSync(path.join(home, "public", page + ".md"), "utf8")).toStartWith("# ");
+  }
+});

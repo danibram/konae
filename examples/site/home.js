@@ -1,4 +1,5 @@
-import { words } from "./i18n.js";
+import { words } from "./i18n.js?v=32";
+import { registerSiteTools } from "./webmcp.js?v=32";
 
 const { protocol, hostname, port, pathname } = location;
 const lang = document.documentElement.lang === "es" ? "es" : "en";
@@ -21,7 +22,7 @@ const links = {
   checks: docs("gate-and-kernel"),
   cli: docs("guides/edit-files-with-the-cli"),
   operate: docs("operate"),
-  "mcp-guide": docs("reference"),
+  "mcp-guide": docs("mcp-tools"),
   offers: docs("what-konae-offers"),
   pieces: docs("pieces"),
   invite: at(apps, "/p/invitation/"),
@@ -35,6 +36,7 @@ const point = () => {
   }
 };
 point();
+registerSiteTools(window, links, lang);
 for (const element of document.querySelectorAll("[data-text]")) element.textContent = links[element.dataset.text];
 
 for (const pre of document.querySelectorAll("figure.code pre")) {

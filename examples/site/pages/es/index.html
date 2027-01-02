@@ -3,18 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Konae. Describe una app, comparte el enlace, sigue siendo tuya</title>
+<title>Konae | Creador de apps web de código abierto</title>
 <meta name="description" content="Konae convierte una frase en una app web que funciona, con inicio de sesión, datos guardados y su propia dirección. Es código abierto, y cada app puede mudarse a otro servidor con sus miembros y sus datos.">
+<meta name="keywords" content="creador de apps web, apps web de código abierto">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Konae. Describe una app, comparte el enlace, sigue siendo tuya">
+<meta property="og:title" content="Konae | Creador de apps web de código abierto">
 <meta property="og:description" content="Konae convierte una frase en una app web que funciona, con inicio de sesión, datos guardados y su propia dirección. Es código abierto, y cada app puede mudarse a otro servidor con sus miembros y sus datos.">
 <meta name="twitter:card" content="summary">
 <link rel="alternate" hreflang="en" href="../">
 <link rel="alternate" hreflang="es" href="./">
 <link rel="icon" href="../favicon.svg?v=2" type="image/svg+xml">
-<link rel="stylesheet" href="../styles.css?v=27">
+<link rel="stylesheet" href="../styles.css?v=28">
 <link rel="stylesheet" href="../home.css?v=29">
-<script type="module" src="../home.js?v=29"></script>
+<script type="module" src="../home.js?v=32"></script>
 <link rel="alternate" type="text/markdown" href="index.md">
 <link rel="service-desc" type="application/json" href="../openapi.json">
 <link rel="api-catalog" type="application/json" href="../discovery/api-catalog.json">
@@ -93,9 +94,9 @@
             <div class="app" data-live>
               <div class="app-bar"><span class="dot" aria-hidden="true"></span><span class="app-url" data-live-url>football.konae.app</span><span class="badge" data-badge>Preview</span></div>
               <div class="app-body" data-appview="live"></div>
-              <form class="join-form" data-join>
+              <form class="join-form" data-join toolname="join_demo_list" tooldescription="Add a name to the local football demo on this page. The list resets on reload.">
                 <label class="sr-only" for="join-name" data-t="app.add">Apunta tu nombre en la lista</label>
-                <input id="join-name" class="ui-input" name="name" maxlength="16" autocomplete="off" placeholder="Your name">
+                <input id="join-name" class="ui-input" name="name" maxlength="16" autocomplete="off" placeholder="Your name" toolparamdescription="A display name for the demo, up to 16 characters">
                 <button class="ui-button ui-button-sm ui-button-primary" type="submit" data-add>Sign me up</button>
               </form>
               <p class="join-note" data-join-note aria-live="polite"></p>
@@ -120,7 +121,7 @@
     <div class="wrap">
       <div class="head" data-reveal>
         <p class="eyebrow" data-t="how.eyebrow">Cómo funciona</p>
-        <h2 class="h2" id="how-title" data-t="how.title">De una frase a una app que tu grupo usa.</h2>
+        <h2 class="h2" id="how-title" data-t="how.title">Cómo funciona el creador de apps web de Konae.</h2>
       </div>
       <ol class="steps" role="list">
         <li class="step" data-reveal>
@@ -288,7 +289,7 @@
 konae dev --dir football</pre></figure>
         </article>
         <article class="tab-panel" id="panel-mcp" role="tabpanel" aria-labelledby="tab-mcp">
-          <div><h3 class="h3" data-t="dev.mcp.t">Conecta un agente</h3><p data-t="dev.mcp.p">Conecta un cliente MCP al MCP de propietario. Con write y publish puede crear el proyecto, guardar los archivos y desplegar. Las comprobaciones coinciden con Deploy en el editor. Empieza por la herramienta <code class="ui-code">platform_guide</code>.</p><p class="dev-links"><a class="more" href="../docs/mcp-guide" data-link="mcp-guide" data-t="dev.mcp.more">La referencia</a> <a class="more" href="../llms.txt" data-link="llms">llms.txt</a></p></div>
+          <div><h3 class="h3" data-t="dev.mcp.t">Conecta un agente</h3><p data-t="dev.mcp.p">Conecta un cliente MCP al MCP de propietario. Con write y publish puede crear el proyecto, guardar los archivos y desplegar. Las comprobaciones coinciden con Deploy en el editor. Empieza por la herramienta <code class="ui-code">platform_guide</code>.</p><p class="dev-links"><a class="more" href="../docs/mcp-tools" data-link="mcp-guide" data-t="dev.mcp.more">Herramientas MCP</a> <a class="more" href="../llms.txt" data-link="llms">llms.txt</a></p></div>
           <figure class="ui-pre code"><figcaption><span data-t="dev.endpoint">Endpoint MCP</span><button class="ui-button ui-button-sm copy" type="button" data-copy aria-live="polite">Copy</button></figcaption><pre data-text="mcp">https://app.example.com/mcp</pre></figure>
         </article>
         <article class="tab-panel" id="panel-own" role="tabpanel" aria-labelledby="tab-own">

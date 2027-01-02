@@ -45,7 +45,7 @@ export const es = {
   "fact.4.t": "Hecha con Konae",
   "fact.4.p": "Esta página es una app de Konae",
   "how.eyebrow": "Cómo funciona",
-  "how.title": "De una frase a una app que tu grupo usa.",
+  "how.title": "Cómo funciona el creador de apps web de Konae.",
   "how.1.t": "Descríbela",
   "how.1.p": "Di qué debe hacer la app y quién la usará. El asistente escribe las páginas y define qué se guarda y con qué reglas. Prueba el cambio con datos de ejemplo en la vista previa antes de publicar.",
   "how.1.art": "«Un inventario para la tienda. Solo el personal puede cambiarlo.»",
@@ -144,7 +144,7 @@ export const es = {
   "dev.terminal": "Terminal",
   "dev.mcp.t": "Conecta un agente",
   "dev.mcp.p": "Conecta un cliente MCP al MCP de propietario. Con write y publish puede crear el proyecto, guardar los archivos y desplegar. Las comprobaciones coinciden con Deploy en el editor. Empieza por la herramienta <code class=\"ui-code\">platform_guide</code>.",
-  "dev.mcp.more": "La referencia",
+  "dev.mcp.more": "Herramientas MCP",
   "dev.endpoint": "Endpoint MCP",
   "dev.own.t": "Monta tu propia instalación",
   "dev.own.p": "El contenedor ejecuta el editor y el Kernel. Las apps guardan sus datos en un volumen de Docker. Elige una clave de configuración larga, abre localhost:8787 y usa esa clave para crear la primera cuenta de propietario.",
@@ -181,7 +181,7 @@ export const es = {
 
 export const words = {
   en: {
-    title: "Konae. Describe an app, share the link, keep it yours",
+    title: "Konae | Open source web app builder",
     description: "Konae turns a sentence into a working web app with sign-in, saved data and its own address. It is open source, and every app can move to another server with its members and their data.",
     other: "Español",
     labels: { "nav.site": "Site", "nav.route": "App walkthrough", "dev.ways": "Ways to work", "foot.product": "Product", "foot.devs": "Developers", "foot.site": "This site" },
@@ -207,7 +207,8 @@ export const words = {
     editOr: "Edit the statement, or", addLimit: "Add the LIMIT", removeLimit: "Remove the LIMIT",
   },
   es: {
-    title: "Konae. Describe una app, comparte el enlace, sigue siendo tuya",
+    keywords: "creador de apps web, apps web de código abierto",
+    title: "Konae | Creador de apps web de código abierto",
     description: "Konae convierte una frase en una app web que funciona, con inicio de sesión, datos guardados y su propia dirección. Es código abierto, y cada app puede mudarse a otro servidor con sus miembros y sus datos.",
     other: "English",
     labels: { "nav.site": "Sitio", "nav.route": "Recorrido de la app", "dev.ways": "Formas de trabajar", "foot.product": "Producto", "foot.devs": "Desarrolladores", "foot.site": "Este sitio" },
