@@ -34,6 +34,8 @@ Declarative Server Actions cover most queries and mutations, but some apps need 
 - **`deno_core` (V8)** remains selectable via `KONAE_FUNCTIONS_RUNNER_KIND=deno` and requires a delegated Linux cgroup v2 subtree (`memory`, `pids`), Landlock, and seccomp.
 - On native Linux amd64 and arm64, StarlingMonkey warm HTTP p50 must stay at most 1.5× `deno_core`, and cold start after preparation under 250 ms ([performance measurements](../architecture/functions-performance.md)).
 
+The [Web API contract](../../kernel-rs/functions-runner/tests/fixtures/function-contract.js) covers query parameters held across a body read. StarlingMonkey stores the query on the URL. Its adapter keeps that URL reachable for as long as the handler holds the parameters. A weak key lets the engine collect both objects once the handler drops them.
+
 ## Rejected options
 
 - **One resident Node/Deno server per app.** Scales memory with idle apps and breaks single-folder portability.

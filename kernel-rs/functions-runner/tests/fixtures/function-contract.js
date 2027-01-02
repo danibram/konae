@@ -44,6 +44,13 @@ export async function handle(request) {
         copied: json.headers.get('x-b') === '1',
       });
     }
+    case '/params': {
+      const params = new URL(request.url).searchParams;
+      const size = (await request.arrayBuffer()).byteLength;
+      const tags = params.getAll('tag');
+      params.set('tag', 'updated');
+      return Response.json({ size, tags, updated: params.get('tag') });
+    }
     case '/body': {
       const mode = new URL(request.url).searchParams.get('mode');
       const decode = async (stream) => {

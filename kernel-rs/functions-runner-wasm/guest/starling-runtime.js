@@ -7,6 +7,18 @@ import {
 import { dispatch } from './dispatch.js';
 import { installCrypto } from './starling-crypto.js';
 
+// StarlingMonkey stores the query on the URL. Keep it alive while its params are reachable.
+const paramOwners = new WeakMap();
+const keepOwner = paramOwners.set.bind(paramOwners);
+const readParams = Object.getOwnPropertyDescriptor(URL.prototype, 'searchParams').get;
+Object.defineProperty(URL.prototype, 'searchParams', {
+  get() {
+    const params = readParams.call(this);
+    keepOwner(params, this);
+    return params;
+  },
+});
+
 let running = false;
 let requestGeneration = 0;
 let initializationEffect = false;
