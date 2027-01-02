@@ -11,6 +11,7 @@ export function spanishHome(html: string) {
   page = page.replace('<a class="lang" href="es/" lang="es">Español</a>', '<a class="lang" href="../" lang="en">English</a>');
   page = page.replace(/<title>[\s\S]*?<\/title>/, `<title>${words.es.title}</title>`);
   page = page.replace(/<meta name="description" content="[^"]*">/, `<meta name="description" content="${words.es.description}">`);
+  page = page.replace(/<meta name="keywords" content="[^"]*">/, `<meta name="keywords" content="${words.es.keywords}">`);
   page = page.replace(/<meta property="og:title" content="[^"]*">/, `<meta property="og:title" content="${words.es.title}">`);
   page = page.replace(/<meta property="og:description" content="[^"]*">/, `<meta property="og:description" content="${words.es.description}">`);
   const replacements: { start: number; end: number; value: string }[] = [];

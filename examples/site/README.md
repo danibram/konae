@@ -22,6 +22,8 @@ The home opens with the Refugio landscape. A working list lets visitors add a na
 | `pages/politica-de-privacidad.html`, `pages/terminos-y-condiciones.html`, `legal.css` | The legal pages, in Spanish, and their rules. Raise `?v=` on `legal.css` when it changes. |
 | `pages/es/index.html` | The Spanish home at `/es/`. `bun run home:site` writes it from `index.html` and `i18n.js`. |
 | `home.js`, `home.css`, `i18n.js` | The home's script, rules and Spanish text. Raise `?v=` in `index.html` when `home.css` or `home.js` changes, because a proxy may let browsers keep CSS and JavaScript for hours. |
+| `webmcp.js` | Browsers with WebMCP can search the docs and get setup links. The demo form adds a name to the current page until reload. |
+| `public/politica-de-privacidad.md`, `public/terminos-y-condiciones.md` | Keep the Markdown copies in sync with the Spanish legal pages. |
 | `public/sql-demo.generated.mjs` | The row-limit box uses the editor SQL checker, bundled by `bun run ui:render`. Run `bash scripts/render-sql-checks.sh` from the repository root after changing the Rust check. |
 | `styles.css` | The design system, written by `bun run ui:render`. The home, legal pages and docs use the same Refugio tokens. The renderer copies the landscape and local fonts from public/refugio. |
 | `docs.template` | The shell of every docs page: header, navigation, search box and rendered article. Its `?v=` is a hash `bun run docs:site` derives from the shared files. |
