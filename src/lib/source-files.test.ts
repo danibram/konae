@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { encodeBase64 } from "../mcp/client";
-import { isEncoded, keptEncodings, sourceBytes, sourceFilesFrom, textFiles, utf8Text } from "./source-files";
+import { changedSourcePaths, isEncoded, keptEncodings, sourceBytes, sourceFilesFrom, textFiles, utf8Text } from "./source-files";
 
 const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0xff]);
 const encoder = new TextEncoder();
@@ -27,6 +27,12 @@ describe("source files", () => {
 
   test("sources that are all text have no encodings", () => {
     expect(sourceFilesFrom([["index.html", encoder.encode("<main></main>")]])).toEqual({ files: { "index.html": "<main></main>" } });
+  });
+
+  test("only declared encodings count when file names match object properties", () => {
+    const files = { constructor: "plain text", ["__proto__"]: "" };
+    expect(changedSourcePaths({ files }, { files, encodings: {} })).toEqual([]);
+    expect(changedSourcePaths({ files }, { files, encodings: { ["__proto__"]: "base64" } })).toEqual(["__proto__"]);
   });
 
   test("an encoding follows its file through a move, and goes with a delete or a text write", () => {

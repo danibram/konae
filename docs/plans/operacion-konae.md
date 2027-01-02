@@ -132,7 +132,7 @@ Validar estos objetivos con el volumen real antes de ofrecerlos. Medir por separ
 
 ## Presupuestos y señales para operar
 
-Usar la misma carga y el mismo historial para referencia y candidato. Primero MinIO, después el proveedor real con datos sintéticos. Registrar CPU, RAM, disco, red, versión, perfil de carga y tamaño de datos. Estos objetivos completan los [presupuestos de escala](escalar-apps-durables.md#presupuestos-y-ensayos-para-validar-la-caché-a-escala).
+Usar la misma carga y el mismo historial para referencia y candidato. Primero RustFS, después el proveedor real con datos sintéticos. Registrar CPU, RAM, disco, red, versión, perfil de carga y tamaño de datos. Estos objetivos completan los [presupuestos de escala](escalar-apps-durables.md#presupuestos-y-ensayos-para-validar-la-caché-a-escala).
 
 | Ensayo | Umbral inicial para avanzar |
 | --- | --- |

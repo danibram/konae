@@ -212,6 +212,16 @@ describe("pinned recovered source saves", () => {
       format: "delta", metadata: { initialSettings }, files: { "index.html": "new" } });
   });
 
+  test("a delta includes encoding changes in both directions even when the file strings match", () => {
+    const files = { "a.bin": "AQ==", "b.txt": "Ag==", "same.txt": "unchanged" };
+    const previous = { ...project(files), encodings: { "b.txt": "base64" as const } };
+    const next = { ...project(files), encodings: { "a.bin": "base64" as const } };
+    expect(sourceSavePayload(previous, next, 2, 2, true)).toEqual({
+      format: "delta", metadata: expect.anything(), files: { "a.bin": "AQ==", "b.txt": "Ag==" },
+      encodings: { "a.bin": "base64" }, removedPaths: [],
+    });
+  });
+
   test("uses a delta only when its base is the pinned source revision", () => {
     const previous = project({ "index.html": "old", "gone.js": "remove" });
     const candidate = project({ "index.html": "new" });

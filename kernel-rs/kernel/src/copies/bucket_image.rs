@@ -40,7 +40,8 @@ impl StoredDatabase {
     async fn check_unchanged(&self) -> Result<()> {
         ensure!(
             self.head.same_generation_and_contents(&self.repository.capture_confirmed_head().await?),
-            "Another process wrote to the bucket while it was being read. Stop every Kernel that uses it and try again.");
+            "Another process wrote to the bucket while it was being read. Stop every Kernel that uses it and try again."
+        );
         Ok(())
     }
 }
@@ -56,7 +57,9 @@ pub(crate) enum MissingBuild<'a> {
 /// configuration, owner backups and deleted projects. Every part is checked
 /// against its digest.
 pub(crate) async fn materialize(
-    config: &StorageConfig, stage: &Path, missing: MissingBuild<'_>,
+    config: &StorageConfig,
+    stage: &Path,
+    missing: MissingBuild<'_>,
 ) -> Result<Vec<StoredDatabase>> {
     fs::create_dir_all(layout::apps(stage))?;
     let image = database::path(stage);
@@ -68,8 +71,11 @@ pub(crate) async fn materialize(
     };
     let mut databases = vec![installation];
     for app in &apps {
-        databases.extend(materialize_app(config, stage, app, missing).await
-            .with_context(|| format!("App {app} could not be read from the bucket."))?);
+        databases.extend(
+            materialize_app(config, stage, app, missing)
+                .await
+                .with_context(|| format!("App {app} could not be read from the bucket."))?,
+        );
     }
     configuration::restore(stage, config).await?;
     source_objects::restore_all(stage, &deleted, false).await?;
@@ -78,14 +84,21 @@ pub(crate) async fn materialize(
         let marker = layout::private(stage, app).join(source_objects::REBUILD_PENDING);
         if let Some(marker) = crate::optional_file(fs::read(marker))? {
             let marker: serde_json::Value = serde_json::from_slice(&marker)?;
-            ensure!(marker["sourceVersionMismatch"] != true,
-                "The data of app {app} and its saved sources come from different releases. Deploy the app again, then retry.");
+            ensure!(
+                marker["sourceVersionMismatch"] != true,
+                "The data of app {app} and its saved sources come from different releases. Deploy the app again, then retry."
+            );
         }
-        ensure!(source_objects::references(&Connection::open(&image)?, app)?[1].is_some(),
-            "The published sources of app {app} are not in the bucket. Deploy the app again, then retry.");
+        ensure!(
+            source_objects::references(&Connection::open(&image)?, app)?[1].is_some(),
+            "The published sources of app {app} are not in the bucket. Deploy the app again, then retry."
+        );
     }
-    databases.extend(super::deleted_projects::materialize(config, stage).await
-        .context("A deleted project could not be read from the bucket.")?);
+    databases.extend(
+        super::deleted_projects::materialize(config, stage)
+            .await
+            .context("A deleted project could not be read from the bucket.")?,
+    );
     let (live, removed): (Vec<_>, Vec<_>) =
         crate::import::backup_catalogue(stage)?.into_iter().partition(|backup| apps.contains(&backup.app));
     let source = config.repository(Store::Installation)?;
@@ -99,7 +112,10 @@ pub(crate) async fn materialize(
 }
 
 pub(super) async fn materialize_app(
-    config: &StorageConfig, stage: &Path, app: &str, missing: MissingBuild<'_>,
+    config: &StorageConfig,
+    stage: &Path,
+    app: &str,
+    missing: MissingBuild<'_>,
 ) -> Result<Vec<StoredDatabase>> {
     let scratch = TemporaryDirectory::create(stage, ".bucket-app-")?;
     let target = scratch.0.join("materialized");
@@ -131,15 +147,19 @@ pub(super) async fn materialize_app(
 
 pub(super) fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     konae_backup::copy_tree_with(from, to, &mut |entry, to| {
-        if entry.path().is_dir() { return Ok(true); }
+        if entry.path().is_dir() {
+            return Ok(true);
+        }
         fs::copy(entry.path(), to)?;
         Ok(false)
     })
 }
 
 fn copy_installed_build(volume: &Path, stage: &Path, app: &str) -> Result<()> {
-    ensure!(layout::dist(volume, app).is_dir(),
-        "The bucket has no build of app {app} and this volume has none either. Deploy the app again, then retry.");
+    ensure!(
+        layout::dist(volume, app).is_dir(),
+        "The bucket has no build of app {app} and this volume has none either. Deploy the app again, then retry."
+    );
     for folder in [layout::dist, layout::server] {
         if folder(volume, app).is_dir() {
             copy_tree(&folder(volume, app), &folder(stage, app))?;
@@ -161,7 +181,9 @@ fn refuse_unfinished_work(db: &Connection) -> Result<()> {
         if crate::exact_table_exists(db, table)?
             && db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table})"), [], |row| row.get::<_, bool>(0))?
         {
-            bail!("The installation has not finished {work}. Start Konae on this volume so it can finish, stop it and try again.");
+            bail!(
+                "The installation has not finished {work}. Start Konae on this volume so it can finish, stop it and try again."
+            );
         }
     }
     Ok(())

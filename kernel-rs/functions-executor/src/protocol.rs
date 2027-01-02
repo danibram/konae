@@ -24,11 +24,15 @@ pub const ALLOWED_COMPONENT_IMPORTS: [&str; 16] = [
     "wasi:random/random@0.2.12",
 ];
 
-pub const ABI: &str = "konae-functions-ipc/7";
+pub const ABI: &str = "konae-functions-ipc/8";
+// Keep InitPrepared readable by IPC/7 until the runner has checked the ABI.
+pub const INTERRUPT_FD_ENV: &str = "KONAE_INTERNAL_FUNCTIONS_INTERRUPT_FD";
 pub const STRICT_WORKER_BOOTSTRAP: [u8; 4] = *b"KFS1";
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_REPLY_HEADER_BYTES: usize = 128 * 1024;
+const WARM_RECEIVE_BYTES: usize = 64 * 1024;
 pub const MAX_OPERATION_BYTES: usize = 1024 * 1024;
 pub const BODY_CHUNK_BYTES: usize = 64 * 1024;
 pub const RESOURCE_HANDLE_LIMIT: usize = 16;
@@ -41,7 +45,8 @@ pub const OCR_SCAN: &str = "ocr.scan";
 pub const DOCUMENTS_RENDER: &str = "documents.render";
 
 pub fn worker_function_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 64
+    !name.is_empty()
+        && name.len() <= 64
         && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
@@ -87,8 +92,7 @@ pub fn validate_worker_init(
 }
 
 pub fn operation_fits(operation: &str, args: &Value) -> bool {
-    operation.len() <= 128
-        && serde_json::to_vec(args).is_ok_and(|bytes| bytes.len() <= MAX_OPERATION_BYTES)
+    operation.len() <= 128 && serde_json::to_vec(args).is_ok_and(|bytes| bytes.len() <= MAX_OPERATION_BYTES)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -195,6 +199,8 @@ pub enum ParentMessage {
         capability: Capability,
         function: String,
         input: Input,
+        #[serde(skip)]
+        arrived: Option<BodyChunk>,
     },
     Spin {
         capability: Capability,
@@ -235,35 +241,22 @@ impl ParentMessage {
         }
     }
 
-    pub fn operation_result(
-        self,
-        expected: &Capability,
-        sequence: u64,
-    ) -> Option<Result<Value, String>> {
+    pub fn operation_result(self, expected: &Capability, sequence: u64) -> Option<Result<Value, String>> {
         match self {
-            Self::OperationResult {
-                capability,
-                sequence: received,
-                result,
-            } if &capability == expected && received == sequence => Some(result),
+            Self::OperationResult { capability, sequence: received, result }
+                if &capability == expected && received == sequence =>
+            {
+                Some(result)
+            }
             _ => None,
         }
     }
 
-    pub fn body_reply(
-        self,
-        expected: &Capability,
-        sequence: u64,
-        maximum: usize,
-    ) -> Option<(usize, BodyChunk)> {
+    pub fn body_reply(self, expected: &Capability, sequence: u64, maximum: usize) -> Option<(usize, BodyChunk)> {
         match self {
-            Self::BodyChunk {
-                capability,
-                sequence: received,
-                body_len,
-                bytes,
-                done,
-            } if &capability == expected && received == sequence && bytes.len() <= maximum => {
+            Self::BodyChunk { capability, sequence: received, body_len, bytes, done }
+                if &capability == expected && received == sequence && bytes.len() <= maximum =>
+            {
                 Some((body_len, BodyChunk { bytes, done }))
             }
             _ => None,
@@ -278,17 +271,11 @@ impl ParentMessage {
         request: ResourceRequest,
     ) -> Option<BodyChunk> {
         match self {
-            Self::ResourceChunk {
-                capability,
-                sequence: received,
-                handle: received_handle,
-                bytes,
-                done,
-                ..
-            } if &capability == expected
-                && received == sequence
-                && received_handle == handle
-                && request.validates_reply(&bytes, done) =>
+            Self::ResourceChunk { capability, sequence: received, handle: received_handle, bytes, done, .. }
+                if &capability == expected
+                    && received == sequence
+                    && received_handle == handle
+                    && request.validates_reply(&bytes, done) =>
             {
                 Some(BodyChunk { bytes, done })
             }
@@ -310,18 +297,13 @@ pub fn dispatch_worker_messages(
 ) {
     while let Ok(message) = read_parent(input) {
         let delivered = match &message {
-            ParentMessage::OperationResult {
-                capability, result, ..
-            } => {
-                if matches!(result, Err(code) if code == "cancelled" || code == "deadline_exceeded")
-                {
+            ParentMessage::OperationResult { capability, result, .. } => {
+                if matches!(result, Err(code) if code == "cancelled" || code == "deadline_exceeded") {
                     interrupt(capability, WorkerInterrupt::OperationInterrupted);
                 }
                 replies.try_send(message).is_ok()
             }
-            ParentMessage::BodyChunk { .. } | ParentMessage::ResourceChunk { .. } => {
-                replies.try_send(message).is_ok()
-            }
+            ParentMessage::BodyChunk { .. } | ParentMessage::ResourceChunk { .. } => replies.try_send(message).is_ok(),
             ParentMessage::Cancel { capability } => {
                 interrupt(capability, WorkerInterrupt::Cancel);
                 true
@@ -386,8 +368,8 @@ impl ChildMessage {
             outcome => {
                 let error = outcome.err();
                 let worker_error = error.as_ref().and_then(|cause| cause.downcast_ref::<crate::WorkerError>());
-                let code = refusal.unwrap_or_else(|| {
-                    worker_error.map_or(fallback, crate::WorkerError::code).to_owned() });
+                let code =
+                    refusal.unwrap_or_else(|| worker_error.map_or(fallback, crate::WorkerError::code).to_owned());
                 Self::Failure {
                     capability: Some(capability),
                     code,
@@ -429,26 +411,50 @@ enum BinaryKind {
     ResourceWrite,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InvokeHeader<Text, Owner, Call> {
+    capability: Owner,
+    function: Text,
+    input: Call,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body_done: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplyHeader<Owner, Headers> {
+    capability: Owner,
+    status: u16,
+    headers: Headers,
+}
+
+const CHUNK_MARKER: u8 = 0xff;
+const INVOKE_MARKER: u8 = 0xfe;
+const REPLY_MARKER: u8 = 0xfd;
+const ENVELOPE_PREFIX_BYTES: usize = 5;
+
 pub fn encode_parent(message: &ParentMessage) -> io::Result<Vec<u8>> {
-    let (capability, sequence, body_len, bytes, done) = match message {
-        ParentMessage::BodyChunk { capability, sequence, body_len, bytes, done }
-        | ParentMessage::ResourceChunk { capability, sequence, body_len, bytes, done, .. } =>
-            (capability, sequence, body_len, bytes, done),
+    let (kind, capability, sequence, handle, body_len, bytes, done) = match message {
+        ParentMessage::Invoke { capability, function, input, arrived } => {
+            let header =
+                InvokeHeader { capability, function, input, body_done: arrived.as_ref().map(|chunk| chunk.done) };
+            let bytes = arrived.as_ref().map_or(&[][..], |chunk| &chunk.bytes);
+            if bytes.len() > BODY_CHUNK_BYTES {
+                return Err(io::Error::other("frame_too_large"));
+            }
+            return seal(INVOKE_MARKER, &header, bytes);
+        }
+        ParentMessage::BodyChunk { capability, sequence, body_len, bytes, done } => {
+            (BinaryKind::BodyChunk, capability, sequence, None, body_len, bytes, done)
+        }
+        ParentMessage::ResourceChunk { capability, sequence, handle, body_len, bytes, done } => {
+            (BinaryKind::ResourceChunk, capability, sequence, Some(*handle), body_len, bytes, done)
+        }
         _ => return encode(message),
     };
-    let (kind, handle) = match message {
-        ParentMessage::ResourceChunk { handle, .. } => (BinaryKind::ResourceChunk, Some(*handle)),
-        _ => (BinaryKind::BodyChunk, None),
-    };
     encode_binary(
-        BinaryHeader {
-            kind,
-            capability,
-            sequence: *sequence,
-            handle,
-            body_len: *body_len,
-            done: Some(*done),
-        },
+        BinaryHeader { kind, capability, sequence: *sequence, handle, body_len: *body_len, done: Some(*done) },
         bytes,
     )
 }
@@ -457,18 +463,38 @@ fn encode_binary(header: BinaryHeader<&Capability>, bytes: &[u8]) -> io::Result<
     if bytes.len() > BODY_CHUNK_BYTES || header.body_len != bytes.len() {
         return Err(io::Error::other("frame_too_large"));
     }
-    let header = serde_json::to_vec(&header).map_err(io::Error::other)?;
-    let payload_len = 5 + header.len() + bytes.len();
-    if header.len() > MAX_HEADER_BYTES {
+    let frame = seal(CHUNK_MARKER, &header, bytes)?;
+    if frame.len() > 4 + ENVELOPE_PREFIX_BYTES + MAX_HEADER_BYTES + bytes.len() {
         return Err(io::Error::other("frame_too_large"));
     }
-    let mut frame = Vec::with_capacity(payload_len + 4);
-    frame.extend_from_slice(&(payload_len as u32).to_be_bytes());
-    frame.push(0xff);
-    frame.extend_from_slice(&(header.len() as u32).to_be_bytes());
-    frame.extend_from_slice(&header);
-    frame.extend_from_slice(bytes);
     Ok(frame)
+}
+
+fn seal(marker: u8, header: &impl Serialize, payload: &[u8]) -> io::Result<Vec<u8>> {
+    const HEADER_START: usize = 4 + ENVELOPE_PREFIX_BYTES;
+    let mut frame = Vec::with_capacity(HEADER_START + 512 + payload.len());
+    frame.extend_from_slice(&[0, 0, 0, 0, marker, 0, 0, 0, 0]);
+    serde_json::to_writer(&mut frame, header).map_err(io::Error::other)?;
+    let header_len = (frame.len() - HEADER_START) as u32;
+    frame.extend_from_slice(payload);
+    let length = frame.len() - 4;
+    if length > MAX_FRAME_BYTES {
+        return Err(io::Error::other("frame_too_large"));
+    }
+    frame[..4].copy_from_slice(&(length as u32).to_be_bytes());
+    frame[5..HEADER_START].copy_from_slice(&header_len.to_be_bytes());
+    Ok(frame)
+}
+
+fn open<Header: serde::de::DeserializeOwned>(mut frame: Vec<u8>, header_limit: usize) -> io::Result<(Header, Vec<u8>)> {
+    let length = frame.get(1..ENVELOPE_PREFIX_BYTES).ok_or_else(invalid_binary_frame)?;
+    let header_len = u32::from_be_bytes(length.try_into().unwrap()) as usize;
+    if !(1..=header_limit).contains(&header_len) || ENVELOPE_PREFIX_BYTES + header_len > frame.len() {
+        return Err(invalid_binary_frame());
+    }
+    let payload = frame.split_off(ENVELOPE_PREFIX_BYTES + header_len);
+    let header = serde_json::from_slice(&frame[ENVELOPE_PREFIX_BYTES..]).map_err(io::Error::other)?;
+    Ok((header, payload))
 }
 fn frame_length(prefix: [u8; 4]) -> io::Result<usize> {
     let len = u32::from_be_bytes(prefix) as usize;
@@ -478,7 +504,7 @@ fn frame_length(prefix: [u8; 4]) -> io::Result<usize> {
     Ok(len)
 }
 fn check_marker(marker: u8, len: usize) -> io::Result<()> {
-    if marker == 0xff && len > 5 + MAX_HEADER_BYTES + BODY_CHUNK_BYTES {
+    if marker == CHUNK_MARKER && len > ENVELOPE_PREFIX_BYTES + MAX_HEADER_BYTES + BODY_CHUNK_BYTES {
         return Err(invalid_binary_frame());
     }
     Ok(())
@@ -493,9 +519,9 @@ pub(crate) fn take_frame(received: &mut Vec<u8>) -> io::Result<Option<Vec<u8>>> 
     if rest.len() < len {
         return Ok(None);
     }
-    let next = received.split_off(4 + len);
-    let mut frame = std::mem::replace(received, next);
-    frame.drain(..4);
+    let frame = rest[..len].to_vec();
+    received.drain(..4 + len);
+    received.shrink_to(WARM_RECEIVE_BYTES);
     Ok(Some(frame))
 }
 fn read_frame(reader: &mut impl Read) -> io::Result<Vec<u8>> {
@@ -513,25 +539,27 @@ fn read_frame(reader: &mut impl Read) -> io::Result<Vec<u8>> {
 
 pub fn read<R: Read, T: for<'de> Deserialize<'de>>(reader: &mut R) -> io::Result<T> {
     let bytes = read_frame(reader)?;
-    if bytes.first() == Some(&0xff) {
+    if bytes.first() == Some(&CHUNK_MARKER) {
         return Err(io::Error::other("binary_parent_frame"));
     }
     serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 pub fn read_parent<R: Read>(reader: &mut R) -> io::Result<ParentMessage> {
+    let frame = read_frame(reader)?;
+    if frame.first() == Some(&INVOKE_MARKER) {
+        return decode_invoke(frame);
+    }
     decode_message(
-        read_frame(reader)?,
-        |message| matches!(message, ParentMessage::ResourceChunk { .. }),
+        frame,
+        |message| matches!(message, ParentMessage::ResourceChunk { .. } | ParentMessage::Invoke { .. }),
         |header, bytes| match (header.kind, header.handle, header.done) {
-            (BinaryKind::BodyChunk, None, Some(done)) => {
-                Some(ParentMessage::BodyChunk {
-                    capability: header.capability,
-                    sequence: header.sequence,
-                    body_len: header.body_len,
-                    bytes,
-                    done,
-                })
-            }
+            (BinaryKind::BodyChunk, None, Some(done)) => Some(ParentMessage::BodyChunk {
+                capability: header.capability,
+                sequence: header.sequence,
+                body_len: header.body_len,
+                bytes,
+                done,
+            }),
             (BinaryKind::ResourceChunk, Some(handle), Some(done)) if done || !bytes.is_empty() => {
                 Some(ParentMessage::ResourceChunk {
                     capability: header.capability,
@@ -547,12 +575,34 @@ pub fn read_parent<R: Read>(reader: &mut R) -> io::Result<ParentMessage> {
     )
 }
 
+fn decode_invoke(frame: Vec<u8>) -> io::Result<ParentMessage> {
+    let (header, bytes): (InvokeHeader<String, Capability, Input>, _) = open(frame, MAX_FRAME_BYTES)?;
+    let arrived = match header.body_done {
+        Some(done) if bytes.len() <= BODY_CHUNK_BYTES && (done || !bytes.is_empty()) => Some(BodyChunk { bytes, done }),
+        None if bytes.is_empty() => None,
+        _ => return Err(invalid_binary_frame()),
+    };
+    Ok(ParentMessage::Invoke { capability: header.capability, function: header.function, input: header.input, arrived })
+}
+
+fn decode_reply(frame: Vec<u8>) -> io::Result<ChildMessage> {
+    let (header, body): (ReplyHeader<Capability, Vec<(String, String)>>, _) = open(frame, MAX_REPLY_HEADER_BYTES)?;
+    Ok(ChildMessage::Reply {
+        capability: header.capability,
+        output: Output {
+            status: header.status,
+            headers: header.headers,
+            body: String::from_utf8(body).map_err(|_| invalid_binary_frame())?,
+        },
+    })
+}
+
 fn decode_message<Message: serde::de::DeserializeOwned>(
     frame: Vec<u8>,
     binary_only: impl FnOnce(&Message) -> bool,
     from_binary: impl FnOnce(BinaryHeader<Capability>, Vec<u8>) -> Option<Message>,
 ) -> io::Result<Message> {
-    if frame.first() == Some(&0xff) {
+    if frame.first() == Some(&CHUNK_MARKER) {
         let (header, bytes) = decode_binary(frame)?;
         return from_binary(header, bytes).ok_or_else(invalid_binary_frame);
     }
@@ -567,16 +617,8 @@ fn invalid_binary_frame() -> io::Error {
     io::Error::other("invalid_binary_frame")
 }
 
-fn decode_binary(mut frame: Vec<u8>) -> io::Result<(BinaryHeader<Capability>, Vec<u8>)> {
-    let length = frame.get(1..5).ok_or_else(invalid_binary_frame)?.try_into().unwrap();
-    let header_len = u32::from_be_bytes(length) as usize;
-    if !(1..=MAX_HEADER_BYTES).contains(&header_len) || 5 + header_len > frame.len() {
-        return Err(invalid_binary_frame());
-    }
-    let header_end = 5 + header_len;
-    let header: BinaryHeader<Capability> =
-        serde_json::from_slice(&frame[5..header_end]).map_err(io::Error::other)?;
-    let bytes = frame.split_off(header_end);
+fn decode_binary(frame: Vec<u8>) -> io::Result<(BinaryHeader<Capability>, Vec<u8>)> {
+    let (header, bytes): (BinaryHeader<Capability>, _) = open(frame, MAX_HEADER_BYTES)?;
     if header.body_len != bytes.len() || bytes.len() > BODY_CHUNK_BYTES {
         return Err(invalid_binary_frame());
     }
@@ -588,45 +630,57 @@ pub fn read_child(reader: &mut impl Read) -> io::Result<ChildMessage> {
 }
 
 pub(crate) fn decode_child(frame: Vec<u8>) -> io::Result<ChildMessage> {
+    if frame.first() == Some(&REPLY_MARKER) {
+        return decode_reply(frame);
+    }
     decode_message(
         frame,
-        |message| matches!(message, ChildMessage::Resource { request: ResourceRequest::Write, .. }),
+        |message| {
+            matches!(
+                message,
+                ChildMessage::Resource { request: ResourceRequest::Write, .. } | ChildMessage::Reply { .. }
+            )
+        },
         |header, bytes| match (header.kind, header.handle, header.done) {
-            (BinaryKind::ResourceWrite, Some(handle), None) if !bytes.is_empty() => {
-                Some(ChildMessage::Resource {
-                    capability: header.capability,
-                    sequence: header.sequence,
-                    handle,
-                    request: ResourceRequest::Write,
-                    bytes,
-                })
-            }
+            (BinaryKind::ResourceWrite, Some(handle), None) if !bytes.is_empty() => Some(ChildMessage::Resource {
+                capability: header.capability,
+                sequence: header.sequence,
+                handle,
+                request: ResourceRequest::Write,
+                bytes,
+            }),
             _ => None,
         },
     )
 }
 
 pub fn write_child(writer: &mut impl Write, message: &ChildMessage) -> io::Result<()> {
-    if let ChildMessage::Resource {
-        capability,
-        sequence,
-        handle,
-        request: ResourceRequest::Write,
-        bytes,
-    } = message { if bytes.is_empty() { return Err(invalid_binary_frame());
+    writer.write_all(&encode_child(message)?)?;
+    writer.flush()
+}
+
+pub fn encode_child(message: &ChildMessage) -> io::Result<Vec<u8>> {
+    match message {
+        ChildMessage::Reply { capability, output } => {
+            let header = ReplyHeader { capability, status: output.status, headers: &output.headers };
+            seal(REPLY_MARKER, &header, output.body.as_bytes())
         }
-        let header = BinaryHeader {
-            kind: BinaryKind::ResourceWrite,
-            capability,
-            sequence: *sequence,
-            handle: Some(*handle),
-            body_len: bytes.len(),
-            done: None,
-        };
-        writer.write_all(&encode_binary(header, bytes)?)?;
-        return writer.flush();
+        ChildMessage::Resource { capability, sequence, handle, request: ResourceRequest::Write, bytes } => {
+            if bytes.is_empty() {
+                return Err(invalid_binary_frame());
+            }
+            let header = BinaryHeader {
+                kind: BinaryKind::ResourceWrite,
+                capability,
+                sequence: *sequence,
+                handle: Some(*handle),
+                body_len: bytes.len(),
+                done: None,
+            };
+            encode_binary(header, bytes)
+        }
+        _ => encode(message),
     }
-    write(writer, message)
 }
 
 pub fn write<W: Write, T: Serialize>(writer: &mut W, message: &T) -> io::Result<()> {
@@ -658,6 +712,32 @@ mod tests {
     }
 
     #[test]
+    fn a_large_frame_leaves_a_small_receive_buffer() {
+        let body = vec![b' '; 1024 * 1024];
+        let mut received = [&(body.len() as u32).to_be_bytes()[..], &body, b"next"].concat();
+        assert_eq!(take_frame(&mut received).unwrap().unwrap(), body);
+        assert_eq!(received, b"next");
+        assert!(received.capacity() <= WARM_RECEIVE_BYTES, "{} bytes kept", received.capacity());
+    }
+
+    #[test]
+    fn a_reply_header_is_bounded_apart_from_its_body() {
+        let reply = |value: String| {
+            encode_child(&ChildMessage::Reply {
+                capability: Capability { generation: "worker-1".into(), request: 1, token: "token".into() },
+                output: Output {
+                    status: 200,
+                    headers: vec![("x-value".into(), value)],
+                    body: "x".repeat(MAX_REPLY_HEADER_BYTES),
+                },
+            })
+            .unwrap()
+        };
+        assert!(read_child(&mut Cursor::new(reply("\u{1}".repeat(MAX_HEADER_BYTES)))).is_ok());
+        assert!(read_child(&mut Cursor::new(reply("x".repeat(MAX_REPLY_HEADER_BYTES)))).is_err());
+    }
+
+    #[test]
     fn init_invoke_and_failure_round_trip() {
         let init = ParentMessage::Init {
             abi: ABI.into(),
@@ -672,7 +752,7 @@ mod tests {
         assert_eq!(serde_json::to_value(init).unwrap(), serde_json::to_value(decoded).unwrap());
 
         let invoke = ParentMessage::Invoke {
-            capability: Capability { generation: "generation".into(), request: 1, token: "token".into(), },
+            capability: Capability { generation: "generation".into(), request: 1, token: "token".into() },
             function: "users".into(),
             input: Input {
                 url: "http://example.test".into(),
@@ -683,9 +763,12 @@ mod tests {
                 actor: "".into(),
                 operations: Vec::new(),
             },
+            arrived: None,
         };
-        let decoded: ParentMessage = read(&mut Cursor::new(encode(&invoke).unwrap())).unwrap();
-        let ParentMessage::Invoke { input,.. } = &decoded else { panic!("unexpected message"); };
+        let decoded = read_parent(&mut Cursor::new(encode_parent(&invoke).unwrap())).unwrap();
+        let ParentMessage::Invoke { input, .. } = &decoded else {
+            panic!("unexpected message");
+        };
         assert!(input.operations.is_empty());
         assert!(serde_json::to_value(input).unwrap().get("operations").is_none());
         assert_eq!(serde_json::to_value(invoke).unwrap(), serde_json::to_value(decoded).unwrap());
@@ -700,27 +783,107 @@ mod tests {
     }
 
     #[test]
+    fn requests_and_replies_carry_their_bodies_outside_the_json_header() {
+        let capability = Capability { generation: "worker-1".into(), request: 1, token: "token".into() };
+        let invoke = |arrived| ParentMessage::Invoke {
+            capability: capability.clone(),
+            function: "orders".into(),
+            input: Input {
+                url: "http://example.test/\"\n".into(),
+                method: "POST".into(),
+                headers: vec![("accept".into(), "text/plain".into())],
+                body: vec![],
+                body_len: 0,
+                actor: "alice".into(),
+                operations: Vec::new(),
+            },
+            arrived,
+        };
+        let raw = vec![0, b'\n', 0xff, b'"'];
+        for (bytes, done) in [(raw.clone(), true), (raw.clone(), false), (Vec::new(), true)] {
+            let frame = encode_parent(&invoke(Some(BodyChunk { bytes: bytes.clone(), done }))).unwrap();
+            assert!(frame.ends_with(&bytes));
+            let ParentMessage::Invoke { input, arrived: Some(chunk), .. } =
+                read_parent(&mut Cursor::new(frame)).unwrap()
+            else {
+                panic!("expected a body");
+            };
+            assert_eq!((chunk.bytes, chunk.done, input.url.as_str()), (bytes, done, "http://example.test/\"\n"));
+        }
+        assert!(encode_parent(&invoke(Some(BodyChunk { bytes: vec![0; BODY_CHUNK_BYTES + 1], done: true }))).is_err());
+        assert!(
+            read_parent(&mut Cursor::new(
+                encode_parent(&invoke(Some(BodyChunk { bytes: vec![], done: false }))).unwrap()
+            ))
+            .is_err()
+        );
+        assert!(read_parent(&mut Cursor::new(encode(&invoke(None)).unwrap())).is_err());
+
+        let mut unannounced = encode_parent(&invoke(None)).unwrap();
+        unannounced.push(1);
+        let length = (unannounced.len() - 4) as u32;
+        unannounced[..4].copy_from_slice(&length.to_be_bytes());
+        assert!(read_parent(&mut Cursor::new(unannounced)).is_err());
+
+        let body = "line\n\"quoted\" 🦊";
+        let reply = ChildMessage::Reply {
+            capability: capability.clone(),
+            output: Output {
+                status: 201,
+                headers: vec![("content-type".into(), "text/plain".into())],
+                body: body.into(),
+            },
+        };
+        let mut frame = encode_child(&reply).unwrap();
+        assert!(frame.ends_with(body.as_bytes()));
+        let ChildMessage::Reply { capability: received, output } = read_child(&mut Cursor::new(&frame)).unwrap() else {
+            panic!("expected a reply");
+        };
+        assert_eq!((received, output.status, output.body.as_str()), (capability, 201, body));
+        *frame.last_mut().unwrap() = 0xff;
+        assert!(read_child(&mut Cursor::new(frame)).is_err());
+        assert!(read_child(&mut Cursor::new(encode(&reply).unwrap())).is_err());
+    }
+
+    #[test]
     fn worker_routes_replies_and_interrupts_before_accepting_more_commands() {
-        let capability = Capability { generation: "g".into(), request: 1, token: "t".into(), };
+        let capability = Capability { generation: "g".into(), request: 1, token: "t".into() };
         let messages = [
-            ParentMessage::Spin { capability: capability.clone(), },
-            ParentMessage::OperationResult { capability: capability.clone(), sequence: 1, result: Err("deadline_exceeded".into()), },
-            ParentMessage::Cancel { capability: capability.clone(), },
-            ParentMessage::BodyChunk { capability: capability.clone(), sequence: 2, body_len: 1, bytes: vec![42], done: false, },
+            ParentMessage::Spin { capability: capability.clone() },
+            ParentMessage::OperationResult {
+                capability: capability.clone(),
+                sequence: 1,
+                result: Err("deadline_exceeded".into()),
+            },
+            ParentMessage::Cancel { capability: capability.clone() },
+            ParentMessage::BodyChunk {
+                capability: capability.clone(),
+                sequence: 2,
+                body_len: 1,
+                bytes: vec![42],
+                done: false,
+            },
             ParentMessage::Init {
                 abi: ABI.into(),
                 bundles: BTreeMap::new(),
                 generation: "g".into(),
                 limits: WorkerLimits::default(),
             },
-            ParentMessage::Spin { capability: capability.clone(), },
+            ParentMessage::Spin { capability: capability.clone() },
         ];
         let bytes: Vec<u8> = messages.iter().flat_map(|message| encode_parent(message).unwrap()).collect();
         let (replies, read_reply) = std::sync::mpsc::sync_channel(2);
         let events = std::cell::RefCell::new(Vec::new());
-        dispatch_worker_messages(&mut Cursor::new(bytes), &replies, |command| { assert!(matches!(command, ParentMessage::Spin {.. }));
+        dispatch_worker_messages(
+            &mut Cursor::new(bytes),
+            &replies,
+            |command| {
+                assert!(matches!(command, ParentMessage::Spin { .. }));
                 events.borrow_mut().push("spin");
-                true }, |received, reason| { assert_eq!(received, &capability);
+                true
+            },
+            |received, reason| {
+                assert_eq!(received, &capability);
                 match reason {
                     WorkerInterrupt::OperationInterrupted => {
                         assert!(read_reply.try_recv().is_err());
@@ -731,7 +894,10 @@ mod tests {
             },
         );
         assert_eq!(events.into_inner(), ["spin", "operation interrupted", "cancel"]);
-        assert_eq!(read_reply.try_recv().unwrap().operation_result(&capability, 1), Some(Err("deadline_exceeded".into())));
+        assert_eq!(
+            read_reply.try_recv().unwrap().operation_result(&capability, 1),
+            Some(Err("deadline_exceeded".into()))
+        );
         let (length, chunk) = read_reply.try_recv().unwrap().body_reply(&capability, 2, 1).unwrap();
         assert_eq!((length, chunk.bytes, chunk.done), (1, vec![42], false));
     }
@@ -756,7 +922,7 @@ mod tests {
 
     #[test]
     fn preserves_operation_error_and_capability_on_roundtrip() {
-        let capability = Capability { generation: "worker-1".into(), request: 2, token: "request-2".into(), };
+        let capability = Capability { generation: "worker-1".into(), request: 2, token: "request-2".into() };
         let message = ParentMessage::OperationResult {
             capability: capability.clone(),
             sequence: 3,
@@ -764,11 +930,7 @@ mod tests {
         };
         let decoded: ParentMessage = read(&mut Cursor::new(encode(&message).unwrap())).unwrap();
         match decoded {
-            ParentMessage::OperationResult {
-                capability: actual,
-                sequence,
-                result,
-            } => {
+            ParentMessage::OperationResult { capability: actual, sequence, result } => {
                 assert_eq!(actual, capability);
                 assert_eq!(sequence, 3);
                 assert_eq!(result.unwrap_err(), "idempotency_conflict");
@@ -780,7 +942,7 @@ mod tests {
     #[test]
     fn body_chunk_uses_bounded_binary_payload_and_rejects_malformed_length() {
         let message = ParentMessage::BodyChunk {
-            capability: Capability { generation: "worker-1".into(), request: 1, token: "token".into(), },
+            capability: Capability { generation: "worker-1".into(), request: 1, token: "token".into() },
             sequence: 1,
             body_len: BODY_CHUNK_BYTES,
             bytes: vec![0xff; BODY_CHUNK_BYTES],
@@ -790,19 +952,20 @@ mod tests {
         assert_eq!(frame[4], 0xff);
         let decoded = read_parent(&mut Cursor::new(frame)).unwrap();
         match decoded {
-            ParentMessage::BodyChunk {
-                body_len, bytes,.. } => { assert_eq!(body_len, BODY_CHUNK_BYTES);
+            ParentMessage::BodyChunk { body_len, bytes, .. } => {
+                assert_eq!(body_len, BODY_CHUNK_BYTES);
                 assert_eq!(bytes, vec![0xff; BODY_CHUNK_BYTES]);
             }
             _ => panic!("unexpected message"),
         }
         let malformed = encode_parent(&ParentMessage::BodyChunk {
-            capability: Capability { generation: "worker-1".into(), request: 1, token: "token".into(), },
+            capability: Capability { generation: "worker-1".into(), request: 1, token: "token".into() },
             sequence: 1,
             body_len: 1,
             bytes: vec![0],
             done: false,
-        }).unwrap();
+        })
+        .unwrap();
         let mut malformed = malformed;
         let header_len = u32::from_be_bytes(malformed[5..9].try_into().unwrap()) as usize;
         let header_end = 9 + header_len;
@@ -815,7 +978,7 @@ mod tests {
 
     #[test]
     fn body_chunk_may_finish_with_bytes_and_still_refuses_an_oversized_frame() {
-        let capability = Capability { generation: "worker-1".into(), request: 1, token: "token".into(), };
+        let capability = Capability { generation: "worker-1".into(), request: 1, token: "token".into() };
         let message = ParentMessage::BodyChunk {
             capability: capability.clone(),
             sequence: 4,
@@ -824,7 +987,9 @@ mod tests {
             done: true,
         };
         let decoded = read_parent(&mut Cursor::new(encode_parent(&message).unwrap())).unwrap();
-        let ParentMessage::BodyChunk { sequence, bytes, done,.. } = decoded else { panic!("unexpected message"); };
+        let ParentMessage::BodyChunk { sequence, bytes, done, .. } = decoded else {
+            panic!("unexpected message");
+        };
         assert_eq!(sequence, 4);
         assert_eq!(bytes, [1, 2, 3]);
         assert!(done);
@@ -835,12 +1000,14 @@ mod tests {
                 body_len: BODY_CHUNK_BYTES + 1,
                 bytes: vec![0; BODY_CHUNK_BYTES + 1],
                 done: true,
-            }).is_err());
+            })
+            .is_err()
+        );
     }
 
     #[test]
     fn resource_final_chunk_carries_bytes_and_handle_in_a_binary_frame() {
-        let capability = Capability { generation: "worker-1".into(), request: 1, token: "token".into(), };
+        let capability = Capability { generation: "worker-1".into(), request: 1, token: "token".into() };
         let message = ParentMessage::ResourceChunk {
             capability: capability.clone(),
             sequence: 2,
@@ -853,14 +1020,9 @@ mod tests {
         assert_eq!(frame[4], 0xff);
         assert_eq!(&frame[frame.len() - 3..], &[0, 0xff, 0x80]);
         let decoded = read_parent(&mut Cursor::new(frame)).unwrap();
-        let ParentMessage::ResourceChunk {
-            capability: received,
-            sequence,
-            handle,
-            body_len,
-            bytes,
-            done,
-        } = decoded else { panic!("unexpected message");
+        let ParentMessage::ResourceChunk { capability: received, sequence, handle, body_len, bytes, done } = decoded
+        else {
+            panic!("unexpected message");
         };
         assert_eq!((received, sequence, handle, body_len), (capability, 2, 7, 3));
         assert_eq!(bytes, [0, 0xff, 0x80]);
@@ -870,7 +1032,7 @@ mod tests {
 
     #[test]
     fn worker_writes_use_the_binary_transport_and_obey_the_chunk_limit() {
-        let capability = Capability { generation: "worker-1".into(), request: 1, token: "token".into(), };
+        let capability = Capability { generation: "worker-1".into(), request: 1, token: "token".into() };
         let bytes = vec![0xff; BODY_CHUNK_BYTES];
         let message = |bytes| ChildMessage::Resource {
             capability: capability.clone(),
@@ -891,7 +1053,9 @@ mod tests {
             handle: 7,
             request: ResourceRequest::Write,
             bytes: received_bytes,
-        } = read_child(&mut Cursor::new(frame)).unwrap() else { panic!("unexpected message");
+        } = read_child(&mut Cursor::new(frame)).unwrap()
+        else {
+            panic!("unexpected message");
         };
         assert_eq!(received, capability);
         assert_eq!(received_bytes, bytes);

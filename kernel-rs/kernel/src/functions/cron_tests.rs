@@ -1,12 +1,20 @@
 use std::{path::PathBuf, time::Duration};
 
-use axum::{ Json, extract::{Path, State}, http::{HeaderMap, HeaderValue, StatusCode}, };
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::{HeaderMap, HeaderValue, StatusCode},
+};
 use konae_functions_executor::MemoryPolicy;
 use rusqlite::Connection;
 use time::{Date, Month, Time};
 
 use super::*;
-use crate::functions::{ read_sources, runtime::Runtime, tests::{publish, release}, };
+use crate::functions::{
+    read_sources,
+    runtime::Runtime,
+    tests::{publish, release},
+};
 
 const SOURCE: &str = r#"{"version":1,"functions":{
     "digest":{"entry":"functions/digest.ts","access":"scheduled"},
@@ -30,7 +38,10 @@ fn cron_sources_match_the_editor_validation_cases() {
 fn matches_calendar_days_and_steps_in_utc() {
     let time = |day, hour, minute| {
         Date::from_calendar_date(2026, Month::November, day)
-.unwrap().with_time(Time::from_hms(hour, minute, 0).unwrap()).assume_utc() };
+            .unwrap()
+            .with_time(Time::from_hms(hour, minute, 0).unwrap())
+            .assume_utc()
+    };
     let weekends_or_first = Expression::try_from("0-30/15 8 1 11 6-7".to_owned()).unwrap();
     assert!(weekends_or_first.matches(time(1, 8, 0)));
     assert!(weekends_or_first.matches(time(8, 8, 15)));
@@ -66,8 +77,11 @@ fn cron_release(id: &str) -> Value {
     payload["project"]["files"]["functions.json"] = json!(
         json!({"version":1,"functions":{
             "orders":{"entry":"functions/orders.ts","access":"scheduled","actions":["runs.add"]}
-        }}).to_string());
-    let crons = json!({"digest":{"cron":"* * * * *","function":"orders"},"rollback":{"cron":"* * * * *","function":"orders"}});
+        }})
+        .to_string()
+    );
+    let crons =
+        json!({"digest":{"cron":"* * * * *","function":"orders"},"rollback":{"cron":"* * * * *","function":"orders"}});
     payload["project"]["files"]["crons.json"] = json!(json!({"version":1,"crons":crons}).to_string());
     payload["serverArtifact"]["manifest"] = json!({"version":1,"crons":crons,"functions":{
         "orders":{"entry":"functions/orders.ts","access":"scheduled","mount":"/","methods":["POST"],"actions":["runs.add"]}
@@ -104,11 +118,16 @@ async fn cron_release_keeps_published_rules_when_reopening_with_an_edited_draft(
         Path("runs.add".into()),
         headers.clone(),
         Json(json!({"id":"direct","at":0})),
-).await;
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let request = Request::builder()
-.method("POST").uri("/?cron=digest").header("host", &deployment.hostname).body(Body::empty()).unwrap();
-    assert!(super::super::http::dispatch(&state, &deployment, request).await.is_err());
+        .method("POST")
+        .uri("/?cron=digest")
+        .header("host", &deployment.hostname)
+        .body(Body::empty())
+        .unwrap();
+    assert!(super::super::http::dispatch(&std::sync::Arc::new(state.clone()), &deployment, request).await.is_err());
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -196,7 +215,11 @@ async fn an_unavailable_runner_still_uses_the_minute_once_across_a_restart() {
     let stats = Connection::open(crate::layout::data(&root, id).join(usage::USAGE_DATABASE)).unwrap();
     assert_eq!(
         stats
-.query_row("SELECT count(*) FROM scheduled_runs WHERE action = 'cron:digest'", [], |row| row.get::<_, u64>(0)).unwrap(), 1);
+            .query_row("SELECT count(*) FROM scheduled_runs WHERE action = 'cron:digest'", [], |row| row
+                .get::<_, u64>(0))
+            .unwrap(),
+        1
+    );
     drop(stats);
     crate::usage::flush();
     std::fs::remove_dir_all(root).unwrap();
@@ -224,14 +247,19 @@ async fn real_cron_runs_through_the_worker_once_per_minute_and_rolls_back_on_fai
         while !running.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     for job in ["digest", "rollback"] {
         assert_eq!(run(&state, &deployment, job, at, false).await.unwrap()["ran"], false);
     }
     let db = Connection::open(crate::layout::database(&root, id)).unwrap();
     let rows = || {
         db.query_row("SELECT count(*), max(id), max(at) FROM runs", [], |row| {
-            Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?, row.get::<_, u64>(2)?)) }).unwrap() };
+            Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?, row.get::<_, u64>(2)?))
+        })
+        .unwrap()
+    };
     assert_eq!(rows(), (1, "digest".into(), at));
     let stats = Connection::open(crate::layout::data(&root, id).join(usage::USAGE_DATABASE)).unwrap();
     let outcome = |id: &str| {
@@ -240,7 +268,9 @@ async fn real_cron_runs_through_the_worker_once_per_minute_and_rolls_back_on_fai
                 "SELECT outcome FROM scheduled_runs WHERE action = ?1 ORDER BY id DESC LIMIT 1",
                 [run_name(id)],
                 |row| row.get::<_, String>(0),
-).unwrap() };
+            )
+            .unwrap()
+    };
     assert_eq!(outcome("digest"), "ok");
     assert_eq!(outcome("rollback"), "failed");
 
@@ -256,10 +286,8 @@ async fn real_cron_runs_through_the_worker_once_per_minute_and_rolls_back_on_fai
 #[test]
 fn the_next_deadline_uses_utc_and_crosses_a_non_leap_century() {
     let leap_day = Expression::try_from("0 8 29 2 *".to_owned()).unwrap();
-    let at = Date::from_calendar_date(2096, Month::February, 29).unwrap()
-        .with_hms(8, 0, 0).unwrap().assume_utc();
-    let next = Date::from_calendar_date(2104, Month::February, 29).unwrap()
-        .with_hms(8, 0, 0).unwrap().assume_utc();
+    let at = Date::from_calendar_date(2096, Month::February, 29).unwrap().with_hms(8, 0, 0).unwrap().assume_utc();
+    let next = Date::from_calendar_date(2104, Month::February, 29).unwrap().with_hms(8, 0, 0).unwrap().assume_utc();
     assert_eq!(leap_day.next_after(at), Some(next));
     let impossible = Expression::try_from("0 8 30 2 *".to_owned()).unwrap();
     assert_eq!(impossible.next_after(at), None);

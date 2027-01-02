@@ -2,9 +2,7 @@ use std::path::Path;
 
 use anyhow::{Result, ensure};
 
-use crate::{
-    AppState, DeployInput, Deployment, auth, domain, functions, initialize_database, layout, modules,
-};
+use crate::{AppState, DeployInput, Deployment, auth, domain, functions, initialize_database, layout, modules};
 
 use super::{
     candidate::prepare_candidate,
@@ -22,14 +20,9 @@ pub(crate) async fn stage_import_release(
     let id = &current.id;
     ensure!(input.project.id == *id, "The imported release belongs to another app.");
     let validated = validate_staged(root, &domain::Rules::of(state), current, &input)?;
-    let candidate = prepare_candidate(
-        input,
-        validated,
-        Some(current),
-        current.hostname.clone(),
-        current.url.clone(),
-        true,
-).map_err(ReleaseFailure::into_error)?;
+    let candidate =
+        prepare_candidate(input, validated, Some(current), current.hostname.clone(), current.url.clone(), true)
+            .map_err(ReleaseFailure::into_error)?;
     let artifact = candidate.input.server_artifact.as_ref();
     let prepared = functions::prepare_artifact(state, artifact).await?;
 
@@ -53,8 +46,7 @@ pub(crate) async fn stage_import_release(
             candidate.target_schema(),
             candidate.input.schema_confirmation.as_deref(),
         )?;
-        if change.changes_database()
-        {
+        if change.changes_database() {
             let replaced = private.join(format!("release-{}-replaced.sqlite", deployment.artifact_version));
             swap_database(&database, &staged, &replaced)?;
             remove_database_files(&replaced);

@@ -91,10 +91,7 @@ impl Retry {
         let failures = failures.saturating_add(1);
         let base_ms = 100_u64 << (failures - 1).min(5);
         let jitter = u64::from(uuid::Uuid::new_v4().as_bytes()[0]) * base_ms / 512;
-        Self {
-            after: Instant::now() + Duration::from_millis(base_ms + jitter),
-            failures,
-        }
+        Self { after: Instant::now() + Duration::from_millis(base_ms + jitter), failures }
     }
 }
 
@@ -161,19 +158,11 @@ impl AppLifecycle {
 
     #[cfg(test)]
     pub(crate) fn startup_observation(&self) -> (usize, usize) {
-        (
-            self.recovery_opens.load(Ordering::SeqCst),
-            self.app_head_reads.load(Ordering::SeqCst),
-        )
+        (self.recovery_opens.load(Ordering::SeqCst), self.app_head_reads.load(Ordering::SeqCst))
     }
 
     fn slot(&self, app: &str) -> Arc<AppSlot> {
-        self.slots
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entry(app.to_owned())
-            .or_default()
-            .clone()
+        self.slots.lock().unwrap_or_else(|error| error.into_inner()).entry(app.to_owned()).or_default().clone()
     }
 
     fn admitting(&self, state: &SlotState) -> bool {
@@ -198,17 +187,11 @@ impl AppLifecycle {
         let operation = slot.operations.clone().read_owned().await;
         {
             let state = slot.state.lock().await;
-            ensure!(
-                self.admitting(&state),
-                "App {app} is closing and cannot be opened."
-            );
+            ensure!(self.admitting(&state), "App {app} is closing and cannot be opened.");
             // mark_deleted holds this same lock across the durable catalog write.
             if matches!(state.open, OpenState::Open) && !state.deletion_uncertain {
                 return Ok(AppHandle {
-                    _operation: Arc::new(ActiveOperation {
-                        slot: slot.clone(),
-                        _guard: operation,
-                    }),
+                    _operation: Arc::new(ActiveOperation { slot: slot.clone(), _guard: operation }),
                 });
             }
         }
@@ -216,18 +199,10 @@ impl AppLifecycle {
             slot.state.lock().await.admission = Admission::Deleted;
             bail!("App {app} is marked for deletion.");
         }
-        let handle = AppHandle {
-            _operation: Arc::new(ActiveOperation {
-                slot: slot.clone(),
-                _guard: operation,
-            }),
-        };
+        let handle = AppHandle { _operation: Arc::new(ActiveOperation { slot: slot.clone(), _guard: operation }) };
         let failures = {
             let state = slot.state.lock().await;
-            ensure!(
-                self.admitting(&state),
-                "App {app} is closing and cannot be opened."
-            );
+            ensure!(self.admitting(&state), "App {app} is closing and cannot be opened.");
             match &state.open {
                 OpenState::Open => return Ok(handle),
                 OpenState::Dormant => 0,
@@ -238,20 +213,12 @@ impl AppLifecycle {
             }
         };
 
-        let permit = tokio::time::timeout(
-            COLD_OPEN_ADMISSION_TIMEOUT,
-            self.cold_opens.clone().acquire_owned(),
-        )
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!("App {app} is waiting for cold-open capacity. Try again.")
-        })??;
+        let permit = tokio::time::timeout(COLD_OPEN_ADMISSION_TIMEOUT, self.cold_opens.clone().acquire_owned())
+            .await
+            .map_err(|_| anyhow::anyhow!("App {app} is waiting for cold-open capacity. Try again."))??;
         {
             let state = slot.state.lock().await;
-            ensure!(
-                self.admitting(&state),
-                "App {app} is closing and cannot be opened."
-            );
+            ensure!(self.admitting(&state), "App {app} is closing and cannot be opened.");
         }
 
         // Recovery can install files and database handles across several awaits.
@@ -264,19 +231,14 @@ impl AppLifecycle {
             let result = open().await;
             let mut state = slot.state.lock().await;
             if let Err(failure) = result {
-                let permanent = failure
-                    .chain()
-                    .any(|cause| cause.is::<PermanentOpenFailure>());
+                let permanent = failure.chain().any(|cause| cause.is::<PermanentOpenFailure>());
                 state.open = OpenState::Failed {
                     reason: format!("{failure:#}"),
                     retry: (!permanent).then(|| Retry::after_failure(failures)),
                 };
                 return Err(failure);
             }
-            ensure!(
-                lifecycle.admitting(&state),
-                "App {app} began closing while it was opening."
-            );
+            ensure!(lifecycle.admitting(&state), "App {app} began closing while it was opening.");
             state.open = OpenState::Open;
             Ok(handle)
         })
@@ -289,20 +251,12 @@ impl AppLifecycle {
         let slot = self.slot(app);
         {
             let state = slot.state.lock().await;
-            ensure!(
-                self.admitting(&state),
-                "App {app} is closing and cannot be copied."
-            );
+            ensure!(self.admitting(&state), "App {app} is closing and cannot be copied.");
         }
         let operation = slot.operations.clone().write_owned().await;
         let state = slot.state.lock().await;
-        ensure!(
-            self.admitting(&state),
-            "App {app} began closing while its copy was waiting."
-        );
-        Ok(AppCopyGuard {
-            _operation: operation,
-        })
+        ensure!(self.admitting(&state), "App {app} began closing while its copy was waiting.");
+        Ok(AppCopyGuard { _operation: operation })
     }
 
     /// Holds the state lock across final connection installation. Deletion
@@ -310,10 +264,7 @@ impl AppLifecycle {
     pub(crate) async fn install_guard(&self, app: &str) -> Result<InstallGuard> {
         let slot = self.slot(app);
         let state = slot.state.clone().lock_owned().await;
-        ensure!(
-            self.admitting(&state),
-            "App {app} is closing and cannot install database handles."
-        );
+        ensure!(self.admitting(&state), "App {app} is closing and cannot install database handles.");
         Ok(InstallGuard { _state: state })
     }
 
@@ -366,12 +317,7 @@ impl AppLifecycle {
 
     /// The idle pass never queues a writer behind active work. A busy app,
     /// including one being copied, will be considered on the next pass.
-    pub(crate) async fn close_if_idle<F, Fut>(
-        &self,
-        app: &str,
-        idle: Duration,
-        close: F,
-    ) -> Result<bool>
+    pub(crate) async fn close_if_idle<F, Fut>(&self, app: &str, idle: Duration, close: F) -> Result<bool>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<bool>> + Send + 'static,
@@ -419,10 +365,7 @@ impl AppLifecycle {
         let operation = Self::draining(&slot).await;
         {
             let mut state = slot.state.lock().await;
-            ensure!(
-                self.admitting(&state),
-                "App {app} is closing and cannot be evicted."
-            );
+            ensure!(self.admitting(&state), "App {app} is closing and cannot be evicted.");
             if !matches!(state.open, OpenState::Open) {
                 return Ok(());
             }
@@ -448,13 +391,7 @@ impl AppLifecycle {
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
         self.shutting_down.store(true, Ordering::Release);
-        let apps = self
-            .slots
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
+        let apps = self.slots.lock().unwrap_or_else(|error| error.into_inner()).keys().cloned().collect::<Vec<_>>();
         let mut failure = None;
         for app in apps {
             if let Err(error) = self.drain(&app, || close(app.clone())).await {
@@ -494,9 +431,7 @@ impl std::fmt::Debug for AppHandle {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        AppLifecycle, CONCURRENT_COLD_OPENS, Duration, Instant, OpenState, PermanentOpenFailure,
-    };
+    use super::{AppLifecycle, CONCURRENT_COLD_OPENS, Duration, Instant, OpenState, PermanentOpenFailure};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -535,10 +470,7 @@ mod tests {
         assert!(!close().await.unwrap());
         drop(copy);
         assert!(close().await.unwrap());
-        assert!(
-            !close().await.unwrap(),
-            "a sleeping app is not closed twice"
-        );
+        assert!(!close().await.unwrap(), "a sleeping app is not closed twice");
         let opened = Arc::new(AtomicUsize::new(0));
         let count = opened.clone();
         let next = lifecycle
@@ -561,18 +493,10 @@ mod tests {
         let lifecycle = AppLifecycle::default();
         lifecycle.enrolled("new");
         let close = || lifecycle.close_if_idle("new", Duration::ZERO, || async { Ok(true) });
-        assert!(
-            !lifecycle
-                .close_if_idle("new", Duration::ZERO, || async { Ok(false) })
-                .await
-                .unwrap()
-        );
+        assert!(!lifecycle.close_if_idle("new", Duration::ZERO, || async { Ok(false) }).await.unwrap());
         assert!(close().await.unwrap());
         lifecycle.enrolled("new");
-        lifecycle
-            .mark_deleted("new", || async { Ok(()) })
-            .await
-            .unwrap();
+        lifecycle.mark_deleted("new", || async { Ok(()) }).await.unwrap();
         assert!(!close().await.unwrap());
     }
 
@@ -611,18 +535,11 @@ mod tests {
     async fn open_failure_is_scoped_to_its_app() {
         let lifecycle = AppLifecycle::default();
         let failure = lifecycle
-            .acquire(
-                "broken",
-                || async { Ok(false) },
-                || async { anyhow::bail!("synthetic recovery failure") },
-            )
+            .acquire("broken", || async { Ok(false) }, || async { anyhow::bail!("synthetic recovery failure") })
             .await
             .unwrap_err();
         assert!(failure.to_string().contains("synthetic recovery failure"));
-        let other = lifecycle
-            .acquire("healthy", || async { Ok(false) }, || async { Ok(()) })
-            .await
-            .unwrap();
+        let other = lifecycle.acquire("healthy", || async { Ok(false) }, || async { Ok(()) }).await.unwrap();
         drop(other);
     }
 
@@ -652,10 +569,7 @@ mod tests {
             })
         };
         started.wait().await;
-        lifecycle
-            .mark_deleted("deleting", || async { Ok(()) })
-            .await
-            .unwrap();
+        lifecycle.mark_deleted("deleting", || async { Ok(()) }).await.unwrap();
         install_barrier.wait().await;
         assert!(opening.await.unwrap().is_err());
     }
@@ -663,10 +577,7 @@ mod tests {
     #[tokio::test]
     async fn drain_waits_for_handles_before_closing() {
         let lifecycle = AppLifecycle::default();
-        let handle = lifecycle
-            .acquire("busy", || async { Ok(false) }, || async { Ok(()) })
-            .await
-            .unwrap();
+        let handle = lifecycle.acquire("busy", || async { Ok(false) }, || async { Ok(()) }).await.unwrap();
         let session_clone = handle.clone();
         let slot = lifecycle.slot("busy");
         let waiting = slot.waiting_for_active.notified();
@@ -694,21 +605,13 @@ mod tests {
         drop(session_clone);
         task.await.unwrap();
         assert_eq!(closed.load(Ordering::SeqCst), 1);
-        assert!(
-            lifecycle
-                .acquire("busy", || async { Ok(false) }, || async { Ok(()) })
-                .await
-                .is_err()
-        );
+        assert!(lifecycle.acquire("busy", || async { Ok(false) }, || async { Ok(()) }).await.is_err());
     }
 
     #[tokio::test]
     async fn copy_barrier_drains_one_app_and_keeps_sibling_admission_open() -> anyhow::Result<()> {
         let lifecycle = AppLifecycle::default();
-        let active = lifecycle
-            .acquire("selected", || async { Ok(false) }, || async { Ok(()) })
-            .await
-            .unwrap();
+        let active = lifecycle.acquire("selected", || async { Ok(false) }, || async { Ok(()) }).await.unwrap();
         let entered = Arc::new(tokio::sync::Notify::new());
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         let barrier = {
@@ -721,32 +624,22 @@ mod tests {
                 Ok::<_, anyhow::Error>(())
             })
         };
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(20), entered.notified())
-                .await
-                .is_err()
-        );
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(20), entered.notified()).await.is_err());
 
-        let sibling = lifecycle
-            .acquire("sibling", || async { Ok(false) }, || async { Ok(()) })
-            .await?;
+        let sibling = lifecycle.acquire("sibling", || async { Ok(false) }, || async { Ok(()) }).await?;
         drop(sibling);
         drop(active);
         tokio::time::timeout(std::time::Duration::from_secs(1), entered.notified()).await?;
 
         let selected_waiter = {
             let lifecycle = lifecycle.clone();
-            tokio::spawn(async move {
-                lifecycle
-                    .acquire("selected", || async { Ok(false) }, || async { Ok(()) })
-                    .await
-            })
+            tokio::spawn(
+                async move { lifecycle.acquire("selected", || async { Ok(false) }, || async { Ok(()) }).await },
+            )
         };
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(20), async {
-                let sibling = lifecycle
-                    .acquire("sibling", || async { Ok(false) }, || async { Ok(()) })
-                    .await?;
+                let sibling = lifecycle.acquire("sibling", || async { Ok(false) }, || async { Ok(()) }).await?;
                 drop(sibling);
                 Ok::<_, anyhow::Error>(())
             })
@@ -756,8 +649,7 @@ mod tests {
         assert!(!selected_waiter.is_finished());
         let _ = release_tx.send(());
         barrier.await??;
-        let selected =
-            tokio::time::timeout(std::time::Duration::from_secs(1), selected_waiter).await??;
+        let selected = tokio::time::timeout(std::time::Duration::from_secs(1), selected_waiter).await??;
         drop(selected?);
         Ok(())
     }
@@ -768,9 +660,9 @@ mod tests {
         let open = || async { Ok(()) };
         drop(lifecycle.acquire("warm", || async { Ok(false) }, open).await?);
         drop(lifecycle.acquire("warm", || async { panic!("warm catalog read") }, open).await?);
-        assert!(lifecycle.mark_deleted("warm", || async {
-            anyhow::bail!("lost deletion acknowledgement")
-        }).await.is_err());
+        assert!(
+            lifecycle.mark_deleted("warm", || async { anyhow::bail!("lost deletion acknowledgement") }).await.is_err()
+        );
         assert!(lifecycle.acquire("warm", || async { Ok(true) }, open).await.is_err());
         assert!(lifecycle.acquire("warm", || async { Ok(false) }, open).await.is_err());
         Ok(())
@@ -791,16 +683,11 @@ mod tests {
         let lifecycle = AppLifecycle::default();
         assert!(
             lifecycle
-                .mark_deleted("retryable", || async {
-                    anyhow::bail!("synthetic konae.sqlite failure")
-                })
+                .mark_deleted("retryable", || async { anyhow::bail!("synthetic konae.sqlite failure") })
                 .await
                 .is_err()
         );
-        let handle = lifecycle
-            .acquire("retryable", || async { Ok(false) }, || async { Ok(()) })
-            .await
-            .unwrap();
+        let handle = lifecycle.acquire("retryable", || async { Ok(false) }, || async { Ok(()) }).await.unwrap();
         drop(handle);
     }
 
@@ -840,29 +727,21 @@ mod tests {
     #[tokio::test]
     async fn cancelled_copy_barrier_does_not_block_drain() -> anyhow::Result<()> {
         let lifecycle = AppLifecycle::default();
-        let handle = lifecycle
-            .acquire("copy", || async { Ok(false) }, || async { Ok(()) })
-            .await?;
+        let handle = lifecycle.acquire("copy", || async { Ok(false) }, || async { Ok(()) }).await?;
         {
             let copy = lifecycle.copy_barrier("copy");
             tokio::pin!(copy);
             assert!(is_pending(copy.as_mut()).await);
         }
         drop(handle);
-        tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            lifecycle.drain("copy", || async { Ok(()) }),
-        )
-        .await??;
+        tokio::time::timeout(std::time::Duration::from_secs(1), lifecycle.drain("copy", || async { Ok(()) })).await??;
         Ok(())
     }
 
     #[tokio::test]
     async fn cancelled_terminal_drain_still_closes_after_last_handle() -> anyhow::Result<()> {
         let lifecycle = AppLifecycle::default();
-        let handle = lifecycle
-            .acquire("busy", || async { Ok(false) }, || async { Ok(()) })
-            .await?;
+        let handle = lifecycle.acquire("busy", || async { Ok(false) }, || async { Ok(()) }).await?;
         let slot = lifecycle.slot("busy");
         let waiting = slot.waiting_for_active.notified();
         tokio::pin!(waiting);
@@ -900,25 +779,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn transient_failure_can_retry_and_permanent_failure_stays_isolated() -> anyhow::Result<()>
-    {
+    async fn transient_failure_can_retry_and_permanent_failure_stays_isolated() -> anyhow::Result<()> {
         let lifecycle = AppLifecycle::default();
         let transient = lifecycle
-            .acquire(
-                "temporary",
-                || async { Ok(false) },
-                || async { anyhow::bail!("temporary failure") },
-            )
+            .acquire("temporary", || async { Ok(false) }, || async { anyhow::bail!("temporary failure") })
             .await
             .unwrap_err();
         assert_eq!(transient.to_string(), "temporary failure");
         let slot = lifecycle.slot("temporary");
         {
             let mut state = slot.state.lock().await;
-            let OpenState::Failed {
-                retry: Some(retry), ..
-            } = &mut state.open
-            else {
+            let OpenState::Failed { retry: Some(retry), .. } = &mut state.open else {
                 panic!("transient failure should include a retry deadline");
             };
             assert_eq!(retry.failures, 1);
@@ -936,50 +807,31 @@ mod tests {
         assert!(backoff.to_string().contains("temporary failure"));
         {
             let mut state = slot.state.lock().await;
-            let OpenState::Failed {
-                retry: Some(retry), ..
-            } = &mut state.open
-            else {
+            let OpenState::Failed { retry: Some(retry), .. } = &mut state.open else {
                 panic!("transient retry should remain pending");
             };
             retry.after = Instant::now();
         }
-        lifecycle
-            .acquire("temporary", || async { Ok(false) }, || async { Ok(()) })
-            .await?;
+        lifecycle.acquire("temporary", || async { Ok(false) }, || async { Ok(()) }).await?;
         let permanent = lifecycle
             .acquire(
                 "corrupt",
                 || async { Ok(false) },
                 || async {
-                    Err(
-                        anyhow::Error::new(PermanentOpenFailure::new(anyhow::anyhow!(
-                            "corrupt app"
-                        )))
-                        .context("could not recover"),
-                    )
+                    Err(anyhow::Error::new(PermanentOpenFailure::new(anyhow::anyhow!("corrupt app")))
+                        .context("could not recover"))
                 },
             )
             .await
             .unwrap_err();
         assert!(format!("{permanent:#}").contains("corrupt app"));
-        lifecycle
-            .evict("corrupt", || async {
-                panic!("failed app has nothing to evict")
-            })
-            .await?;
+        lifecycle.evict("corrupt", || async { panic!("failed app has nothing to evict") }).await?;
         let cached = lifecycle
-            .acquire(
-                "corrupt",
-                || async { Ok(false) },
-                || async { panic!("permanent failure must not retry") },
-            )
+            .acquire("corrupt", || async { Ok(false) }, || async { panic!("permanent failure must not retry") })
             .await
             .unwrap_err();
         assert!(cached.to_string().contains("corrupt app"));
-        lifecycle
-            .acquire("sibling", || async { Ok(false) }, || async { Ok(()) })
-            .await?;
+        lifecycle.acquire("sibling", || async { Ok(false) }, || async { Ok(()) }).await?;
         Ok(())
     }
 
@@ -1016,25 +868,15 @@ mod tests {
         assert!(is_pending(next.as_mut()).await);
         finish_tx.send(()).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(1), next).await??;
-        assert_eq!(
-            lifecycle.cold_opens.available_permits(),
-            CONCURRENT_COLD_OPENS
-        );
+        assert_eq!(lifecycle.cold_opens.available_permits(), CONCURRENT_COLD_OPENS);
         Ok(())
     }
 
     #[tokio::test]
-    async fn cold_open_capacity_waiter_can_cancel_without_holding_admission() -> anyhow::Result<()>
-    {
+    async fn cold_open_capacity_waiter_can_cancel_without_holding_admission() -> anyhow::Result<()> {
         let lifecycle = AppLifecycle::default();
-        lifecycle
-            .acquire("warm", || async { Ok(false) }, || async { Ok(()) })
-            .await?;
-        let permits = lifecycle
-            .cold_opens
-            .clone()
-            .acquire_many_owned(CONCURRENT_COLD_OPENS as u32)
-            .await?;
+        lifecycle.acquire("warm", || async { Ok(false) }, || async { Ok(()) }).await?;
+        let permits = lifecycle.cold_opens.clone().acquire_many_owned(CONCURRENT_COLD_OPENS as u32).await?;
         {
             let waiting = lifecycle.acquire(
                 "cold",
@@ -1043,31 +885,18 @@ mod tests {
             );
             tokio::pin!(waiting);
             assert!(is_pending(waiting.as_mut()).await);
-            lifecycle
-                .acquire(
-                    "warm",
-                    || async { Ok(false) },
-                    || async { panic!("warm app already open") },
-                )
-                .await?;
+            lifecycle.acquire("warm", || async { Ok(false) }, || async { panic!("warm app already open") }).await?;
         }
         drop(permits);
-        lifecycle
-            .acquire("cold", || async { Ok(false) }, || async { Ok(()) })
-            .await?;
-        assert_eq!(
-            lifecycle.cold_opens.available_permits(),
-            CONCURRENT_COLD_OPENS
-        );
+        lifecycle.acquire("cold", || async { Ok(false) }, || async { Ok(()) }).await?;
+        assert_eq!(lifecycle.cold_opens.available_permits(), CONCURRENT_COLD_OPENS);
         Ok(())
     }
 
     #[tokio::test]
     async fn cancelled_eviction_finishes_teardown_before_reopening() -> anyhow::Result<()> {
         let lifecycle = AppLifecycle::default();
-        let handle = lifecycle
-            .acquire("busy", || async { Ok(false) }, || async { Ok(()) })
-            .await?;
+        let handle = lifecycle.acquire("busy", || async { Ok(false) }, || async { Ok(()) }).await?;
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
         let eviction = tokio::spawn({
@@ -1104,12 +933,7 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(1), next).await??;
         assert_eq!(opened.load(Ordering::SeqCst), 1);
         lifecycle.mark_deleted("busy", || async { Ok(()) }).await?;
-        assert!(
-            lifecycle
-                .evict("busy", || async { panic!("deleted app cannot be evicted") })
-                .await
-                .is_err()
-        );
+        assert!(lifecycle.evict("busy", || async { panic!("deleted app cannot be evicted") }).await.is_err());
         Ok(())
     }
 
@@ -1117,9 +941,7 @@ mod tests {
     async fn shutdown_rejects_new_slots_even_when_one_teardown_fails() -> anyhow::Result<()> {
         let lifecycle = AppLifecycle::default();
         for app in ["first", "second"] {
-            lifecycle
-                .acquire(app, || async { Ok(false) }, || async { Ok(()) })
-                .await?;
+            lifecycle.acquire(app, || async { Ok(false) }, || async { Ok(()) }).await?;
         }
         let mut closed = Vec::new();
         let result = lifecycle
@@ -1132,11 +954,7 @@ mod tests {
         assert_eq!(closed.len(), 2);
         assert!(
             lifecycle
-                .acquire(
-                    "new",
-                    || async { Ok(false) },
-                    || async { panic!("shutdown must reject new slots") }
-                )
+                .acquire("new", || async { Ok(false) }, || async { panic!("shutdown must reject new slots") })
                 .await
                 .is_err()
         );

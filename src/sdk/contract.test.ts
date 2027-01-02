@@ -4,7 +4,6 @@ import path from "node:path";
 import { sdkPromptSection } from "../agent/sdk-section.generated";
 import { buildSystemPrompt } from "../agent/system-prompt";
 import { cloneStarter } from "../lib/starter";
-import { checkModuleChange } from "../lib/module-state";
 import { runtimeClient } from "../runtime/preview";
 import { internalKernelModules, sdkContract, type SdkContract, type SdkError } from "./contract";
 import { functionAwaitSection, renderFunctionAwaitSection, renderAll, renderedPaths, renderPromptSection, renderSdkReferences } from "./render";
@@ -76,13 +75,6 @@ describe("the SDK contract", () => {
     const docs = renderAll()["docs/sdk.md"];
     expect(docs).toContain("## Search listing (`seo`)");
     expect(docs).toContain("`path` (Path address)");
-  });
-
-  test("the shared module cases keep editor answers aligned with the Kernel", () => {
-    const cases = JSON.parse(read("kernel-rs/kernel/src/module-cases.json")) as Array<Record<string, any>>;
-    for (const item of cases) {
-      expect(checkModuleChange(item), item.case).toEqual(item.error === null ? null : { code: item.code, message: item.error });
-    }
   });
 
   test("lists each module and call once, with a signature and an example that name it", () => {
@@ -184,7 +176,7 @@ describe("the rendered readers", () => {
     expect(Object.keys(rendered).sort()).toEqual([
       "docs/sdk.md", "kernel-rs/kernel/src/modules.json", "kernel-rs/konae/src/sdk-guide.json", "src/agent/sdk-section.generated.ts"]);
     for (const [file, contents] of Object.entries(rendered)) {
-      expect({ file, contents: read(file) }).toEqual({ file, contents });
+      expect(read(file), `${file} differs from the SDK contract. Run bun run sdk:render.`).toBe(contents);
     }
   });
 

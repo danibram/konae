@@ -5,27 +5,43 @@ import type { FolderEntry } from "../src/lib/app-folder";
 import { blockLimit, decodeBase64, McpError, type McpClient, type Transfer } from "../src/mcp/client";
 import { normalizeArchivePath, tarHeader, tarPadding, type TarEntry } from "../src/lib/tar";
 
-export async function downloadToFile(client: McpClient, transfer: Transfer, file: string) {
-  if (!Number.isSafeInteger(transfer.size) || transfer.size < 0) throw new McpError("Invalid MCP download size.");
-  const block = blockLimit(transfer);
-  const hash = createHash("sha256");
+type AppendBytes = (bytes: Uint8Array) => Promise<void>;
+
+async function writePackageFile(file: string, write: (append: AppendBytes) => Promise<void>) {
   const output = await open(file, "wx", 0o600);
   try {
-    let offset = 0;
-    while (offset < transfer.size) {
-      const read = await client.call<{ data: string; offset: number; nextOffset: number }>("transfer_read", { transferId: transfer.transferId, offset });
-      const data = decodeBase64(read.data);
-      if (read.offset !== offset || !data.length || data.length > block || read.nextOffset !== offset + data.length || read.nextOffset > transfer.size) {
-        throw new McpError("Invalid MCP download block.");
-      }
-      await output.write(data, 0, data.length, offset);
-      hash.update(data);
-      offset = read.nextOffset;
+    try {
+      await write((bytes) => output.writeFile(bytes));
+      await output.sync();
+    } finally {
+      await output.close();
     }
-    await output.sync();
-    if (hash.digest("hex") !== transfer.sha256) throw new McpError("MCP download checksum mismatch.");
+  } catch (error) {
+    await rm(file, { force: true });
+    throw error;
+  }
+}
+
+export async function downloadToFile(client: McpClient, transfer: Transfer, file: string) {
+  try {
+    if (!Number.isSafeInteger(transfer.size) || transfer.size < 0) throw new McpError("Invalid MCP download size.");
+    const block = blockLimit(transfer);
+    const hash = createHash("sha256");
+    await writePackageFile(file, async (append) => {
+      let offset = 0;
+      while (offset < transfer.size) {
+        const read = await client.call<{ data: string; offset: number; nextOffset: number }>("transfer_read", { transferId: transfer.transferId, offset });
+        const data = decodeBase64(read.data);
+        if (read.offset !== offset || !data.length || data.length > block || read.nextOffset !== offset + data.length || read.nextOffset > transfer.size) {
+          throw new McpError("Invalid MCP download block.");
+        }
+        await append(data);
+        hash.update(data);
+        offset = read.nextOffset;
+      }
+      if (hash.digest("hex") !== transfer.sha256) throw new McpError("MCP download checksum mismatch.");
+    });
   } finally {
-    await output.close();
     await client.cancel(transfer.transferId).catch(() => {});
   }
 }
@@ -81,31 +97,24 @@ export async function uploadFromFile(client: McpClient, file: string, sized: { s
 export type FileTarEntry = { path: string; file: string; size: number; mode?: number };
 
 export async function writeTarFile(output: string, entries: readonly (TarEntry | FileTarEntry)[]) {
-  const target = await open(output, "wx", 0o600);
-  const buffer = new Uint8Array(fileBlockBytes);
-  try {
+  await writePackageFile(output, async (append) => {
+    const buffer = new Uint8Array(fileBlockBytes);
     for (const entry of entries) {
       const path = normalizeArchivePath(entry.path);
       if ("file" in entry) {
-        await target.write(tarHeader(path, entry.size, entry.mode ?? 0o600));
-        await readFileChunks(entry.file, entry.size, buffer, async (bytes) => { await target.write(bytes); },
+        await append(tarHeader(path, entry.size, entry.mode ?? 0o600));
+        await readFileChunks(entry.file, entry.size, buffer, append,
           `${entry.file} is shorter than its manifest size.`);
-        await target.write(new Uint8Array(tarPadding(entry.size)));
+        await append(new Uint8Array(tarPadding(entry.size)));
       } else {
         const contents = typeof entry.contents === "string" ? new TextEncoder().encode(entry.contents) : entry.contents;
-        await target.write(tarHeader(path, contents.length, entry.mode ?? 0o644));
-        await target.write(contents);
-        await target.write(new Uint8Array(tarPadding(contents.length)));
+        await append(tarHeader(path, contents.length, entry.mode ?? 0o644));
+        await append(contents);
+        await append(new Uint8Array(tarPadding(contents.length)));
       }
     }
-    await target.write(new Uint8Array(1024));
-    await target.sync();
-  } catch (error) {
-    await target.close();
-    await rm(output, { force: true });
-    throw error;
-  }
-  await target.close();
+    await append(new Uint8Array(1024));
+  });
 }
 
 export async function writeFolderEntries(directory: string, entries: Iterable<FolderEntry>, label = "folder") {

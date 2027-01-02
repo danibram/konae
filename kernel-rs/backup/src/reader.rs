@@ -1,20 +1,27 @@
-use crate::{CopyKey, ENCRYPTION, MANIFEST, MAX_MANIFEST_BYTES, MAX_SKIPPED_COPIES, Manifest, ManifestFile,
-    PathScope, check_manifest_paths, parse_copy_id, safe_relative_path};
-use anyhow::{Context, Result};
-use std::path::Path;
+use crate::{
+    CopyKey, ENCRYPTION, MANIFEST, MAX_MANIFEST_BYTES, MAX_SKIPPED_COPIES, Manifest, ManifestFile, PathScope,
+    check_manifest_paths, parse_copy_id, safe_relative_path,
+};
 #[cfg(feature = "s3")]
 use crate::{ManifestCache, list_s3_keys, read_s3_bytes};
+use anyhow::{Context, Result};
+use anyhow::{bail, ensure};
 #[cfg(feature = "s3")]
 use aws_sdk_s3::Client as S3Client;
-use anyhow::{bail, ensure};
+use futures_util::FutureExt;
 use sha2::{Digest, Sha256};
+use std::path::Path;
 use std::path::PathBuf;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub enum Source {
     Directory(PathBuf),
     #[cfg(feature = "s3")]
-    S3 { client: S3Client, bucket: String, prefix: String },
+    S3 {
+        client: S3Client,
+        bucket: String,
+        prefix: String,
+    },
 }
 
 pub(crate) fn directory_file(root: &Path, copy: &str, relative: &str) -> Result<PathBuf> {
@@ -47,7 +54,9 @@ impl Source {
                 .await?
                 .iter()
                 .filter_map(|key| key[prefix.len()..].strip_suffix(&format!("/{MANIFEST}")).map(str::to_owned))
-.filter(|id| parse_copy_id(id).is_some()).collect(), };
+                .filter(|id| parse_copy_id(id).is_some())
+                .collect(),
+        };
         ids.sort();
         Ok(ids)
     }
@@ -56,7 +65,9 @@ impl Source {
         match self {
             Source::Directory(root) => Ok(tokio::fs::read(directory_file(root, copy, path)?).await?),
             #[cfg(feature = "s3")]
-            Source::S3 { client, bucket, prefix } => read_s3_bytes(client, bucket, &format!("{prefix}{copy}/{path}")).await,
+            Source::S3 { client, bucket, prefix } => {
+                read_s3_bytes(client, bucket, &format!("{prefix}{copy}/{path}")).await
+            }
         }
     }
 
@@ -64,12 +75,15 @@ impl Source {
         match self {
             Source::Directory(root) => {
                 let file = tokio::fs::File::open(directory_file(root, copy, MANIFEST)?).await?;
-                if file.metadata().await?.len() > MAX_MANIFEST_BYTES { return Ok(None); }
+                if file.metadata().await?.len() > MAX_MANIFEST_BYTES {
+                    return Ok(None);
+                }
                 read_bounded_manifest(file).await
             }
             #[cfg(feature = "s3")]
             Source::S3 { client, bucket, prefix } => {
-                let object = client.get_object().bucket(bucket).key(format!("{prefix}{copy}/{MANIFEST}")).send().await?;
+                let object =
+                    client.get_object().bucket(bucket).key(format!("{prefix}{copy}/{MANIFEST}")).send().boxed().await?;
                 if object.content_length().is_some_and(|length| length > MAX_MANIFEST_BYTES as i64) {
                     return Ok(None);
                 }
@@ -109,23 +123,35 @@ pub fn manifest_cache_key(source: &Source, copy: &str) -> String {
 }
 
 #[cfg(feature = "s3")]
-pub(crate) async fn read_manifest_cached(source: &Source, copy: &str, cache: &mut ManifestCache) -> Result<std::result::Result<Manifest, String>> {
+pub(crate) async fn read_manifest_cached(
+    source: &Source,
+    copy: &str,
+    cache: &mut ManifestCache,
+) -> Result<std::result::Result<Manifest, String>> {
     let cache_key = manifest_cache_key(source, copy);
-    if let Some(manifest) = cache.get(&cache_key) { return Ok(manifest.clone()); }
+    if let Some(manifest) = cache.get(&cache_key) {
+        return Ok(manifest.clone());
+    }
     let manifest = read_manifest(source, copy).await?;
     cache.insert(cache_key, manifest.clone());
     Ok(manifest)
 }
 
 fn not_encrypted(copy: &str) -> String {
-    format!("Copy {copy} is not encrypted, but KONAE_COPY_SECRET is set, and a copy this installation sends to S3 with the secret is always encrypted.")
+    format!(
+        "Copy {copy} is not encrypted, but KONAE_COPY_SECRET is set, and a copy this installation sends to S3 with the secret is always encrypted."
+    )
 }
 
 pub fn check_sealed(copy: &str, manifest: &Manifest, key: Option<&CopyKey>) -> Result<()> {
     let Some(encryption) = &manifest.encryption else {
         return Ok(());
     };
-    ensure!(encryption.algorithm == ENCRYPTION, "Copy {copy} uses {:?}, which this Kernel cannot open.", encryption.algorithm);
+    ensure!(
+        encryption.algorithm == ENCRYPTION,
+        "Copy {copy} uses {:?}, which this Kernel cannot open.",
+        encryption.algorithm
+    );
     let key = key.with_context(|| {
         format!("Copy {copy} is encrypted. Set KONAE_COPY_SECRET to the secret the copies were made with. Nothing was installed.")
     })?;
@@ -138,7 +164,9 @@ pub fn check_sealed(copy: &str, manifest: &Manifest, key: Option<&CopyKey>) -> R
             key.verify_manifest(copy, manifest, mac),
             "Copy {copy} has a manifest that does not match its MAC: the file list was altered after the Kernel wrote it. Nothing was installed."
         ),
-        None => bail!("Copy {copy} has no manifest MAC. The Kernel signs every manifest it encrypts, so this one was altered. Nothing was installed."),
+        None => bail!(
+            "Copy {copy} has no manifest MAC. The Kernel signs every manifest it encrypts, so this one was altered. Nothing was installed."
+        ),
     }
     Ok(())
 }
@@ -153,14 +181,15 @@ pub async fn newest_authentic_copy(source: &Source, key: &CopyKey, report: &mut 
             skipped < MAX_SKIPPED_COPIES,
             "Stopped after {MAX_SKIPPED_COPIES} skipped copies without finding one that could be authenticated. The newest: {newest_reason} Nothing was installed."
         );
-        let manifest = read_manifest(source, copy)
-            .await
-            .map_err(|error| anyhow::anyhow!("Could not read the manifest of copy {copy}: {error:#}. Nothing was installed."))?;
+        let manifest = read_manifest(source, copy).await.map_err(|error| {
+            anyhow::anyhow!("Could not read the manifest of copy {copy}: {error:#}. Nothing was installed.")
+        })?;
         let verdict = manifest.and_then(|manifest| {
             if manifest.encryption.is_none() {
                 return Err(not_encrypted(copy));
             }
-            check_sealed(copy, &manifest, Some(key)).map_err(|error| format!("{error:#}")) });
+            check_sealed(copy, &manifest, Some(key)).map_err(|error| format!("{error:#}"))
+        });
         match verdict {
             Ok(()) => return Ok(copy.clone()),
             Err(reason) => {
@@ -178,18 +207,28 @@ pub async fn newest_authentic_copy(source: &Source, key: &CopyKey, report: &mut 
     )
 }
 
-pub async fn verified_bytes(source: &Source, copy: &str, manifest: &Manifest, file: &ManifestFile, key: Option<&CopyKey>) -> Result<Vec<u8>> {
+pub async fn verified_bytes(
+    source: &Source,
+    copy: &str,
+    manifest: &Manifest,
+    file: &ManifestFile,
+    key: Option<&CopyKey>,
+) -> Result<Vec<u8>> {
     let home = file.home_copy.as_deref().unwrap_or(copy);
-    let mut bytes = source.read(home, &file.path).await.with_context(|| format!("Could not read {} from copy {home}", file.path))?;
+    let mut bytes = source
+        .read(home, &file.path)
+        .await
+        .with_context(|| format!("Could not read {} from copy {home}", file.path))?;
     if let (Some(_), Some(key)) = (&manifest.encryption, key) {
-        bytes = key
-            .open(home, &file.path, &bytes)
-            .with_context(|| format!("Copy {copy} is damaged: {} does not decrypt. Nothing was installed.", file.path))?;
+        bytes = key.open(home, &file.path, &bytes).with_context(|| {
+            format!("Copy {copy} is damaged: {} does not decrypt. Nothing was installed.", file.path)
+        })?;
     }
     ensure!(
         bytes.len() as u64 == file.size && hex::encode(Sha256::digest(&bytes)) == file.sha256,
         "Copy {copy} is damaged: {} does not match its checksum. Nothing was installed.",
-        file.path);
+        file.path
+    );
     Ok(bytes)
 }
 
@@ -212,12 +251,7 @@ pub struct CopyReader<'a> {
 }
 
 impl<'a> CopyReader<'a> {
-    pub async fn open(
-        source: &'a Source,
-        id: &str,
-        key: Option<&'a CopyKey>,
-        scope: &dyn PathScope,
-    ) -> Result<Self> {
+    pub async fn open(source: &'a Source, id: &str, key: Option<&'a CopyKey>, scope: &dyn PathScope) -> Result<Self> {
         ensure!(!id.is_empty() && !id.contains('/') && id != "." && id != "..", "The copy ID is invalid.");
         let manifest = read_manifest(source, id)
             .await

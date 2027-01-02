@@ -2,7 +2,7 @@ import { isRecord } from "../lib/records";
 import type { ServerActionProgram } from "./actions";
 import { refusal } from "./refusal";
 
-type Destination = { upload: string; read: string };
+type Destination = { upload: string; read: string; retain?: boolean };
 const invalidDeclaration = () => refusal(
   "files.destination-invalid",
   "files.json must declare version 1 and between 1 and 32 named destinations with an upload and a read query.");
@@ -24,11 +24,12 @@ export function parseFileDestinations(source: string): Map<string, Destination> 
   for (const id of ids) {
     const destination = value.destinations[id];
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(id) || !isRecord(destination) ||
-        Object.keys(destination).length !== 2 ||
+        Object.keys(destination).some(key => !["upload", "read", "retain"].includes(key)) ||
+        ("retain" in destination && typeof destination.retain !== "boolean") ||
         typeof destination.upload !== "string" || typeof destination.read !== "string") {
       throw invalidDeclaration();
     }
-    destinations.set(id, { upload: destination.upload, read: destination.read });
+    destinations.set(id, { upload: destination.upload, read: destination.read, ...(destination.retain ? { retain: true } : {}) });
   }
   return destinations;
 }

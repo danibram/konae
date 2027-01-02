@@ -1,8 +1,8 @@
 use crate::worker::ChildBridge;
 use anyhow::{Result, anyhow};
 use deno_core::{
-    JsRuntime, ModuleLoadOptions, ModuleLoadReferrer, ModuleLoadResponse, ModuleLoader,
-    ModuleSpecifier, OpState, ResolutionKind, RuntimeOptions, op2, v8,
+    JsRuntime, ModuleLoadOptions, ModuleLoadReferrer, ModuleLoadResponse, ModuleLoader, ModuleSpecifier, OpState,
+    ResolutionKind, RuntimeOptions, op2, v8,
 };
 use deno_error::JsErrorBox;
 pub use konae_functions_executor::{Input, Output};
@@ -32,14 +32,18 @@ mod startup_snapshot_tests {
                 .args([
                     "--exact",
                     "runtime::startup_snapshot_tests::restored_runtime_has_bootstrap_globals_and_runtime_ops",
-                ]).env(CHILD, "1").status().unwrap();
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
             assert!(status.success());
             return;
         }
         let mut js = JsRuntime::new(RuntimeOptions {
-            startup_snapshot: Some(include_bytes!(concat!(
-                env!("OUT_DIR"),
-                "/startup_snapshot.bin"))), extensions: runtime_extensions(),..Default::default() });
+            startup_snapshot: Some(include_bytes!(concat!(env!("OUT_DIR"), "/startup_snapshot.bin"))),
+            extensions: runtime_extensions(),
+            ..Default::default()
+        });
         let state = js
             .execute_script(
                 "worker:snapshot-test",
@@ -71,10 +75,7 @@ fn op_worker_call(
     #[string] operation: String,
     #[serde] args: serde_json::Value,
 ) -> Result<serde_json::Value, JsErrorBox> {
-    state
-        .borrow::<Arc<ChildBridge>>()
-        .call(capability, operation, args)
-        .map_err(JsErrorBox::generic)
+    state.borrow::<Arc<ChildBridge>>().call(capability, operation, args).map_err(JsErrorBox::generic)
 }
 #[op2(fast)]
 fn op_worker_failure(state: &mut OpState, #[string] code: String) {
@@ -88,10 +89,7 @@ fn op_worker_body_read(
     #[number] sequence: u64,
     #[number] maximum: usize,
 ) -> Result<konae_functions_executor::protocol::BodyChunk, JsErrorBox> {
-    state
-        .borrow::<Arc<ChildBridge>>()
-        .read_body(capability, sequence, maximum)
-        .map_err(JsErrorBox::generic)
+    state.borrow::<Arc<ChildBridge>>().read_body(capability, sequence, maximum).map_err(JsErrorBox::generic)
 }
 
 #[derive(serde::Serialize)]
@@ -108,9 +106,11 @@ fn op_worker_resource(
     handle: u32,
     #[number] maximum: usize,
 ) -> Result<ResourceChunk, JsErrorBox> {
-    let request = if maximum == 0 {
-        ResourceRequest::Close } else { ResourceRequest::Read { maximum } };
-    let chunk = state.borrow::<Arc<ChildBridge>>().resource(capability, handle, request, Vec::new()).map_err(JsErrorBox::generic)?;
+    let request = if maximum == 0 { ResourceRequest::Close } else { ResourceRequest::Read { maximum } };
+    let chunk = state
+        .borrow::<Arc<ChildBridge>>()
+        .resource(capability, handle, request, Vec::new())
+        .map_err(JsErrorBox::generic)?;
     Ok(ResourceChunk { bytes: chunk.bytes.into(), done: chunk.done })
 }
 
@@ -136,10 +136,7 @@ fn crypto_error(code: webcrypto::CryptoError) -> JsErrorBox {
 
 #[op2]
 #[buffer]
-fn op_crypto_digest(
-    #[string] name: String,
-    #[buffer] data: &[u8],
-) -> Result<Vec<u8>, JsErrorBox> {
+fn op_crypto_digest(#[string] name: String, #[buffer] data: &[u8]) -> Result<Vec<u8>, JsErrorBox> {
     webcrypto::digest(&name, data).map_err(crypto_error)
 }
 
@@ -156,23 +153,13 @@ fn op_crypto_import_key(
     #[string] options: String,
     #[buffer] bytes: &[u8],
 ) -> Result<String, JsErrorBox> {
-    state
-        .borrow_mut::<webcrypto::Keys>()
-        .import(&options, bytes.to_vec())
-        .map_err(crypto_error)
+    state.borrow_mut::<webcrypto::Keys>().import(&options, bytes.to_vec()).map_err(crypto_error)
 }
 
 #[op2]
 #[buffer]
-fn op_crypto_export_key(
-    state: &mut OpState,
-    id: u32,
-    #[string] format: String,
-) -> Result<Vec<u8>, JsErrorBox> {
-    state
-        .borrow::<webcrypto::Keys>()
-        .export(id, &format)
-        .map_err(crypto_error)
+fn op_crypto_export_key(state: &mut OpState, id: u32, #[string] format: String) -> Result<Vec<u8>, JsErrorBox> {
+    state.borrow::<webcrypto::Keys>().export(id, &format).map_err(crypto_error)
 }
 
 #[op2]
@@ -185,10 +172,7 @@ fn op_crypto_sign(
     salt: u32,
     #[buffer] data: &[u8],
 ) -> Result<Vec<u8>, JsErrorBox> {
-    state
-        .borrow::<webcrypto::Keys>()
-        .sign(id, &algorithm, &hash, salt, data)
-        .map_err(crypto_error)
+    state.borrow::<webcrypto::Keys>().sign(id, &algorithm, &hash, salt, data).map_err(crypto_error)
 }
 
 #[op2(fast)]
@@ -201,10 +185,7 @@ fn op_crypto_verify(
     #[buffer] data: &[u8],
     #[buffer] signature: &[u8],
 ) -> Result<bool, JsErrorBox> {
-    state
-        .borrow::<webcrypto::Keys>()
-        .verify(id, &algorithm, &hash, salt, data, signature)
-        .map_err(crypto_error)
+    state.borrow::<webcrypto::Keys>().verify(id, &algorithm, &hash, salt, data, signature).map_err(crypto_error)
 }
 
 #[op2(fast)]
@@ -226,7 +207,9 @@ deno_core::extension!(
         op_crypto_export_key,
         op_crypto_sign,
         op_crypto_verify,
-        op_crypto_clear ]);
+        op_crypto_clear
+    ]
+);
 
 fn runtime_extensions() -> Vec<deno_core::Extension> {
     vec![
@@ -250,8 +233,7 @@ impl ModuleLoader for RejectUserModules {
         referrer: &str,
         kind: ResolutionKind,
     ) -> std::result::Result<ModuleSpecifier, JsErrorBox> {
-        if kind == ResolutionKind::MainModule && referrer == "." && specifier == self.entry.as_str()
-        {
+        if kind == ResolutionKind::MainModule && referrer == "." && specifier == self.entry.as_str() {
             return Ok(self.entry.clone());
         }
         self.denied.store(true, Ordering::SeqCst);
@@ -278,11 +260,7 @@ struct RegisteredIsolate {
 impl RegisteredIsolate {
     fn new(mut js: JsRuntime, bridge: Arc<ChildBridge>) -> Self {
         let capability = bridge.register_isolate(js.v8_isolate().thread_safe_handle());
-        Self {
-            js,
-            bridge,
-            capability,
-        }
+        Self { js, bridge, capability }
     }
 }
 
@@ -300,38 +278,28 @@ pub struct Runtime {
     response_bytes: usize,
 }
 impl Runtime {
-    pub async fn new(
-        function: &str,
-        source: String,
-        limits: &WorkerLimits,
-        bridge: Arc<ChildBridge>,
-    ) -> Result<Self> {
+    pub async fn new(function: &str, source: String, limits: &WorkerLimits, bridge: Arc<ChildBridge>) -> Result<Self> {
         let extensions = runtime_extensions();
-        let specifier =
-            deno_core::ModuleSpecifier::parse(&format!("file:///function/{function}.mjs"))?;
+        let specifier = deno_core::ModuleSpecifier::parse(&format!("file:///function/{function}.mjs"))?;
         let rejected_import = Arc::new(AtomicBool::new(false));
         let mut isolate = RegisteredIsolate::new(
             JsRuntime::new(RuntimeOptions {
-                startup_snapshot: Some(include_bytes!(concat!(
-                    env!("OUT_DIR"),
-                    "/startup_snapshot.bin"
-                ))),
+                startup_snapshot: Some(include_bytes!(concat!(env!("OUT_DIR"), "/startup_snapshot.bin"))),
                 create_params: Some(v8::CreateParams::default().heap_limits(0, limits.heap_bytes)),
                 module_loader: Some(Rc::new(RejectUserModules {
                     denied: rejected_import.clone(),
                     entry: specifier.clone(),
                 })),
                 extensions,
-..Default::default() }), bridge);
+                ..Default::default()
+            }),
+            bridge,
+        );
         let js = &mut isolate.js;
-        js.op_state()
-            .borrow_mut()
-            .put(deno_permissions::PermissionsContainer::new(
-                Arc::new(deno_permissions::RuntimePermissionDescriptorParser::new(
-                    sys_traits::impls::RealSys,
-                )),
-                deno_permissions::Permissions::none_without_prompt(),
-            ));
+        js.op_state().borrow_mut().put(deno_permissions::PermissionsContainer::new(
+            Arc::new(deno_permissions::RuntimePermissionDescriptorParser::new(sys_traits::impls::RealSys)),
+            deno_permissions::Permissions::none_without_prompt(),
+        ));
         js.op_state().borrow_mut().put(isolate.bridge.clone());
         js.op_state().borrow_mut().put(webcrypto::Keys::default());
         let bootstrap = js.execute_script(
@@ -340,13 +308,16 @@ impl Runtime {
         )?;
         let (invoke, cancel) = {
             deno_core::scope!(scope, js);
-            let object = v8::Local::new(scope, bootstrap).to_object(scope).ok_or_else(|| anyhow!("bootstrap_invalid"))?;
+            let object =
+                v8::Local::new(scope, bootstrap).to_object(scope).ok_or_else(|| anyhow!("bootstrap_invalid"))?;
             let function = |name: &str| -> Result<v8::Global<v8::Function>> {
                 let key = v8::String::new(scope, name).unwrap();
                 let value = object.get(scope, key.into()).ok_or_else(|| anyhow!("bootstrap_invalid"))?;
                 let callback = v8::Local::<v8::Function>::try_from(value).map_err(|_| anyhow!("bootstrap_invalid"))?;
-                Ok(v8::Global::new(scope, callback)) };
-            (function("invoke")?, function("cancel")?) };
+                Ok(v8::Global::new(scope, callback))
+            };
+            (function("invoke")?, function("cancel")?)
+        };
         let id = match js.load_main_es_module_from_code(&specifier, source).await {
             Ok(id) => id,
             Err(_error) if rejected_import.load(Ordering::SeqCst) => {
@@ -369,7 +340,8 @@ impl Runtime {
             if !handler.is_function() {
                 return Err(anyhow!("handler_missing"));
             }
-            v8::Global::new(scope, handler) };
+            v8::Global::new(scope, handler)
+        };
         Ok(Self { isolate, invoke, cancel, handler, response_bytes: limits.response_bytes })
     }
     pub async fn invoke(&mut self, input: Input, capability: Capability) -> Result<Output> {
@@ -380,10 +352,16 @@ impl Runtime {
             let capability = deno_core::serde_v8::to_v8(scope, capability)?;
             let capability = v8::Global::new(scope, capability);
             let limit: v8::Local<v8::Value> = v8::Number::new(scope, self.response_bytes as f64).into();
-            vec![ self.handler.clone(), input, capability, v8::Global::new(scope, limit), ] };
+            vec![self.handler.clone(), input, capability, v8::Global::new(scope, limit)]
+        };
         let invoke = self.invoke.clone();
         let result = self.run(&invoke, args).await;
-        let pending = self.isolate.js.runtime_activity_stats_factory().capture(&deno_core::stats::RuntimeActivityStatsFilter::all()).dump();
+        let pending = self
+            .isolate
+            .js
+            .runtime_activity_stats_factory()
+            .capture(&deno_core::stats::RuntimeActivityStatsFilter::all())
+            .dump();
         if !pending.active.is_empty() {
             self.isolate.bridge.record_error("pending_work");
             return Err(anyhow!("pending_work"));
@@ -395,18 +373,15 @@ impl Runtime {
             }
             Err(error) => return Err(error),
         };
-        serde_json::from_str(&text).map_err(|error| { WorkerError::with_detail("handler_error", Some(error.to_string())).into() })
+        serde_json::from_str(&text)
+            .map_err(|error| WorkerError::with_detail("handler_error", Some(error.to_string())).into())
     }
     pub async fn spin(&mut self, _capability: Capability) -> Result<Output> {
         let result = self.isolate.js.execute_script("worker:loop", "while (true) {}".to_owned());
         result?;
         Err(anyhow!("loop_returned"))
     }
-    async fn run(
-        &mut self,
-        callback: &v8::Global<v8::Function>,
-        args: Vec<v8::Global<v8::Value>>,
-    ) -> Result<String> {
+    async fn run(&mut self, callback: &v8::Global<v8::Function>, args: Vec<v8::Global<v8::Value>>) -> Result<String> {
         let pending = self.isolate.js.call_with_args(callback, &args);
         tokio::pin!(pending);
         let mut aborted = false;

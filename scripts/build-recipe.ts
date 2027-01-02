@@ -2,7 +2,7 @@ import { ignoreMissingFile } from "./optional-file";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { generatedBuildCommand, generatedBuildScript, type FolderEntry } from "../src/lib/app-folder";
+import { generatedBuilderFiles, generatedBuildCommand, generatedBuildScript, type FolderEntry } from "../src/lib/app-folder";
 import { buildProjectEntries, parseBuildProject, requireStandardRecipe } from "../src/lib/build-project";
 import { sourceContents, type SourceFiles } from "../src/lib/source-files";
 
@@ -17,7 +17,7 @@ type RootRecipe = "standard" | "generated" | "legacy";
 type Producers = { pages: "konae" | "recipe"; server: "konae" | "recipe"; types: "konae" | "recipe" };
 type Recipe =
   | { kind: RootRecipe; producers: Producers; projection: FolderEntry[] }
-  | { kind: "declared"; version: 1 | 2; producers: Producers; projection: FolderEntry[]; nativeInstall: boolean };
+  | { kind: "declared"; version: 1 | 2; producers: Producers; projection: FolderEntry[]; nativeInstall: boolean; allowGuestTypeCheck: boolean };
 
 // SHA-256 of scripts/build.mjs emitted by tagged versions, from source and by the packaged CLI.
 const previousGeneratedWrappers = new Set([
@@ -103,8 +103,16 @@ export async function resolveBuildRecipe(root: string, source: SourceFiles, opti
     .some(dependencies => dependencies && Object.keys(dependencies).length);
   return {
     kind: "declared", version: declaration.version, projection, nativeInstall,
+    allowGuestTypeCheck: wrapper && !authored && !nativeInstall && !pkg.scripts?.prebuild
+      && !projection.some(entry => entry.path === "scripts/typecheck-app.mjs"),
     producers: { pages: "recipe", server: wrapper || declaration.version === 2 ? "recipe" : "konae", types: wrapper ? "recipe" : "konae" },
   };
+}
+
+export function generatedRecipeFiles(recipe: Recipe, resources: Parameters<typeof generatedBuilderFiles>[0]) {
+  const authored = new Set(recipe.projection.map(entry => entry.path));
+  const guestTypeCheck = recipe.kind === "declared" && recipe.allowGuestTypeCheck ? resources.guestTypeCheck : undefined;
+  return generatedBuilderFiles({ ...resources, guestTypeCheck }).filter(({ path }) => !authored.has(path));
 }
 
 export function buildDependencyRoots(source: SourceFiles, projection: readonly FolderEntry[]) {

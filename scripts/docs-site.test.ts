@@ -3,12 +3,19 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { slug } from "../examples/site/slug.js";
 import { descriptionOf, renderMarkdown } from "../examples/site/render.js";
-import { docsRoot, readSite, renderPage, sections, seedStatements } from "./docs-site";
+import { type Page, docsRoot, llms, readSite, renderPage, sections, seedStatements } from "./docs-site";
 
 const repo = path.resolve(import.meta.dir, "..");
 const site = await readSite();
 const template = readFileSync(path.join(repo, "examples/site/docs.template"), "utf8");
 const htmlEscape = (value: string) => value.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
+
+const rendered = new Map<Page, string>();
+function htmlFor(page: Page) {
+  const html = rendered.get(page) ?? renderPage(template, site, page, "test");
+  rendered.set(page, html);
+  return html;
+}
 
 function anchors(markdown: string) {
   const seen = new Map<string, number>();
@@ -28,6 +35,26 @@ function links(markdown: string) {
 }
 
 describe("the docs site", () => {
+  test("llms.txt links to the API, discovery files and published guides", () => {
+    const siteRoot = path.join(repo, "examples/site");
+    const resources = links(llms(site));
+    const routes = new Set(site.pages.map(page => page.route));
+    const spec = JSON.parse(readFileSync(path.join(siteRoot, "public/openapi.json"), "utf8"));
+    expect(resources).toContain(`${spec.servers[0].url}/openapi.json`);
+    for (const route of ["index", "mcp-tools", "sdk", "cli"]) {
+      expect(routes.has(route)).toBe(true);
+      expect(resources).toContain(route === "index" ? "docs/" : "docs/" + route);
+    }
+    for (const resource of ["api-catalog", "ai-catalog", "agent-skills/index"]) {
+      const file = `discovery/${resource}.json`;
+      expect(resources).toContain(file);
+      expect(existsSync(path.join(siteRoot, "public", file))).toBe(true);
+    }
+    for (const link of resources) {
+      if (link.startsWith("docs/content/")) expect(routes.has(link.slice("docs/content/".length, -3))).toBe(true);
+    }
+  });
+
   test("the pieces page and AGENTS use the same module setup rows", () => {
     const needs = [
       "Another service calls this app", "This app calls another host", "Issue a private PDF",
@@ -49,7 +76,7 @@ describe("the docs site", () => {
 
   test("generated pages ship their body and a description from the first paragraph", () => {
     for (const page of site.pages) {
-      const html = renderPage(template, site, page, "test");
+      const html = htmlFor(page);
       const firstParagraph = descriptionOf(page.markdown);
       expect(html).toContain("<article id=\"content\"");
       expect(firstParagraph.length).toBeLessThanOrEqual(160);
@@ -62,7 +89,7 @@ describe("the docs site", () => {
   test("every link between docs pages works without JavaScript", () => {
     const routes = new Set(site.pages.map((page) => page.route));
     for (const page of site.pages) {
-      const article = /<article[^>]*>([\s\S]*)<\/article>/.exec(renderPage(template, site, page, "test"))![1];
+      const article = /<article[^>]*>([\s\S]*)<\/article>/.exec(htmlFor(page))![1];
       for (const [, href] of article.matchAll(/<a\b[^>]*?\bhref="([^"]+)"/g)) {
         if (href.startsWith("#") || /^[a-z][a-z0-9+.-]*:/i.test(href)) continue;
         const route = new URL(href, `http://site/docs/${page.route === "index" ? "" : page.route}`).pathname.replace("/docs/", "") || "index";
@@ -133,12 +160,41 @@ describe("the docs site", () => {
     expect([...registered].filter((name) => !reference.includes(`\`${name}\``))).toEqual([]);
   });
 
+  test("the decision index links to every ADR in the docs app", () => {
+    const index = site.pages.find((page) => page.source === "adr/README.md")!;
+    const records = site.pages.filter((page) => /^adr\/\d+.*\.md$/.test(page.source));
+    const linked = new Set(links(index.markdown).map((link) => link.split("#")[0]));
+    expect(records.length).toBeGreaterThan(0);
+    expect(records.filter((page) => !linked.has(path.basename(page.source))).map((page) => page.source)).toEqual([]);
+  });
+
+  test("the operator table lists storage and copy settings named by the Kernel", () => {
+    const dir = path.join(repo, "kernel-rs/kernel/src");
+    const settings = new Set<string>();
+    for (const file of readdirSync(dir, { recursive: true }).filter((name) => name.endsWith(".rs"))) {
+      const rust = readFileSync(path.join(dir, file), "utf8");
+      for (const [, name] of rust.matchAll(/"(KONAE_(?:STORAGE|COPY)_[A-Z0-9_]*[A-Z0-9])"/g)) {
+        if (name !== "KONAE_STORAGE_S3") settings.add(name);
+      }
+    }
+    const guide = site.pages.find((page) => page.source === "operate.md")!;
+    const table = guide.markdown.split("\n").filter((line) => line.startsWith("| `KONAE_")).join("\n");
+    expect(settings.size).toBeGreaterThan(20);
+    expect([...settings].filter((name) => !table.includes("`" + name + "`"))).toEqual([]);
+  });
+
   test("the search rows open at headings and fit one owner SQL script each", () => {
     const rows = site.pages.flatMap(sections);
     expect(new Set(rows.map((row) => row.path)).size).toBe(rows.length);
     const capsule = site.pages.find((page) => page.source === "capsule.md")!;
     expect(sections(capsule).map((row) => row.path)).toContain("capsule#layout");
-    for (const statement of seedStatements(site)) expect(Buffer.byteLength(statement)).toBeLessThan(100_000);
+    const restore = rows.find((row) => row.path === "operate#restore-an-earlier-point");
+    expect(restore?.body).toContain("--verify-only");
+    const statements = seedStatements(site);
+    for (const statement of statements) expect(Buffer.byteLength(statement)).toBeLessThan(100_000);
+    const long = { ...capsule, markdown: "# Example\n\n## Long\n\n" + "a".repeat(21_000) + " searchable ending" };
+    expect(seedStatements({ ...site, pages: [long] }).join("")).toContain("searchable ending");
+    expect(() => seedStatements({ ...site, pages: [{ ...long, markdown: long.markdown + "a".repeat(80_000) }] })).toThrow("Split the docs section");
   });
 
   test("a diagram is a mermaid block with a paragraph under it, and search reads the paragraph only", () => {

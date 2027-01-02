@@ -229,7 +229,7 @@ def check_installation_copy(port, copy_root):
 def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_revision,
                    function_writes, owner):
     if "KONAE_TEST_S3_ENDPOINT" not in env:
-        raise AssertionError("The recovery drill needs tests/smoke/with-minio.py.")
+        raise AssertionError("The recovery drill needs tests/smoke/with-rustfs.py.")
     gate = S3Gate(env["KONAE_TEST_S3_ENDPOINT"]).start()
     write = partial(add_entry, function_writes=function_writes)
     read = partial(read_entries, function_reads=function_writes)
@@ -368,7 +368,7 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
 
         thread = threading.Thread(target=published_without_response, daemon=True)
         thread.start()
-        assert gate.reached.wait(30), "MinIO did not confirm the conditional pointer PUT."
+        assert gate.reached.wait(30), "RustFS did not confirm the conditional pointer PUT."
         terminate(replacement)
         gate.abort()
         thread.join(timeout=10)
@@ -494,7 +494,7 @@ def main():
                     if key.startswith(("KONAE_TEST_S3_", "MC_"))})
         if args.s3_files:
             if not args.recovery or "KONAE_TEST_S3_ENDPOINT" not in env:
-                parser.error("--s3-files requires --recovery under with-minio.py")
+                parser.error("--s3-files requires --recovery under with-rustfs.py")
             env.update({f"KONAE_S3_{key}": env[f"KONAE_TEST_S3_{key}"]
                         for key in ("BUCKET", "ENDPOINT", "ACCESS_KEY", "SECRET_KEY")})
             env["KONAE_S3_PATH_STYLE"] = "1"

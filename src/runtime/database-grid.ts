@@ -1,3 +1,4 @@
+import { sqlText } from "../lib/sql-literal";
 import type { SqlValue } from "sql.js";
 import { quoteIdentifier } from "./preview-sqlite";
 
@@ -40,7 +41,7 @@ function predicate(filter: RowFilter, params?: string[]) {
   if (filter.operator === "isNull") return name + " IS NULL";
   if (filter.operator === "notNull") return name + " IS NOT NULL";
   params?.push(filter.value);
-  const value = params ? "?" : "'" + filter.value.replaceAll("'", "''") + "'";
+  const value = params ? "?" : sqlText(filter.value);
   if (filter.operator === "contains") return `instr(lower(CAST(${name} AS TEXT)), lower(${value})) > 0`;
   if (!["=", "!=", "<", ">", "<=", ">="].includes(filter.operator)) throw new Error("Unknown filter operator.");
   return `${name} ${filter.operator} ${value}`;

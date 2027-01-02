@@ -13,6 +13,8 @@ pub struct DeployInput {
     pub project: ProjectInput,
     pub visibility: String,
     pub artifact: BuildArtifact,
+    #[serde(skip)]
+    pub assets: Option<crate::app_folders::assets::Upload>,
     #[serde(default)]
     pub server_artifact: Option<functions::ServerArtifact>,
     #[serde(default)]
@@ -30,7 +32,6 @@ pub struct DeployInput {
     #[serde(default)]
     pub contact_email: Option<String>,
 
-
     #[serde(default)]
     pub schema_confirmation: Option<String>,
 }
@@ -41,8 +42,6 @@ pub struct ProjectInput {
     pub id: String,
     pub name: String,
     pub slug: String,
-
-
 
     #[serde(default)]
     pub files: HashMap<String, String>,

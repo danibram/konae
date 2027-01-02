@@ -1,3 +1,4 @@
+import { sqlText } from "../../../src/lib/sql-literal";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -7,14 +8,14 @@ const here = import.meta.dir;
 
 await probe("dataset", 23000, async (kit) => {
   const { url, owner } = kit;
-  const app = await kit.publish(here, { projectId: "probe_dataset", visibility: "public", signup: { mode: "closed" } });
+  const app = await kit.publish(here, { projectId: "probe_dataset", visibility: "public", signup: { mode: "invitation" } });
   const regions = ["north", "south", "delta"];
   const rows = Array.from({ length: 30 }, (_, index) => {
     const id = index + 1;
     const name = id % 7 === 0 ? `Bridge ${id}` : `Station ${id}`;
-    return `(${id}, '${name}', '${regions[index % 3]}', ${(id * 0.37).toFixed(2)})`;
+    return `(${id}, ${sqlText(name)}, ${sqlText(regions[index % 3])}, ${(id * 0.37).toFixed(2)})`;
   });
-  await owner.call("database_execute", { deploymentId: app.deploymentId, operation: "sql", input: { sql: `INSERT INTO stations (id, name, region, level) VALUES ${rows.join(", ")}` } });
+  await owner.call("database_execute", { projectId: app.projectId, operation: "sql", input: { sql: `INSERT INTO stations (id, name, region, level) VALUES ${rows.join(", ")}` } });
   const get = async (route: string, origin?: string) => {
     const answer = await kit.appFetch(app.host)(url + route, origin ? { headers: { origin } } : {});
     return { status: answer.status, headers: answer.headers, body: await answer.json() as any };
@@ -73,7 +74,7 @@ await probe("dataset", 23000, async (kit) => {
   const anonymous = await write({ station: 3, level: 9.5 });
   assert.equal(anonymous.status, 401);
   assert.deepEqual(await anonymous.json(), { error: "authentication-required" });
-  const issued = await owner.call<{ key: string }>("api_keys_create", { deploymentId: app.deploymentId, name: "gauge uploader", actions: ["readings.record"], files: [] });
+  const issued = await owner.call<{ key: string }>("api_keys_create", { projectId: app.projectId, name: "gauge uploader", actions: ["readings.record"], files: [] });
   const written = await write({ station: 3, level: 9.5 }, issued.key);
   assert.equal(written.status, 200);
   assert.equal((await written.json()).result.changes, 1);

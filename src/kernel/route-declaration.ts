@@ -1,5 +1,5 @@
 import { isRecord } from "../lib/records";
-import signaturePresets from "../../kernel-rs/kernel/src/signature-presets.json";
+import signaturePresets from "../../kernel-rs/kernel/src/signature-presets.json" with { type: "json" };
 import { isSecretName, isSignatureHeader } from "./signature-fields";
 import { joinRefusals, refusal, type RefusalError } from "./refusal";
 

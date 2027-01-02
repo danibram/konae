@@ -1,4 +1,4 @@
-"""Check an idle S3 app with a private file using with-minio.py."""
+"""Check an idle S3 app with a private file using with-rustfs.py."""
 import os
 import subprocess
 import sys
@@ -16,7 +16,7 @@ def storage(root):
     env = dict(os.environ, **installation.setting(root))
     env.update(KONAE_STORAGE_SECRET="synthetic durable idle integration test key", KONAE_SETUP_KEY=smoke.SETUP_KEY,
                KONAE_STORAGE_BOOTSTRAP="1", KONAE_APP_IDLE_SECONDS="2",
-               TOKIO_WORKER_THREADS="4", RUST_MIN_STACK="16777216")
+               TOKIO_WORKER_THREADS="4")
     for key in ("ENDPOINT", "BUCKET", "ACCESS_KEY", "SECRET_KEY"):
         env["KONAE_STORAGE_S3_" + key] = os.environ["KONAE_TEST_S3_" + key]
         env["KONAE_S3_" + key] = os.environ["KONAE_TEST_S3_" + key]

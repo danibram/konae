@@ -28,6 +28,7 @@ export function basePath(pathname: string): string;
 export function runtimeLoaderScript(): string;
 export function assembleStaticArtifact(input: {
   paths: string[];
+  hasAsset?: (path: string) => boolean;
   read: (path: string) => Promise<string | Uint8Array>;
   compile: () => Promise<CompiledEntry>;
   bundle: (path: string) => Promise<CompiledEntry>;

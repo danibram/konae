@@ -1,5 +1,5 @@
-use super::{hex_lower, store, Access, PathScope, Repository, Reservation, Source};
-use anyhow::{ensure, Context, Result};
+use super::{Access, PathScope, Repository, Reservation, Source, hex_lower, store};
+use anyhow::{Context, Result, ensure};
 use std::collections::{HashMap, HashSet};
 
 struct Plan {
@@ -13,7 +13,13 @@ impl Repository<'_> {
         self.prune_protecting(scope, now, current, &[]).await
     }
 
-    pub async fn prune_protecting(&self, scope: &dyn PathScope, now: u64, current: &str, protected: &[String]) -> Result<usize> {
+    pub async fn prune_protecting(
+        &self,
+        scope: &dyn PathScope,
+        now: u64,
+        current: &str,
+        protected: &[String],
+    ) -> Result<usize> {
         self.prune_if(scope, now, current, protected, async { Ok(true) }).await
     }
 
@@ -34,7 +40,8 @@ impl Repository<'_> {
             } else {
                 Ok(None)
             }
-        }.await;
+        }
+        .await;
         match plan {
             Ok(Some(plan)) => plan.sweep(self.source, guard).await,
             Ok(None) => {
@@ -48,7 +55,14 @@ impl Repository<'_> {
         }
     }
 
-    async fn mark(&self, scope: &dyn PathScope, now: u64, current: &str, protected: &[String], guard: &Reservation) -> Result<Plan> {
+    async fn mark(
+        &self,
+        scope: &dyn PathScope,
+        now: u64,
+        current: &str,
+        protected: &[String],
+        guard: &Reservation,
+    ) -> Result<Plan> {
         let store::Roots { points, abandoned } = store::roots(self.source).await?;
         ensure!(points.iter().any(|id| id == current), "The destination omitted the published point.");
         for id in protected {
@@ -62,14 +76,17 @@ impl Repository<'_> {
         let mut reachable = HashMap::new();
         for id in &points {
             let point = self
-.read_point(id, scope, guard).await.with_context(|| format!("Cannot prune with unreadable point {id}"))?;
+                .read_point(id, scope, guard)
+                .await
+                .with_context(|| format!("Cannot prune with unreadable point {id}"))?;
             if expired.contains(id) {
                 continue;
             }
             for (address, size) in point.object_sizes() {
                 ensure!(
-                    reachable
-.insert(address.to_owned(), size).is_none_or(|old| old == size), "Retained points disagree on a block length.");
+                    reachable.insert(address.to_owned(), size).is_none_or(|old| old == size),
+                    "Retained points disagree on a block length."
+                );
             }
         }
 
@@ -77,7 +94,8 @@ impl Repository<'_> {
         for entry in store::list(self.source, "objects").await? {
             ensure!(
                 hex_lower(&entry.name, 64) || store::temporary(self.source, &entry.name),
-                "Unknown v3 object name.");
+                "Unknown v3 object name."
+            );
             if let Some(size) = reachable.remove(&entry.name) {
                 ensure!(entry.size == size, "Retained block has the wrong length.");
             } else if now.saturating_sub(entry.modified_ms) >= crate::DAY_MS {
@@ -85,11 +103,7 @@ impl Repository<'_> {
             }
         }
         ensure!(reachable.is_empty(), "The destination omitted {} retained blocks.", reachable.len());
-        Ok(Plan {
-            points: expired.into_iter().collect(),
-            objects,
-            abandoned,
-        })
+        Ok(Plan { points: expired.into_iter().collect(), objects, abandoned })
     }
 }
 

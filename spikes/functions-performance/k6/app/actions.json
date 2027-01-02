@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "actions": {
+    "public.read": {
+      "kind": "query",
+      "access": "anonymous",
+      "statement": "SELECT id, value FROM records WHERE scope = 'public' ORDER BY id LIMIT 10",
+      "bindings": []
+    },
+    "public.write": {
+      "kind": "mutation",
+      "access": "anonymous",
+      "statement": "INSERT INTO records (scope, id, value) VALUES ('public', ?1, ?2)",
+      "bindings": [
+        { "source": "input", "key": "id", "type": "string" },
+        { "source": "input", "key": "value", "type": "string" }
+      ]
+    },
+    "member.read": {
+      "kind": "query",
+      "access": "authenticated",
+      "statement": "SELECT id, value FROM records WHERE scope = ?1 ORDER BY id LIMIT 10",
+      "bindings": [{ "source": "actor", "field": "id" }]
+    },
+    "member.write": {
+      "kind": "mutation",
+      "access": "authenticated",
+      "statement": "INSERT INTO records (scope, id, value) VALUES (?1, ?2, ?3)",
+      "bindings": [
+        { "source": "actor", "field": "id" },
+        { "source": "input", "key": "id", "type": "string" },
+        { "source": "input", "key": "value", "type": "string" }
+      ]
+    }
+  }
+}

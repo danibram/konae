@@ -36,9 +36,7 @@ pub(super) fn directory(root: &Path) -> Result<PathBuf> {
             .context("Set KONAE_STORAGE_AUTHORITY_DIR to a separate persistent directory.")?,
     );
     ensure!(path.is_absolute(), "Use an absolute authority directory.");
-    let dir = path
-        .canonicalize()
-        .context("Mount the authority directory before starting Konae.")?;
+    let dir = path.canonicalize().context("Mount the authority directory before starting Konae.")?;
     let data = root.canonicalize()?;
     ensure!(
         dir.is_dir() && !dir.starts_with(&data) && !data.starts_with(&dir),
@@ -49,8 +47,7 @@ pub(super) fn directory(root: &Path) -> Result<PathBuf> {
 
 pub(super) fn lock(root: &Path) -> Result<fs::File> {
     let file = fs::File::open(directory(root)?)?;
-    file.try_lock()
-        .context("Another Kernel holds the disk writer authority. Fence it before handoff.")?;
+    file.try_lock().context("Another Kernel holds the disk writer authority. Fence it before handoff.")?;
     Ok(file)
 }
 
@@ -68,14 +65,8 @@ pub(super) fn identity(_: &Path) -> Result<String> {
 
 pub(super) fn database(root: &Path) -> Result<Connection> {
     let path = directory(root)?.join(DATABASE);
-    ensure!(
-        path.symlink_metadata()?.is_file(),
-        "Expected an existing writer authority."
-    );
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?;
+    ensure!(path.symlink_metadata()?.is_file(), "Expected an existing writer authority.");
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.pragma_update(None, "synchronous", "FULL")?;
     Ok(conn)
@@ -109,45 +100,27 @@ pub(super) fn initialize(root: &Path, c: &Config, id: &str) -> Result<()> {
 }
 
 pub(super) fn save(db: &Connection, c: &Config, h: &Head) -> Result<()> {
-    let bytes = c
-        .remote
-        .key
-        .seal("disk-authority-v1", "head", serde_json::to_vec(h)?)?;
+    let bytes = c.remote.key.seal("disk-authority-v1", "head", serde_json::to_vec(h)?)?;
     db.execute("INSERT OR REPLACE INTO state VALUES(1,?1)", [bytes])?;
     Ok(())
 }
 
 pub(super) fn head(db: &Connection, c: &Config) -> Result<Head> {
-    let bytes: Vec<u8> =
-        db.query_row("SELECT body FROM state WHERE singleton=1", [], |r| r.get(0))?;
-    let raw = c
-        .remote
-        .key
-        .open("disk-authority-v1", "head", &bytes)
-        .context("Invalid writer authority.")?;
+    let bytes: Vec<u8> = db.query_row("SELECT body FROM state WHERE singleton=1", [], |r| r.get(0))?;
+    let raw = c.remote.key.open("disk-authority-v1", "head", &bytes).context("Invalid writer authority.")?;
     let h: Head = serde_json::from_slice(&raw)?;
-    ensure!(
-        h.sent <= h.number && valid_repository(&h.lineage),
-        "Invalid authority position."
-    );
+    ensure!(h.sent <= h.number && valid_repository(&h.lineage), "Invalid authority position.");
     Ok(h)
 }
 
 pub(super) fn check(root: &Path, c: &Config, id: &str) -> Result<Head> {
     let h = head(&database(root)?, c)?;
-    ensure!(
-        h.owner == id && h.volume == identity(root)?,
-        "This volume is not the active disk writer."
-    );
+    ensure!(h.owner == id && h.volume == identity(root)?, "This volume is not the active disk writer.");
     Ok(h)
 }
 
 pub(super) fn position(h: &Head) -> Position {
-    Position {
-        lineage: h.lineage.clone(),
-        number: h.number,
-        digest: h.digest.clone(),
-    }
+    Position { lineage: h.lineage.clone(), number: h.number, digest: h.digest.clone() }
 }
 
 pub(super) fn capture(stage: &Path, p: &Position) -> Result<()> {
@@ -159,61 +132,31 @@ pub(super) fn append(root: &Path, c: &Config, id: &str, entry: &recovery::Entry)
     let mut db = database(root)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut h = head(&tx, c)?;
-    ensure!(
-        h.owner == id && h.volume == identity(root)?,
-        "Disk writer changed."
-    );
-    h.number = h
-        .number
-        .checked_add(1)
-        .context("Revocation sequence exhausted.")?;
+    ensure!(h.owner == id && h.volume == identity(root)?, "Disk writer changed.");
+    h.number = h.number.checked_add(1).context("Revocation sequence exhausted.")?;
     let bytes = c.remote.key.seal(
         &h.lineage,
         &format!("revocations/{}", h.number),
         serde_json::to_vec(&(&h.digest, entry))?,
     )?;
     h.digest = crate::digest(&bytes);
-    tx.execute(
-        "INSERT INTO revocations VALUES (?1,?2)",
-        params![h.number, bytes],
-    )?;
+    tx.execute("INSERT INTO revocations VALUES (?1,?2)", params![h.number, bytes])?;
     save(&tx, c, &h)?;
     tx.commit()?;
     Ok(())
 }
 
-pub(super) fn record(
-    db: &Connection,
-    c: &Config,
-    h: &Head,
-    n: u64,
-) -> Result<(Vec<u8>, String, recovery::Entry)> {
+pub(super) fn record(db: &Connection, c: &Config, h: &Head, n: u64) -> Result<(Vec<u8>, String, recovery::Entry)> {
     let bytes: Vec<u8> = db
-        .query_row("SELECT body FROM revocations WHERE seq=?1", [n], |r| {
-            r.get(0)
-        })
+        .query_row("SELECT body FROM revocations WHERE seq=?1", [n], |r| r.get(0))
         .context("Missing revocation. Keep the installation in maintenance.")?;
-    let value = c
-        .remote
-        .key
-        .open(&h.lineage, &format!("revocations/{n}"), &bytes)
-        .context("Invalid revocation.")?;
+    let value = c.remote.key.open(&h.lineage, &format!("revocations/{n}"), &bytes).context("Invalid revocation.")?;
     let (parent, entry) = serde_json::from_slice(&value)?;
     Ok((bytes, parent, entry))
 }
 
-fn replay(
-    db: &Connection,
-    c: &Config,
-    h: &Head,
-    p: &Position,
-    root: &Path,
-    installation: &Installation,
-) -> Result<()> {
-    ensure!(
-        p.lineage == h.lineage && p.number <= h.number,
-        "Wrong or stale revocation authority."
-    );
+fn replay(db: &Connection, c: &Config, h: &Head, p: &Position, root: &Path, installation: &Installation) -> Result<()> {
+    ensure!(p.lineage == h.lineage && p.number <= h.number, "Wrong or stale revocation authority.");
     let mut digest = String::new();
     let mut entries = Vec::new();
     for n in 1..=h.number {
@@ -221,19 +164,13 @@ fn replay(
         ensure!(parent == digest, "Incomplete revocation history.");
         digest = crate::digest(&bytes);
         if n == p.number {
-            ensure!(
-                digest == p.digest,
-                "Revocation history differs from the restored point."
-            );
+            ensure!(digest == p.digest, "Revocation history differs from the restored point.");
         }
         if n > p.number {
             entries.push(entry);
         }
     }
-    ensure!(
-        digest == h.digest,
-        "Revocation history differs from its signed head."
-    );
+    ensure!(digest == h.digest, "Revocation history differs from its signed head.");
     recovery::reconcile(root, installation, &entries)?;
     Ok(())
 }
@@ -250,15 +187,8 @@ pub(super) fn hold(
     let position: Position = serde_json::from_slice(&fs::read(stage.join(POSITION))?)?;
     replay(&db, c, &h, &position, stage, installation)?;
     fs::remove_file(stage.join(POSITION))?;
-    let review = Review {
-        parent: h.owner,
-        destination: destination.into(),
-        position,
-    };
-    let sealed = c
-        .remote
-        .key
-        .seal(destination, HOLD, serde_json::to_vec(&review)?)?;
+    let review = Review { parent: h.owner, destination: destination.into(), position };
+    let sealed = c.remote.key.seal(destination, HOLD, serde_json::to_vec(&review)?)?;
     fs::write(
         stage.join(recovery::HOLD_FILE),
         serde_json::to_vec(&json!({
@@ -271,18 +201,11 @@ pub(super) fn hold(
 pub(crate) fn promote(root: &Path, installation: &Installation, source: &Path) -> Result<()> {
     let c = Config::read()?;
     let id = c.check(root)?;
-    ensure!(
-        source.canonicalize()? == directory(root)?,
-        "Use the enrolled authority directory."
-    );
+    ensure!(source.canonicalize()? == directory(root)?, "Use the enrolled authority directory.");
     let hold: Value = serde_json::from_slice(&fs::read(root.join(recovery::HOLD_FILE))?)?;
     let sealed: Vec<u8> = serde_json::from_value(hold[HOLD].clone())?;
-    let review: Review = serde_json::from_slice(
-        &c.remote
-            .key
-            .open(&id, HOLD, &sealed)
-            .context("Invalid disk restore hold.")?,
-    )?;
+    let review: Review =
+        serde_json::from_slice(&c.remote.key.open(&id, HOLD, &sealed).context("Invalid disk restore hold.")?)?;
     let mut db = database(root)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut h = head(&tx, &c)?;

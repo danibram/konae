@@ -5,6 +5,7 @@ import path from "node:path";
 import { McpError, type McpClient, type Transfer } from "../src/mcp/client";
 import { checkPackageManifest, packageComponentFiles, type PackageComponentName, type PackageManifest } from "../src/lib/portable-package";
 import { dataEntries, SETTINGS_FILE } from "../src/lib/app-folder";
+import { readAssets } from "./project-assets";
 import { downloadToFile, writeFolderEntries } from "./package-files";
 import { verifyServerFolder } from "../src/kernel/functions";
 import { archiveEntriesUnder, readTar } from "../src/lib/tar";
@@ -88,6 +89,9 @@ export async function pullLocal(root: string, client: McpClient, from: string, p
     const remoteSettingsDigest = settingsDigest(remoteSettings);
     await writeFile(path.join(scratch, SETTINGS_FILE), remoteSettingsBytes);
     const sourceEntries = archiveEntriesUnder(folderEntries, "app/");
+    const assetEntries = archiveEntriesUnder(folderEntries, "assets/");
+    const stagedAssets = path.join(scratch, "assets");
+    await writeFolderEntries(stagedAssets, assetEntries, "assets folder");
     const artifactEntries = archiveEntriesUnder(folderEntries, "dist/");
     const serverEntries = archiveEntriesUnder(folderEntries, "server/");
     await verifyServerFolder(Object.fromEntries(serverEntries.map((entry) => [entry.path, entry.contents])));
@@ -110,7 +114,7 @@ export async function pullLocal(root: string, client: McpClient, from: string, p
     const target = path.join(root, PULL_DIRECTORY);
     const currentApp = path.join(root, "app");
     const markerPath = path.join(root, ".konae/source-revision.json");
-    let marker: { sourceDigest?: string; treeDigest?: string; settingsDigest?: string; installation?: string; projectId?: string } | undefined;
+    let marker: { assetsDigest?: string; sourceDigest?: string; treeDigest?: string; settingsDigest?: string; installation?: string; projectId?: string } | undefined;
     try { marker = JSON.parse(await readFile(markerPath, "utf8")) as typeof marker; } catch { marker = undefined; }
     if (!matchesSourceRevisionScope(marker, from, projectId)) marker = undefined;
     const local = await readSourceTree(currentApp).catch(() => undefined);
@@ -136,7 +140,11 @@ export async function pullLocal(root: string, client: McpClient, from: string, p
     }
     const localModuleDecision = settingsMatchAfterLocalModuleDecision(localSettings, remoteSettings);
     const cleanSettings = localSettingsDigest !== undefined && (localSettingsDigest === marker?.settingsDigest || localSettingsDigest === remoteSettingsDigest || localModuleDecision);
-    const cleanToReplace = cleanApp && cleanSettings;
+    const localAssets = await readAssets(root);
+    if (localAssets && !assetEntries.length) await mkdir(stagedAssets, { recursive: true });
+    const incomingAssets = await readAssets(scratch);
+    const cleanAssets = localAssets?.digest === marker?.assetsDigest || localAssets?.digest === incomingAssets?.digest;
+    const cleanToReplace = cleanApp && cleanSettings && cleanAssets;
     pulled.sourcesInstalled = cleanToReplace;
     await writeFile(path.join(scratch, RECORD), JSON.stringify(pulled, null, 2), { mode: 0o600 });
     const nonce = randomUUID();
@@ -149,10 +157,11 @@ export async function pullLocal(root: string, client: McpClient, from: string, p
     const pullSwap = { staged: scratch, target, retired: retiredPull, directory: true };
     if (cleanToReplace) {
       try {
-        await writeFile(stagedMarker, JSON.stringify({ ...sourceRevisionScope(from, projectId), sourcesRevision: pulled.sourcesRevision, ...fingerprint, settingsDigest: remoteSettingsDigest }, null, 2), { mode: 0o600 });
+        await writeFile(stagedMarker, JSON.stringify({ ...sourceRevisionScope(from, projectId), sourcesRevision: pulled.sourcesRevision, ...fingerprint, assetsDigest: incomingAssets?.digest, settingsDigest: remoteSettingsDigest }, null, 2), { mode: 0o600 });
         await writeFile(stagedSettings, remoteSettingsBytes, { mode: 0o600 });
         await installPull(rename, [
           { staged: stagedApp, target: currentApp, retired: retiredApp, directory: true },
+          ...(incomingAssets ? [{ staged: stagedAssets, target: path.join(root, "assets"), retired: path.join(root, `.assets-pull-retired-${nonce}`), directory: true as const }] : []),
           { staged: stagedSettings, target: path.join(root, SETTINGS_FILE), retired: retiredSettings },
           pullSwap, { staged: stagedMarker, target: markerPath, retired: retiredMarker }]);
       } finally {

@@ -57,8 +57,8 @@ impl<'a> Streams<'a> {
     pub fn opened(&mut self, value: &Value) -> Result<(), String> {
         let handle = self.register(value, Handle::Reader { remaining: 0 })?;
         let size = value["size"].as_u64().ok_or("worker_protocol_error")?;
-        if ["id", "name", "type"]
-.iter().any(|key| !value[*key].is_string()) { return Err("worker_protocol_error".into());
+        if ["id", "name", "type"].iter().any(|key| !value[*key].is_string()) {
+            return Err("worker_protocol_error".into());
         }
         self.handles.insert(handle, Handle::Reader { remaining: size });
         Ok(())
@@ -122,7 +122,9 @@ impl<'a> Streams<'a> {
                 let chunk = provider.read(handle, capacity)?;
                 if chunk.bytes.len() > capacity
                     || chunk.bytes.len() as u64 > *remaining
-                    || (!chunk.done && chunk.bytes.is_empty()) { return Err("resource_invalid_chunk".into());
+                    || (!chunk.done && chunk.bytes.is_empty())
+                {
+                    return Err("resource_invalid_chunk".into());
                 }
                 *remaining -= chunk.bytes.len() as u64;
                 self.reads.bytes += chunk.bytes.len();
@@ -162,10 +164,7 @@ impl<'a> Streams<'a> {
 }
 
 fn payload_handle(value: &Value) -> Result<u32, String> {
-    value["handle"]
-        .as_u64()
-        .and_then(|number| u32::try_from(number).ok())
-        .ok_or_else(|| "worker_protocol_error".into())
+    value["handle"].as_u64().and_then(|number| u32::try_from(number).ok()).ok_or_else(|| "worker_protocol_error".into())
 }
 
 impl Drop for Streams<'_> {
@@ -237,7 +236,7 @@ mod tests {
         let mut streams = Streams::new(Some(&provider));
         streams.reads.bytes = RESOURCE_BYTE_LIMIT - 1;
         streams.opened(&opened(1, 1)).unwrap();
-        let read = ResourceRequest::Read { maximum: BODY_CHUNK_BYTES, };
+        let read = ResourceRequest::Read { maximum: BODY_CHUNK_BYTES };
         streams.exchange(1, 1, read, &[]).unwrap();
         assert_eq!(provider.capacity.get(), 1);
         streams.opened(&opened(2, 1)).unwrap();

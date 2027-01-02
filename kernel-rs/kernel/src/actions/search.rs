@@ -30,10 +30,7 @@ pub(super) struct Search {
     input: String,
 }
 
-pub(super) fn read(
-    action: &ActionDefinition,
-    name: &str,
-) -> Result<Option<(Search, usize)>, Refusal> {
+pub(super) fn read(action: &ActionDefinition, name: &str) -> Result<Option<(Search, usize)>, Refusal> {
     let Some(value) = action.extra.get("search").filter(|value| !value.is_null()) else {
         return Ok(None);
     };
@@ -43,19 +40,25 @@ pub(super) fn read(
             format!(
                 "Action {name} search must name an app table, one to eight distinct text columns, and one non-null string input binding."
             ),
-) };
+        )
+    };
     let search: Search = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
     if !crate::lower_sql_identifier(&search.table, 63)
         || search.table.starts_with("sqlite_")
         || !(1..=8).contains(&search.columns.len())
         || search.columns.iter().any(|column| !crate::lower_sql_identifier(column, 63))
-        || search.columns.iter().collect::<BTreeSet<_>>().len() != search.columns.len() { return Err(invalid());
+        || search.columns.iter().collect::<BTreeSet<_>>().len() != search.columns.len()
+    {
+        return Err(invalid());
     }
-    let mut bindings = action.bindings.iter().enumerate().filter(|(_, binding)| {
-        binding.source == "input" && binding.key.as_ref() == Some(&search.input) });
+    let mut bindings = action
+        .bindings
+        .iter()
+        .enumerate()
+        .filter(|(_, binding)| binding.source == "input" && binding.key.as_ref() == Some(&search.input));
     let (index, binding) = bindings.next().ok_or_else(invalid)?;
-    if bindings.next().is_some()
-        || binding.nullable || binding.value_type.as_deref() != Some("string") { return Err(invalid());
+    if bindings.next().is_some() || binding.nullable || binding.value_type.as_deref() != Some("string") {
+        return Err(invalid());
     }
     let position = index + 1;
     if !matches_search_predicate(&action.statement, position) {
@@ -78,27 +81,33 @@ pub(crate) fn check_schema(db: &Connection, action: &ActionDefinition, name: &st
         [&search.table], |row| row.get(0),
     )?;
     let columns = crate::query_rows(db, "SELECT name, type, pk FROM pragma_table_info(?1)", [&search.table], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)) })?;
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?))
+    })?;
     let primary_key = columns.iter().filter(|(_, _, pk)| *pk != 0).collect::<Vec<_>>();
     if !table
         || !matches!(primary_key.as_slice(), [(key, kind, _)] if key.eq_ignore_ascii_case("id") && kind.eq_ignore_ascii_case("INTEGER"))
         || search.columns.iter().any(|column| {
-            !columns.iter().any(|(name, kind, _)| {
-                name.eq_ignore_ascii_case(column) && kind.eq_ignore_ascii_case("TEXT")
-            })
+            !columns
+                .iter()
+                .any(|(name, kind, _)| name.eq_ignore_ascii_case(column) && kind.eq_ignore_ascii_case("TEXT"))
         })
     {
-        return Err(refuse("search.schema", format!("Action {name} search requires table {} with id as its INTEGER primary key and TEXT columns {}.", search.table, search.columns.join(", "))).into());
+        return Err(refuse(
+            "search.schema",
+            format!(
+                "Action {name} search requires table {} with id as its INTEGER primary key and TEXT columns {}.",
+                search.table,
+                search.columns.join(", ")
+            ),
+        )
+        .into());
     }
     Ok(())
 }
 
 #[derive(PartialEq, Eq)]
 enum Revision {
-    Connection {
-        other_connections: i64,
-        this_connection: u64,
-    },
+    Connection { other_connections: i64, this_connection: u64 },
     Protected(ReadRevision),
 }
 
@@ -123,9 +132,7 @@ fn cache_slot(generation: uuid::Uuid, search: &Search) -> IndexSlot {
     let entry = indexes
         .iter()
         .position(|entry| {
-            entry.generation == generation
-                && entry.table == search.table
-                && entry.columns == search.columns
+            entry.generation == generation && entry.table == search.table && entry.columns == search.columns
         })
         .and_then(|position| indexes.remove(position))
         .unwrap_or_else(|| Projection {
@@ -142,10 +149,14 @@ fn cache_slot(generation: uuid::Uuid, search: &Search) -> IndexSlot {
     index
 }
 
+pub(crate) fn release_generation(generation: uuid::Uuid) {
+    INDEXES.lock().unwrap_or_else(|error| error.into_inner()).retain(|entry| entry.generation != generation);
+}
+
 unsafe extern "C" fn drop_connection_key(pointer: *mut c_void) {
     // SQLite passes back the boxed key when it drops the connection's client data.
     let key = unsafe { Box::from_raw(pointer.cast::<uuid::Uuid>()) };
-    INDEXES.lock().unwrap_or_else(|error| error.into_inner()).retain(|entry| entry.generation != *key);
+    release_generation(*key);
 }
 
 fn connection_key(connection: &Connection) -> Result<uuid::Uuid> {
@@ -156,8 +167,7 @@ fn connection_key(connection: &Connection) -> Result<uuid::Uuid> {
     let mut pointer = unsafe { ffi::sqlite3_get_clientdata(db, name.as_ptr()) };
     if pointer.is_null() {
         pointer = Box::into_raw(Box::new(uuid::Uuid::new_v4())).cast();
-        let status = unsafe {
-            ffi::sqlite3_set_clientdata(db, name.as_ptr(), pointer, Some(drop_connection_key)) };
+        let status = unsafe { ffi::sqlite3_set_clientdata(db, name.as_ptr(), pointer, Some(drop_connection_key)) };
         if status != ffi::SQLITE_OK {
             return Err(rusqlite::Error::SqliteFailure(ffi::Error::new(status), None).into());
         }
@@ -186,7 +196,8 @@ pub(super) fn query<T>(
         other_connections: snapshot.query_row("PRAGMA main.data_version", [], |row| row.get(0))?,
         this_connection: snapshot.total_changes(),
     };
-    params[input] = Value::Text(cached_matches(connection_key(source)?, &snapshot, search, revision, &phrase, deadline)?);
+    params[input] =
+        Value::Text(cached_matches(connection_key(source)?, &snapshot, search, revision, &phrase, deadline)?);
     let answer = run(&snapshot, params)?;
     snapshot.commit()?;
     Ok(answer)
@@ -205,7 +216,8 @@ pub(super) fn query_protected<T>(
     };
     let phrase = search_phrase(&params, input)?;
     let deadline = Instant::now() + Duration::from_secs(2);
-    params[input] = Value::Text(cached_matches(generation, source, search, Revision::Protected(revision), &phrase, deadline)?);
+    params[input] =
+        Value::Text(cached_matches(generation, source, search, Revision::Protected(revision), &phrase, deadline)?);
     run(source, params)
 }
 
@@ -247,10 +259,11 @@ fn build_index(source: &Connection, search: &Search, deadline: Instant) -> Resul
         let selected = search
             .columns
             .iter()
-.map(|name| format!("CASE WHEN typeof(\"{name}\") = 'text' THEN \"{name}\" END")).collect::<Vec<_>>().join(", ");
-        let mut rows = source.prepare(&format!(
-            "SELECT id, {selected} FROM main.\"{}\" WHERE typeof(id) = 'integer'",
-            search.table))?;
+            .map(|name| format!("CASE WHEN typeof(\"{name}\") = 'text' THEN \"{name}\" END"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut rows = source
+            .prepare(&format!("SELECT id, {selected} FROM main.\"{}\" WHERE typeof(id) = 'integer'", search.table))?;
         let mut rows = rows.query([])?;
         let bindings = vec!["?"; search.columns.len() + 1].join(", ");
         let mut insert = index.prepare(&format!("INSERT INTO documents(rowid, {fields}) VALUES({bindings})"))?;
@@ -258,13 +271,16 @@ fn build_index(source: &Connection, search: &Search, deadline: Instant) -> Resul
         let mut bytes = 0;
         while let Some(row) = rows.next()? {
             count += 1;
-            let values = (0..=search.columns.len())
-.map(|index| row.get_ref(index)).collect::<rusqlite::Result<Vec<_>>>()?;
+            let values =
+                (0..=search.columns.len()).map(|index| row.get_ref(index)).collect::<rusqlite::Result<Vec<_>>>()?;
             bytes += values
-.iter().map(|value| match value { ValueRef::Text(text) => text.len(), _ => 0, }).sum::<usize>();
-            ensure!(
-                count <= MAX_ROWS && bytes <= MAX_TEXT_BYTES,
-                "Search index exceeds 50000 rows or 8 MiB of text.");
+                .iter()
+                .map(|value| match value {
+                    ValueRef::Text(text) => text.len(),
+                    _ => 0,
+                })
+                .sum::<usize>();
+            ensure!(count <= MAX_ROWS && bytes <= MAX_TEXT_BYTES, "Search index exceeds 50000 rows or 8 MiB of text.");
             ensure!(Instant::now() <= deadline, "Search index exceeded its time limit.");
             insert.execute(params_from_iter(values.into_iter().map(ToSqlOutput::Borrowed)))?;
         }
@@ -284,12 +300,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn query_as(
-        connection: &Connection,
-        action: &ActionDefinition,
-        actor: &str,
-        terms: &str,
-    ) -> Vec<i64> {
+    fn query_as(connection: &Connection, action: &ActionDefinition, actor: &str, terms: &str) -> Vec<i64> {
         let params = crate::resolve_bindings(action, &json!({ "terms": terms }), Some(actor)).unwrap();
         crate::run_query_on_connection(connection, action, params)
             .unwrap()
@@ -335,6 +346,21 @@ mod tests {
             assert_eq!(query_as(&db, &body, "alice", "apple"), bodies);
         };
         check(&[], &[1]);
+        let generation = connection_key(&db)?;
+        let projection = read(&title, "notes.search")?.unwrap().0;
+        let slot = cache_slot(generation, &projection);
+        slot.lock().unwrap().as_ref().unwrap().index.execute_batch("PRAGMA user_version=1")?;
+        check(&[], &[1]);
+        assert!(Arc::ptr_eq(&slot, &cache_slot(generation, &projection)));
+        assert_eq!(
+            slot.lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .index
+                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?,
+            1
+        );
         db.execute_batch("UPDATE notes SET title='Apple', body='Pie' WHERE id=1")?;
         check(&[1], &[]);
         other.execute_batch("UPDATE notes SET title='Pear', body='Apple' WHERE id=1")?;
@@ -345,6 +371,7 @@ mod tests {
         check(&[], &[1]);
         drop(other);
         drop(db);
+        assert!(!INDEXES.lock().unwrap().iter().any(|entry| entry.generation == generation));
         std::fs::remove_file(path)?;
         Ok(())
     }
@@ -356,7 +383,7 @@ mod tests {
         notes(&db)?;
         db.execute_batch(
             "WITH RECURSIVE n(i) AS (VALUES(3) UNION ALL SELECT i+1 FROM n WHERE i<5000)
-             INSERT INTO notes SELECT i,'alice',CASE WHEN i=3 THEN 'Apple' ELSE 'Title' END,'Text' FROM n;"
+             INSERT INTO notes SELECT i,'alice',CASE WHEN i=3 THEN 'Apple' ELSE 'Title' END,'Text' FROM n;",
         )?;
         crate::restrict_database(&db)?;
         let actions = [notes_column("body"), notes_column("title")];
@@ -389,8 +416,8 @@ mod tests {
         notes(&source).unwrap();
         crate::restrict_database(&source).unwrap();
         let action = notes_action();
-        let projection = read(&action, "notes.search").unwrap().unwrap().0;
         crate::validate_action("notes.search", &action).unwrap();
+        let projection = read(&action, "notes.search").unwrap().unwrap().0;
         assert!(crate::resolve_bindings(&action, &json!({ "terms": "Apple" }), None).is_err());
         assert_eq!(query_as(&source, &action, "alice", "apple"), [1]);
         assert!(source.prepare("SELECT * FROM documents_data LIMIT 1").is_err());
@@ -403,7 +430,15 @@ mod tests {
         assert_eq!(query_as(&source, &action, "bob", "apple"), [2]);
         assert_eq!(
             cache_slot(connection_key(&source).unwrap(), &projection)
-.lock().unwrap().as_ref().unwrap().index.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .index
+                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
 
         let other = Connection::open(&path).unwrap();
         other.execute_batch("UPDATE notes SET body='Pear tree' WHERE id=1; INSERT INTO notes VALUES(3, 'alice', 'Autumn', 'Apple butter');").unwrap();
@@ -431,52 +466,61 @@ mod tests {
     }
 
     #[test]
-    fn protected_cache_uses_the_sequence_and_snapshot_digest() -> Result<()> {
+    fn protected_cache_tracks_the_snapshot_and_wal_tail() -> Result<()> {
         let source = Connection::open_in_memory()?;
         notes(&source)?;
         let (search, _) = read(&notes_action(), "notes.search")?.unwrap();
         let generation = uuid::Uuid::new_v4();
         let cache = cache_slot(generation, &search);
-        let found = |sequence, snapshot_sequence, snapshot: &str| {
+        let found = |sequence, snapshot: &str, tail: Option<&str>| {
             cached_matches(
                 generation,
                 &source,
                 search.clone(),
                 Revision::Protected(ReadRevision {
                     sequence,
-                    snapshot_sequence,
                     snapshot_sha256: snapshot.into(),
+                    tail_sha256: tail.map(str::to_owned),
                 }),
                 "\"apple\"",
                 Instant::now() + Duration::from_secs(2),
-) };
-        assert_eq!(found(10, 10, "a")?, "[1,2]");
+            )
+        };
+        assert_eq!(found(10, "a", None)?, "[1,2]");
         cache.lock().unwrap().as_ref().unwrap().index.execute_batch("PRAGMA user_version=1")?;
-        assert_eq!(found(10, 10, "a")?, "[1,2]");
+        assert_eq!(found(10, "a", None)?, "[1,2]");
         let marker = || {
-            cache.lock().unwrap().as_ref().unwrap().index.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)) };
+            cache
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .index
+                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+        };
         assert_eq!(marker()?, 1);
         source.execute("UPDATE notes SET body='Pear' WHERE id=1", [])?;
-        assert_eq!(found(11, 10, "a")?, "[2]");
+        assert_eq!(found(11, "a", Some("wal"))?, "[2]");
         assert_eq!(marker()?, 0);
         source.execute("UPDATE notes SET body='Apple' WHERE id=1", [])?;
-        assert_eq!(found(11, 11, "a")?, "[1,2]");
-        source.execute("UPDATE notes SET body='Pear' WHERE id=1", [])?;
-        assert_eq!(found(11, 11, "b")?, "[2]");
+        assert_eq!(found(11, "a", None)?, "[1,2]");
+        source.execute("UPDATE notes SET body='Pear' WHERE id=2", [])?;
+        assert_eq!(found(11, "b", None)?, "[1]");
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+    #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-rustfs.py"]
     async fn protected_search_reuses_and_invalidates_after_a_confirmed_commit() -> Result<()> {
         use aws_credential_types::Credentials;
-        use aws_sdk_s3::{ Client, config::{BehaviorVersion, Region}, };
+        use aws_sdk_s3::{
+            Client,
+            config::{BehaviorVersion, Region},
+        };
         use konae_backup::database_log::{Database, Repository};
 
         let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
-        ensure!(
-            endpoint.starts_with("http://127.0.0.1:"),
-            "The test needs a loopback S3 endpoint.");
+        ensure!(endpoint.starts_with("http://127.0.0.1:"), "The test needs a loopback S3 endpoint.");
         let client = Client::from_conf(
             aws_sdk_s3::Config::builder()
                 .behavior_version(BehaviorVersion::latest())
@@ -487,7 +531,11 @@ mod tests {
                     None,
                     None,
                     "protected-search-test",
-)).endpoint_url(endpoint).force_path_style(true).build());
+                ))
+                .endpoint_url(endpoint)
+                .force_path_style(true)
+                .build(),
+        );
         let id = uuid::Uuid::new_v4().simple().to_string();
         let state = crate::AppState::for_test(&std::env::temp_dir().join(format!("konae-search-{id}")));
         let root = &state.data_root;
@@ -495,8 +543,6 @@ mod tests {
         let seed = root.join("seed.sqlite");
         let path = root.join("app.sqlite");
         notes(&Connection::open(&seed)?)?;
-        let replacement = root.join("replacement.sqlite");
-        std::fs::copy(&seed, &replacement)?;
         let repository = Repository::new(
             client,
             std::env::var("KONAE_TEST_S3_BUCKET")?,
@@ -511,54 +557,63 @@ mod tests {
         let search = |actor: &str| -> Result<_> {
             let connection = crate::app_recovery::open_read_for_response(&path)?;
             let revision = connection.read_revision()?.unwrap();
-            let params = crate::resolve_bindings(&action, &json!({ "terms": "apple" }), Some(actor)).map_err(anyhow::Error::msg)?;
+            let params = crate::resolve_bindings(&action, &json!({ "terms": "apple" }), Some(actor))
+                .map_err(anyhow::Error::msg)?;
             let rows = super::super::execution::query_protected(&connection, &action, params)?;
-            Ok((revision, rows)) };
+            Ok((revision, rows))
+        };
 
         let ((generation, cold), alice) = search("alice")?;
         assert_eq!(alice, vec![json!({ "id": 1 })]);
-        cache_slot(generation, &projection).lock().unwrap().as_ref().unwrap().index.execute_batch("PRAGMA user_version=1")?;
+        cache_slot(generation, &projection)
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .index
+            .execute_batch("PRAGMA user_version=1")?;
         let ((_, warm), bob) = search("bob")?;
         assert_eq!(cold, warm);
         assert_eq!(bob, vec![json!({ "id": 2 })]);
         assert_eq!(
-            cache_slot(generation, &projection)
-.lock().unwrap().as_ref().unwrap().index.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?, 1);
+            cache_slot(generation, &projection).lock().unwrap().as_ref().unwrap().index.query_row(
+                "PRAGMA user_version",
+                [],
+                |row| row.get::<_, i64>(0)
+            )?,
+            1
+        );
 
-        database.write(|transaction| { transaction.execute("UPDATE notes SET body='Pear' WHERE id=1", [])?;
-                Ok(()) }).await?;
+        database
+            .write(|transaction| {
+                transaction.execute("UPDATE notes SET body='Pear' WHERE id=1", [])?;
+                Ok(())
+            })
+            .await?;
         let ((_, updated), alice) = search("alice")?;
         assert!(updated.sequence > warm.sequence);
         assert!(alice.is_empty());
         assert_eq!(
-            cache_slot(generation, &projection)
-.lock().unwrap().as_ref().unwrap().index.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?, 0);
+            cache_slot(generation, &projection).lock().unwrap().as_ref().unwrap().index.query_row(
+                "PRAGMA user_version",
+                [],
+                |row| row.get::<_, i64>(0)
+            )?,
+            0
+        );
 
-        assert!(updated.snapshot_sequence < updated.sequence);
+        let replacement = root.join("replacement.sqlite");
+        notes(&Connection::open(&replacement)?)?;
         database.replace_image(replacement).await?;
-        let ((current, replaced), alice) = search("alice")?;
-        assert_eq!(current, generation);
-        assert_eq!(replaced.snapshot_sha256, updated.snapshot_sha256);
+        let ((_, replaced), alice) = search("alice")?;
         assert_eq!(replaced.sequence, updated.sequence);
-        assert_eq!(replaced.snapshot_sequence, replaced.sequence);
-        assert!(replaced.snapshot_sequence > updated.snapshot_sequence);
+        assert!(updated.tail_sha256.is_some());
+        assert!(replaced.tail_sha256.is_none());
         assert_eq!(alice, vec![json!({ "id": 1 })]);
-
-        let different = root.join("different.sqlite");
-        {
-            let db = Connection::open(&different)?;
-            notes(&db)?;
-            db.execute("UPDATE notes SET body='Pear' WHERE id=1", [])?;
-        }
-        database.replace_image(different).await?;
-        let ((_, changed), alice) = search("alice")?;
-        assert_eq!(changed.sequence, replaced.sequence);
-        assert_eq!(changed.snapshot_sequence, replaced.snapshot_sequence);
-        assert_ne!(changed.snapshot_sha256, replaced.snapshot_sha256);
-        assert!(alice.is_empty());
         drop(database);
         let root = state.data_root.clone();
         drop(state);
+        assert!(!INDEXES.lock().unwrap().iter().any(|entry| entry.generation == generation));
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
@@ -573,7 +628,8 @@ mod tests {
                 crate::validate_action(name, &action)?;
                 let db = Connection::open_in_memory()?;
                 db.execute_batch(case["schema"].as_str().unwrap())?;
-                check_schema(&db, &action, name) })();
+                check_schema(&db, &action, name)
+            })();
             if let Some(code) = case["code"].as_str() {
                 let error = result.unwrap_err();
                 let refusal = crate::refusal::of(&error).unwrap();

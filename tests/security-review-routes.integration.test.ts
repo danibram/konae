@@ -7,7 +7,7 @@ import { release } from "./kernel-harness";
 import { answerText, appUser, freshClient, hostFetch, rawCall, runtimeClient, startLab, testPort, type Lab } from "./security-review-kernel";
 
 let lab: Lab;
-beforeAll(async () => { lab = await startLab(testPort("KONAE_REVIEW_ROUTES_PORT", 23800)); }, 180_000);
+beforeAll(async () => { lab = await startLab(testPort("KONAE_REVIEW_ROUTES_PORT", 22200)); }, 180_000);
 afterAll(async () => { await lab?.stop(); });
 
 const day = () => new Date().toISOString().slice(0, 10);

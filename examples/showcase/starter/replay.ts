@@ -1,14 +1,17 @@
+import { sqlText } from "../../../src/lib/sql-literal";
 import assert from "node:assert/strict";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import initSqlJs from "sql.js";
 import { chromium } from "playwright";
-import { McpClient, type Transfer } from "../../../src/mcp/client";
-import { appDir, buildLocal } from "../../../scripts/konae";
+import { McpClient } from "../../../src/mcp/client";
+import type { AppSettings } from "../../../src/lib/app-folder";
+import { appDir, buildLocal, setSecret } from "../../../scripts/konae";
 import { createCapsuleValidator } from "../../../src/agent/gate";
 import { signRoute } from "../../../src/lib/route-signature";
-import { buildKernel, clientWithHeaders, png, readMailbox, runCliWithoutKonaeEnv as cli, spawnKernel, waitForKernel } from "../../replay-support";
+import { buildKernel, exportFixture, importFixture, clientWithHeaders, png, publishFixture, readMailbox, readUsage, runCliWithoutKonaeEnv as cli, spawnKernel, waitForKernel } from "../../replay-support";
+import { showcaseSettings } from "../settings";
 
 const capsuleFiles = ["index.html", "styles.css", "app.js", "favicon.svg", "schema.sql", "actions.json"];
 const port = Number(process.env.KONAE_SHOWCASE_PORT ?? 23450);
@@ -135,19 +138,18 @@ async function publishInbox(kernel: Kernel): Promise<Receipt> {
   const projectId = "showcase_inbox";
   const manifest = { version: 1, visibility: "private" };
   await kernel.owner.call("project_create", { projectId, name: "Inbox", slug: "inbox", manifest });
-  await kernel.owner.call("secret_set", { projectId, name: "events_webhook", value: inboxSecret });
-  await kernel.owner.call("secret_set", { projectId, name: "github_webhook", value: `gh_starter_${crypto.randomUUID().replaceAll("-", "")}` });
-  await kernel.owner.call("secret_set", { projectId, name: "payments_webhook", value: `whsec_starter_${crypto.randomUUID().replaceAll("-", "")}` });
+  await setSecret(kernel.owner, projectId, "events_webhook", inboxSecret);
+  await setSecret(kernel.owner, projectId, "github_webhook", `gh_starter_${crypto.randomUUID().replaceAll("-", "")}`);
+  await setSecret(kernel.owner, projectId, "payments_webhook", `whsec_starter_${crypto.randomUUID().replaceAll("-", "")}`);
   const dir = path.join(scratch, "inbox");
   await mkdir(appDir(dir), { recursive: true });
   for (const name of ["index.html", "styles.css", "app.js", "schema.sql", "actions.json"]) await cp(path.join(import.meta.dir, "../inbox", name), path.join(appDir(dir), name));
   const { artifact } = await buildLocal(dir);
   const files: Record<string, string> = {};
   for (const name of ["index.html", "schema.sql", "actions.json"]) files[name] = await readFile(path.join(appDir(dir), name), "utf8");
-  const upload = await kernel.owner.upload(json({ project: { id: projectId, name: "Inbox", slug: "inbox", manifest, files }, visibility: "private", artifact, initialSignupPolicy: { mode: "closed", allowlist: [] } }), projectId);
+  const upload = await kernel.owner.upload(json({ project: { id: projectId, name: "Inbox", slug: "inbox", manifest, files }, visibility: "private", artifact, initialSignupPolicy: { mode: "invitation", allowlist: [] } }), projectId);
   try {
-    const plan = await kernel.owner.call<{ planId: string }>("release_plan", { transferId: upload.transferId });
-    return await kernel.owner.call<Receipt>("release_apply", { planId: plan.planId });
+    return await publishFixture(kernel.owner, projectId, upload.transferId);
   } finally { await kernel.owner.cancel(upload.transferId).catch(() => {}); }
 }
 
@@ -174,11 +176,11 @@ try {
   const program = JSON.parse(sources["actions.json"]);
 
   const gate = createCapsuleValidator(() => initSqlJs());
-  const passed = await gate.validate({ "schema.sql": sources["schema.sql"], "actions.json": sources["actions.json"] } as never);
+  const passed = await gate.validate({ "schema.sql": sources["schema.sql"], "actions.json": sources["actions.json"] });
   assert.equal(passed.ok, true, JSON.stringify(passed.errors));
   const unbounded = structuredClone(program);
   unbounded.actions["notes.list"].statement = program.actions["notes.list"].statement.replace(/ LIMIT 20$/, "");
-  const gateUnbounded = await gate.validate({ "schema.sql": sources["schema.sql"], "actions.json": JSON.stringify(unbounded) } as never);
+  const gateUnbounded = await gate.validate({ "schema.sql": sources["schema.sql"], "actions.json": JSON.stringify(unbounded) });
   assert.equal(gateUnbounded.ok, false);
   const gateLimitRefusal = gateUnbounded.errors[0].detail ?? gateUnbounded.errors[0].message;
   assert.match(gateLimitRefusal, /^Action notes\.list reads rows and has no LIMIT/);
@@ -207,16 +209,14 @@ try {
   assert.equal(loginCode, 0, loginOut + loginErr);
   const [initCode, initOut, initErr] = await cli(["init", "--dir", cliDir, "--name", "Starter"]);
   assert.equal(initCode, 0, initOut + initErr);
-  const config = JSON.parse(await readFile(path.join(cliDir, "konae.json"), "utf8"));
-  const initPolicy = config.modules.auth.signupPolicy.mode;
-  const initVisibility = config.visibility;
+  const initial: AppSettings = JSON.parse(await readFile(path.join(cliDir, "konae.json"), "utf8"));
+  const initPolicy = initial.signupPolicy?.mode;
+  const initVisibility = initial.visibility;
   await rm(appDir(cliDir), { recursive: true });
   await mkdir(appDir(cliDir));
   for (const name of capsuleFiles) await cp(path.join(import.meta.dir, name), path.join(appDir(cliDir), name));
   await writeFile(path.join(appDir(cliDir), "actions.json"), sources["actions.json"]);
-  config.visibility = "public";
-  config.modules.auth.on = true;
-  config.modules.auth.signupPolicy = { mode: "open", allowlist: [] };
+  const config = { ...initial, ...showcaseSettings.starter };
   await writeFile(path.join(cliDir, "konae.json"), JSON.stringify(config, null, 2));
   const projectId: string = config.id;
   const [unsetCode, , unsetErr] = await cli(["publish", "--dir", cliDir]);
@@ -224,10 +224,10 @@ try {
   const unsetSecret = "Action status.report signs with the secret status_webhook, which is not set for this project. Set it with secret_set before publishing.";
   assert(unsetErr.includes(unsetSecret), unsetErr);
   refused("Signed route", "konae publish before secret_set", unsetSecret);
-  await A.owner.call("secret_set", { projectId, name: "status_webhook", value: webhookSecret });
+  await setSecret(A.owner, projectId, "status_webhook", webhookSecret);
   const reusedSecret = await message(A.owner.call("secret_set", { projectId, name: "inbox_events", value: inboxSecret }));
   assert.equal(reusedSecret, "Another of your projects already uses this secret value. A signature does not name the app, so a request signed for one would be accepted by the other. Set a different value.");
-  await A.owner.call("secret_set", { projectId, name: "inbox_events", value: inboxSecret, use: "call" });
+  await setSecret(A.owner, projectId, "inbox_events", inboxSecret, "call");
   const [buildCode, buildOut, buildErr] = await cli(["build", "--dir", cliDir]);
   assert.equal(buildCode, 0, buildOut + buildErr);
   const [publishCode, publishOut, publishErr] = await cli(["publish", "--dir", cliDir]);
@@ -253,15 +253,14 @@ try {
   const saved = await A.owner.call<{ revision: number }>("project_sources_save", { projectId: editorId, transferId: saveUpload.transferId, expectedRevision: 0 });
   await A.owner.cancel(saveUpload.transferId).catch(() => {});
   assert.deepEqual(saved, { revision: 1 });
-  await A.owner.call("secret_set", { projectId: editorId, name: "status_webhook", value: editorSecret });
-  await A.owner.call("secret_set", { projectId: editorId, name: "inbox_events", value: inboxSecret, use: "call" });
+  await setSecret(A.owner, editorId, "status_webhook", editorSecret);
+  await setSecret(A.owner, editorId, "inbox_events", inboxSecret, "call");
   const editorRoot = path.join(scratch, "editor");
   await mkdir(appDir(editorRoot), { recursive: true });
   for (const name of capsuleFiles) await writeFile(path.join(appDir(editorRoot), name), sources[name]);
   const { artifact: editorArtifact } = await buildLocal(editorRoot);
   const releaseUpload = await A.owner.upload(json({ project: editorSource, visibility: "public", artifact: editorArtifact, initialSignupPolicy: { mode: "open", allowlist: [] } }), editorId);
-  const editorPlan = await A.owner.call<{ planId: string }>("release_plan", { transferId: releaseUpload.transferId });
-  const editorReceipt = await A.owner.call<Receipt>("release_apply", { planId: editorPlan.planId });
+  const editorReceipt = await publishFixture(A.owner, editorId, releaseUpload.transferId);
   await A.owner.cancel(releaseUpload.transferId).catch(() => {});
   const M = app(A, editorReceipt);
   let servedBytes = 0;
@@ -283,7 +282,7 @@ try {
   assert.equal(JSON.parse(pendingLogin.text).error, signupHint);
   const otherBrowser = await S.login(people.ana, passwords.ana);
   assert.deepEqual([otherBrowser.status, JSON.parse(otherBrowser.text).error], [401, "Email or password is incorrect."]);
-  const pendingUsers = (await A.owner.call<{ users: { email: string; state: string }[] }>("app_users_list", { deploymentId: receipt.id })).users;
+  const pendingUsers = (await A.owner.call<{ users: { email: string; state: string }[] }>("app_users_list", { projectId: receipt.id })).users;
   assert.deepEqual(pendingUsers.map((user) => [user.email, user.state]), [[people.ana, "pending"]]);
   const anaVerified = await S.auth("/_konae/auth/verify", { token: (await mail(A.data, people.ana, "verification")).token, password: passwords.ana });
   assert.equal(anaVerified.status, 200);
@@ -304,7 +303,7 @@ try {
   }
 
   assert.equal((await action(olga, "me.get"))[0].role, "member");
-  const ownerNamed = await A.owner.call<{ changes: number }>("database_execute", { deploymentId: receipt.id, operation: "sql", input: { sql: `UPDATE profiles SET role = 'owner' WHERE user_id = '${sessions.olga.userId}'` } });
+  const ownerNamed = await A.owner.call<{ changes: number }>("database_execute", { projectId: receipt.id, operation: "sql", input: { sql: `UPDATE profiles SET role = 'owner' WHERE user_id = ${sqlText(sessions.olga.userId)}` } });
   assert.equal(ownerNamed.changes, 1, JSON.stringify(ownerNamed));
   assert.equal((await action(olga, "me.get"))[0].role, "owner");
 
@@ -346,10 +345,10 @@ try {
   refused("Private write API", "A visitor's POST /api/updates with no key", `${visitorWrite.status} ${JSON.stringify(visitorWrite.body)}`);
   const benOnKeyRoute = await S.route("POST", "/api/updates", { body: JSON.stringify({ title: "From Ben" }), cookie: cookies.ben, headers: { origin: S.origin } });
   assert.deepEqual(benOnKeyRoute, { status: 401, body: { error: "authentication-required" } });
-  const visitorAdmin = await message(visitor.call("app_users_list", { deploymentId: receipt.id }));
+  const visitorAdmin = await message(visitor.call("app_users_list", { projectId: receipt.id }));
   refused("Visitor", "app_users_list on the runtime endpoint", visitorAdmin);
 
-  const bot = await A.owner.call<{ key: string; keyId: string }>("api_keys_create", { deploymentId: receipt.id, name: "Release bot", actions: ["updates.post"] });
+  const bot = await A.owner.call<{ key: string; keyId: string }>("api_keys_create", { projectId: receipt.id, name: "Release bot", actions: ["updates.post"] });
   for (let n = 1; n <= 12; n++) {
     const posted = await S.route("POST", "/api/updates", { body: JSON.stringify({ title: `Release 1.${n}`, body: n % 3 === 0 ? "Includes a fix for search." : null }), bearer: bot.key });
     assert.equal(posted.status, 200, JSON.stringify(posted));
@@ -367,7 +366,7 @@ try {
   refused("API key", "The Release bot key on the runtime MCP endpoint", `${keyOnMcp.status} ${JSON.parse(keyOnMcpText).error}`);
   const unknownKey = await S.route("POST", "/api/updates", { body: JSON.stringify({ title: "x" }), bearer: "lbk_not_a_real_key" });
   assert.deepEqual(unknownKey, { status: 401, body: { error: "invalid-api-key" } });
-  const botRows = (await A.owner.call<{ rows: { author_id: string; source: string }[] }>("database_execute", { deploymentId: receipt.id, operation: "sql", input: { sql: "SELECT DISTINCT author_id, source FROM updates" } })).rows;
+  const botRows = (await A.owner.call<{ rows: { author_id: string; source: string }[] }>("database_execute", { projectId: receipt.id, operation: "sql", input: { sql: "SELECT DISTINCT author_id, source FROM updates" } })).rows;
   assert.deepEqual(botRows, [{ author_id: bot.keyId, source: "program" }]);
   check("Private write API", `A key named "Release bot", scoped to updates.post, writes 12 updates over POST /api/updates; each row's author_id is the key's ID ${bot.keyId}. The same key is refused on the webhook with 403 "This API key may not call <action>.", an undeclared field answers 400, the runtime endpoint answers 403, an unknown key 401, and a visitor or Ben's session 401 authentication-required.`);
 
@@ -445,7 +444,7 @@ try {
   const pick = (row: any) => [row.component, row.changed_at, row.status, row.filed, row.error];
   const firstAnswer = await until(escalations, (rows) => rows.length === 1, "the inbox's answer");
   assert.deepEqual(pick(firstAnswer[0]), ["api", apiStatus.updated_at, 200, 1, null]);
-  const inboxKey = await A.owner.call<{ key: string }>("api_keys_create", { deploymentId: inbox.id, name: "Starter replay", actions: ["events.feed"] });
+  const inboxKey = await A.owner.call<{ key: string }>("api_keys_create", { projectId: inbox.id, name: "Starter replay", actions: ["events.feed"] });
   const I0 = app(A, inbox);
   const inboxEvents = async () => (await I0.route("GET", "/api/events", { bearer: inboxKey.key })).body.result.map((row: any) => [row.source, row.external_id, row.severity, row.title]);
   assert.deepEqual(await inboxEvents(), [["starter", escalation.eventId, "warning", "api is degraded: Slow uploads"]]);
@@ -460,7 +459,7 @@ try {
   const forgedAnswer = await message(action(ana, "status.escalated", { component: "api", changedAt: 1, status: 200, filed: 1, error: null, failure: null }));
   assert.equal(forgedAnswer, "Action status.escalated runs only after the call status.escalate answers.");
   refused("Call action", "Ana writes status.escalated herself", forgedAnswer);
-  const outbox = await A.owner.call<{ calls: { action: string; state: string; status: number; attempts: number; then: { state: string } }[] }>("calls_read", { deploymentId: receipt.id });
+  const outbox = await A.owner.call<{ calls: { action: string; state: string; status: number; attempts: number; then: { state: string } }[] }>("calls_read", { projectId: receipt.id });
   assert.deepEqual(outbox.calls.map((call) => [call.action, call.state, call.status, call.attempts, call.then.state]), [
     ["status.escalate", "delivered", 200, 1, "done"], ["status.escalate", "delivered", 200, 1, "done"], ["status.escalate", "delivered", 200, 1, "done"],
   ]);
@@ -543,7 +542,7 @@ try {
 
   const signals: { name: string; properties: Record<string, unknown> }[] = [];
   for (let cursor: string | null = null; ;) {
-    const page = await A.owner.call<{ signals: typeof signals; nextCursor: string | null }>("signals_read", { deploymentId: receipt.id, ...(cursor ? { cursor } : {}) });
+    const page = await A.owner.call<{ signals: typeof signals; nextCursor: string | null }>("signals_read", { projectId: receipt.id, ...(cursor ? { cursor } : {}) });
     signals.push(...page.signals);
     if (!page.nextCursor) break;
     cursor = page.nextCursor;
@@ -561,14 +560,14 @@ try {
   assert.deepEqual(named("attachment.published").map((signal) => signal.properties), [{ id: brochureRow.id, actor: sessions.ana.userId }]);
   assert.deepEqual(named("download.opened").map((signal) => signal.properties), [{ fileId: brochure.id, actor: null }]);
   const today = new Date().toISOString().slice(0, 10);
-  const usage = await A.owner.call<{ totals: { kind: string; name: string; count: number }[] }>("usage_read", { deploymentId: receipt.id, from: today, to: today });
+  const usage = await readUsage(A.owner, { projectId: receipt.id, from: today, to: today });
   const total = (kind: string, name = "") => usage.totals.find((row) => row.kind === kind && row.name === name)?.count ?? 0;
   assert.equal(total("refused", "members.promote"), 2);
   assert.equal(total("refused", "team.post"), 2);
   assert.equal(total("route", "POST /api/updates"), 12);
   assert.equal(total("route", "POST /hooks/status"), 3);
   assert.equal(total("signup"), 3);
-  const appReadsSignals = await message(olga.call("signals_read", { deploymentId: receipt.id }));
+  const appReadsSignals = await message(olga.call("signals_read", { projectId: receipt.id }));
   refused("Signals", "The in-app owner's session calls signals_read on the runtime endpoint", appReadsSignals);
   check("Signals and Usage", `signals_read returns ${signals.length} Signals. member.joined fires once per person although each joined twice; note.added names its writer; the 12 program updates name the key ${bot.keyId}; status.changed fires for the two deliveries that changed the row with actor null, not for the identical retry; role.changed names the owner for Ana's promotion, and none of the four refused role and team calls recorded one. Usage counts refused members.promote ${total("refused", "members.promote")}, refused team.post ${total("refused", "team.post")}, POST /api/updates ${total("route", "POST /api/updates")}, POST /hooks/status ${total("route", "POST /hooks/status")}, signup ${total("signup")}. The app itself cannot read them: "${appReadsSignals}".`);
 
@@ -591,7 +590,7 @@ try {
   assert.deepEqual(unknownColumns, ["admin.stats.members", "admin.stats.admins", "admin.stats.notes", "admin.stats.attachments", "admin.stats.published", "admin.stats.updates"]);
   refused("Action Contract", "admin.stats returns six COUNT(*) columns, each aliased", `Each is typed "unknown" with nullable null: ${unknownColumns.join(", ")}`);
   const conformCookie = await M.signUp("conform@starter.test", `conform-${crypto.randomUUID()}`);
-  const conformKey = await A.owner.call<{ key: string }>("api_keys_create", { deploymentId: editorReceipt.id, name: "Conformance", actions: ["updates.post", "status.report"] });
+  const conformKey = await A.owner.call<{ key: string }>("api_keys_create", { projectId: editorReceipt.id, name: "Conformance", actions: ["updates.post", "status.report"] });
   const inputsFile = path.join(scratch, "conform-inputs.json");
   await writeFile(inputsFile, JSON.stringify({ "status.report": { component: "conform", state: "degraded", detail: "conformance run" } }));
   const contractFile = path.join(contractDir, "action-contract.json");
@@ -612,24 +611,16 @@ try {
   assert.match(conformRuns["key and secret"], /^\d+ passed, 0 failed, \d+ skipped/);
   check("Action Contract and conform", `konae contract writes 29 actions with no warning, and every query names each column it returns. conform against ${editorReceipt.url}: with a session, a key and the secret "${conformRuns["session, key and secret"]}", the member meeting every role's guard; with the key and the secret "${conformRuns["key and secret"]}", the session-only actions skipped.`);
 
-  const exported = await A.owner.call<{ manifest: any; downloads: Record<string, Transfer> }>("project_export", { deploymentId: receipt.id });
+  const exported = await exportFixture(A.owner, receipt.id);
   assert.deepEqual(exported.manifest.signupPolicy, { mode: "open", allowlist: [] });
   assert.equal(exported.manifest.visibility, "public");
-  const componentBytes: Record<string, Uint8Array> = {};
-  for (const content of exported.manifest.contents) componentBytes[content.name] = await A.owner.download(exported.downloads[content.name]);
-  const projectManifest = { ...config.manifest, version: 1, visibility: config.visibility };
-  const project = { id: config.id, name: config.name, slug: config.slug };
-  await B.owner.call("project_create", { projectId, name: project.name, slug: project.slug, manifest: projectManifest });
-  await B.owner.call("secret_set", { projectId, name: "status_webhook", value: webhookSecret });
-  await B.owner.call("secret_set", { projectId, name: "inbox_events", value: inboxSecret, use: "call" });
-  const components: Record<string, string> = {};
-  for (const content of exported.manifest.contents) components[content.name] = (await B.owner.upload(componentBytes[content.name], projectId, content.name)).transferId;
-  const { artifact, files } = await buildLocal(cliDir);
-  const importUpload = await B.owner.upload(json({ project: { ...project, manifest: projectManifest, files }, visibility: "public", artifact, initialPackage: { manifest: exported.manifest, components } }), projectId);
-  const importPlan = await B.owner.call<{ planId: string }>("release_plan", { transferId: importUpload.transferId });
-  const imported = await B.owner.call<Receipt>("release_apply", { planId: importPlan.planId });
-  await B.owner.cancel(importUpload.transferId).catch(() => {});
-  for (const id of Object.values(components)) await B.owner.cancel(id).catch(() => {});
+  const { settings } = exported.folder;
+  const target = { id: settings.id, name: settings.name, slug: settings.slug };
+  assert.equal(target.id, projectId);
+  await B.owner.call("project_create", { projectId, name: target.name, slug: target.slug, manifest: settings.manifest });
+  await setSecret(B.owner, projectId, "status_webhook", webhookSecret);
+  await setSecret(B.owner, projectId, "inbox_events", inboxSecret, "call");
+  const imported = await importFixture(B.owner, target, exported);
   const I = app(B, imported);
   assert.equal((await B.owner.call<any>("modules_read", { projectId: imported.id })).modules.auth.state.signupPolicy.mode, "open");
 
@@ -660,9 +651,9 @@ try {
   const oldKey = await I.route("POST", "/api/updates", { body: JSON.stringify({ title: "From the origin key" }), bearer: bot.key });
   assert.deepEqual(oldKey, { status: 401, body: { error: "invalid-api-key" } });
   refused("Import", "The origin's Release bot key on the destination", `${oldKey.status} ${oldKey.body.error}`);
-  const keysB = (await B.owner.call<{ keys: { name: string; actions: string[]; revokedReason: string | null }[] }>("api_keys_list", { deploymentId: imported.id })).keys;
+  const keysB = (await B.owner.call<{ keys: { name: string; actions: string[]; revokedReason: string | null }[] }>("api_keys_list", { projectId: imported.id })).keys;
   assert.deepEqual(keysB.map((key) => [key.name, key.revokedReason]), [["Release bot", "import"]]);
-  const botB = await B.owner.call<{ key: string }>("api_keys_create", { deploymentId: imported.id, name: "Release bot", actions: ["updates.post"] });
+  const botB = await B.owner.call<{ key: string }>("api_keys_create", { projectId: imported.id, name: "Release bot", actions: ["updates.post"] });
   assert.equal((await I.route("POST", "/api/updates", { body: JSON.stringify({ title: "Release 1.13" }), bearer: botB.key })).status, 200);
   assert.deepEqual(await I.route("POST", "/hooks/status", { body: JSON.stringify({ component: "api", state: "down" }), bearer: botB.key }), { status: 403, body: { error: "This API key may not call status.report." } });
   const lastAge = Math.floor(Date.now() / 1000) - Number(lastSignature.match(/^t=(\d+)/)![1]);
@@ -670,12 +661,12 @@ try {
   assert.deepEqual(originSigned, lastAge < 290 ? { status: 409, body: { error: "replayed-signature" } } : { status: 401, body: { error: "stale-timestamp" } });
   refused("Import", `The origin's last accepted webhook delivery, ${lastAge} seconds old, replayed on the destination`, `${originSigned.status} ${originSigned.body.error}`);
   assert.equal((await I.hook(operational, await I.sign(operational))).body.result.changes, 1);
-  const signalsB = await B.owner.call<{ signals: unknown[]; nextCursor: string | null }>("signals_read", { deploymentId: imported.id, name: "note.added" });
+  const signalsB = await B.owner.call<{ signals: unknown[]; nextCursor: string | null }>("signals_read", { projectId: imported.id, name: "note.added" });
   assert.equal(signalsB.signals.length, 26);
   const newcomer = await I.auth("/_konae/auth/signup", { email: "dee@starter.test" });
   assert.equal(newcomer.status, 202);
   assert.match(cookieOf(newcomer) ?? "", /^konae_signup=/, "No session before the link, only the signup hint.");
-  check("Package export and import", `project_export carried ${exported.manifest.contents.map((item: any) => `${item.name} (${item.size} B)`).join(", ")}. Kernel B imported it after its own secret_set: Ana, Ben and the owner sign in with their passwords; rows, the admin and owner roles, every guard, the private draft, the public avatar and brochure, the deleted file's 404 and the visitor's limits hold. The origin's Release bot key answers invalid-api-key and appears as revoked at import; a new key works within its scope. The webhook takes the secret the owner set again, the origin's last delivery replayed answers ${originSigned.status} ${originSigned.body.error}, 26 note.added Signals arrived, and a new signup is still open and waits for its link.`);
+  check("Package export and import", `project_export carried ${exported.manifest.contents.map(item => `${item.name} (${item.size} B)`).join(", ")}. Kernel B imported it after its own secret_set: Ana, Ben and the owner sign in with their passwords; rows, the admin and owner roles, every guard, the private draft, the public avatar and brochure, the deleted file's 404 and the visitor's limits hold. The origin's Release bot key answers invalid-api-key and appears as revoked at import; a new key works within its scope. The webhook takes the secret the owner set again, the origin's last delivery replayed answers ${originSigned.status} ${originSigned.body.error}, 26 note.added Signals arrived, and a new signup is still open and waits for its link.`);
 
   if (process.env.KONAE_SHOWCASE_BROWSER !== "0") {
     if (shots) await mkdir(shots, { recursive: true });

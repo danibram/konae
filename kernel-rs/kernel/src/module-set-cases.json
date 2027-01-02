@@ -1,0 +1,14 @@
+[
+  {"case":"page has no switch","module":"page","options":{},"code":"module.not-switch","error":"Module page cannot be changed yet."},
+  {"case":"unknown module","module":"missing","options":{},"code":"module.unknown","error":"Unknown module missing."},
+  {"case":"unknown option","module":"seo","options":{"missing":true},"code":"module.option-unknown","error":"Unknown option missing for module seo."},
+  {"case":"unknown canonical mode","module":"seo","options":{"canonical":"other"},"code":"module.option-invalid","error":"Module seo option canonical must be one of domain, hostname, path."},
+  {"case":"a list is not a canonical mode","module":"seo","options":{"canonical":["domain"]},"code":"module.option-invalid","error":"Module seo option canonical must be one of domain, hostname, path."},
+  {"case":"passkeys is a boolean","module":"auth","options":{"signupPolicy":{"mode":"open","allowlist":[],"passkeys":"yes"}},"code":"module.option-invalid","error":"Module auth option signupPolicy must be a signup-policy."},
+  {"case":"a list is not a signup mode","module":"auth","options":{"signupPolicy":{"mode":["open"],"allowlist":[]}},"code":"module.option-invalid","error":"Module auth option signupPolicy must be a signup-policy."},
+  {"case":"passkeys cannot be null","module":"auth","options":{"signupPolicy":{"mode":"open","allowlist":[],"passkeys":null}},"code":"module.option-invalid","error":"Module auth option signupPolicy must be a signup-policy."},
+  {"case":"visibility belongs to the published app","module":"auth","options":{"visibility":"private"},"code":"module.option-invalid","error":"Module auth option visibility changes a published app and is not saved with the module. Before the first deploy, set visibility in konae.json."},
+  {"case":"image must be an app path","module":"seo","options":{"image":"/outside.png"},"code":"module.option-invalid","error":"Module seo option image must be a relative app path or null."},
+  {"case":"stale module state is refused","module":"seo","expected":{"on":true,"canonical":null,"image":null},"on":false,"code":"module.changed","error":"Module seo changed since it was read. Read modules_read and try again."},
+  {"case":"actions in use","module":"actions","on":false,"code":"module.in-use","error":"Module actions is in use by actions.json, which declares Server Actions, HTTP routes, calls, schedules, notices, Signals or page paths, or by schema.sql or miniapp.actions. Remove those uses before turning it off."}
+]

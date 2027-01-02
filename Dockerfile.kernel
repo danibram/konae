@@ -20,6 +20,9 @@ RUN touch backup/src/lib.rs functions-executor/src/lib.rs processing/src/lib.rs 
 COPY ops/install-typst.sh /tmp/install-typst
 RUN sh /tmp/install-typst /usr/local/bin/typst
 
+COPY kernel-rs/processing/office ./processing/office
+RUN cargo build --manifest-path processing/office/Cargo.toml --release --locked
+
 FROM debian:bookworm-slim
 
 ARG KONAE_INCLUDE_LOCAL_OCR=1
@@ -35,6 +38,7 @@ RUN set -- ca-certificates curl util-linux python3 \
   && groupadd --system --gid 10002 konae-functions \
   && useradd --system --uid 10002 --gid konae-functions --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin konae-functions \
   && mkdir -p /kernel/apps /usr/local/lib/konae
+COPY --from=build /src/processing/office/target/release/konae-extract /usr/local/bin/konae-extract
 COPY --from=build /src/target/release/kernel /usr/local/lib/konae/kernel
 COPY --from=build /usr/local/bin/typst /usr/local/bin/typst
 ARG FUNCTIONS_RUNNER_SHA256

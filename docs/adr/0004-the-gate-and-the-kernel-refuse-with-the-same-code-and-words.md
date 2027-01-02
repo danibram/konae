@@ -15,7 +15,7 @@ The TypeScript Validation Gate and the Rust Kernel apply shared rules in the sam
 - A query Server Action that reads rows has a `LIMIT` at the top level of its statement. A `LIMIT` inside a subquery, a string or a comment does not count, and neither does a parameter named `:limit`.
 - A query with no `FROM` is exempt because it returns one row. So is a query whose select list is only `count`, `sum`, `avg`, `min`, `max`, `total` or `group_concat` with no `GROUP BY`. A `GROUP BY`, an `OVER` window and a compound select still need a top-level `LIMIT`.
 - The runtime caps an answer at 1,000 rows and 2 MiB, so a larger `LIMIT` still fails when the action runs.
-- `src/lib/query-bound.ts` and the Kernel find the bound with the same tokenizer. The Action Contract records it for each query, so a backend other than this Kernel can be checked against the same app with `konae conform`.
+- The Gate and the Kernel both use `unbounded_query_reason` from `kernel-rs/kernel/src/actions/sql.rs`. [Gate and Kernel](../gate-and-kernel.md#how-the-two-doors-stay-the-same) explains how to rebuild the editor version. The Action Contract records it for each query, so a backend other than this Kernel can be checked against the same app with `konae conform`.
 - The Gate does not infer from a column name which rows belong to a person. A shared board and a private journal can both store `user_id`. Personal rows need an actor binding on the read and the write.
 
 ### The statement rules
@@ -36,7 +36,7 @@ The parse errors that come before any rule, such as invalid JSON, and the runtim
 
 ### One implementation, in part
 
-The Gate is TypeScript and the Kernel is Rust, held together by the case files. A spike compiled the Kernel's checks of `actions.json` to WebAssembly. They are pure, weigh 178 KB gzipped, and give the Gate's code and sentence on every shared case. The checks that compare actions with the schema need SQLite with an authorizer, which the editor's SQLite lacks, so they stay two implementations. The spike is kept at the tag `spike/checks-wasm`. Adopting the pure half is later work.
+The Gate is TypeScript and the Kernel is Rust, held together by the case files. A spike compiled the Kernel's checks of `actions.json` to WebAssembly. They are pure, weigh 178 KB gzipped, and give the Gate's code and sentence on every shared case. The checks that compare actions with the schema need SQLite with an authorizer, which the editor's SQLite lacks, so they stay two implementations. The tag `spike/checks-wasm` preserves the experiment. The editor now runs the shared SQL checks through `src/lib/sql-checks.ts`. It still parses action declarations in `src/kernel/actions.ts`.
 
 ## Rejected options
 

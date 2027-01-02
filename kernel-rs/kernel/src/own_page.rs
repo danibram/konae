@@ -14,12 +14,8 @@ macro_rules! inline_stylesheet {
         )
     };
     ($before:literal, $after:literal) => {
-        concat!(
-            $before,
-            "<style>",
-            $crate::own_page::inline_stylesheet!(),
-            "</style>",
-            $after) };
+        concat!($before, "<style>", $crate::own_page::inline_stylesheet!(), "</style>", $after)
+    };
 }
 pub(crate) use inline_stylesheet;
 
@@ -27,15 +23,10 @@ pub const CSS: &str = inline_stylesheet!();
 
 pub const FONTS: [(&str, &[u8]); 4] = [
     ("dm-sans.woff2", include_bytes!("own-page/dm-sans.woff2")),
-    (
-        "bricolage-latin.woff2",
-        include_bytes!("own-page/bricolage-latin.woff2"),
-    ),
-    (
-        "bricolage-latin-ext.woff2",
-        include_bytes!("own-page/bricolage-latin-ext.woff2"),
-    ),
-    ("jetbrains-mono-latin.woff2", include_bytes!("own-page/jetbrains-mono-latin.woff2")), ];
+    ("bricolage-latin.woff2", include_bytes!("own-page/bricolage-latin.woff2")),
+    ("bricolage-latin-ext.woff2", include_bytes!("own-page/bricolage-latin-ext.woff2")),
+    ("jetbrains-mono-latin.woff2", include_bytes!("own-page/jetbrains-mono-latin.woff2")),
+];
 
 pub fn style(page: &str) -> String {
     page.replacen(MARKER, CSS, 1)
@@ -57,10 +48,7 @@ pub fn escape(value: &str) -> String {
 }
 
 pub fn font_bytes(name: &str) -> Option<&'static [u8]> {
-    FONTS
-        .iter()
-        .find(|(file, _)| *file == name)
-        .map(|(_, bytes)| *bytes)
+    FONTS.iter().find(|(file, _)| *file == name).map(|(_, bytes)| *bytes)
 }
 
 pub async fn font(Path(name): Path<String>) -> Response {
@@ -69,14 +57,10 @@ pub async fn font(Path(name): Path<String>) -> Response {
 
 pub fn font_response(name: &str) -> Response {
     match font_bytes(name) {
-        Some(bytes) => (
-            [
-                (header::CONTENT_TYPE, "font/woff2"),
-                (header::CACHE_CONTROL, "public, max-age=604800"),
-            ],
-            bytes,
-        )
-            .into_response(),
+        Some(bytes) => {
+            ([(header::CONTENT_TYPE, "font/woff2"), (header::CACHE_CONTROL, "public, max-age=604800")], bytes)
+                .into_response()
+        }
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }

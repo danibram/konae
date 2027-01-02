@@ -1,13 +1,14 @@
 use super::history;
 use crate::{
+    AppState,
     app_recovery::{CopyReadFence, ProtectedConnection, Store, open_read_for_copy, open_read_for_response},
     file_store::Blob,
-    layout, AppState,
+    layout,
 };
-use anyhow::{ensure, Context, Result};
-use futures_util::{stream, StreamExt, TryStreamExt};
+use anyhow::{Context, Result, ensure};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use konae_backup::{SqliteSnapshot, database_log::CopyObjects};
-#[cfg(any(test, unix))]
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -91,12 +92,16 @@ impl Attachment {
         let id = &self.id;
         let (blob, version) = state
             .files
-.store.get_for_copy(app, id).await?.with_context(|| format!("Indexed file {id} is missing from the file store."))?;
+            .store
+            .get_for_copy(app, id)
+            .await?
+            .with_context(|| format!("Indexed file {id} is missing from the file store."))?;
         ensure!(
             blob.length == self.size,
             "File {id} has {} bytes in the store. The index requires {}.",
             blob.length,
-            self.size);
+            self.size
+        );
         Ok(PinnedAttachment { file: self, blob, version })
     }
 
@@ -119,7 +124,8 @@ impl PinnedAttachment {
         ensure!(
             file.expected.as_ref().is_none_or(|hash| hash == &digest),
             "File {} does not match its recorded SHA-256.",
-            file.path);
+            file.path
+        );
         Ok(file.checked(digest, version))
     }
 }
@@ -136,15 +142,18 @@ struct Cut {
 impl Cut {
     fn database(&mut self, source: &Path, target: PathBuf) -> Result<()> {
         self.budget.check()?;
-        let (pin, fence) = crate::app_recovery::pin_for_copy(source)
-            .with_context(|| format!("Could not pin {}", source.display()))?;
+        let (pin, fence) =
+            crate::app_recovery::pin_for_copy(source).with_context(|| format!("Could not pin {}", source.display()))?;
         self.fences.extend(fence);
         self.budget.reserve(pin.bytes.saturating_mul(2))?;
         let raw = target.with_extension("copy-image");
         let wal = if pin.wal {
             self.budget.reader()?;
-            Some(pin) } else { pin.stage_for_vacuum(&raw, || self.budget.check())?;
-            None };
+            Some(pin)
+        } else {
+            pin.stage_for_vacuum(&raw, || self.budget.check())?;
+            None
+        };
         self.images.push(Image { raw, target, wal });
         Ok(())
     }
@@ -161,7 +170,7 @@ impl Cut {
                 Some(layout::SETTINGS_FILE) if kind.is_file() => {
                     self.budget.file(&from, &to)?;
                 }
-                Some("app" | "dist" | "server") if kind.is_dir() => self.tree(&from, &to)?,
+                Some("app" | "assets" | "dist" | "server") if kind.is_dir() => self.tree(&from, &to)?,
                 Some("data") if kind.is_dir() => {
                     fs::create_dir_all(&to)?;
                     for name in layout::DEPLOYMENT_DATABASES {
@@ -201,18 +210,17 @@ impl Cut {
                     if history_dir.try_exists()? {
                         ensure!(
                             history_dir.symlink_metadata()?.is_dir(),
-                            "The app's backups path must be a directory.");
+                            "The app's backups path must be a directory."
+                        );
                         let excluded = self
                             .durable
                             .iter()
                             .filter(|backup| backup.app == app)
-.map(|backup| backup.record.id.clone()).collect::<std::collections::HashSet<_>>();
-                        history::stage_records_excluding(
-                            &history_dir,
-                            &to.join("backups"),
-                            &excluded,
-                            |a, b| self.budget.file(a, b),
-                        )?;
+                            .map(|backup| backup.record.id.clone())
+                            .collect::<std::collections::HashSet<_>>();
+                        history::stage_records_excluding(&history_dir, &to.join("backups"), &excluded, |a, b| {
+                            self.budget.file(a, b)
+                        })?;
                     }
                 }
                 _ => {}
@@ -273,22 +281,28 @@ fn attachments(
     references: Vec<crate::modules::BlobReference>,
 ) -> Result<Vec<Attachment>> {
     let entries: Vec<serde_json::Value> = serde_json::from_slice(index)?;
-    let indexed = entries.iter().map(|entry| {
-        let id = entry["id"].as_str().context("The file index has an invalid ID.")?;
-        Ok::<_, anyhow::Error>((id.to_owned(), entry)) }).collect::<Result<HashMap<_, _>>>()?;
-    references.into_iter().map(|reference| {
+    let indexed = entries
+        .iter()
+        .map(|entry| {
+            let id = entry["id"].as_str().context("The file index has an invalid ID.")?;
+            Ok::<_, anyhow::Error>((id.to_owned(), entry))
+        })
+        .collect::<Result<HashMap<_, _>>>()?;
+    references
+        .into_iter()
+        .map(|reference| {
             let id = reference.id.as_str();
             ensure!(crate::files::valid_file_id(id), "Blob reference {id} has an invalid ID.");
             let entry = indexed.get(id).copied();
             let size = reference.size;
-            let indexed_digest = entry.and_then(|entry| entry
-.get("sha256")).map(|v| v.as_str().context("Invalid indexed SHA-256.")).transpose()?;
+            let indexed_digest = entry
+                .and_then(|entry| entry.get("sha256"))
+                .map(|v| v.as_str().context("Invalid indexed SHA-256."))
+                .transpose()?;
             let path = format!("apps/{app}/data/files/{id}.blob");
             Ok(Attachment {
                 id: id.to_owned(),
-                expected: indexed_digest
-                    .or_else(|| prior.get(path.as_str()).copied())
-                    .map(str::to_owned),
+                expected: indexed_digest.or_else(|| prior.get(path.as_str()).copied()).map(str::to_owned),
                 path,
                 size,
                 legacy: indexed_digest.is_none(),
@@ -324,27 +338,24 @@ impl Index {
         if !regular(path)? {
             return Ok(None);
         }
-        let Some(mut file) = crate::optional_file(File::open(path))? else { return Ok(None); };
+        let Some(mut file) = crate::optional_file(File::open(path))? else {
+            return Ok(None);
+        };
         let metadata = file.metadata()?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
-        Ok(Some(Self {
-            _pinned_inode: file,
-            metadata,
-            bytes,
-        }))
+        Ok(Some(Self { _pinned_inode: file, metadata, bytes }))
     }
 
     fn matches(&self, current: &Self) -> bool {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            if self.metadata.dev() != current.metadata.dev()
-                || self.metadata.ino() != current.metadata.ino() { return false;
+            if self.metadata.dev() != current.metadata.dev() || self.metadata.ino() != current.metadata.ino() {
+                return false;
             }
         }
-        self.metadata.modified().ok() == current.metadata.modified().ok()
-            && self.bytes == current.bytes
+        self.metadata.modified().ok() == current.metadata.modified().ok() && self.bytes == current.bytes
     }
 }
 
@@ -392,8 +403,13 @@ struct CachedFile {
 
 impl SourceCache {
     pub(super) fn keep(&mut self, staging: &Path, files: Vec<CheckedFile>) -> Result<()> {
-        let files: Vec<_> = files.into_iter().filter_map(|file| { let version = file.version?;
-                Some((file.path, CachedFile { size: file.size, digest: file.digest, version })) }).collect();
+        let files: Vec<_> = files
+            .into_iter()
+            .filter_map(|file| {
+                let version = file.version?;
+                Some((file.path, CachedFile { size: file.size, digest: file.digest, version }))
+            })
+            .collect();
         if files.is_empty() {
             self.0 = None;
             return Ok(());
@@ -408,33 +424,24 @@ impl SourceCache {
             fs::hard_link(staging.join(&path), target)?;
             entries.insert(path, file);
         }
-        self.0 = Some(RetainedFiles {
-            directory: cache,
-            files: entries,
-        });
+        self.0 = Some(RetainedFiles { directory: cache, files: entries });
         Ok(())
     }
 
     fn evict_if_space_is_low(&mut self, available: u64) {
-        if self.0.as_ref().is_some_and(|cache| {
-            available / 2 < cache.files.values().map(|file| file.size).sum::<u64>() }) { self.0 = None;
+        if self.0.as_ref().is_some_and(|cache| available / 2 < cache.files.values().map(|file| file.size).sum::<u64>())
+        {
+            self.0 = None;
         }
     }
 
-    async fn reuse(
-        &self,
-        state: &AppState,
-        app: &str,
-        staging: &Path,
-        file: &Attachment,
-    ) -> Option<(String, String)> {
+    async fn reuse(&self, state: &AppState, app: &str, staging: &Path, file: &Attachment) -> Option<(String, String)> {
         let cache = self.0.as_ref()?;
         let cached = cache.files.get(&file.path)?;
-        if !file
-            .expected
-            .as_ref()
-            .is_none_or(|expected| expected == &cached.digest)
-            || !state.files.store.confirms_version(app, &file.id, &cached.version, file.size).await { return None;
+        if file.expected.as_ref().is_some_and(|expected| expected != &cached.digest)
+            || !state.files.store.confirms_version(app, &file.id, &cached.version, file.size).await
+        {
+            return None;
         }
         let source = cache.directory.0.join(&file.path);
         let target = staging.join(&file.path);
@@ -445,7 +452,10 @@ impl SourceCache {
                 return Ok(false);
             }
             fs::hard_link(source, target)?;
-            Ok(true) }).await.is_ok_and(|outcome| outcome.unwrap_or_default());
+            Ok(true)
+        })
+        .await
+        .is_ok_and(|outcome| outcome.unwrap_or_default());
         reused.then(|| (cached.digest.clone(), cached.version.clone()))
     }
 }
@@ -471,7 +481,8 @@ impl Prepared {
         let mut captured = HashMap::new();
         indexes(&state.data_root, open_read_for_response, |app, inventory| {
             captured.insert(app, inventory);
-            Ok(()) })?;
+            Ok(())
+        })?;
         let blobs = tokio::time::timeout(Duration::from_secs(60), async {
             let mut pending = Vec::new();
             let mut remaining = bytes;
@@ -479,8 +490,7 @@ impl Prepared {
                 let index = inventory.index.as_ref().map_or(&b"[]"[..], |index| index.bytes.as_slice());
                 let files = attachments(app, index, prior, inventory.references.clone())?;
                 for file in &files {
-                    remaining = remaining
-.checked_sub(file.size).context("Insufficient staging space for the copy.")?;
+                    remaining = remaining.checked_sub(file.size).context("Insufficient staging space for the copy.")?;
                 }
                 if !files.is_empty() {
                     fs::create_dir_all(layout::files(staging, app))?;
@@ -496,19 +506,20 @@ impl Prepared {
                 })
                 .buffer_unordered(8)
                 .try_collect::<Vec<_>>()
-.await }).await.context("Timed out preparing files from the file store.").and_then(|outcome| outcome);
+                .await
+        })
+        .await
+        .context("Timed out preparing files from the file store.")
+        .and_then(|outcome| outcome);
         if let Ok(blobs) = &blobs {
             println!(
                 "Copy prepared {} remote files ({} bytes) in {} ms.",
                 blobs.len(),
                 blobs.iter().map(|file| file.size).sum::<u64>(),
-                started.elapsed().as_millis());
+                started.elapsed().as_millis()
+            );
         }
-        Ok(Self {
-            scratch,
-            indexes: captured,
-            blobs,
-        })
+        Ok(Self { scratch, indexes: captured, blobs })
     }
 
     fn install(&mut self, staging: &Path) -> Result<Vec<CheckedFile>> {
@@ -526,7 +537,8 @@ impl Prepared {
             ensure!(Instant::now() < deadline, "The copy exceeded its staging pause.");
             count += 1;
             matches &= self.indexes.get(&app).is_some_and(|old| old.matches(&current));
-            Ok(()) })?;
+            Ok(())
+        })?;
         Ok(matches && count == self.indexes.len())
     }
 }
@@ -548,9 +560,7 @@ async fn volume(root: &Path) -> Result<File> {
     loop {
         match volume.try_lock() {
             Ok(()) => return Ok(volume),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                tokio::time::sleep(Duration::from_millis(5)).await
-            }
+            Err(std::fs::TryLockError::WouldBlock) => tokio::time::sleep(Duration::from_millis(5)).await,
             Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
         }
     }
@@ -562,24 +572,6 @@ struct Views {
     fences: Vec<CopyReadFence>,
     pinned_blobs: Vec<PinnedAttachment>,
     checked_blobs: Vec<CheckedFile>,
-}
-
-/// Pins the four authenticated app database heads under one app-scoped
-/// admission barrier, then validates their immutable object graphs after the
-/// barrier has been released. No app SQLite file is opened or materialized.
-#[allow(dead_code)]
-pub(super) async fn confirmed_app_histories(
-    state: &AppState,
-    app: &str,
-) -> Result<ConfirmedAppHistorySet> {
-    let storage = crate::app_recovery::StorageConfig::from_env()?
-        .context("Per-app history capture requires installation storage.")?;
-    ensure!(
-        crate::app_recovery::storage::confirmed_apps_for_copy(&state.data_root)?
-            .iter().any(|id| id == app),
-        "App {app} is missing from the confirmed catalog."
-    );
-    confirmed_app_histories_with_storage(state, app, &storage).await
 }
 
 fn ensure_no_pending_import(state: &AppState, app: &str) -> Result<()> {
@@ -595,16 +587,11 @@ async fn confirmed_app_histories_with_storage(
     app: &str,
     storage: &crate::app_recovery::StorageConfig,
 ) -> Result<ConfirmedAppHistorySet> {
-    capture_histories(state, app, storage, None).await
-}
-
-pub(super) async fn capture_histories(
-    state: &AppState,
-    app: &str,
-    storage: &crate::app_recovery::StorageConfig,
-    exclusive: Option<&crate::app_lifecycle::AppCopyGuard>,
-) -> Result<ConfirmedAppHistorySet> {
-    capture_heads(state, app, storage, exclusive).await?.inventory(storage, app).await
+    let mut captured = capture_heads(state, app, storage, None).await?;
+    for (_, repository, head) in &mut captured.heads {
+        repository.materialize_for_copy(head).await?;
+    }
+    captured.inventory(storage, app).await
 }
 
 /// The heads of an app's four databases at one moment, before anything reads the
@@ -632,7 +619,8 @@ pub(super) async fn capture_heads(
         ensure_no_pending_import(state, app)?;
         let sources = super::blocks::source_references_for_app(&state.data_root, app)?;
 
-        let repositories = Store::of_app(app).into_iter()
+        let repositories = Store::of_app(app)
+            .into_iter()
             .map(|store| Ok((store.identity()?, storage.app_repository(&state.data_root, store)?)))
             .collect::<Result<Vec<_>>>()?;
         let heads = stream::iter(repositories)
@@ -651,9 +639,15 @@ pub(super) async fn capture_heads(
 }
 
 impl CapturedHeads {
+    pub(super) fn contents(&self) -> Result<BTreeMap<&str, String>> {
+        self.heads.iter().map(|(identity, _, head)| Ok((identity.as_str(), head.contents()?))).collect()
+    }
+
     /// Validates the immutable objects that the captured heads name.
     pub(super) async fn inventory(
-        self, storage: &crate::app_recovery::StorageConfig, app: &str,
+        self,
+        storage: &crate::app_recovery::StorageConfig,
+        app: &str,
     ) -> Result<ConfirmedAppHistorySet> {
         let Self { sources, heads } = self;
         let inventoried = stream::iter(heads)
@@ -670,10 +664,7 @@ impl CapturedHeads {
             repositories.push((identity.clone(), repository));
             databases.push((identity, history));
         }
-        let source_repository = sources
-            .as_ref()
-            .map(|_| storage.sources(app))
-            .transpose()?;
+        let source_repository = sources.as_ref().map(|_| storage.sources(app)).transpose()?;
         // Make the signed metadata independent of S3 completion order.
         // Read each distinct source once, when writing its verified bytes.
         databases.sort_by(|left, right| left.0.cmp(&right.0));
@@ -720,7 +711,9 @@ fn checked_cut_files(
     let mut blobs = HashMap::new();
     let mut has_index = false;
     for file in files {
-        let Some(name) = file.path.strip_prefix(&directory) else { continue; };
+        let Some(name) = file.path.strip_prefix(&directory) else {
+            continue;
+        };
         if name == "index.json" {
             ensure!(!has_index, "Confirmed app cut repeats its file index.");
             has_index = true;
@@ -729,57 +722,70 @@ fn checked_cut_files(
             ensure!(blobs.insert(id, file).is_none(), "Confirmed app cut repeats blob {id}.");
         }
     }
-    let index = if has_index {
-        fs::read(layout::files(staging, app).join("index.json"))?
-    } else {
-        b"[]".to_vec()
-    };
+    let index = if has_index { fs::read(layout::files(staging, app).join("index.json"))? } else { b"[]".to_vec() };
     let entries: Vec<serde_json::Value> = serde_json::from_slice(&index)?;
     let mut indexed = HashMap::new();
     for entry in &entries {
         let id = entry["id"].as_str().context("Confirmed file index has an invalid ID.")?;
-        let blob = blobs.get(id).with_context(|| format!("Indexed file {id} is missing from the confirmed app cut."))?;
-        ensure!(entry["size"].as_u64() == Some(blob.size), "Indexed file {id} differs in size from the confirmed app cut.");
-        let digest = entry.get("sha256").map(|value| {
-            value.as_str().context("Confirmed file index has an invalid SHA-256.")
-        }).transpose()?;
-        ensure!(digest.is_none_or(|digest| digest == blob.sha256), "Indexed file {id} differs in SHA-256 from the confirmed app cut.");
+        let blob =
+            blobs.get(id).with_context(|| format!("Indexed file {id} is missing from the confirmed app cut."))?;
+        ensure!(
+            entry["size"].as_u64() == Some(blob.size),
+            "Indexed file {id} differs in size from the confirmed app cut."
+        );
+        let digest = entry
+            .get("sha256")
+            .map(|value| value.as_str().context("Confirmed file index has an invalid SHA-256."))
+            .transpose()?;
+        ensure!(
+            digest.is_none_or(|digest| digest == blob.sha256),
+            "Indexed file {id} differs in SHA-256 from the confirmed app cut."
+        );
         ensure!(indexed.insert(id, digest).is_none(), "Confirmed file index repeats ID {id}.");
     }
-    Ok(blobs.into_iter().map(|(id, file)| CheckedFile {
-        path: file.path.clone(),
-        size: file.size,
-        digest: file.sha256.clone(),
-        legacy: indexed.get(id).is_none_or(Option::is_none),
-        version: None,
-    }).collect())
+    Ok(blobs
+        .into_iter()
+        .map(|(id, file)| CheckedFile {
+            path: file.path.clone(),
+            size: file.size,
+            digest: file.sha256.clone(),
+            legacy: indexed.get(id).is_none_or(Option::is_none),
+            version: None,
+        })
+        .collect())
 }
 
 impl ConfirmedAppHistorySet {
     fn main_cut(&self, app: &str) -> Result<&konae_backup::database_log::ConfirmedAppCut> {
-        self.databases.iter()
+        self.databases
+            .iter()
             .find(|(identity, _)| identity == app)
             .context("App history is missing its business database.")?
-            .1.app_cut.as_ref()
+            .1
+            .app_cut
+            .as_ref()
             .context("App history has no confirmed build cut.")
     }
 
     /// Writes verified encrypted history objects and app files after releasing the app barrier.
-    pub(super) async fn persist(
-        &self,
-        staging: &Path,
-        app: &str,
-        remaining: &mut u64,
-    ) -> Result<()> {
+    pub(super) async fn persist(&self, staging: &Path, app: &str, remaining: &mut u64) -> Result<()> {
         ensure!(crate::runtime::valid_app_id(app), "Invalid app history identity.");
-        let main = self.databases.iter().find(|(identity, _)| identity == app)
-            .map(|(_, history)| history).context("App history is missing its business database.")?;
+        let main = self
+            .databases
+            .iter()
+            .find(|(identity, _)| identity == app)
+            .map(|(_, history)| history)
+            .context("App history is missing its business database.")?;
         for file in &self.main_cut(app)?.files {
             reserve_bytes(remaining, file.size)?;
         }
         let materialized = super::Staging(staging.join(format!(".confirmed-app-cut-{}", uuid::Uuid::new_v4())));
-        let main_repository = self.repositories.iter().find(|(identity, _)| identity == app)
-            .map(|(_, repository)| repository).context("App history has no source repository.")?;
+        let main_repository = self
+            .repositories
+            .iter()
+            .find(|(identity, _)| identity == app)
+            .map(|(_, repository)| repository)
+            .context("App history has no source repository.")?;
         main_repository.materialize_confirmed_app_cut(main, &materialized.0).await?;
         let from = layout::folder(&materialized.0, app);
         ensure!(from.is_dir(), "Confirmed app cut omitted the app folder.");
@@ -789,8 +795,12 @@ impl ConfirmedAppHistorySet {
 
         let mut durable = PortableAppHistory { version: 1, databases: Vec::new(), sources: None };
         for (identity, history) in &self.databases {
-            let repository = self.repositories.iter().find(|(id, _)| id == identity)
-                .map(|(_, repository)| repository).context("Captured app database has no repository.")?;
+            let repository = self
+                .repositories
+                .iter()
+                .find(|(id, _)| id == identity)
+                .map(|(_, repository)| repository)
+                .context("Captured app database has no repository.")?;
             let mut objects = BTreeMap::new();
             for object in history.objects() {
                 if objects.contains_key(&object.key) {
@@ -821,7 +831,10 @@ impl ConfirmedAppHistorySet {
                 let path = app_root.join(&relative);
                 fs::create_dir_all(path.parent().context("Durable source path has no parent.")?)?;
                 let bytes = repository.read_source_object(reference).await?;
-                ensure!(!bytes.is_empty() && crate::digest(&bytes) == *reference, "Confirmed source object is empty or its digest differs.");
+                ensure!(
+                    !bytes.is_empty() && crate::digest(&bytes) == *reference,
+                    "Confirmed source object is empty or its digest differs."
+                );
                 reserve_bytes(remaining, bytes.len() as u64)?;
                 fs::write(path, bytes)?;
                 objects.insert(reference.clone(), relative);
@@ -861,7 +874,7 @@ fn merge_tree(source: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(test, unix))]
+#[cfg(test)]
 impl ConfirmedAppHistorySet {
     /// Stable content identity for comparing an app with its last completed
     /// copy. Store order and mutable database leases do not affect the digest.
@@ -892,10 +905,7 @@ struct DurableBinding {
     publication: Option<konae_backup::database_log::AppCutRef>,
 }
 
-fn durable_bindings(
-    db: &rusqlite::Connection,
-    apps: Vec<String>,
-) -> Result<BTreeMap<String, DurableBinding>> {
+fn durable_bindings(db: &rusqlite::Connection, apps: Vec<String>) -> Result<BTreeMap<String, DurableBinding>> {
     use rusqlite::OptionalExtension;
 
     let mut bindings = BTreeMap::new();
@@ -904,11 +914,10 @@ fn durable_bindings(
     let publication = crate::table_has_column(db, "installation_app_catalog", "publication_cut")?;
     for app in apps {
         if pending {
-            let exists: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM installation_app_imports WHERE app_id=?1)",
-                [&app],
-                |row| row.get(0),
-            )?;
+            let exists: bool =
+                db.query_row("SELECT EXISTS(SELECT 1 FROM installation_app_imports WHERE app_id=?1)", [&app], |row| {
+                    row.get(0)
+                })?;
             ensure!(!exists, "App {app} has a pending cross-store import. Resume it before copying.");
         }
         let mut binding = DurableBinding::default();
@@ -918,7 +927,8 @@ fn durable_bindings(
                     "SELECT reference FROM source_versions WHERE project=?1 AND kind=?2",
                     rusqlite::params![app, kind],
                     |row| row.get::<_, String>(0),
-                ).optional()
+                )
+                .optional()
             };
             binding.sources = match (read("draft")?, read("released")?) {
                 (Some(draft), Some(released)) => {
@@ -933,12 +943,15 @@ fn durable_bindings(
             };
         }
         if publication {
-            let stored: Option<String> = db.query_row(
-                "SELECT publication_cut FROM installation_app_catalog WHERE app_id=?1",
-                [&app],
-                |row| row.get(0),
-            ).optional()?.flatten();
-            binding.publication = stored.map(|cut| serde_json::from_str(&cut)).transpose()
+            let stored: Option<String> = db
+                .query_row("SELECT publication_cut FROM installation_app_catalog WHERE app_id=?1", [&app], |row| {
+                    row.get(0)
+                })
+                .optional()?
+                .flatten();
+            binding.publication = stored
+                .map(|cut| serde_json::from_str(&cut))
+                .transpose()
                 .with_context(|| format!("App {app} has an invalid publication reference."))?;
         }
         bindings.insert(app, binding);
@@ -950,7 +963,10 @@ impl DurableCut {
     fn verify(&self, state: &AppState, deadline: Instant) -> Result<()> {
         let db = open_read_for_copy(&crate::installation::database::path(&state.data_root))?;
         let catalog = crate::app_recovery::storage::confirmed_apps_on(&db)?;
-        ensure!(super::portable::drafts(&db)? == self.drafts, "Drafts changed while preparing the copy. Retry the copy.");
+        ensure!(
+            super::portable::drafts(&db)? == self.drafts,
+            "Drafts changed while preparing the copy. Retry the copy."
+        );
         let current = durable_bindings(&db, catalog)?;
         ensure!(Instant::now() < deadline, "The copy exceeded its staging pause.");
         ensure!(
@@ -968,6 +984,7 @@ impl DurableCut {
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 async fn pin(
     state: &AppState,
     staging: &Path,
@@ -991,16 +1008,22 @@ async fn pin(
         let imports = volume(&layout::apps(&state.data_root)).await?;
         let generations = state.copies.generations.clone().write_owned().await;
         ensure!(tokio::task::spawn_blocking(crate::usage::flush_status).await?, "Could not drain Usage.");
-        Ok::<_, anyhow::Error>((gate, external, imports, generations)) };
-    let (gate, external, imports, generations) = tokio::time::timeout_at(until, drain)
-.await.context("The copy timed out draining operations.")??;
+        Ok::<_, anyhow::Error>((gate, external, imports, generations))
+    };
+    let (gate, external, imports, generations) =
+        tokio::time::timeout_at(until, drain).await.context("The copy timed out draining operations.")??;
     let drained = start.elapsed();
     super::operation::check(&state.data_root)?;
     (state.installation.check_cut)(&state.data_root)?;
     if let Some(durable_cut) = durable_cut {
         durable_cut.verify(state, deadline)?;
         for entry in &durable {
-            ensure!(durable_cut.apps.contains_key(&entry.app), "Backup {} belongs to app {}, which is missing from the confirmed catalog.", entry.record.id, entry.app);
+            ensure!(
+                durable_cut.apps.contains_key(&entry.app),
+                "Backup {} belongs to app {}, which is missing from the confirmed catalog.",
+                entry.record.id,
+                entry.app
+            );
         }
     }
     if !crate::import::backup_references_match(state, &durable)? {
@@ -1013,19 +1036,21 @@ async fn pin(
         ensure!(Instant::now() < deadline, "The copy exceeded its staging pause.");
         if !matches {
             drop((gate, external, imports, generations));
-            println!("Copy released writers after {} ms (drain {} ms). The file index changed during preparation.",
-                start.elapsed().as_millis(), drained.as_millis());
+            println!(
+                "Copy released writers after {} ms (drain {} ms). The file index changed during preparation.",
+                start.elapsed().as_millis(),
+                drained.as_millis()
+            );
             return Ok(None);
         }
         prepared.indexes.clear();
-        prepared.install(staging)? } else { Vec::new() };
+        prepared.install(staging)?
+    } else {
+        Vec::new()
+    };
     let at = crate::now_ms();
     let mut cut = Cut {
-        budget: Budget {
-            deadline,
-            bytes,
-            readers,
-        },
+        budget: Budget { deadline, bytes, readers },
         images: vec![],
         fences: Vec::new(),
         pinned_blobs: Vec::new(),
@@ -1065,7 +1090,10 @@ async fn pin(
             }
         }
         install_durable_history(history_root, staging, &cut.durable)?;
-        cut.budget.check() }).await.context("The copy timed out staging the common cut.")??;
+        cut.budget.check()
+    })
+    .await
+    .context("The copy timed out staging the common cut.")??;
     drop((gate, external));
     let paused = start.elapsed();
     drop(prepared);
@@ -1074,7 +1102,8 @@ async fn pin(
         paused.as_millis(),
         drained.as_millis(),
         cut.images.len(),
-        readers - cut.budget.readers);
+        readers - cut.budget.readers
+    );
 
     Ok(Some(Views {
         at,
@@ -1085,11 +1114,7 @@ async fn pin(
     }))
 }
 
-fn install_durable_history(
-    source: &Path,
-    staging: &Path,
-    entries: &[crate::import::DurableBackup],
-) -> Result<()> {
+fn install_durable_history(source: &Path, staging: &Path, entries: &[crate::import::DurableBackup]) -> Result<()> {
     for entry in entries {
         let from = layout::backups(source, &entry.app);
         let to = layout::backups(staging, &entry.app);
@@ -1126,9 +1151,11 @@ impl PinnedImages {
                 pin.stage_for_vacuum(&image.raw, || {
                     ensure!(
                         stopped.try_recv() == Err(tokio::sync::oneshot::error::TryRecvError::Empty),
-                        "The copy was cancelled.");
+                        "The copy was cancelled."
+                    );
                     ensure!(Instant::now() < deadline, "Timed out copying WAL pages.");
-                    Ok(()) })?;
+                    Ok(())
+                })?;
             }
             paths.push((image.raw, image.target));
         }
@@ -1143,13 +1170,14 @@ impl Views {
         let compact = tokio::task::spawn_blocking(move || images.materialize_until_cancelled(stopped)).await??;
         drop(cancel);
         // The WAL readers and generation locks close before remote lease verification.
-        stream::iter(fences)
-.map(CopyReadFence::verify).buffer_unordered(8).try_for_each(|()| async { Ok(()) }).await?;
+        stream::iter(fences).map(CopyReadFence::verify).buffer_unordered(8).try_for_each(|()| async { Ok(()) }).await?;
         for (raw, target) in compact {
             tokio::task::spawn_blocking(move || -> Result<()> {
                 konae_backup::vacuum_into(&raw, &target)?;
                 fs::remove_file(raw)?;
-                Ok(()) }).await??;
+                Ok(())
+            })
+            .await??;
         }
         for file in pinned_blobs {
             checked_blobs.push(file.save(staging).await?);
@@ -1215,7 +1243,8 @@ pub(super) async fn stage_with_storage(
             }
         }
         for (app, binding) in &cut.apps {
-            let history = confirmed_app_histories_with_storage(state, app, storage).await
+            let history = confirmed_app_histories_with_storage(state, app, storage)
+                .await
                 .with_context(|| format!("Cannot capture confirmed history for app {app}."))?;
             ensure!(
                 history.sources == binding.sources,
@@ -1230,7 +1259,9 @@ pub(super) async fn stage_with_storage(
                     "App {app}'s catalog publication does not match the confirmed cut."
                 );
             }
-            history.persist(staging, app, &mut bytes).await
+            history
+                .persist(staging, app, &mut bytes)
+                .await
                 .with_context(|| format!("Cannot stage confirmed history for app {app}."))?;
             cut.files.extend(checked_cut_files(staging, app, &history.main_cut(app)?.files)?);
         }
@@ -1251,17 +1282,14 @@ pub(super) async fn stage_with_storage(
     let mut pinned = None;
     let mut retained_history = None;
     for _ in 0..3 {
-        let history_scratch = super::Staging(
-            staging.join(".history-prepare").join(uuid::Uuid::new_v4().to_string()));
+        let history_scratch = super::Staging(staging.join(".history-prepare").join(uuid::Uuid::new_v4().to_string()));
         let mut remaining = bytes;
-        let durable = crate::import::prepare_backups_for_copy(
-            state,
-            &history_scratch.0,
-            |size| {
-                remaining = remaining.checked_sub(size).context("Insufficient staging space for the copy.")?;
-                Ok(()) }).await?;
-        let prepared = if remote {
-            Some(Prepared::read(state, staging, prior, remaining, cache).await?) } else { None };
+        let durable = crate::import::prepare_backups_for_copy(state, &history_scratch.0, |size| {
+            remaining = remaining.checked_sub(size).context("Insufficient staging space for the copy.")?;
+            Ok(())
+        })
+        .await?;
+        let prepared = if remote { Some(Prepared::read(state, staging, prior, remaining, cache).await?) } else { None };
         let start = Instant::now();
         pinned = pin(
             state,
@@ -1275,7 +1303,8 @@ pub(super) async fn stage_with_storage(
             durable_cut.as_ref(),
             include_configuration,
             pause,
-).await?;
+        )
+        .await?;
         if pinned.is_some() {
             retained_history = Some(history_scratch);
             break;
@@ -1287,7 +1316,8 @@ pub(super) async fn stage_with_storage(
     let at = views.at;
     let start = Instant::now();
     let mut files = tokio::time::timeout(Duration::from_secs(60), views.write(staging))
-.await.context("Timed out materializing the pinned copy.")??;
+        .await
+        .context("Timed out materializing the pinned copy.")??;
     if let Some(durable_cut) = durable_cut {
         files.extend(durable_cut.files);
     }
@@ -1298,20 +1328,9 @@ pub(super) async fn stage_with_storage(
 
 #[cfg(test)]
 pub(super) fn test_deployment(source: &Path, target: &Path) -> Result<()> {
-    let budget = Budget {
-        deadline: Instant::now() + PAUSE,
-        bytes: u64::MAX,
-        readers: 32,
-    };
-    Cut {
-        budget,
-        images: vec![],
-        fences: Vec::new(),
-        pinned_blobs: vec![],
-        checked_blobs: vec![],
-        durable: vec![],
-    }
-    .deployment(source, target, "")
+    let budget = Budget { deadline: Instant::now() + PAUSE, bytes: u64::MAX, readers: 32 };
+    Cut { budget, images: vec![], fences: Vec::new(), pinned_blobs: vec![], checked_blobs: vec![], durable: vec![] }
+        .deployment(source, target, "")
 }
 
 #[cfg(test)]

@@ -18,6 +18,12 @@ The owner and the agent edit the same `schema.sql`. A failed publish must leave 
 
 A publish uploads and stages first. When it changes the schema, the Kernel prepares a copy of the database. It activates the staged database and artifacts under the publication guards and confirms the release before replacing the live Deployment. A failure before confirmation triggers rollback. Protected storage can require recovery after a failed confirmation. A lost reply or a failure during cleanup can leave a confirmed release in place. [Activation and guards](../architecture.md#one-revision-per-request)
 
+### Publication while work is pending
+
+While holding the publication and database switch locks, the Kernel checks the current app before switching releases. A pending or leased [retained Files Function](0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md#retained-files-and-intake) blocks publication. So does an unregistered delivery, except when the live definitions no longer match and the proposed release restores the definitions for every waiting delivery.
+
+For each [background grant](0029-background-work-for-an-app-account.md), the live pending query must return no row. The proposed release must retain both selectors and the authenticated POST Function. The first release to add both selectors has no live query to check. The operator must check the backlog before enabling that grant.
+
 ### Local SQLite connections and replacement
 
 - An app database is in WAL mode, and a file that arrives in another mode moves into it the first time a Server Action opens it.

@@ -3,7 +3,7 @@ import type { ServerActionDefinition } from "./actions";
 import type { FunctionsManifest } from "./functions";
 import type { parseFtpsDeclaration } from "./ftps";
 
-export type FileIntakeConsumer = { id: string; source: string; input?: Record<string, unknown> } &
+export type FileIntakeConsumer = { id: string; source: string; input?: Record<string, unknown>; publish?: string[] } &
   ({ action: string; function?: never } | { function: string; action?: never });
 export type FileIntakeDeclaration = { version: number; sources: Array<{ id: string; version: number; replay?: string; email?: string }>; consumers: FileIntakeConsumer[] };
 
@@ -48,7 +48,7 @@ export function parseFileIntake(raw: string): FileIntakeDeclaration {
         !optionalString(entry.get("email"))) throw invalidJson();
   }
   for (const consumer of consumersNode.children ?? []) {
-    const entry = declarationFields(consumer, ["id", "source", "action", "function", "input"], raw);
+    const entry = declarationFields(consumer, ["id", "source", "action", "function", "input", "publish"], raw);
     if (entry.get("id")?.type !== "string" || entry.get("source")?.type !== "string" ||
         !optionalString(entry.get("action")) || !optionalString(entry.get("function"))) throw invalidJson();
   }
@@ -56,7 +56,8 @@ export function parseFileIntake(raw: string): FileIntakeDeclaration {
   if (declaration.version !== 1) throw new Error("file-intake.json version must be 1.");
   if (declaration.sources.length > 32 || (declaration.sources.length === 0 &&
       !declaration.consumers.some((consumer) =>
-        typeof consumer?.function === "string" && typeof consumer.source === "string" && consumer.source.startsWith("ftps:")))) {
+        typeof consumer?.source === "string" && (consumer.source.startsWith("files:") ||
+          (typeof consumer.function === "string" && consumer.source.startsWith("ftps:")))))) {
     throw new Error("file-intake.json must declare between 1 and 32 sources.");
   }
   if (declaration.consumers.length > 32) throw new Error("file-intake.json may declare at most 32 consumers.");
@@ -85,12 +86,20 @@ export function parseFileIntake(raw: string): FileIntakeDeclaration {
   for (const consumer of declaration.consumers) {
     if (!consumer || !idPattern.test(consumer.id)) throw new Error("File intake consumer ID must use 1 to 64 ASCII letters, digits, '_' or '-'.");
     const destination = typeof consumer.source === "string" && consumer.source.startsWith("ftps:");
-    const source = destination ? consumer.source.slice(5) : consumer.source;
+    const files = typeof consumer.source === "string" && consumer.source.startsWith("files:");
+    const source = files ? consumer.source.slice(6) : destination ? consumer.source.slice(5) : consumer.source;
     if (typeof source !== "string" || !idPattern.test(source)) throw new Error("File intake source ID must use 1 to 64 ASCII letters, digits, '_' or '-'.");
     const action = consumer.action ?? undefined;
     const target = consumer.function ?? undefined;
     if (destination && target === undefined) throw new Error(`File intake consumer ${consumer.id} must name a Function for an FTPS destination.`);
-    if (!destination && !sources.has(source)) throw new Error(`File intake consumer ${consumer.id} names undeclared source ${source}.`);
+    const publish = consumer.publish;
+    if (publish !== undefined && (!Array.isArray(publish) || publish.some(name => typeof name !== "string"))) throw invalidJson();
+    if (publish && (!files || target === undefined || action !== undefined || !publish.length || publish.length > 4 || new Set(publish).size !== publish.length ||
+        publish.some(name => name.length > 128 || !/^[A-Za-z0-9_-]{1,64}\.[A-Za-z0-9_-]{1,64}$/.test(name)))) {
+      throw new Error(`File intake consumer ${consumer.id} must publish through 1 to 4 distinct mutations from a Files Function.`);
+    }
+    if (files && !publish && (action === undefined || target !== undefined)) throw new Error(`File intake consumer ${consumer.id} must name an action for a Files destination.`);
+    if (!files && !destination && !sources.has(source)) throw new Error(`File intake consumer ${consumer.id} names undeclared source ${source}.`);
     if ((action === undefined) === (target === undefined)) {
       throw new Error(`File intake consumer ${consumer.id} must declare exactly one of action or function.`);
     }
@@ -108,16 +117,31 @@ export function parseFileIntake(raw: string): FileIntakeDeclaration {
     consumerIds.add(consumer.id);
     const input = { id: consumer.id, source: consumer.source, input: consumer.input };
     if (action !== undefined) consumers.push({ ...input, action });
-    else if (target !== undefined) consumers.push({ ...input, function: target });
+    else if (target !== undefined) consumers.push({ ...input, function: target, ...(publish ? { publish } : {}) });
   }
   return { version: declaration.version, sources: declaration.sources, consumers };
 }
 
-export function validateFileIntakeConsumers(declaration: FileIntakeDeclaration, actions: Record<string, ServerActionDefinition>): void {
+export function validateFileIntakeConsumers(declaration: FileIntakeDeclaration, actions: Record<string, ServerActionDefinition>, destinations?: ReadonlyMap<string, { retain?: boolean }>): void {
   for (const consumer of declaration.consumers) {
+    if (consumer.source.startsWith("files:") && !destinations?.get(consumer.source.slice(6))?.retain) {
+      throw new Error(`File intake consumer ${consumer.id} requires a retained Files destination.`);
+    }
+    if (consumer.publish) {
+      for (const action of consumer.publish) {
+        const definition = actions[action];
+        if (!definition || definition.access !== "scheduled" || definition.kind !== "mutation" ||
+            definition.guard || definition.issue || definition.notify || definition.signal) {
+          throw new Error(`File intake consumer ${consumer.id} requires a scheduled SQL mutation for ${action}.`);
+        }
+      }
+    }
     if (consumer.action === undefined) continue;
     const action = actions[consumer.action];
     if (!action) throw new Error(`File intake consumer ${consumer.id} names missing action ${consumer.action}.`);
+    if (consumer.source.startsWith("files:") && action.access !== "scheduled") {
+      throw new Error(`File intake consumer ${consumer.id} requires a scheduled Files action.`);
+    }
     if (action.kind !== "mutation") throw new Error(`File intake consumer ${consumer.id} action ${consumer.action} must be a mutation.`);
     if (action.guard || action.issue || action.notify || action.signal) {
       throw new Error(`File intake consumer ${consumer.id} action cannot declare guard, issue, notify or signal.`);
@@ -144,6 +168,10 @@ export function validateFileIntakeFunctions(
     if (name === undefined) continue;
     if (!functions || !Object.hasOwn(functions.functions, name) || functions.functions[name].access !== "scheduled") {
       throw new Error(`File intake consumer ${consumer.id} must name a Function with access scheduled in functions.json. Check ${name}.`);
+    }
+    const fn = functions.functions[name];
+    if (consumer.publish && (fn.actions.length || fn.operations?.some(op => op !== "ocr.scan"))) {
+      throw new Error(`File intake consumer ${consumer.id} may only compute a result with optional ocr.scan.`);
     }
     if (consumer.source.startsWith("ftps:")) {
       const id = consumer.source.slice(5);

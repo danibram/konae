@@ -14,9 +14,8 @@ import tempfile
 import time
 import uuid
 
-from cutover_lab import Minio, digest, sandbox, sign_receipt, wrap
-from pilot_fixture import installation, year
-from pilot_observation import Traffic
+from cutover_lab import RustFS, digest, sandbox, sign_receipt, wrap
+from pilot_fixture import installation, traffic_meter, year
 
 OPS = Path(__file__).resolve().parents[1]
 GATE = runpy.run_path(str(OPS / "writer-cutover.py"))
@@ -114,7 +113,7 @@ def exercise(args, root, report, traffic, remote):
     local = root / "copies-v3" / uuid.uuid4().hex
     rid = uuid.uuid4().hex
     prefix = f"copies-v3/{rid}/"
-    store = Minio(args.mc, root, remote)
+    store = RustFS(args.mc, root, remote)
     current = root / "current"
     command = sandbox(current, [root])
     binary = wrap(actual, current, command)
@@ -257,7 +256,7 @@ def exercise(args, root, report, traffic, remote):
         d.update(emergencyCredentials=True, elapsedMs=mirror_ms + d["elapsedMs"])
 
     phase("select-compatible")
-    assert not traffic.stats.get("offline"), "offline recovery contacted MinIO"
+    assert not traffic.stats.get("offline"), "offline recovery contacted RustFS"
     report["offlineS3Requests"] = 0
     legacy_ids = sorted(p.name for p in legacy.iterdir() if (p / "manifest.json").exists())
     s3_ids = sorted(p.split("/")[0] for p in store.files("copies/") if p.endswith("/manifest.json"))
@@ -380,9 +379,10 @@ def main():
     try:
         if not os.environ.get("KONAE_TEST_S3_ENDPOINT"):
             report["omitted"] = ["directory", "s3"]
-            sys.exit("SKIP directory and S3: rollback requires both destinations inside with-minio")
+            sys.exit("SKIP directory and S3: rollback requires both destinations inside with-rustfs.py")
         remote = year["remote_settings"](args.mc)
-        with tempfile.TemporaryDirectory(prefix="writer-rollback-") as tmp, Traffic(args.mc) as traffic:
+        with tempfile.TemporaryDirectory(prefix="writer-rollback-") as tmp, traffic_meter() as traffic:
+            remote["KONAE_S3_ENDPOINT"] = traffic.endpoint
             try:
                 exercise(args, Path(tmp).resolve(), report, traffic, remote)
             finally:

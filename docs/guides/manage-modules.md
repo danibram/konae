@@ -14,7 +14,7 @@ The change applies to the live app without a deploy. If a draft uses a feature t
 
 ## Before you start
 
-- **A door.** **Settings > Features** in the editor lists the optional modules. App accounts, the `auth` module, are in **Settings > Access > Sign-in**. An outside agent uses `modules_read` and `module_set` on the owner's MCP. The build agent uses both tools from the editor chat and asks the owner to confirm each change.
+- **A door.** **Settings > Features** in the editor lists the optional modules. App accounts, the `auth` module, are in **Settings > Access > Users**. An outside agent uses `modules_read` and `module_set` on the owner's MCP. The build agent uses both tools from the editor chat and asks the owner to confirm each change.
 - **A published app.** In the editor, Features lists what each module does and has no switches until the first publish. [Before the first publish](#before-the-first-publish) covers a new app.
 
 ## Turn on an app module

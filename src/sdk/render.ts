@@ -27,7 +27,7 @@ function docsModuleHeading(module: SdkModule) {
 }
 
 function quoted(error: SdkError) {
-  return `"${error.message}"`;
+  return error.code ? `"${error.message}" (error.code: ${error.code})` : `"${error.message}"`;
 }
 
 function exampleBlock(modules: readonly SdkModule[]): string {
@@ -102,8 +102,8 @@ export function renderPromptModule(contract: SdkContract = sdkContract): string 
   return `// ${generatedNotice}\n\nexport const sdkPromptSection = ${JSON.stringify(renderPromptSection(contract))};\n\nexport const sdkReferences: Record<string, string> = ${JSON.stringify(renderSdkReferences(contract), null, 2)};\n`;
 }
 
-function guideError({ message, when, source }: SdkError) {
-  return { message, when, source };
+function guideError({ message, when, source, code }: SdkError) {
+  return { message, when, source, code };
 }
 
 export function renderPlatformGuide(contract: SdkContract = sdkContract): string {
@@ -153,7 +153,7 @@ function errorTable(errors: readonly SdkError[]) {
   return [
     "| Message | When | Source | Editor preview |",
     "| --- | --- | --- | --- |",
-    ...errors.map((error) => `| \`${error.message}\` | ${cell(error.when)} | ${error.source === "kernel" ? "Kernel" : "SDK"} | ${previewCell(error)} |`),
+    ...errors.map((error) => `| \`${error.message}\` | ${error.code ? `\`error.code\` = \`${error.code}\`. ` : ""}${cell(error.when)} | ${error.source === "kernel" ? "Kernel" : "SDK"} | ${previewCell(error)} |`),
   ];
 }
 

@@ -14,7 +14,7 @@ To add uploads to an app you already have, ask for them in **Describe** or write
 
 ## Before you start
 
-- **The `files` module on.** It needs `auth` on, and the row needs `actions`. **Settings > Features** in the editor lists `files` and `actions`, **Settings > Access > Sign-in** has the `auth` switch, and `module_set` turns each on. Both the Gate and the Kernel refuse a Capsule that uses `miniapp.files` while `files` is off.
+- **The `files` module on.** It needs `auth` on, and the row needs `actions`. **Settings > Features** in the editor lists `files` and `actions`, **Settings > Access > Users** has the `auth` switch, and `module_set` turns each on. Both the Gate and the Kernel refuse a Capsule that uses `miniapp.files` while `files` is off.
 - **A signed-in app user to try it.** An upload needs an app session.
 
 ## Steps
@@ -118,7 +118,11 @@ const stored = await ctx.files.save(name, bytes, {
 
 The destination supplies the folder and read policy. The Kernel checks upload access again before publishing the file. The published read query controls listings, direct file URLs, and Functions, including when `fileAccess` is `app-users`. An export carries the declaration, folder, and file binding.
 
-A Files folder organizes the catalog on either storage backend. S3 still stores blobs under their stable IDs. Listing a folder reads the catalog without moving blob keys.
+Set `"retain": true` alongside `upload` and `read` to prevent app users, including the uploader, from deleting a destination file or changing its visibility. The Kernel marks each new file as retained. A package import preserves that mark. Removing the option later leaves marked files protected. The option also protects older files while the destination declares it. An app that omits the option keeps its previous behavior.
+
+Retention applies to Files operations. An operator who replaces a whole deployment or its storage can still lose the data. Keep verified copies. There is no expiry or purge operation for retained files.
+
+A Files folder organizes the catalog on either storage backend. Listing a folder reads the catalog without moving bytes. With [one folder per app](../adr/0027-each-app-has-one-folder-in-the-bucket.md), S3 uses the file ID as the key under `files/`. Older installations can have [named keys](../operate.md#put-existing-files-under-named-s3-keys).
 
 ## Check it worked
 
@@ -155,7 +159,7 @@ Save the ID in a row with `attachments.add`. When the page requests the file URL
 
 - 1 byte to 2 MiB per file, and 20 MiB of files per Deployment. An operator can change both with `KONAE_FILE_MAX_BYTES` and `KONAE_FILES_QUOTA_BYTES`, and each refusal names the number in force.
 - An upload needs an app session. A signed-out visitor on a public Deployment can list and read public files only.
-- Only the uploader changes a file's visibility or deletes it. A deleted file stops counting against the quota.
+- Only the uploader changes an unretained file's visibility or deletes it. A deleted file stops counting against the quota.
 
 ## Share every file with the app's users
 

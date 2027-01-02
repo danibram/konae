@@ -1,3 +1,4 @@
+import { assetEntries, readAssets } from "./project-assets";
 import { ignoreMissingFile } from "./optional-file";
 import { mkdir, mkdtemp, readlink, realpath, rename, rm, symlink } from "node:fs/promises";
 import path from "node:path";
@@ -50,7 +51,7 @@ export async function devSnapshots(root: string, appId: string) {
         await createSourceDirectories(directory, build.source.directories);
         await writeBuildEntries(directory, [
           { path: SETTINGS_FILE, contents: JSON.stringify(settings, null, 2) },
-...folderFileEntries(build.source),...build.entries]);
+...folderFileEntries(build.source),...build.entries, ...await assetEntries(await readAssets(root))]);
         await symlink(path.join(root, DATA_FOLDER), path.join(directory, DATA_FOLDER), "dir");
         await symlink(privateRoot, path.join(directory, ".konae"), "dir");
         return directory;

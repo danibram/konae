@@ -72,9 +72,24 @@ test("the SQLite editor keeps grid filters, queries and edits in the selected da
   await expect(grid.getByText("No rows match this filter.")).toBeVisible();
   await click("Clear filter");
   await stage("Published", "Live only");
-  await click("Save to live app");
+  const testRows = studio.getByRole("radio", {name:/Test rows/});
+  const save = Promise.withResolvers<void>();
+  const pending = page.waitForRequest(request => request.postData()?.includes('"update-cell"') ?? false);
+  await page.route("**/mcp", async route => {
+    if (route.request().postData()?.includes('"update-cell"')) await save.promise;
+    await route.continue();
+  });
+  try {
+    await click("Save to live app");
+    await pending;
+    await expect(testRows).toBeDisabled();
+  } finally {
+    save.resolve();
+  }
+  await expect(grid.getByRole("button", {name:"Save to live app"})).toHaveCount(0);
   await expect(grid.getByText("Live only")).toBeVisible();
-  await studio.getByRole("radio", {name:/Test rows/}).click();
+  await testRows.click();
+  await expect(testRows).toBeChecked();
   await stage("Preview only", "Unsaved");
   await live.click();
   await click("Discard edits");

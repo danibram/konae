@@ -18,31 +18,23 @@ use std::{
 };
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, mpsc, oneshot};
 
-type Work =
-    Box<dyn for<'a> FnOnce(&'a mut Writer) -> Pin<Box<dyn Future<Output = ()> + 'a>> + Send>;
+type Work = Box<dyn for<'a> FnOnce(&'a mut Writer) -> Pin<Box<dyn Future<Output = ()> + 'a>> + Send>;
 type ReadCheck = oneshot::Sender<std::result::Result<(), Arc<str>>>;
 
 enum Job {
     Run(Work),
     VerifyResponse(ReadCheck),
     RefreshCachedHead(tokio::time::Instant),
+    CheckHeadEarly,
     Shutdown(bool, oneshot::Sender<Result<Option<super::ClosedImage>>>),
 }
 
 const WAITING_OPERATIONS: usize = 32;
 
 enum Startup {
-    Create {
-        repository: Repository,
-        seed: PathBuf,
-        destination: PathBuf,
-        app_cut: Option<PreparedAppCut>,
-    },
-    Recover {
-        repository: Repository,
-        destination: PathBuf,
-    },
-    Recovered(Recovery),
+    Create { repository: Repository, seed: PathBuf, destination: PathBuf, app_cut: Option<PreparedAppCut> },
+    Recover { repository: Repository, destination: PathBuf },
+    Recovered(Box<Recovery>),
 }
 
 #[derive(Clone)]
@@ -54,9 +46,8 @@ pub struct Database {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReadRevision {
     pub sequence: u64,
-    // Restoring the original image can clear the WAL without changing the head sequence or digest.
-    pub snapshot_sequence: u64,
     pub snapshot_sha256: String,
+    pub tail_sha256: Option<String>,
 }
 
 pub struct ExternalCommitGuard {
@@ -69,12 +60,7 @@ pub struct ExternalCommitGuard {
 impl ExternalCommitGuard {
     pub async fn confirm_commits(&self, cumulative_wal_frames: Vec<u32>) -> Result<u64> {
         let requests = self.requests.upgrade().context("Durable database is unavailable.")?;
-        Database {
-            requests,
-            external: self.external.clone(),
-        }
-        .confirm_external_commits(cumulative_wal_frames)
-        .await
+        Database { requests, external: self.external.clone() }.confirm_external_commits(cumulative_wal_frames).await
     }
 
     pub fn finish(mut self) {
@@ -115,18 +101,8 @@ impl Database {
         waiting.await.context("Durable database stopped before confirming close.")?
     }
 
-    pub async fn create(
-        repository: Repository,
-        seed: PathBuf,
-        destination: PathBuf,
-    ) -> Result<Self> {
-        Self::start(Startup::Create {
-            repository,
-            seed,
-            destination,
-            app_cut: None,
-        })
-        .await
+    pub async fn create(repository: Repository, seed: PathBuf, destination: PathBuf) -> Result<Self> {
+        Self::start(Startup::Create { repository, seed, destination, app_cut: None }).await
     }
 
     pub async fn create_with_app_cut(
@@ -135,32 +111,20 @@ impl Database {
         destination: PathBuf,
         app_cut: PreparedAppCut,
     ) -> Result<Self> {
-        Self::start(Startup::Create {
-            repository,
-            seed,
-            destination,
-            app_cut: Some(app_cut),
-        })
-        .await
+        Self::start(Startup::Create { repository, seed, destination, app_cut: Some(app_cut) }).await
     }
 
     pub async fn recover(repository: Repository, destination: PathBuf) -> Result<Self> {
-        Self::start(Startup::Recover {
-            repository,
-            destination,
-        })
-        .await
+        Self::start(Startup::Recover { repository, destination }).await
     }
 
     pub async fn open_recovered(recovery: Recovery) -> Result<Self> {
-        Self::start(Startup::Recovered(recovery)).await
+        Self::start(Startup::Recovered(Box::new(recovery))).await
     }
 
     async fn start(startup: Startup) -> Result<Self> {
         let interval = match &startup {
-            Startup::Create { repository, .. } | Startup::Recover { repository, .. } => {
-                repository.heartbeat_interval()
-            }
+            Startup::Create { repository, .. } | Startup::Recover { repository, .. } => repository.heartbeat_interval(),
             Startup::Recovered(recovery) => recovery.heartbeat_interval(),
         };
         let external = Arc::new(ExternalState::default());
@@ -176,9 +140,7 @@ impl Database {
                     Startup::Recover { repository, destination } => {
                         recover_after_takeover(repository, &destination, interval, external).await
                     }
-                    Startup::Recovered(recovery) => {
-                        Writer::open_recovered(recovery, external).await
-                    }
+                    Startup::Recovered(recovery) => Writer::open_recovered(*recovery, external).await,
                 };
                 match opened {
                     Ok(writer) => {
@@ -198,6 +160,10 @@ impl Database {
 
     pub fn is_ready_for_read(&self) -> bool {
         !self.requests.is_closed() && self.external.ready()
+    }
+
+    pub fn can_read_precommit_snapshot(&self) -> bool {
+        !self.requests.is_closed() && self.external.active.load(Ordering::Acquire) && self.external.fresh()
     }
 
     pub fn needs_restore(&self) -> bool {
@@ -245,6 +211,9 @@ impl Database {
             self.external.record_skipped();
             return Ok(());
         }
+        if self.external.verify_during_publication().await? {
+            return Ok(());
+        }
         self.run(async |writer| writer.verify_read_head().await).await
     }
 
@@ -262,6 +231,12 @@ impl Database {
             .await
             .context("Durable database stopped before verifying the response.")?
             .map_err(|failure| anyhow::anyhow!("{failure}"))
+    }
+
+    pub fn check_head_early(&self) {
+        if self.external.schedule_early_check() {
+            let _ = self.requests.try_send(Job::CheckHeadEarly);
+        }
     }
 
     pub fn try_local_read(&self) -> Option<OwnedRwLockReadGuard<()>> {
@@ -318,9 +293,7 @@ impl Database {
         permissions_sha256: String,
     ) -> Result<PreparedAppCut> {
         self.run(async move |writer| {
-            writer
-                .prepare_app_cut(&staging, metadata, published_revision, &permissions_sha256)
-                .await
+            writer.prepare_app_cut(&staging, metadata, published_revision, &permissions_sha256).await
         })
         .await
     }
@@ -330,15 +303,10 @@ impl Database {
     }
 
     pub async fn app_cut_ref(&self) -> Result<Option<AppCutRef>> {
-        self.run(async |writer| writer.confirmed_sequence().map(|_| writer.app_cut_ref()))
-            .await
+        self.run(async |writer| writer.confirmed_sequence().map(|_| writer.app_cut_ref())).await
     }
 
-    pub async fn replace_with_app_cut(
-        &self,
-        image: PathBuf,
-        app_cut: PreparedAppCut,
-    ) -> Result<()> {
+    pub async fn replace_with_app_cut(&self, image: PathBuf, app_cut: PreparedAppCut) -> Result<()> {
         self.run(async move |writer| writer.replace_with_app_cut(&image, app_cut).await).await
     }
 
@@ -354,23 +322,14 @@ impl Database {
         let requests = self.requests.downgrade();
         let external = self.external.clone();
         self.run(async move |writer| {
-            let guard = ExternalCommitGuard {
-                requests,
-                external,
-                _gate: gate,
-                resolved: false,
-            };
+            let guard = ExternalCommitGuard { requests, external, _gate: gate, resolved: false };
             writer.begin_external_commit().await?;
             Ok(guard)
         })
         .await
     }
 
-    pub async fn confirm_external_commit(
-        &self,
-        frames: u32,
-        app_cut: Option<PreparedAppCut>,
-    ) -> Result<u64> {
+    pub async fn confirm_external_commit(&self, frames: u32, app_cut: Option<PreparedAppCut>) -> Result<u64> {
         self.run(async move |writer| writer.confirm_external_commit(frames, app_cut).await).await
     }
 
@@ -394,19 +353,14 @@ impl Database {
         let job = Job::Run(Box::new(move |writer| {
             Box::pin(async move {
                 let _ = reply.send(work(writer).await);
-            }) }));
+            })
+        }));
         self.send(job).await?;
-        waiting
-            .await
-            .context("Durable database stopped before returning a result.")?
+        waiting.await.context("Durable database stopped before returning a result.")?
     }
 
     async fn send(&self, job: Job) -> Result<()> {
-        self.requests
-            .send(job)
-            .await
-            .ok()
-            .context("Durable database is unavailable.")
+        self.requests.send(job).await.ok().context("Durable database is unavailable.")
     }
 }
 
@@ -418,14 +372,7 @@ async fn recover_after_takeover(
 ) -> Result<Writer> {
     let stop = tokio::time::Instant::now() + repository.lease_duration() + interval;
     loop {
-        match Writer::recover_with_state(
-            repository.clone(),
-            destination,
-            external.clone(),
-            HeadClaim::WhenFree,
-        )
-        .await
-        {
+        match Writer::recover_with_state(repository.clone(), destination, external.clone(), HeadClaim::WhenFree).await {
             Err(failure) if failure.is::<LeaseHeld>() && tokio::time::Instant::now() < stop => {
                 tokio::time::sleep(interval).await;
             }
@@ -448,28 +395,20 @@ impl DurablePool {
         let mut workers = Vec::with_capacity(DURABLE_WORKERS);
         for index in 0..DURABLE_WORKERS {
             let (tx, mut rx) = mpsc::unbounded_channel::<SpawnTask>();
-            std::thread::Builder::new()
-                .name(format!("konae-durable-{index}"))
-                .spawn(move || {
-                    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                    else {
-                        return;
-                    };
-                    let local = tokio::task::LocalSet::new();
-                    runtime.block_on(local.run_until(async move {
-                        while let Some(task) = rx.recv().await {
-                            task();
-                        }
-                    }));
-                })?;
+            std::thread::Builder::new().name(format!("konae-durable-{index}")).spawn(move || {
+                let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+                    return;
+                };
+                let local = tokio::task::LocalSet::new();
+                runtime.block_on(local.run_until(async move {
+                    while let Some(task) = rx.recv().await {
+                        task();
+                    }
+                }));
+            })?;
             workers.push(tx);
         }
-        Ok(Self {
-            workers,
-            next: AtomicUsize::new(0),
-        })
+        Ok(Self { workers, next: AtomicUsize::new(0) })
     }
 
     fn spawn<F, Make>(&self, make: Make) -> Result<()>
@@ -571,6 +510,7 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
                         _ = writer.refresh_cached_head(deadline) => {}
                     }
                 }
+                Some(Job::CheckHeadEarly) => writer.check_head_early().await,
                 Some(Job::VerifyResponse(first)) => {
                     let batch = completed_responses(first, &mut requests, &mut next_job);
                     let result = writer.verify_read_head().await.map_err(|failure| Arc::from(format!("{failure:#}")));
@@ -583,13 +523,21 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
                     drop(writer);
                     // Restore can immediately close a second handle from the registry.
                     // It must see a stopped worker before the first caller wakes up.
-                    drop(requests);
+                    requests.close();
                     let _ = reply.send(result);
-                    return;
+                    return refuse_waiting(requests).await;
                 }
                 None => break,
             }
         }
+    }
+    refuse_waiting(requests).await;
+}
+
+async fn refuse_waiting(mut requests: mpsc::Receiver<Job>) {
+    requests.close();
+    while let Some(job) = requests.recv().await {
+        drop(job);
     }
 }
 
@@ -607,20 +555,13 @@ async fn run_maintenance(
                     writer.store_label()
                 );
             } else if *failures > 0 {
-                eprintln!(
-                    "Durable database {} recovered its S3 writer lease renewal.",
-                    writer.store_label()
-                );
+                eprintln!("Durable database {} recovered its S3 writer lease renewal.", writer.store_label());
             }
             *retry_at = None;
             *failures = 0;
             true
         }
-        MaintenanceStep::Retry {
-            after,
-            remaining,
-            failure,
-        } => {
+        MaintenanceStep::Retry { after, remaining, failure } => {
             *failures = failures.saturating_add(1);
             *retry_at = Some(tokio::time::Instant::now() + after);
             eprintln!(
@@ -641,10 +582,7 @@ async fn run_maintenance(
             true
         }
         MaintenanceStep::Stop { failure } => {
-            eprintln!(
-                "Durable database {} permanently lost its S3 writer lease: {failure:#}",
-                writer.store_label()
-            );
+            eprintln!("Durable database {} permanently lost its S3 writer lease: {failure:#}", writer.store_label());
             false
         }
     }
@@ -669,10 +607,24 @@ fn completed_responses(
     batch
 }
 
-
 #[cfg(test)]
 mod refresh_tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_sent_while_the_worker_stops_is_refused() {
+        let (requests, queue) = mpsc::channel(1);
+        let admitted = requests.reserve().await.unwrap();
+        let (reply, waiting) = oneshot::channel();
+        let caller = async {
+            tokio::task::yield_now().await;
+            assert!(requests.is_closed());
+            admitted.send(Job::VerifyResponse(reply));
+            tokio::time::timeout(Duration::from_secs(1), waiting).await
+        };
+        let ((), answer) = tokio::join!(refuse_waiting(queue), caller);
+        assert!(answer.expect("the caller waits for a stopped worker").is_err());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_full_queue_skips_speculation_but_cannot_extend_a_read_window() {

@@ -1,8 +1,8 @@
 # Starter
 
-Starter is the typical small app in one Capsule, and the example to copy first. A visitor reads a public landing: service status, updates and downloads, also served as a JSON API. Anyone can create an account, and it opens only after they answer the emailed link. A member keeps private notes and files, sets a public avatar and publishes a file as a download. Team admins see a team area, post to the team and publish updates. The owner's account inside the app opens an admin area that promotes members. A program posts updates with an API key, and a monitoring service reports status through a signed webhook. A team admin tells the team's inbox app about a status change with a call the Kernel sends. The owner reads the Signals and the calls.
+Starter is the typical small app in one Capsule, and the example to copy first. A visitor reads a public landing: service status, updates and downloads, also served as a JSON API. Anyone can create an account, and it opens only after they answer the emailed link. A member keeps private notes and files, sets a public avatar and publishes a file as a download. Team admins see a team area, post to the team and publish updates. The owner's account inside the app opens an admin area that promotes members. A program posts updates with an API key, and a monitoring service reports status through a signed webhook. The page shows team admins a button to report a status change to the inbox. Any signed-in member can invoke `status.escalate` directly. The owner reads the Signals and the calls.
 
-Every rule lives in `actions.json`. The Kernel binds the caller's ID and the SQL decides who may read or change each row; `app.js` only hides what a role cannot use.
+The Kernel binds the caller's ID. SQL in `actions.json` decides who may read or change each row. Hiding a button in `app.js` cannot restrict a call action to an app role.
 
 ## Files
 
@@ -56,11 +56,11 @@ rm -rf /tmp/starter/app && mkdir /tmp/starter/app
 cp examples/showcase/starter/{index.html,styles.css,app.js,favicon.svg,schema.sql,actions.json} /tmp/starter/app/
 ```
 
-1. In `/tmp/starter/konae.json` set `"visibility": "public"`, `"signupPolicy": { "mode": "open", "allowlist": [] }` and `"modules": { "auth": { "on": true } }`.
+1. In `/tmp/starter/konae.json` set `"visibility": "public"`, `"signupPolicy": { "mode": "open", "allowlist": [] }` and `"modules": { "auth": { "on": true }, "actions": { "on": true }, "files": { "on": true }, "http": { "on": true }, "calls": { "on": true } }`.
 2. `status.escalate` calls a team inbox. Publish the [inbox](../inbox/README.md) first, and put its URL with `/hooks/events` in place of `http://inbox.localhost/hooks/events` in `actions.json`.
 3. Run `bun run konae -- publish --dir /tmp/starter`. The first run registers the project and is refused, naming an unset signing secret, `status_webhook` or the call's `inbox_events`.
-4. Over MCP, with the `id` from `konae.json` as `projectId`, set `secret_set { "projectId": "<id>", "name": "status_webhook", "value": "<16 to 512 printable characters>" }` and `secret_set { "projectId": "<id>", "name": "inbox_events", "value": "<the inbox's events_webhook value>", "use": "call" }`.
-5. Run `bun run konae -- publish --dir /tmp/starter` again.
+4. Check `session_inspect.can` for `publish` and `read`. Use the `id` from `konae.json` as `projectId`. Call `secret_set { "projectId": "<id>", "name": "status_webhook", "value": "<16 to 512 printable characters>" }` and `secret_set { "projectId": "<id>", "name": "inbox_events", "value": "<the inbox's events_webhook value>", "use": "call" }`.
+5. Confirm the secret names and uses with `secrets_list { projectId }`. Run `bun run konae -- publish --dir /tmp/starter` again.
 
 Then join the app with your own app account, find its ID with `app_users_list` over MCP, and make it the app's owner:
 

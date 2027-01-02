@@ -1,11 +1,12 @@
 import { actionContext, attachModuleClients, responseHeaders } from '../../functions-guest/runtime.cjs';
 
-export function dispatch(call, read, writeResponse, failure, resources, bufferedResponse, requestFromHost) {
+export function dispatch(call, read, writeResponse, failure, resources, web, finish) {
   const parse = JSON.parse;
   const stringify = JSON.stringify;
   const freeze = Object.freeze;
   const encoder = new TextEncoder();
   const encode = encoder.encode.bind(encoder);
+  const inlineBodyUnits = 64 * 1024;
 
   function reject(code) {
     failure(code, null);
@@ -41,69 +42,82 @@ export function dispatch(call, read, writeResponse, failure, resources, buffered
     value() { reject('unsupported_runtime_api'); }, writable: false, configurable: false,
   });
 
-  async function invoke(handler, encodedInput, responseLimit) {
-    const input = parse(encodedInput);
-    const request = input.method === 'POST'
-      ? requestFromHost(input.url, input.method, input.headers, { read })
-      : new Request(input.url, { method: input.method, headers: input.headers });
-    const context = actionContext(input.actor, {
-      async call(name, args = {}) {
-        const result = parse(call(stringify({ name, input: args })));
-        if ('Err' in result) throw new Error(result.Err);
-        return result.Ok;
-      },
-    }, freeze);
-    if (resources) {
-      attachModuleClients(context, input.operations, ReadableStream,
-        (operation, args) => {
-          const result = parse(resources.call(operation, stringify(args)));
+  function writeBytes(bytes) {
+    for (let offset = 0; offset < bytes.length; offset += 64 * 1024) {
+      if (!writeResponse(bytes.subarray(offset, Math.min(offset + 64 * 1024, bytes.length)))) {
+        reject('response_too_large');
+      }
+    }
+  }
+
+  async function writeStream(stream, responseLimit) {
+    const reader = stream.getReader();
+    let total = 0;
+    let complete = false;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          complete = true;
+          break;
+        }
+        if (!(value instanceof Uint8Array)) reject('invalid_response');
+        total += value.length;
+        if (total > responseLimit) reject('response_too_large');
+        writeBytes(value);
+      }
+    } finally {
+      if (!complete) await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  }
+
+  async function invoke(handler, encodedInput, responseLimit, deliver) {
+    try {
+      const input = parse(encodedInput);
+      const request = web.requestFromHost(input, input.method === 'POST' ? { read } : null);
+      const context = actionContext(input.actor, {
+        async call(name, args = {}) {
+          const result = parse(call(stringify({ name, input: args })));
           if ('Err' in result) throw new Error(result.Err);
           return result.Ok;
         },
-        resources.read, resources.close, resources.write);
-    }
-    let response;
-    try {
-      response = await handler(request, context);
-    } catch (error) {
-      failure('handler_error', handlerDetail(error));
-      throw error;
-    }
-    const headers = responseHeaders(response, Response, text => encode(text).length, reject);
-    let total = 0;
-    const buffered = bufferedResponse?.(response);
-    if (buffered !== undefined) {
-      if (buffered.length > responseLimit) reject('response_too_large');
-      for (let offset = 0; offset < buffered.length; offset += 64 * 1024) {
-        if (!writeResponse(buffered.subarray(offset, Math.min(offset + 64 * 1024, buffered.length)))) {
-          reject('response_too_large');
-        }
+      }, freeze);
+      if (input.operations !== undefined) {
+        attachModuleClients(context, input.operations, ReadableStream,
+          (operation, args) => {
+            const result = parse(resources.call(operation, stringify(args)));
+            if ('Err' in result) throw new Error(result.Err);
+            return result.Ok;
+          },
+          resources.read, resources.close, resources.write);
       }
-    } else if (response.body) {
-      const reader = response.body.getReader();
-      let complete = false;
+      let response;
       try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) {
-            complete = true;
-            break;
-          }
-          if (!(value instanceof Uint8Array)) reject('invalid_response');
-          total += value.length;
-          if (total > responseLimit) reject('response_too_large');
-          for (let offset = 0; offset < value.length; offset += 64 * 1024) {
-            if (!writeResponse(value.subarray(offset, Math.min(offset + 64 * 1024, value.length)))) {
-              reject('response_too_large');
-            }
-          }
-        }
-      } finally {
-        if (!complete) await reader.cancel().catch(() => {});
-        reader.releaseLock();
+        response = await handler(request, context);
+      } catch (error) {
+        failure('handler_error', handlerDetail(error));
+        throw error;
       }
+      const headers = responseHeaders(response, Response, text => encode(text).length, reject, web.headerEntries);
+      const buffered = web.bufferedResponse(response);
+      if (typeof buffered === 'string' && buffered.length <= inlineBodyUnits && buffered.length * 3 <= responseLimit
+        && buffered.isWellFormed()) {
+        deliver(stringify({ status: response.status, headers, body: buffered }));
+        return;
+      }
+      if (buffered !== undefined) {
+        const bytes = typeof buffered === 'string' ? encode(buffered) : buffered;
+        if (bytes.length > responseLimit) reject('response_too_large');
+        writeBytes(bytes);
+      } else {
+        const stream = response.body;
+        if (stream) await writeStream(stream, responseLimit);
+      }
+      deliver(stringify({ status: response.status, headers, body: '' }));
+    } finally {
+      finish();
     }
-    return stringify({ status: response.status, headers, body: '' });
   }
   return { invoke };
 }

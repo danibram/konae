@@ -20,8 +20,7 @@ impl wasmtime::CustomCodeMemory for MprotectCodeMemory {
             }
             sys_icache_invalidate(ptr.cast_mut().cast(), len);
         }
-        let rc = unsafe {
-            libc::mprotect(ptr.cast_mut().cast(), len, libc::PROT_READ | libc::PROT_EXEC) };
+        let rc = unsafe { libc::mprotect(ptr.cast_mut().cast(), len, libc::PROT_READ | libc::PROT_EXEC) };
         wasmtime::ensure!(rc == 0, "mprotect(PROT_READ|PROT_EXEC) failed: {}", std::io::Error::last_os_error());
         Ok(())
     }
@@ -37,8 +36,7 @@ impl wasmtime::CustomCodeMemory for MprotectCodeMemory {
 }
 
 pub fn starling() -> wasmtime::Config {
-    let scan = cfg!(target_os = "linux")
-        && wasmtime::PoolingAllocationConfig::is_pagemap_scan_available();
+    let scan = cfg!(target_os = "linux") && wasmtime::PoolingAllocationConfig::is_pagemap_scan_available();
     starling_with_scan(scan)
 }
 

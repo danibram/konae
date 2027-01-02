@@ -1,3 +1,4 @@
+import { exportFixture, importFixture } from "../../replay-support";
 import assert from "node:assert/strict";
 import { probe } from "../_kit";
 import { fakeResolver } from "../_dns";
@@ -16,19 +17,19 @@ await probe("domain", 23060, async (kit) => {
   const aliasOrigin = `http://${aliasHost}`;
   const app = await kit.publish(here, { projectId: "probe_domain", visibility: "public", signup: { mode: "open" } });
   const generatedOrigin = `http://${app.host}:${port}`;
-  const set = (deploymentId: string, hostname: string) => owner.call<Domain>("domain_set", { deploymentId, hostname });
+  const set = (projectId: string, hostname: string) => owner.call<Domain>("domain_set", { projectId, hostname });
   const page = (host: string) => kit.appFetch(host)(`${url}/`, { headers: { accept: "text/html" } });
 
   assert.equal((await page(aliasHost)).status, 404);
 
-  const underSuffix = await kit.errorText(set(app.deploymentId, "guestbook.localhost"));
+  const underSuffix = await kit.errorText(set(app.projectId, "guestbook.localhost"));
   assert.equal(underSuffix, "guestbook.localhost is under this installation's app suffix localhost, where Konae names apps itself. Move the app's generated hostname there with hostname_set, or name a hostname outside the suffix.");
-  const notAName = await kit.errorText(set(app.deploymentId, "https://guestbook.example.org/"));
+  const notAName = await kit.errorText(set(app.projectId, "https://guestbook.example.org/"));
   assert.match(notAName, /is not a valid DNS name/);
-  assert.equal((await owner.call<Domain>("domain_read", { deploymentId: app.deploymentId })).status, "none");
+  assert.equal((await owner.call<Domain>("domain_read", { projectId: app.projectId })).status, "none");
   kit.pass("Names refused", `A name under the suffix answers "${underSuffix}"; a URL answers "${notAName}". Nothing is stored.`);
 
-  const pending = await set(app.deploymentId, "Guestbook.Example.org");
+  const pending = await set(app.projectId, "Guestbook.Example.org");
   assert.equal(pending.status, "pending");
   assert.equal(pending.hostname, alias);
   assert.equal(pending.record!.name, record);
@@ -42,12 +43,12 @@ await probe("domain", 23060, async (kit) => {
   assert.equal(pendingRuntime.status, 403, "a pending alias is not a host the runtime knows");
 
   dns.txt(record, ["konae-verify-not-this-one"]);
-  const wrong = await kit.errorText(set(app.deploymentId, alias));
+  const wrong = await kit.errorText(set(app.projectId, alias));
   assert.equal(wrong, `The TXT record at ${record} holds "konae-verify-not-this-one", not this Deployment's token. Set it to ${token} and call domain_set again.`);
   assert.equal((await page(aliasHost)).status, 404);
 
   dns.txt(record, ["v=spf1 -all", token]);
-  const active = await set(app.deploymentId, alias);
+  const active = await set(app.projectId, alias);
   assert.equal(active.status, "active");
   assert(dns.asked.filter((name) => name === record).length >= 3, "the Kernel asked the resolver itself");
   kit.pass("TXT proof", `The first domain_set answers pending with ${record} to hold ${token.slice(0, 22)}…; the Kernel asked the fake resolver ${dns.asked.length} times; a record holding another value answers "${wrong.split(",")[0]}, …" and the alias keeps answering 404; the right value makes it active.`);
@@ -84,41 +85,36 @@ await probe("domain", 23060, async (kit) => {
   kit.pass("Serve from the alias", `GET / on Host ${alias} answers 200 with the app policy and the generated hostname still answers. The runtime takes Origin ${aliasOrigin} and refuses Origin ${generatedOrigin} with 403 "${crossedBody}". An entry added on the alias reads the same from /api/entries on both hosts. Signup on the alias sets a host-only cookie (${cookie.split(";").slice(1).map((part) => part.trim()).join("; ")}) and auth_session sees the account there. Administration refuses Origin ${aliasOrigin} with 403 "${adminBody}".`);
 
   const other = await kit.publish(here, { projectId: "probe_domain_other", visibility: "public" });
-  const taken = await kit.errorText(set(other.deploymentId, alias));
+  const taken = await kit.errorText(set(other.projectId, alias));
   assert.equal(taken, `${alias} already serves another Deployment on this installation. Clear it there with domain_clear first.`);
   kit.pass("A name another Deployment holds", `domain_set on a second app answers "${taken}"`);
 
-  const exported = await owner.call<{ manifest: any; downloads: Record<string, any> }>("project_export", { deploymentId: app.deploymentId });
+  const exported = await exportFixture(owner, app.projectId);
   assert.equal(exported.manifest.domain, alias);
   assert(!JSON.stringify(exported.manifest).includes(token), "the token stays behind");
-  const bytes: Record<string, Uint8Array> = {};
-  for (const content of exported.manifest.contents) bytes[content.name] = await owner.download(exported.downloads[content.name]);
   const importInto = async (projectId: string) => {
-    await owner.call("project_create", { projectId, name: projectId, slug: projectId.replaceAll("_", "-"), manifest: { version: 1, visibility: "public" } });
-    const components: Record<string, string> = {};
-    for (const content of exported.manifest.contents) components[content.name] = (await owner.upload(bytes[content.name], projectId, content.name)).transferId;
-    try {
-      return await kit.publish(here, { projectId, visibility: "public", initialPackage: { manifest: exported.manifest, components } });
-    } finally { for (const id of Object.values(components)) await owner.cancel(id).catch(() => {}); }
+    const target = { id: projectId, name: projectId, slug: projectId.replaceAll("_", "-") };
+    await owner.call("project_create", { projectId, name: target.name, slug: target.slug, manifest: { version: 1, visibility: "public" } });
+    return importFixture(owner, target, exported);
   };
   const held = await kit.errorText(importInto("probe_domain_copy"));
   assert.match(held, new RegExp(`Package import failed: ${alias.replaceAll(".", "\\.")} already serves another Deployment`));
-  await owner.call("domain_clear", { deploymentId: app.deploymentId });
+  await owner.call("domain_clear", { projectId: app.projectId });
   assert.equal((await page(aliasHost)).status, 404);
   assert.equal((await page(`${app.host}:${port}`)).status, 200);
   const copy = await importInto("probe_domain_copy2");
-  const arrived = await owner.call<Domain>("domain_read", { deploymentId: copy.deploymentId });
+  const arrived = await owner.call<Domain>("domain_read", { projectId: copy.projectId });
   assert.equal(arrived.status, "pending");
   assert.equal(arrived.hostname, alias);
   assert.notEqual(arrived.record!.value, token);
   assert.equal((await page(aliasHost)).status, 404, "an imported name waits for its own token");
   kit.pass("Package", `project_export's manifest names domain ${alias} and holds no token. Importing it while the origin serves the name answers "${held.slice(0, 90)}…". After domain_clear the alias answers 404, the generated hostname 200, and the import arrives with ${alias} pending under a new token.`);
 
-  const reclaimed = await set(app.deploymentId, alias);
+  const reclaimed = await set(app.projectId, alias);
   assert.equal(reclaimed.status, "pending");
   assert.match(reclaimed.dns!, /not this token yet\.$/);
   dns.txt(record, [reclaimed.record!.value, arrived.record!.value]);
-  assert.equal((await set(app.deploymentId, alias)).status, "active");
+  assert.equal((await set(app.projectId, alias)).status, "active");
   kit.pass("Reclaim", `A new claim on ${alias} meets the old record, says so, and turns active once the record holds its token.`);
 }, { env: { KONAE_DNS_RESOLVER: dns.address } });
 dns.stop();

@@ -1,4 +1,4 @@
-"""Run under with-minio.py. Clinic mode reads only the two source declarations."""
+"""Run under with-rustfs.py. Clinic mode reads only the two source declarations."""
 import argparse
 import json
 import os
@@ -184,10 +184,12 @@ def run(binary, previous, clinic, duration):
         command(binary, older, "storage-migrate", "restore", first["repository"], first["point"]["id"])
         with installation.server(binary, older) as (port, _):
             deny_login(port, app.ACCOUNTS[0], (503,))
-        with installation.server(binary, env) as (port, _):
+        gate.arm(lambda path: "/collectors/" in path, "after")
+        with installation.server(binary, env) as (port, proc):
             app.call(port, fixtures.APP_HOST, "app_user_suspend", {
                 "projectId": fixtures.APPS[0], "userId": next_user}, owner, owner=True)
             deny_login(port, late, (401, 403))
+            installation.stop_during_s3_request(port, proc, gate)
         command(binary, older, "reconcile", "--without-record", refused=True)
         command(binary, older, "reconcile", "--from", authority, "--reviewed-access")
         with installation.server(binary, older) as (port, _):

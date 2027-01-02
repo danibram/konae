@@ -54,7 +54,7 @@ export function InitialBuildSettings({ project, onChange }: Props) {
           <Select value={choice} onChange={(event) => changeAccess({ choice: event.target.value as AccountChoice })}>
             <option value="email">Email and password</option>
             <option value="optional">Email and password with optional passkeys</option>
-            {(manifest.visibility === "private" || personal) && <option value="personal">Passkeys only · invite without email</option>}
+            {(manifest.visibility === "private" || personal) && <option value="personal">Passkeys only · email optional</option>}
           </Select>
         </Field>
         {access.signInMethods.includes("google") && <p>Google sign-in stays enabled.</p>}

@@ -6,6 +6,7 @@ import {
 import { BuildConsole, terminalText } from "./guest-console";
 import { resolveBuildRecipe } from "./build-recipe";
 import { requirePortableTypeConfig } from "./portable-type-config";
+import { assetBundle } from "./project-assets";
 import { readManagedCandidate } from "./managed-release";
 
 type Session = {
@@ -71,8 +72,8 @@ export async function buildRemote({ root, installation, client, jsonl }: { root:
       throw Error("Build on the installation with read and either write or publish access.");
     }
     if (!session.managedBuilds || !session.buildWorkerAvailable) throw Error("Managed builds are unavailable on this installation.");
-    const { candidate } = await readManagedCandidate(root, client, undefined, session.ownerId, {
-      allowCreate: session.can.write === true && session.projectIds.length === 0,
+    const { candidate, assets, publishedAssets } = await readManagedCandidate(root, client, undefined, session.ownerId, {
+      uploadAssets: true, allowCreate: session.can.write === true && session.projectIds.length === 0,
       signal: interruption.signal,
       installation, async checkSources(source) { await resolveBuildRecipe(root, source, { allowLegacy: false });
         await requirePortableTypeConfig(root, source);
@@ -82,7 +83,7 @@ export async function buildRemote({ root, installation, client, jsonl }: { root:
     try {
       run = await startProjectBuild(client, {
         projectId: candidate.projectId, baseRevision: candidate.baseRevision,
-        candidateDigest: candidate.candidateDigest, requestId, snapshot: candidate.project,
+        candidateDigest: candidate.candidateDigest, requestId, snapshot: candidate.project, assets: await assetBundle(assets, publishedAssets),
       }, interruption.signal, output.onEvents, { settleOnInterrupt: true });
     } catch (error) {
       if (!(error instanceof ProjectBuildReadError)) throw error;

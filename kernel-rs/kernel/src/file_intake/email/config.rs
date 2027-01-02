@@ -1,7 +1,7 @@
 use std::{
     collections::HashSet,
     fs::OpenOptions,
-    io::{Read},
+    io::Read,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
 };
@@ -88,24 +88,29 @@ impl Smtp {
     fn validate(&mut self) -> Result<()> {
         ensure!(
             valid_host(&self.hostname) && self.hostname.parse::<IpAddr>().is_err(),
-            "SMTP hostname must be a DNS name.");
+            "SMTP hostname must be a DNS name."
+        );
         ensure!(
             (1..=MAX_INGRESS_BYTES).contains(&self.max_message_bytes),
-            "SMTP maxMessageBytes must be between 1 and {MAX_INGRESS_BYTES}.");
+            "SMTP maxMessageBytes must be between 1 and {MAX_INGRESS_BYTES}."
+        );
         ensure!(
             self.certificate.is_some() == self.private_key.is_some(),
-            "SMTP certificate and privateKey must be configured together.");
+            "SMTP certificate and privateKey must be configured together."
+        );
         ensure!(
             self.addresses.len() <= 128
                 && self.domains.len() <= 16
                 && (!self.addresses.is_empty() || !self.domains.is_empty()),
-            "SMTP requires at least one route and allows up to 128 explicit addresses and 16 domains.");
+            "SMTP requires at least one route and allows up to 128 explicit addresses and 16 domains."
+        );
         let mut domains = HashSet::new();
         for domain in &mut self.domains {
             domain.make_ascii_lowercase();
             ensure!(
                 valid_address(&format!("a@{domain}")) && domains.insert(domain.as_str()),
-                "SMTP domains must be unique ASCII DNS names.");
+                "SMTP domains must be unique ASCII DNS names."
+            );
         }
         let mut addresses = HashSet::new();
         let mut destinations = HashSet::new();
@@ -113,15 +118,18 @@ impl Smtp {
             binding.address.make_ascii_lowercase();
             ensure!(
                 valid_address(&binding.address) && addresses.insert(binding.address.as_str()),
-                "SMTP addresses must be unique ASCII email addresses.");
+                "SMTP addresses must be unique ASCII email addresses."
+            );
             ensure!(
                 crate::runtime::valid_app_id(&binding.app_id)
                     && valid_component(&binding.source_id)
                     && destinations.insert((&binding.app_id, &binding.source_id)),
-                "Each SMTP address needs a unique appId and sourceId binding.");
+                "Each SMTP address needs a unique appId and sourceId binding."
+            );
             ensure!(
                 (1..=30).contains(&binding.messages_per_minute),
-                "SMTP messagesPerMinute must be between 1 and 30.");
+                "SMTP messagesPerMinute must be between 1 and 30."
+            );
         }
         Ok(())
     }
@@ -136,9 +144,7 @@ pub(super) fn valid_address(address: &str) -> bool {
         && !local.starts_with('.')
         && !local.ends_with('.')
         && !local.contains("..")
-        && local
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._+-".contains(&byte))
+        && local.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._+-".contains(&byte))
         && valid_host(domain)
         && domain.parse::<IpAddr>().is_err()
         && !domain.ends_with('.')
@@ -181,7 +187,8 @@ impl Config {
             options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
         let Some(file) = crate::optional_file(options.open(root.join("email-intake.json")))
-            .context("Could not open private email-intake.json.")? else {
+            .context("Could not open private email-intake.json.")?
+        else {
             return Ok(None);
         };
         let metadata = file.metadata()?;
@@ -191,13 +198,15 @@ impl Config {
             use std::os::unix::fs::PermissionsExt;
             ensure!(
                 metadata.permissions().mode() & 0o077 == 0,
-                "Restrict email-intake.json to the installation user with chmod 600.");
+                "Restrict email-intake.json to the installation user with chmod 600."
+            );
         }
         let mut bytes = Vec::new();
         file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes)?;
         ensure!(bytes.len() as u64 <= MAX_CONFIG_BYTES, "email-intake.json exceeds 65536 bytes.");
         let mut config: Self = serde_json::from_slice(&bytes).map_err(|error| {
-            anyhow::anyhow!("Invalid email-intake.json at line {}, column {}.", error.line(), error.column()) })?;
+            anyhow::anyhow!("Invalid email-intake.json at line {}, column {}.", error.line(), error.column())
+        })?;
         config.validate()?;
         Ok(Some(config))
     }
@@ -206,40 +215,42 @@ impl Config {
         ensure!(self.version == 1, "email-intake.json version must be 1.");
         ensure!(
             (10..=3600).contains(&self.poll_seconds) && self.accounts.len() <= 32,
-            "email-intake.json allows at most 32 accounts and a pollSeconds of 10 to 3600.");
+            "email-intake.json allows at most 32 accounts and a pollSeconds of 10 to 3600."
+        );
         let mut ids = HashSet::new();
         let mut destinations = HashSet::new();
         for account in &mut self.accounts {
             ensure!(
                 valid_component(&account.id) && ids.insert(account.id.as_str()),
-                "Email intake account IDs must be unique and use 1 to 64 ASCII letters, digits, '_' or '-'.");
+                "Email intake account IDs must be unique and use 1 to 64 ASCII letters, digits, '_' or '-'."
+            );
             let id = &account.id;
             ensure!(
-                crate::runtime::valid_app_id(&account.app_id)
-                    && valid_component(&account.source_id),
-                "Email intake account {id} needs a valid appId and sourceId.");
+                crate::runtime::valid_app_id(&account.app_id) && valid_component(&account.source_id),
+                "Email intake account {id} needs a valid appId and sourceId."
+            );
             account.host.make_ascii_lowercase();
             if account.mailbox.eq_ignore_ascii_case("INBOX") {
                 account.mailbox.make_ascii_uppercase();
             }
             ensure!(
                 valid_host(&account.host) && account.port != 0,
-                "Email intake account {id} needs an IMAP host and a valid TLS port.");
+                "Email intake account {id} needs an IMAP host and a valid TLS port."
+            );
             ensure!(
                 printable(&account.username, 320)
                     && printable(&account.password, 1024)
                     && printable(&account.mailbox, 256),
-                "Email intake account {id} needs printable ASCII username, password and mailbox.");
+                "Email intake account {id} needs printable ASCII username, password and mailbox."
+            );
             ensure!(
                 (1..=MAX_MESSAGE_BYTES).contains(&account.max_message_bytes),
-                "Email intake account {id} needs maxMessageBytes between 1 and {MAX_MESSAGE_BYTES}.");
+                "Email intake account {id} needs maxMessageBytes between 1 and {MAX_MESSAGE_BYTES}."
+            );
             ensure!(
-                destinations.insert((
-                    account.app_id.as_str(),
-                    account.source_id.as_str(),
-                    account.mailbox_key()
-                )),
-                "Email intake account {id} repeats a mailbox binding to the same app and source.");
+                destinations.insert((account.app_id.as_str(), account.source_id.as_str(), account.mailbox_key())),
+                "Email intake account {id} repeats a mailbox binding to the same app and source."
+            );
         }
         ensure!(self.webhooks.len() <= 32, "email-intake.json allows at most 32 webhooks.");
         let mut ids = HashSet::new();
@@ -249,23 +260,26 @@ impl Config {
         for webhook in &mut self.webhooks {
             ensure!(
                 valid_component(&webhook.id) && ids.insert(webhook.id.as_str()),
-                "Email webhook IDs must be unique and use 1 to 64 ASCII letters, digits, '_' or '-'.");
+                "Email webhook IDs must be unique and use 1 to 64 ASCII letters, digits, '_' or '-'."
+            );
             let id = &webhook.id;
             ensure!(
                 crate::runtime::valid_app_id(&webhook.app_id)
                     && valid_component(&webhook.source_id)
                     && destinations.insert((&webhook.app_id, &webhook.source_id)),
-                "Email webhook {id} needs a unique appId and sourceId binding.");
+                "Email webhook {id} needs a unique appId and sourceId binding."
+            );
             if let Some(address) = &mut webhook.address {
                 address.make_ascii_lowercase();
                 ensure!(
-                    valid_address(address)
-                        && email_addresses.insert((&webhook.app_id, address.as_str())),
-                    "Email webhook {id} needs a unique recipient address within its app.");
+                    valid_address(address) && email_addresses.insert((&webhook.app_id, address.as_str())),
+                    "Email webhook {id} needs a unique recipient address within its app."
+                );
             }
             ensure!(
                 valid_token(&webhook.token) && tokens.insert(webhook.token.as_str()),
-                "Email webhook {id} needs a unique token of 64 lowercase hexadecimal characters.");
+                "Email webhook {id} needs a unique token of 64 lowercase hexadecimal characters."
+            );
             ensure!(
                 (1..=MAX_INGRESS_BYTES).contains(&webhook.max_message_bytes)
                     && (1..=30).contains(&webhook.messages_per_minute),
@@ -292,9 +306,7 @@ impl Account {
 }
 
 fn printable(value: &str, max_bytes: usize) -> bool {
-    !value.is_empty()
-        && value.len() <= max_bytes
-        && value.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+    !value.is_empty() && value.len() <= max_bytes && value.bytes().all(|byte| (b' '..=b'~').contains(&byte))
 }
 
 fn valid_host(value: &str) -> bool {
@@ -307,8 +319,6 @@ fn valid_host(value: &str) -> bool {
                 && label.len() <= 63
                 && !label.starts_with('-')
                 && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         })
 }

@@ -12,12 +12,12 @@ SLEEPER = "startup-idle-beta.localhost"
 
 def storage(root, endpoint):
     if not endpoint.startswith("http://127.0.0.1:"):
-        raise ValueError("use with-minio.py")
+        raise ValueError("use with-rustfs.py")
     env = dict(os.environ, **installation.setting(root))
     env.update(KONAE_DOMAIN="localhost", KONAE_PUBLIC_ORIGIN="http://app.localhost",
                KONAE_STORAGE_SECRET="synthetic durable startup fixture key",
                KONAE_SETUP_KEY=app.SETUP_KEY, KONAE_STORAGE_LEASE_SECONDS="15",
-               KONAE_STORAGE_S3_ENDPOINT=endpoint, RUST_MIN_STACK="16777216")
+               KONAE_STORAGE_S3_ENDPOINT=endpoint)
     for key in ("BUCKET", "ACCESS_KEY", "SECRET_KEY"):
         env["KONAE_STORAGE_S3_" + key] = os.environ["KONAE_TEST_S3_" + key]
     return env
@@ -57,7 +57,7 @@ def published(app_id, index, visibility="public"):
 
 
 def seed_apps(port, owner, apps, *, css=False, private_beta=False, unused=0, record_attempts=False, signup=None,
-              create=True):
+              create=True, extra_actions=None):
     for index, app_id in enumerate(apps):
         visibility = "private" if private_beta and index == 1 else "public"
         payload = published(app_id, index, visibility)
@@ -77,6 +77,10 @@ def seed_apps(port, owner, apps, *, css=False, private_beta=False, unused=0, rec
                 "SELECT idempotency_key, file_id, body, COUNT(*) AS attempts FROM entries "
                 "WHERE owner_id=?1 AND idempotency_key>?2 GROUP BY idempotency_key ORDER BY idempotency_key LIMIT 50")
             files["actions.json"] = json.dumps(document)
+        if extra_actions:
+            document = json.loads(payload["project"]["files"]["actions.json"])
+            document["actions"].update(extra_actions)
+            payload["project"]["files"]["actions.json"] = json.dumps(document)
         payload["initialSignupPolicy"] = signup or app.OPEN_SIGNUP if visibility == "public" else {
             "mode": "allowlist", "allowlist": [app.ACCOUNTS[1]]}
         if index == 0:

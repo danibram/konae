@@ -1,7 +1,4 @@
-use std::{
-    collections::HashMap,
-    path::Path,
-};
+use std::{collections::HashMap, path::Path};
 
 use anyhow::Result;
 use konae_backup::sqlite_files::wal_sidecars;
@@ -52,19 +49,35 @@ pub(crate) fn swap_database_with(
 ) -> std::io::Result<()> {
     std::fs::rename(live, replaced)?;
     for (from, to) in wal_sidecars(live).zip(wal_sidecars(replaced)) {
-        if from.exists() {
-            if let Err(error_value) = std::fs::rename(&from, to) {
-                let _ = restore_database(live, replaced);
-                return Err(error_value);
-            }
+        if from.exists()
+            && let Err(failure) = std::fs::rename(&from, to)
+        {
+            return Err(undone(failure, put_moved_files_back(live, replaced)));
         }
     }
     between_renames();
-    if let Err(error_value) = std::fs::rename(staged, live) {
-        let _ = restore_database(live, replaced);
-        return Err(error_value);
+    if let Err(failure) = std::fs::rename(staged, live) {
+        return Err(undone(failure, put_moved_files_back(live, replaced)));
     }
     Ok(())
+}
+
+fn put_moved_files_back(live: &Path, replaced: &Path) -> std::io::Result<()> {
+    for (from, to) in wal_sidecars(replaced).zip(wal_sidecars(live)) {
+        if from.is_file() {
+            std::fs::rename(from, to)?;
+        }
+    }
+    std::fs::rename(replaced, live)
+}
+
+fn undone(failure: std::io::Error, undo: std::io::Result<()>) -> std::io::Error {
+    match undo {
+        Ok(()) => failure,
+        Err(undo) => {
+            std::io::Error::new(failure.kind(), format!("{failure}. The live database could not be put back: {undo}"))
+        }
+    }
 }
 
 pub(super) fn restore_database(live: &Path, replaced: &Path) -> std::io::Result<()> {
@@ -76,4 +89,29 @@ pub(super) fn restore_database(live: &Path, replaced: &Path) -> std::io::Result<
         }
     }
     std::fs::rename(replaced, live)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_swap_that_cannot_move_the_wal_keeps_its_commits() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-swap-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root)?;
+        let (live, staged, replaced) =
+            (root.join("live.sqlite"), root.join("staged.sqlite"), root.join("replaced.sqlite"));
+        let writer = Connection::open(&live)?;
+        writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE notes(body TEXT); INSERT INTO notes VALUES('kept');")?;
+        std::fs::write(&staged, b"staged")?;
+        std::fs::create_dir(root.join("replaced.sqlite-wal"))?;
+        std::fs::write(root.join("replaced.sqlite-wal/occupied"), b"")?;
+        assert!(swap_database(&live, &staged, &replaced).is_err());
+        assert!(root.join("live.sqlite-wal").metadata()?.len() > 0);
+        let kept: String = Connection::open(&live)?.query_row("SELECT body FROM notes", [], |row| row.get(0))?;
+        assert_eq!(kept, "kept");
+        drop(writer);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
 }

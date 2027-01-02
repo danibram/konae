@@ -21,23 +21,28 @@ anyhow.workspace = true
 base64.workspace = true
 aws-credential-types.workspace = true
 aws-sdk-s3.workspace = true
+aws-smithy-runtime-api = { version = "1", features = ["client", "http-1x"] }
+aws-smithy-types = { version = "1", features = ["http-body-1-x"] }
 axum.workspace = true
 futures-util.workspace = true
 http-body-util = "0.1"
 hex.workspace = true
+hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "tls12"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "http1", "tokio"] }
 lettre.workspace = true
 libc.workspace = true
 memchr = "2"
 rusqlite.workspace = true
 reqwest.workspace = true
 ring.workspace = true
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
 oxc_allocator = "=0.67.0"
 oxc_parser = "=0.67.0"
 oxc_span = "=0.67.0"
 oxc_syntax = "=0.67.0"
 serde = { workspace = true, features = ["rc"] }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 smtp-proto = "0.2.5"
 subtle = "2"
@@ -49,8 +54,15 @@ thirtyftp = { path = "../vendor/thirtyftp" }
 tower.workspace = true
 uuid.workspace = true
 url.workspace = true
+html5ever = "0.40"
+cssparser = "0.38"
+percent-encoding = "2"
 wasmparser = "=0.245.1"
 webauthn-rs = { version = "0.6.3", features = ["conditional-ui", "danger-allow-state-serialisation"] }
 
 [dev-dependencies]
+hyper-util = { version = "0.1", features = ["http2", "server-auto", "service"] }
 wasm-encoder = "=0.245.1"
+
+[lints]
+workspace = true

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { setSecret } from "../../../scripts/konae";
 import { probe } from "../_kit";
 
 const here = import.meta.dir;
@@ -14,12 +15,12 @@ await probe("shop", 23020, async (kit) => {
   const pay = await kit.publish(path.join(here, "pay"), { projectId: "probe_pay", visibility: "public" });
   const payOrigin = `http://${pay.host}:${port}`;
   const payKey = await owner.call<{ key: string }>("api_keys_create", {
-    deploymentId: pay.deploymentId, name: "shop checkout", actions: ["sessions.create"], files: [],
+    projectId: pay.projectId, name: "shop checkout", actions: ["sessions.create"], files: [],
   });
 
   await owner.call("project_create", { projectId: "probe_shop", name: "probe_shop", slug: "probe-shop", manifest: { version: 1, visibility: "public" } });
-  await owner.call("secret_set", { projectId: "probe_shop", name: "pay_key", value: payKey.key, use: "call" });
-  await owner.call("secret_set", { projectId: "probe_shop", name: "payment_hook", value: paymentHook });
+  await setSecret(owner, "probe_shop", "pay_key", payKey.key, "call");
+  await setSecret(owner, "probe_shop", "payment_hook", paymentHook);
   const shopSource = (await readFile(path.join(here, "store/actions.json"), "utf8")).replaceAll("http://pay.localhost", payOrigin);
   const app = await kit.publish(path.join(here, "store"), {
     projectId: "probe_shop",
@@ -29,7 +30,7 @@ await probe("shop", 23020, async (kit) => {
   });
 
   await owner.call("database_execute", {
-    deploymentId: app.deploymentId,
+    projectId: app.projectId,
     operation: "sql",
     input: { sql: "INSERT INTO items (id, name, stock, hold_ms, price) VALUES (1, 'Print, signed', 3, 1500, 'price_print'), (2, 'Postcard', 100, 900000, 'price_card')" },
   });
@@ -38,10 +39,11 @@ await probe("shop", 23020, async (kit) => {
 
   const buyers = await Promise.all(Array.from({ length: 10 }, (_, index) => kit.signup(app.host, `buyer${index}@probe.example`)));
   const clients = buyers.map((cookie) => kit.runtime(app.host, cookie));
-  const outcomes = await Promise.all(clients.map((client) => client.call<any>("actions_invoke", { name: "orders.hold", input: { item: 1, qty: 1 } })
-    .then((result) => `held ${result.lastInsertId}`, (error: Error) => error.message)));
-  const held = outcomes.filter((outcome) => outcome.startsWith("held"));
-  const refused = outcomes.filter((outcome) => !outcome.startsWith("held"));
+  const outcomes = await Promise.all(clients.map(client =>
+    client.call<{ lastInsertId: number }>("actions_invoke", { name: "orders.hold", input: { item: 1, qty: 1 } })
+      .then(({ lastInsertId }) => ({ client, orderId: lastInsertId }), (error: Error) => error.message)));
+  const held = outcomes.filter(outcome => typeof outcome !== "string");
+  const refused = outcomes.filter(outcome => typeof outcome === "string");
   assert.equal(held.length, 3);
   assert.deepEqual([...new Set(refused)], ["Not enough left, or the quantity is not 1 to 5."]);
   assert.deepEqual(await available(), [0, 100]);
@@ -57,18 +59,18 @@ await probe("shop", 23020, async (kit) => {
     assert.fail(`Timed out waiting for ${what}.`);
   };
 
-  const [first, second, third] = held.map((outcome) => Number(outcome.split(" ")[1]));
-  const checkout = await clients[0].call<{ callId: string; queued: boolean }>("actions_invoke", {
+  const [{ client: buyer, orderId: first }, { orderId: second }, { orderId: third }] = held;
+  const checkout = await buyer.call<{ callId: string; queued: boolean }>("actions_invoke", {
     name: "orders.checkout",
     input: { orderId: first, idempotency: `order-${first}` },
   });
   assert.equal(checkout.queued, true);
-  const mine = async () => clients[0].call<any[]>("actions_invoke", { name: "orders.mine", input: {} });
+  const mine = async () => buyer.call<any[]>("actions_invoke", { name: "orders.mine", input: {} });
   const withSession = await until(mine, (rows) => rows.some((row) => row.id === first && row.session_id != null), "the checkout session")
-    .catch(async (error) => { throw Error(`${error.message} The outbox holds ${JSON.stringify(await owner.call("calls_read", { deploymentId: app.deploymentId }))}`); });
+    .catch(async (error) => { throw Error(`${error.message} The outbox holds ${JSON.stringify(await owner.call("calls_read", { projectId: app.projectId }))}`); });
   const sessionId = withSession.find((row) => row.id === first).session_id;
   assert.equal(typeof sessionId, "number");
-  const outbox = await owner.call<{ calls: { action: string; state: string; status: number | null; then: { state: string } | null }[] }>("calls_read", { deploymentId: app.deploymentId });
+  const outbox = await owner.call<{ calls: { action: string; state: string; status: number | null; then: { state: string } | null }[] }>("calls_read", { projectId: app.projectId });
   assert.deepEqual(outbox.calls.map((call) => [call.action, call.state, call.status, call.then?.state]), [["orders.checkout", "delivered", 200, "done"]]);
   kit.pass("Checkout Session via a call", `orders.checkout queues a POST to ${payOrigin}/v1/checkout/sessions with nested line_items, Idempotency-Key order-${first}, and the pay key. The then mutation stores session_id ${sessionId} on order ${first}.`);
 
@@ -93,7 +95,7 @@ await probe("shop", 23020, async (kit) => {
   assert.deepEqual([paidRow.status, paidRow.payment_id], ["paid", "cs_evt_1"]);
   kit.pass("Payment provider webhook", `A checkout.session.completed signed Stripe's way marks order ${first} paid with payment_id cs_evt_1. A second payment answers ${again.status} ${JSON.stringify(again.body)}.`);
 
-  await Bun.sleep(1700);
+  await until(available, quantities => quantities[0] === 2, "both unpaid holds to expire");
   assert.deepEqual(await available(), [2, 100]);
   const lapsed = await answer(await post(paid("evt_3", second)));
   assert.equal(lapsed.status, 403);
@@ -103,8 +105,8 @@ await probe("shop", 23020, async (kit) => {
   assert.deepEqual(await available(), [0, 100]);
   const thirdGone = await answer(await post(paid("evt_4", third)));
   assert.equal(thirdGone.status, 403);
-  const rows = await owner.call<any>("database_execute", { deploymentId: app.deploymentId, operation: "sql", input: { sql: "SELECT status, count(*) AS n FROM orders GROUP BY status ORDER BY status" } });
-  kit.pass("Holds that lapse", `The paid hold stays sold. 1.7 s later the two unpaid holds no longer count, items.list shows 2 left, confirming a lapsed hold answers ${lapsed.status} "${lapsed.body.error}", and another buyer holds the 2. The lapsed rows stay in the table as 'held' (${JSON.stringify(rows.rows ?? rows)}) because no job runs to clear them.`);
+  const rows = await owner.call<any>("database_execute", { projectId: app.projectId, operation: "sql", input: { sql: "SELECT status, count(*) AS n FROM orders GROUP BY status ORDER BY status" } });
+  kit.pass("Holds that lapse", `The paid hold stays sold. Once their time runs out the two unpaid holds no longer count, items.list shows 2 left, confirming a lapsed hold answers ${lapsed.status} "${lapsed.body.error}", and another buyer holds the 2. The lapsed rows stay in the table as 'held' (${JSON.stringify(rows.rows ?? rows)}) because no job runs to clear them.`);
 
   const page = await kit.appFetch(app.host)(`${url}/`);
   const policy = page.headers.get("content-security-policy") ?? "";

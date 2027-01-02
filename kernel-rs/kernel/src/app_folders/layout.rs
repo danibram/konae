@@ -4,7 +4,8 @@ pub const SETTINGS_FILE: &str = "konae.json";
 const APP_DATABASE: &str = "database.sqlite";
 const IDENTITY_DATABASE: &str = "identity.sqlite";
 pub const SECRETS_DATABASE: &str = "secrets.sqlite";
-pub(crate) const DEPLOYMENT_DATABASES: [&str; 4] = [APP_DATABASE, IDENTITY_DATABASE, crate::usage::USAGE_DATABASE, SECRETS_DATABASE];
+pub(crate) const DEPLOYMENT_DATABASES: [&str; 4] =
+    [APP_DATABASE, IDENTITY_DATABASE, crate::usage::USAGE_DATABASE, SECRETS_DATABASE];
 
 pub fn apps(root: &Path) -> PathBuf {
     root.join("apps")
@@ -25,6 +26,7 @@ paths_under!(folder {
     settings: SETTINGS_FILE,
     sources: "app",
     dist: "dist",
+    assets: "assets",
     data: "data",
     private: ".konae",
     server: "server",
@@ -38,8 +40,4 @@ paths_under!(data {
     secrets: SECRETS_DATABASE,
 });
 
-paths_under!(private {
-    record: "deployment.json",
-    backups: "backups",
-    function_traces: "function-traces.jsonl",
-});
+paths_under!(private { record: "deployment.json", backups: "backups", function_traces: "function-traces.jsonl" });

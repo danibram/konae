@@ -182,7 +182,7 @@ export function DatabaseStudio({ host, onEditSchema, onExportDatabase, target = 
           { id: "backups", label: "Backups", icon: <History size={14} /> },
         ]} />
         {!onTargetChange && <span className="db-note" title="The preview uses test rows stored in this browser."><Database size={13} />Test rows in this browser</span>}
-        {onTargetChange && <Segmented label="Which rows" value={target}
+        {onTargetChange && <Segmented label="Which rows" value={target} disabled={busy}
           onChange={next => { if (next !== target) navigate(() => onTargetChange(next)); }}
           options={[{ value: "deployed", label: "Live app" }, { value: "local", label: "Test rows in this browser" }]} />}
       </header>

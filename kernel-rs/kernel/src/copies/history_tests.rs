@@ -12,13 +12,20 @@ impl Scratch {
     }
 }
 impl Drop for Scratch {
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 fn record(dir: &Path, id: &str, holds: &[&str], key: &str, size: u64) {
     fs::create_dir_all(dir).unwrap();
-    fs::write(dir.join(format!("{id}.json")), json!({
-        "id":id, "key":key, "holds":holds, "sizeBytes":size, "createdAt":1, "label":"Private owner label" }).to_string()).unwrap();
+    fs::write(
+        dir.join(format!("{id}.json")),
+        json!({
+        "id":id, "key":key, "holds":holds, "sizeBytes":size, "createdAt":1, "label":"Private owner label" })
+        .to_string(),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -60,7 +67,11 @@ fn history_reads_a_flat_record_without_holds_and_checks_both_parts_of_an_import(
     let tmp = Scratch::new();
     let dir = tmp.0.join("backups");
     fs::create_dir(&dir).unwrap();
-    fs::write(dir.join("legacy.json"), br#"{"id":"legacy","key":"legacy.sqlite","sizeBytes":5,"label":"Saved","createdAt":1}"#).unwrap();
+    fs::write(
+        dir.join("legacy.json"),
+        br#"{"id":"legacy","key":"legacy.sqlite","sizeBytes":5,"label":"Saved","createdAt":1}"#,
+    )
+    .unwrap();
     fs::write(dir.join("legacy.sqlite"), b"saved").unwrap();
     assert!(checked_record(&dir, "legacy").unwrap().holds.is_empty());
     fs::remove_file(dir.join("legacy.sqlite")).unwrap();
@@ -128,7 +139,10 @@ async fn history_reports_three_missing_payloads_and_writes_a_separate_recovery_p
     let dir = layout::backups(&historical, app);
     let data = layout::data(&historical, app);
     fs::create_dir_all(&data).unwrap();
-    Connection::open(data.join("database.sqlite")).unwrap().execute_batch("CREATE TABLE notes(body); INSERT INTO notes VALUES ('current')").unwrap();
+    Connection::open(data.join("database.sqlite"))
+        .unwrap()
+        .execute_batch("CREATE TABLE notes(body); INSERT INTO notes VALUES ('current')")
+        .unwrap();
 
     for id in ["first", "second", "third"] {
         let folder = preserved.join(id);
@@ -140,7 +154,14 @@ async fn history_reports_three_missing_payloads_and_writes_a_separate_recovery_p
         let size = list_files(&folder).unwrap().iter().map(|f| f.size).sum();
         record(&dir, id, &["data"], id, size);
     }
-    let manifest = Manifest { version: 1, copy_id: old.clone(), created_at: now_ms(), files: list_files(&historical).unwrap(), encryption: None, mac: None };
+    let manifest = Manifest {
+        version: 1,
+        copy_id: old.clone(),
+        created_at: now_ms(),
+        files: list_files(&historical).unwrap(),
+        encryption: None,
+        mac: None,
+    };
     fs::write(historical.join(MANIFEST), serde_json::to_vec(&manifest).unwrap()).unwrap();
     send_to_directory(&historical, &repo, &old, &manifest, &HashMap::new(), &Installation::for_test()).unwrap();
     let original_hash = checksum_file(&repo.join(&old).join(MANIFEST)).unwrap();
@@ -167,7 +188,7 @@ async fn history_reports_three_missing_payloads_and_writes_a_separate_recovery_p
     let target = Target::Directory(repo.clone());
     let refusal = run_copy(&state, std::slice::from_ref(&target)).await.unwrap_err().to_string();
     assert!(refusal.contains("Backup") && refusal.contains("(data)"), "{refusal}");
-    assert_eq!(source.complete_copies().await.unwrap(), [old.clone()]);
+    assert_eq!(source.complete_copies().await.unwrap(), std::slice::from_ref(&old));
     let dir = layout::backups(&restored, app);
     for id in ["first", "second", "third"] {
         copy_tree(&preserved.join(id), &dir.join(id)).unwrap();
@@ -185,6 +206,7 @@ async fn history_reports_three_missing_payloads_and_writes_a_separate_recovery_p
     fs::write(copied.join("second/files.tar"), "damaged").unwrap();
     let (damaged, ok) = audit(&source, &new, None).await.unwrap();
     assert!(!ok);
-    let states: Vec<_> = damaged["internalBackups"].as_array().unwrap().iter().map(|r| r["status"].as_str().unwrap()).collect();
+    let states: Vec<_> =
+        damaged["internalBackups"].as_array().unwrap().iter().map(|r| r["status"].as_str().unwrap()).collect();
     assert_eq!(states, ["missing", "unchecked", "recovered"]);
 }

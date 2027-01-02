@@ -28,19 +28,15 @@ pub(crate) fn encode_file(bytes: Vec<u8>, binary: bool) -> (String, bool) {
             Err(error) => error.into_bytes(),
         }
     };
-    (
-        base64::engine::general_purpose::STANDARD.encode(bytes),
-        true,
-    )
+    (base64::engine::general_purpose::STANDARD.encode(bytes), true)
 }
 
-pub fn decode(
-    files: &HashMap<String, String>,
-    encodings: &HashMap<String, String>,
-) -> Result<Files, String> {
+pub fn decode(files: &HashMap<String, String>, encodings: &HashMap<String, String>) -> Result<Files, String> {
     decode_files(files, encodings).map_err(|error| match error {
         EncodingError::Missing(path) => format!("The sources name an encoding for app/{path}, which they do not hold."),
-        EncodingError::Unsupported(path, encoding) => format!("The sources encode app/{path} as {encoding}. The only encoding is base64."),
+        EncodingError::Unsupported(path, encoding) => {
+            format!("The sources encode app/{path} as {encoding}. The only encoding is base64.")
+        }
         EncodingError::Base64(path) => format!("app/{path} is marked base64 but is not valid base64."),
     })
 }
@@ -63,12 +59,17 @@ pub(crate) fn decode_files<'a, Output: FromIterator<(String, Vec<u8>)>>(
             return Err(EncodingError::Unsupported(path, encoding));
         }
     }
-    files.iter().map(|(path, contents)| {
-        let bytes = if encodings.contains_key(path) {
-            base64::engine::general_purpose::STANDARD
-.decode(contents).map_err(|_| EncodingError::Base64(path))? } else { contents.as_bytes().to_vec() };
-        Ok((path.clone(), bytes))
-    }).collect()
+    files
+        .iter()
+        .map(|(path, contents)| {
+            let bytes = if encodings.contains_key(path) {
+                base64::engine::general_purpose::STANDARD.decode(contents).map_err(|_| EncodingError::Base64(path))?
+            } else {
+                contents.as_bytes().to_vec()
+            };
+            Ok((path.clone(), bytes))
+        })
+        .collect()
 }
 
 pub fn decode_document(source: &Value) -> Result<Files> {

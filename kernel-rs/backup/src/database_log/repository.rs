@@ -1,17 +1,23 @@
 mod cache;
+mod conditions;
 mod head_trace;
+mod inline;
 mod sweep;
-use head_trace::HeadTrace;
-pub use cache::ClosedImage;
-pub use sweep::{Roots, StillOwner, Swept};
-use crate::hex_lower;
 use super::CopyObjects;
 use super::wal::{MAX_SEGMENT_BYTES, Segment};
 use crate::CopyKey;
+use crate::hex_lower;
 use anyhow::{Context, Result, bail, ensure};
 use aws_sdk_s3::Client;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use futures_util::future::{join_all, try_join_all};
+pub use cache::ClosedImage;
+use futures_util::{
+    FutureExt, StreamExt, TryStreamExt,
+    future::{join_all, try_join_all},
+    stream::{self, FuturesUnordered},
+};
+use head_trace::HeadTrace;
+use inline::{EmbeddedHead, INLINE_FORMAT, InlineWal, PlannedHead};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -21,6 +27,7 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+pub use sweep::{Roots, StillOwner, Swept, spare_from_sweep};
 use uuid::Uuid;
 
 const FORMAT: u32 = 1;
@@ -30,7 +37,7 @@ const SNAPSHOT_READS: usize = 8;
 const SEGMENT_READS: usize = 16;
 const BLOCK_CHECKS: usize = 32;
 const MAX_READ_AHEAD_BYTES: u64 = 128 * 1024 * 1024;
-const HEAD_BYTES: usize = 16 * 1024;
+const HEAD_BYTES: usize = 40 * 1024;
 const MANIFEST_BYTES: usize = 8 * 1024 * 1024;
 const SEGMENT_METADATA_BYTES: usize = 4096;
 const SEGMENT_OBJECT_BYTES: usize = 4 + SEGMENT_METADATA_BYTES + MAX_SEGMENT_BYTES;
@@ -40,6 +47,7 @@ const ENVELOPE_BYTES: usize = 29;
 const SOURCE_OBJECT_BYTES: usize = 64 * 1024 * 1024;
 const APP_CUT_BYTES: usize = 8 * 1024 * 1024;
 const APP_BLOCK_BYTES: usize = 4 * 1024 * 1024;
+const OBJECT_WRITES: usize = 8;
 const APP_DATA: &str = "app-data/";
 /// Beside the database's folder, where the app serves its uploads.
 const UPLOADS: &str = "files/";
@@ -82,8 +90,9 @@ fn names_app_block(key: &str, sha256: &str) -> bool {
     hex_lower(sha256, 64)
         && match UploadBlock::parse(key) {
             Some(block) => block.sha256 == sha256,
-            None => key.strip_prefix(APP_DATA).and_then(|name| name.strip_prefix(sha256))
-                .is_some_and(|suffix| suffix.is_empty() || suffix.strip_prefix('-').is_some_and(|id| hex_lower(id, 32))),
+            None => key.strip_prefix(APP_DATA).and_then(|name| name.strip_prefix(sha256)).is_some_and(|suffix| {
+                suffix.is_empty() || suffix.strip_prefix('-').is_some_and(|id| hex_lower(id, 32))
+            }),
         }
 }
 
@@ -169,9 +178,13 @@ pub struct ConfirmedHead {
 impl ConfirmedHead {
     pub fn same_generation_and_contents(&self, other: &Self) -> bool {
         let (a, b) = (&self.head, &other.head);
-        self.scope == other.scope && a.epoch == b.epoch && a.owner == b.owner
-            && a.sequence == b.sequence && a.snapshot == b.snapshot
-            && a.tail == b.tail && a.app_cut == b.app_cut
+        self.scope == other.scope
+            && a.epoch == b.epoch
+            && a.owner == b.owner
+            && a.sequence == b.sequence
+            && a.snapshot == b.snapshot
+            && a.tail == b.tail
+            && a.app_cut == b.app_cut
     }
 }
 
@@ -371,23 +384,24 @@ impl AppCutPackage {
                     && !file.path.contains('\0')
                     && paths.insert(file.path.as_str())
                     && hex_lower(&file.sha256, 64),
-                "App-cut manifest has an invalid or duplicate path.");
+                "App-cut manifest has an invalid or duplicate path."
+            );
             ensure!(
                 file.size.div_ceil(APP_BLOCK_BYTES as u64) == file.blocks.len() as u64,
                 "App-cut file {} has the wrong block count.",
-                file.path);
+                file.path
+            );
             let mut block_bytes = 0u64;
             for (index, block) in file.blocks.iter().enumerate() {
                 ensure!(
                     names_app_block(&block.key, &block.sha256)
                         && block.size > 0
                         && block.size as usize <= APP_BLOCK_BYTES
-                        && (index + 1 == file.blocks.len()
-                            || block.size as usize == APP_BLOCK_BYTES),
+                        && (index + 1 == file.blocks.len() || block.size as usize == APP_BLOCK_BYTES),
                     "App-cut file {} has an invalid block reference.",
-                    file.path);
-                block_bytes = block_bytes
-                    .checked_add(u64::from(block.size)).context("App-cut file size overflow.")?;
+                    file.path
+                );
+                block_bytes = block_bytes.checked_add(u64::from(block.size)).context("App-cut file size overflow.")?;
             }
             ensure!(block_bytes == file.size, "App-cut block sizes differ from the size of {}.", file.path);
             package_bytes = package_bytes.checked_add(file.size).context("App-cut size overflow.")?;
@@ -469,9 +483,7 @@ impl AppCutReuse {
 
 impl AppCutRef {
     fn valid_object_reference(&self) -> bool {
-        self.key.starts_with("app-cuts/")
-            && hex_lower(&self.sha256, 64)
-            && hex_lower(&self.permissions_sha256, 64)
+        self.key.starts_with("app-cuts/") && hex_lower(&self.sha256, 64) && hex_lower(&self.permissions_sha256, 64)
     }
 
     fn matches_metadata(&self, metadata: &serde_json::Value) -> bool {
@@ -518,8 +530,20 @@ struct Head {
     segments: u32,
     snapshot: Snapshot,
     tail: Option<SegmentRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inline: Option<InlineWal>,
     #[serde(default)]
     app_cut: Option<AppCutRef>,
+}
+
+impl Head {
+    fn next_epoch(&self) -> Result<u64> {
+        self.epoch.checked_add(1).context("Durable database epoch exhausted.")
+    }
+
+    fn sequence_after(&self, segment: &Segment) -> Result<u64> {
+        self.sequence.checked_add(u64::from(segment.commit_count())).context("Durable sequence exhausted.")
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -535,9 +559,24 @@ struct SegmentMetadata {
     prev: Option<SegmentRef>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
 struct VersionedHead {
     head: Head,
     etag: String,
+}
+
+pub(super) struct InstallationCheck {
+    repository: Repository,
+    confirmed: VersionedHead,
+    window: Duration,
+}
+
+impl InstallationCheck {
+    pub(super) async fn verify(&self) -> Result<Option<tokio::time::Instant>> {
+        let started = tokio::time::Instant::now();
+        let observed = self.repository.read_head().await?;
+        Ok((observed.as_ref() == Some(&self.confirmed)).then_some(started + self.window))
+    }
 }
 
 #[derive(Debug)]
@@ -579,18 +618,10 @@ struct PendingHead {
 enum LeaseState {
     ReadOnly,
     HistoricalReadOnly,
-    Held {
-        deadline: tokio::time::Instant,
-        pending: Option<PendingHead>,
-    },
-    Expired {
-        pending: Option<PendingHead>,
-    },
+    Held { deadline: tokio::time::Instant, pending: Option<PendingHead> },
+    Expired { pending: Option<PendingHead> },
     Fenced,
-    Publishing {
-        proposed: Arc<Head>,
-        seal: Option<PendingHead>,
-    },
+    Publishing { proposed: Arc<Head>, seal: Option<PendingHead> },
     Faulted,
 }
 
@@ -631,12 +662,13 @@ impl Lease {
             .map_or(Duration::ZERO, |deadline| deadline.saturating_duration_since(tokio::time::Instant::now()))
     }
 
-    pub(super) fn snapshot_sequence(&self) -> u64 {
-        self.version.head.snapshot.at
-    }
-
-    pub(super) fn snapshot_sha256(&self) -> &str {
-        &self.version.head.snapshot.manifest.sha256
+    pub(super) fn read_revision(&self) -> super::ReadRevision {
+        let head = &self.version.head;
+        super::ReadRevision {
+            sequence: head.sequence,
+            snapshot_sha256: head.snapshot.manifest.sha256.clone(),
+            tail_sha256: head.tail.as_ref().map(|tail| tail.object.sha256.clone()),
+        }
     }
 
     pub fn bytes_since_snapshot(&self) -> u64 {
@@ -669,14 +701,22 @@ impl Lease {
     fn pending(&self) -> Option<PendingHead> {
         match &self.state {
             LeaseState::Held { pending, .. } | LeaseState::Expired { pending } => pending.clone(),
-            LeaseState::ReadOnly | LeaseState::HistoricalReadOnly | LeaseState::Fenced | LeaseState::Publishing { .. } | LeaseState::Faulted => None,
+            LeaseState::ReadOnly
+            | LeaseState::HistoricalReadOnly
+            | LeaseState::Fenced
+            | LeaseState::Publishing { .. }
+            | LeaseState::Faulted => None,
         }
     }
 
     fn set_pending(&mut self, next: Option<PendingHead>) {
         match &mut self.state {
             LeaseState::Held { pending, .. } | LeaseState::Expired { pending } => *pending = next,
-            LeaseState::ReadOnly | LeaseState::HistoricalReadOnly | LeaseState::Fenced | LeaseState::Publishing { .. } | LeaseState::Faulted => {}
+            LeaseState::ReadOnly
+            | LeaseState::HistoricalReadOnly
+            | LeaseState::Fenced
+            | LeaseState::Publishing { .. }
+            | LeaseState::Faulted => {}
         }
     }
 
@@ -691,17 +731,12 @@ impl Lease {
 
     fn hold(&mut self, version: VersionedHead, deadline: tokio::time::Instant) {
         self.version = version;
-        self.state = LeaseState::Held {
-            deadline,
-            pending: None,
-        };
+        self.state = LeaseState::Held { deadline, pending: None };
     }
 
     pub(super) fn expire(&mut self) {
         if let LeaseState::Held { pending, .. } = &mut self.state {
-            self.state = LeaseState::Expired {
-                pending: pending.take(),
-            };
+            self.state = LeaseState::Expired { pending: pending.take() };
         }
     }
 
@@ -786,8 +821,8 @@ impl Recovery {
             bail!("This recovery does not need app-cut materialization.");
         };
         let reference = self.lease.app_cut_ref().context("Durable database head has no app cut.")?;
-        let package: AppCutPackage = serde_json::from_slice(manifest)
-            .context("App-cut manifest has an unsupported shape.")?;
+        let package: AppCutPackage =
+            serde_json::from_slice(manifest).context("App-cut manifest has an unsupported shape.")?;
         ensure!(package.version == 1, "App-cut manifest version is not supported.");
         ensure!(package.metadata.is_object(), "App-cut metadata must be a JSON object.");
         ensure!(reference.matches_metadata(&package.metadata), "App-cut metadata differs from its head reference.");
@@ -797,11 +832,14 @@ impl Recovery {
     /// The current head authenticates the folder inventory independently of the SQLite cache.
     /// The caller validates its actual contents before the final head check.
     pub fn reuse_app_cut(
-        &mut self, validate: impl FnOnce(&AppCutPackage, &Path) -> bool,
+        &mut self,
+        validate: impl FnOnce(&AppCutPackage, &Path) -> bool,
     ) -> Result<Option<AppCutPackage>> {
         let package = self.checked_manifest()?;
         package.validate_inventory(u64::MAX)?;
-        if !validate(&package, &self.destination) { return Ok(None); }
+        if !validate(&package, &self.destination) {
+            return Ok(None);
+        }
         self.cut_materialized()?;
         Ok(Some(package))
     }
@@ -821,21 +859,25 @@ impl Recovery {
     /// Check the entire manifest. The caller validates externally stored files
     /// against that manifest before marking the cut ready.
     pub async fn materialize_app_cut_where(
-        &mut self, destination: &Path, include: impl Fn(&str) -> bool + Sync,
+        &mut self,
+        destination: &Path,
+        include: impl Fn(&str) -> bool + Sync,
     ) -> Result<AppCutPackage> {
         self.materialize_app_cut_using(destination, |path| {
             if include(path) { AppCutSource::Blocks } else { AppCutSource::Omit }
-        }).await
+        })
+        .await
     }
 
     /// Candidate bytes replace block reads only when the authenticated file digest matches.
     pub async fn materialize_app_cut_using<'a>(
-        &mut self, destination: &Path, source: impl Fn(&str) -> AppCutSource<'a> + Sync,
+        &mut self,
+        destination: &Path,
+        source: impl Fn(&str) -> AppCutSource<'a> + Sync,
     ) -> Result<AppCutPackage> {
         let package = self.checked_manifest()?;
-        let package = self.repository.materialize_package(
-            package, destination, Some(&mut self.lease), u64::MAX, &source,
-        ).await?;
+        let package =
+            self.repository.materialize_package(package, destination, Some(&mut self.lease), u64::MAX, &source).await?;
         self.cut_materialized()?;
         Ok(package)
     }
@@ -856,7 +898,8 @@ impl Recovery {
     pub(super) fn into_parts(self) -> Result<(Repository, Lease, PathBuf)> {
         ensure!(
             matches!(self.readiness, CutReadiness::Standalone | CutReadiness::Ready(_)),
-            "The recovered app cut must be validated before it can open.");
+            "The recovered app cut must be validated before it can open."
+        );
         Ok((self.repository, self.lease, self.destination))
     }
 }
@@ -893,6 +936,13 @@ struct SavedEnvelope {
     path: PathBuf,
 }
 
+struct SealedPut {
+    request: aws_sdk_s3::operation::put_object::builders::PutObjectFluentBuilder,
+    plaintext_sha256: String,
+}
+
+type Envelope = (String, Vec<u8>, Vec<u8>);
+
 impl Repository {
     pub fn new(
         client: Client,
@@ -904,8 +954,9 @@ impl Repository {
         ensure!(
             !database_id.is_empty()
                 && database_id.len() <= 128
-                && database_id
-.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')), "Invalid durable database ID.");
+                && database_id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
+            "Invalid durable database ID."
+        );
         Self::open(client, bucket, format!("{V1_SCOPE}{database_id}"), BucketLayout::V1, key, duration)
     }
 
@@ -917,19 +968,23 @@ impl Repository {
         key: Arc<CopyKey>,
         duration: Duration,
     ) -> Result<Self> {
-        ensure!(
-            crate::safe_relative_path(folder) && !folder.starts_with(V1_SCOPE),
-            "Invalid durable database folder.");
+        ensure!(crate::safe_relative_path(folder) && !folder.starts_with(V1_SCOPE), "Invalid durable database folder.");
         Self::open(client, bucket, folder.to_owned(), BucketLayout::V2, key, duration)
     }
 
     fn open(
-        client: Client, bucket: String, scope: String, layout: BucketLayout, key: Arc<CopyKey>, duration: Duration,
+        client: Client,
+        bucket: String,
+        scope: String,
+        layout: BucketLayout,
+        key: Arc<CopyKey>,
+        duration: Duration,
     ) -> Result<Self> {
         ensure!(!bucket.is_empty(), "A durable database needs an S3 bucket.");
         ensure!(
             (Duration::from_millis(250)..=Duration::from_secs(300)).contains(&duration),
-            "Durable database lease must be between 250 ms and five minutes.");
+            "Durable database lease must be between 250 ms and five minutes."
+        );
         Ok(Self {
             client,
             bucket,
@@ -963,13 +1018,16 @@ impl Repository {
     /// Reads a history that a copy saved, from the envelopes of that copy. The
     /// bucket is neither read nor written.
     pub fn for_saved_history(
-        mut self, history: &ConfirmedHistory, mut envelopes: HashMap<String, PathBuf>,
+        mut self,
+        history: &ConfirmedHistory,
+        mut envelopes: HashMap<String, PathBuf>,
     ) -> Result<Self> {
         let mut saved = HashMap::new();
         for object in history.objects() {
             ensure!(
                 object.encryption_scope == history.snapshot.descriptor.encryption_scope,
-                "Saved history mixes encryption scopes.");
+                "Saved history mixes encryption scopes."
+            );
             if let Some(path) = envelopes.remove(&object.key) {
                 saved.insert(object.key.clone(), SavedEnvelope { etag: object.etag.clone(), path });
             }
@@ -1015,11 +1073,7 @@ impl Repository {
         self.create_inner(image, None).await
     }
 
-    pub async fn create_with_app_cut(
-        &self,
-        image: &Path,
-        app_cut: PreparedAppCut,
-    ) -> Result<Lease> {
+    pub async fn create_with_app_cut(&self, image: &Path, app_cut: PreparedAppCut) -> Result<Lease> {
         self.create_inner(image, Some(app_cut)).await
     }
 
@@ -1037,8 +1091,7 @@ impl Repository {
         if earlier.as_ref().is_some_and(|earlier| earlier.head.until_ms > now) {
             return Err(LeaseHeld.into());
         }
-        let epoch = earlier.as_ref().map_or(0, |earlier| earlier.head.epoch)
-            .checked_add(1).context("Durable database epoch exhausted.")?;
+        let epoch = earlier.as_ref().map_or(Ok(1), |earlier| earlier.head.next_epoch())?;
         let snapshot = self.put_snapshot(image, 0, None).await?;
         self.claim_head(
             Head {
@@ -1053,6 +1106,7 @@ impl Repository {
                 segments: 0,
                 snapshot,
                 tail: None,
+                inline: None,
                 app_cut: app_cut.map(|cut| cut.reference(0)),
             },
             earlier.as_ref().map(|earlier| earlier.etag.as_str()),
@@ -1067,15 +1121,7 @@ impl Repository {
         published_revision: u64,
         permissions_sha256: &str,
     ) -> Result<PreparedAppCut> {
-        self.prepare_app_cut_reusing(
-            staging,
-            metadata,
-            published_revision,
-            permissions_sha256,
-            None,
-            Vec::new(),
-        )
-        .await
+        self.prepare_app_cut_reusing(staging, metadata, published_revision, permissions_sha256, None, Vec::new()).await
     }
 
     pub async fn prepare_operation_payload(
@@ -1096,25 +1142,24 @@ impl Repository {
             serde_json::from_slice(&bytes).context("App-cut manifest has an unsupported shape.")?;
         ensure!(
             package.version == 1 && reference.matches_metadata(&package.metadata),
-            "App-cut manifest differs from its head reference.");
+            "App-cut manifest differs from its head reference."
+        );
         let mut files = BTreeMap::new();
         let mut blocks = HashMap::new();
         for file in package.files {
             for block in &file.blocks {
-                ensure!(names_app_block(&block.key, &block.sha256),
-                    "App-cut file {} has an invalid block reference.", file.path);
+                ensure!(
+                    names_app_block(&block.key, &block.sha256),
+                    "App-cut file {} has an invalid block reference.",
+                    file.path
+                );
                 if block.key.starts_with(APP_DATA) {
                     blocks.insert(block.sha256.clone(), block.key.clone());
                 }
             }
             ensure!(files.insert(file.path.clone(), file).is_none(), "Duplicate app-cut path.");
         }
-        Ok(AppCutReuse {
-            scope: self.scope.clone(),
-            files,
-            blocks,
-            metadata: package.metadata,
-        })
+        Ok(AppCutReuse { scope: self.scope.clone(), files, blocks, metadata: package.metadata })
     }
 
     pub async fn prepare_app_cut_reusing(
@@ -1130,7 +1175,8 @@ impl Repository {
         ensure!(hex_lower(permissions_sha256, 64), "App-cut permissions need a lowercase SHA-256.");
         ensure!(
             matches_cut_metadata(&metadata, published_revision, permissions_sha256),
-            "App-cut metadata differs from its head reference.");
+            "App-cut metadata differs from its head reference."
+        );
         let mut files = BTreeMap::new();
         let mut stored = reuse.as_ref().map(|(previous, _)| previous.blocks.clone()).unwrap_or_default();
         if let Some((previous, paths)) = &reuse {
@@ -1141,14 +1187,19 @@ impl Repository {
             }
         }
         for file in uploads {
-            ensure!(self.uploads_folder().is_some() && file.is_in_place(), "App-cut upload {} is not in place.", file.path);
+            ensure!(
+                self.uploads_folder().is_some() && file.is_in_place(),
+                "App-cut upload {} is not in place.",
+                file.path
+            );
             ensure!(files.insert(file.path.clone(), file).is_none(), "Duplicate app-cut path.");
         }
+        let mut writes = FuturesUnordered::new();
         for (relative, path) in app_files(staging)? {
             ensure!(
-                relative != "data/database.sqlite"
-                    && crate::sqlite_files::sidecar_base(&relative).is_none(),
-                "The app cut stores business SQLite through the durable WAL head.");
+                relative != "data/database.sqlite" && crate::sqlite_files::sidecar_base(&relative).is_none(),
+                "The app cut stores business SQLite through the durable WAL head."
+            );
             let mut input = std::fs::File::open(path)?;
             let mut content_hash = Sha256::new();
             let mut size = 0u64;
@@ -1162,35 +1213,28 @@ impl Repository {
                     Some(key) => key.clone(),
                     None => {
                         let key = self.layout.app_data_key(&sha256);
-                        self.put_app_data(&key, &sha256, bytes).await?;
+                        if writes.len() == OBJECT_WRITES {
+                            writes.try_next().await?;
+                        }
+                        writes.push(self.put_app_data(key.clone(), bytes));
                         stored.insert(sha256.clone(), key.clone());
                         key
                     }
                 };
-                blocks.push(AppCutBlock {
-                    key,
-                    size: block_size,
-                    sha256,
-                });
+                blocks.push(AppCutBlock { key, size: block_size, sha256 });
             }
-            let file = AppCutFile {
-                path: relative.clone(),
-                size,
-                sha256: hex::encode(content_hash.finalize()),
-                blocks,
-            };
+            let file =
+                AppCutFile { path: relative.clone(), size, sha256: hex::encode(content_hash.finalize()), blocks };
             ensure!(files.insert(relative, file).is_none(), "Duplicate app-cut path.");
         }
-        let package = AppCutPackage {
-            version: 1,
-            metadata,
-            files: files.into_values().collect(),
-        };
+        writes.try_collect::<()>().await?;
+        let package = AppCutPackage { version: 1, metadata, files: files.into_values().collect() };
         let manifest = serde_json::to_vec(&package)?;
         ensure!(
             !manifest.is_empty() && manifest.len() <= APP_CUT_BYTES,
             "App-cut manifest exceeds {} MiB.",
-            APP_CUT_BYTES / (1024 * 1024));
+            APP_CUT_BYTES / (1024 * 1024)
+        );
         let object = self.put_object("app-cuts", manifest).await?;
         Ok(PreparedAppCut {
             metadata: package.metadata,
@@ -1201,13 +1245,8 @@ impl Repository {
         })
     }
 
-    pub async fn materialize_prepared(
-        &self,
-        prepared: &PreparedAppCut,
-        destination: &Path,
-    ) -> Result<AppCutPackage> {
-        self.materialize_prepared_with_limit(prepared, destination, u64::MAX)
-            .await
+    pub async fn materialize_prepared(&self, prepared: &PreparedAppCut, destination: &Path) -> Result<AppCutPackage> {
+        self.materialize_prepared_with_limit(prepared, destination, u64::MAX).await
     }
 
     pub async fn materialize_prepared_with_limit(
@@ -1232,11 +1271,15 @@ impl Repository {
         package.validate_inventory(max_bytes)?;
         std::fs::create_dir_all(destination)?;
         let mut cleanup = RemoveDirectory(destination.to_owned(), false);
+        let mut previous = None::<(&AppCutBlock, Vec<u8>)>;
         for file in &package.files {
             let candidate = match source(&file.path) {
                 AppCutSource::Omit => continue,
-                AppCutSource::Candidate(bytes) if bytes.len() as u64 == file.size
-                    && hex::encode(Sha256::digest(bytes)) == file.sha256 => Some(bytes),
+                AppCutSource::Candidate(bytes)
+                    if bytes.len() as u64 == file.size && hex::encode(Sha256::digest(bytes)) == file.sha256 =>
+                {
+                    Some(bytes)
+                }
                 _ => None,
             };
             let target = destination.join(&file.path);
@@ -1255,16 +1298,22 @@ impl Repository {
                 if let Some(lease) = lease.as_deref_mut() {
                     self.renew_during_recovery_if_due(lease).await?;
                 }
-                let bytes = self.get_verified(&block.key, &block.sha256, APP_BLOCK_BYTES).await?;
+                let bytes =
+                    match previous.take().filter(|(last, _)| last.key == block.key && last.sha256 == block.sha256) {
+                        Some((_, bytes)) => bytes,
+                        None => self.get_verified(&block.key, &block.sha256, APP_BLOCK_BYTES).await?,
+                    };
                 ensure!(bytes.len() == block.size as usize, "App-cut block size differs for {}.", file.path);
                 file_size = file_size.checked_add(bytes.len() as u64).context("App-cut file size overflow.")?;
                 file_hash.update(&bytes);
                 output.write_all(&bytes)?;
+                previous = block.key.starts_with(APP_DATA).then_some((block, bytes));
             }
             ensure!(
                 file_size == file.size && hex::encode(file_hash.finalize()) == file.sha256,
                 "App-cut file {} failed its size or SHA-256 check.",
-                file.path);
+                file.path
+            );
             output.sync_all()?;
         }
         std::fs::File::open(destination)?.sync_all()?;
@@ -1272,11 +1321,7 @@ impl Repository {
         Ok(package)
     }
 
-    pub async fn publish_app_cut(
-        &self,
-        lease: &mut Lease,
-        prepared: PreparedAppCut,
-    ) -> Result<AppCutRef> {
+    pub async fn publish_app_cut(&self, lease: &mut Lease, prepared: PreparedAppCut) -> Result<AppCutRef> {
         self.checked_package(&prepared).await?;
         self.require_recovered(lease)?;
         let mut proposed = lease.version.head.clone();
@@ -1318,7 +1363,8 @@ impl Repository {
             let left = (previous_until - now) as f64 / 1000.0;
             eprintln!(
                 "Took over {} from a lease still valid for {left:.1} s (until {previous_until} ms). If another Kernel is running against this bucket, stop it.",
-                self.store_label());
+                self.store_label()
+            );
         }
         Ok(lease)
     }
@@ -1326,7 +1372,7 @@ impl Repository {
     fn bump_ownership(&self, head: &mut Head) -> Result<()> {
         head.owner = id();
         head.node.clone_from(&self.node);
-        head.epoch = head.epoch.checked_add(1).context("Durable database epoch exhausted.")?;
+        head.epoch = head.next_epoch()?;
         Ok(())
     }
 
@@ -1337,9 +1383,7 @@ impl Repository {
         );
         let observed = self.verify_image(lease).await?;
         let mut proposed = observed.head;
-        if proposed.until_ms > now_ms()?
-            && (self.node.is_none() || self.node != proposed.node)
-        {
+        if proposed.until_ms > now_ms()? && (self.node.is_none() || self.node != proposed.node) {
             return Err(LeaseHeld.into());
         }
         self.bump_ownership(&mut proposed)?;
@@ -1349,18 +1393,14 @@ impl Repository {
     }
 
     pub(super) fn store_label(&self) -> &str {
-        self.scope
-            .strip_prefix(V1_SCOPE)
-            .unwrap_or(self.scope.as_str())
+        self.scope.strip_prefix(V1_SCOPE).unwrap_or(self.scope.as_str())
     }
 
     pub(super) fn installation_store(&self) -> bool {
         self.app_read_window.is_none() && self.store_label() == "installation"
     }
 
-    pub(super) async fn release_lease(
-        &self, lease: &mut Lease, candidate: Option<&mut ClosedImage>,
-    ) -> Result<()> {
+    pub(super) async fn release_lease(&self, lease: &mut Lease, candidate: Option<&mut ClosedImage>) -> Result<()> {
         ensure!(
             (self.app_read_window.is_some() || self.installation_store())
                 && lease.scope == self.scope
@@ -1398,8 +1438,8 @@ impl Repository {
 
     pub async fn reclaim_if_unchanged(&self, lease: &mut Lease) -> Result<u64> {
         ensure!(lease.scope == self.scope && lease.is_reclaimable(), LeaseReplaced);
-        let observed = self.read_lease_head(lease).await?;
         if let Some(pending) = lease.pending() {
+            let observed = self.read_lease_head(lease).await?;
             let version = self.resolve_pending(lease, observed, &pending).await?;
             if tokio::time::Instant::now() < pending.deadline {
                 lease.hold(version, pending.deadline);
@@ -1410,8 +1450,7 @@ impl Repository {
             lease.expire();
         }
         let mut proposed = lease.version.head.clone();
-        proposed.epoch = proposed.epoch.checked_add(1)
-            .context("Durable database epoch exhausted.")?;
+        proposed.epoch = proposed.next_epoch()?;
         self.publish_lease(lease, proposed).await?;
         Ok(lease.epoch())
     }
@@ -1453,6 +1492,11 @@ impl Repository {
         Ok(head.owner == lease.version.head.owner || (self.node.is_some() && head.node == self.node))
     }
 
+    pub(super) fn installation_check(&self, lease: &Lease) -> Option<InstallationCheck> {
+        let window = self.installation_read_window?;
+        Some(InstallationCheck { repository: self.clone(), confirmed: lease.version.clone(), window })
+    }
+
     pub(super) async fn revalidate_image(&self, lease: &mut Lease) -> Result<()> {
         if self.installation_store() {
             self.read_lease_head(lease).await?;
@@ -1484,53 +1528,96 @@ impl Repository {
         let package: AppCutPackage = serde_json::from_slice(&bytes)?;
         ensure!(
             package.version == 1 && reference.matches_metadata(&package.metadata),
-            "Prepared app-cut metadata differs from its authenticated manifest.");
+            "Prepared app-cut metadata differs from its authenticated manifest."
+        );
         Ok(package)
     }
 
     pub async fn append(&self, lease: &mut Lease, segment: &Segment) -> Result<u64> {
-        self.append_with_app_cut(lease, segment, None).await
+        if !self.commit_can_claim(lease) {
+            return self.append_under_lease(lease, segment, None).await;
+        }
+        let head = lease.version.head.clone();
+        let last = head.sequence_after(segment)?;
+        let plan = self.plan_tail(head, segment, last);
+        let planned = if lease.is_live() { self.renew_during(lease, plan).await? } else { plan.await? };
+        match planned {
+            PlannedHead::Embedded(head) => self.claim_with(lease, head).await?,
+            PlannedHead::Uploads(_) => {
+                if !lease.is_live() {
+                    self.reclaim_if_unchanged(lease).await?;
+                }
+                let mut head = self.renew_during(lease, self.upload(planned)).await?;
+                head.epoch = lease.epoch();
+                self.advance(lease, head).await?;
+            }
+        }
+        Ok(last)
+    }
+
+    /// A renewal changes only the revision and expiry, and `advance` sets both again.
+    fn renew_during<T>(
+        &self,
+        lease: &mut Lease,
+        transfer: impl Future<Output = Result<T>>,
+    ) -> impl Future<Output = Result<T>> {
+        let mut transfer = Box::pin(transfer);
+        async move {
+            loop {
+                let due = lease.remaining().saturating_sub(self.duration / 2);
+                tokio::select! {
+                    biased;
+                    result = &mut transfer => return result,
+                    _ = tokio::time::sleep(due) => self.renew_if_due(lease).await?,
+                }
+            }
+        }
     }
 
     pub async fn append_with_app_cut(
         &self,
         lease: &mut Lease,
         segment: &Segment,
+        app_cut: PreparedAppCut,
+    ) -> Result<u64> {
+        self.checked_package(&app_cut).await?;
+        self.append_under_lease(lease, segment, Some(app_cut)).await
+    }
+
+    async fn append_under_lease(
+        &self,
+        lease: &mut Lease,
+        segment: &Segment,
         app_cut: Option<PreparedAppCut>,
     ) -> Result<u64> {
-        self.ensure_prepared_app_cut(app_cut.as_ref()).await?;
         self.require_recovered(lease)?;
-        let mut proposed = lease.version.head.clone();
-        let first = proposed.sequence.checked_add(1).context("Durable sequence exhausted.")?;
-        let last = proposed
-.sequence.checked_add(u64::from(segment.commit_count())).context("Durable sequence exhausted.")?;
-        let metadata = serde_json::to_vec(&SegmentMetadata {
-            first,
-            last,
-            prev: proposed.tail.clone(),
-        })?;
-        ensure!(metadata.len() <= SEGMENT_METADATA_BYTES, "WAL segment metadata too large.");
-        let mut payload = (metadata.len() as u32).to_be_bytes().to_vec();
-        payload.extend(metadata);
-        let bytes = segment.encode();
-        proposed.wal_bytes = proposed
-.wal_bytes.checked_add(bytes.len() as u64).context("Durable WAL length overflow.")?;
-        proposed.segments += 1;
-        ensure!(proposed.segments as usize <= MAX_CHAIN, "Durable WAL chain needs a snapshot.");
-        payload.extend(bytes);
-        // The sequence in the name tells whether a segment is still needed without reading the chain.
-        let object = self.put_named(format!("segments/{last:020}-{}", id()), payload).await?;
-        proposed.sequence = last;
-        proposed.tail = Some(SegmentRef {
-            first,
-            last,
-            object,
-        });
+        let mut head = lease.version.head.clone();
+        let last = head.sequence_after(segment)?;
         if let Some(cut) = app_cut {
-            proposed.app_cut = Some(cut.reference(last));
+            head.app_cut = Some(cut.reference(last));
         }
-        self.advance(lease, proposed).await?;
+        let head =
+            self.renew_during(lease, async { self.upload(self.plan_tail(head, segment, last).await?).await }).await?;
+        self.advance(lease, head).await?;
         Ok(last)
+    }
+
+    pub(super) fn commit_can_claim(&self, lease: &Lease) -> bool {
+        self.app_read_window.is_some()
+            && lease.scope == self.scope
+            && lease.recovered
+            && lease.version.head.app_cut.is_some()
+            && lease.is_reclaimable()
+            && lease.pending().is_none()
+    }
+
+    async fn claim_with(&self, lease: &mut Lease, head: EmbeddedHead) -> Result<()> {
+        ensure!(self.commit_can_claim(lease), LeaseReplaced);
+        let mut head = head.into_head();
+        if !lease.is_live() {
+            head.epoch = head.next_epoch()?;
+        }
+        self.publish_head(lease, head).await
     }
 
     pub async fn checkpoint(&self, lease: &mut Lease, image: &Path) -> Result<()> {
@@ -1549,6 +1636,8 @@ impl Repository {
         let mut proposed = lease.version.head.clone();
         proposed.snapshot = snapshot;
         proposed.tail = None;
+        proposed.inline = None;
+        proposed.format = FORMAT;
         proposed.segments = 0;
         proposed.wal_bytes = 0;
         if let Some(cut) = app_cut {
@@ -1557,14 +1646,8 @@ impl Repository {
         self.advance(lease, proposed).await
     }
 
-    pub async fn replace_with_app_cut(
-        &self,
-        lease: &mut Lease,
-        image: &Path,
-        app_cut: PreparedAppCut,
-    ) -> Result<()> {
-        self.checkpoint_with_app_cut(lease, image, Some(app_cut))
-            .await
+    pub async fn replace_with_app_cut(&self, lease: &mut Lease, image: &Path, app_cut: PreparedAppCut) -> Result<()> {
+        self.checkpoint_with_app_cut(lease, image, Some(app_cut)).await
     }
 
     pub async fn begin_recovery(&self, destination: &Path, claim: HeadClaim) -> Result<Recovery> {
@@ -1587,8 +1670,9 @@ impl Repository {
         let stop = tokio::time::Instant::now() + self.duration + Duration::from_secs(1);
         loop {
             match self.begin_recovery(destination, HeadClaim::WhenFree).await {
-                Err(failure) if failure.is::<LeaseHeld>() && tokio::time::Instant::now() < stop =>
-                    tokio::time::sleep(Duration::from_secs(1)).await,
+                Err(failure) if failure.is::<LeaseHeld>() && tokio::time::Instant::now() < stop => {
+                    tokio::time::sleep(Duration::from_secs(1)).await
+                }
                 result => return result,
             }
         }
@@ -1597,6 +1681,8 @@ impl Repository {
     /// Captures and validates the immutable objects selected by one
     /// authenticated head. This is a read-only reference snapshot: it does
     /// not claim or renew a lease and does not materialize SQLite locally.
+    /// A live inline tail has no immutable object until a copy stores it.
+    /// To create a copy, call materialize_for_copy on the captured head first.
     pub async fn confirmed_history(&self) -> Result<ConfirmedHistory> {
         let head = self.capture_confirmed_head().await?;
         self.inventory_confirmed_head(&head).await
@@ -1605,11 +1691,7 @@ impl Repository {
     /// Reconstructs a SQLite image from a verified historical reference after
     /// its authenticated object envelopes have been restored to this store.
     /// It never changes the current S3 head or claims its writer lease.
-    pub async fn recover_confirmed_history(
-        &self,
-        history: &ConfirmedHistory,
-        destination: &Path,
-    ) -> Result<()> {
+    pub async fn recover_confirmed_history(&self, history: &ConfirmedHistory, destination: &Path) -> Result<()> {
         let head = self.head_from_confirmed_history(history)?;
         let verified = self.inventory_head(head.clone()).await?;
         ensure!(
@@ -1627,11 +1709,7 @@ impl Repository {
 
     /// Materializes the app files selected by a confirmed history into a new
     /// directory after rechecking the complete authenticated history graph.
-    pub async fn materialize_confirmed_app_cut(
-        &self,
-        history: &ConfirmedHistory,
-        destination: &Path,
-    ) -> Result<()> {
+    pub async fn materialize_confirmed_app_cut(&self, history: &ConfirmedHistory, destination: &Path) -> Result<()> {
         let head = self.head_from_confirmed_history(history)?;
         let verified = self.inventory_head(head).await?;
         ensure!(
@@ -1640,8 +1718,8 @@ impl Repository {
         );
         let cut = history.app_cut.as_ref().context("Confirmed history has no app cut.")?;
         let bytes = self.read_confirmed_object(&cut.manifest).await?;
-        let package: AppCutPackage = serde_json::from_slice(&bytes)
-            .context("Confirmed app-cut manifest has an unsupported shape.")?;
+        let package: AppCutPackage =
+            serde_json::from_slice(&bytes).context("Confirmed app-cut manifest has an unsupported shape.")?;
         ensure!(
             package.version == 1 && cut.reference.matches_metadata(&package.metadata),
             "Confirmed app-cut manifest differs from its authenticated reference."
@@ -1658,8 +1736,7 @@ impl Repository {
     }
 
     fn head_from_confirmed_history(&self, history: &ConfirmedHistory) -> Result<Head> {
-        let segment_count: u32 = history.wal_segments.len().try_into()
-            .context("Confirmed WAL chain is too long.")?;
+        let segment_count: u32 = history.wal_segments.len().try_into().context("Confirmed WAL chain is too long.")?;
         ensure!(history.wal_segments.len() <= MAX_CHAIN, "Confirmed WAL chain exceeds the recovery limit.");
         Ok(Head {
             format: FORMAT,
@@ -1679,13 +1756,11 @@ impl Repository {
                     sha256: history.snapshot.descriptor.sha256.clone(),
                 },
             },
+            inline: None,
             tail: history.wal_segments.last().map(|segment| SegmentRef {
                 first: segment.first,
                 last: segment.last,
-                object: Object {
-                    key: segment.object.key.clone(),
-                    sha256: segment.object.sha256.clone(),
-                },
+                object: Object { key: segment.object.key.clone(), sha256: segment.object.sha256.clone() },
             }),
             app_cut: history.app_cut.as_ref().map(|cut| cut.reference.clone()),
         })
@@ -1709,33 +1784,19 @@ impl Repository {
     /// Reads one object from a captured history with its original AEAD context
     /// and verifies its plaintext digest and size.
     pub async fn read_confirmed_object(&self, object: &ConfirmedObject) -> Result<Vec<u8>> {
-        ensure!(
-            object.encryption_scope == self.scope,
-            "Confirmed object belongs to another encryption scope."
-        );
-        ensure!(
-            hex_lower(&object.sha256, 64),
-            "Confirmed object has an invalid SHA-256."
-        );
+        ensure!(object.encryption_scope == self.scope, "Confirmed object belongs to another encryption scope.");
+        ensure!(hex_lower(&object.sha256, 64), "Confirmed object has an invalid SHA-256.");
         let limit = confirmed_object_limit(&object.key)?;
-        let (etag, bytes, ciphertext) = self
-            .get_envelope(&object.key, limit)
-            .await?
-            .context("Durable database object is missing.")?;
+        let (etag, bytes, ciphertext) =
+            self.get_envelope(&object.key, limit).await?.context("Durable database object is missing.")?;
         ensure!(etag == object.etag, "Confirmed object ETag changed.");
-        ensure!(
-            bytes.len() as u64 == object.size,
-            "Confirmed object size differs."
-        );
+        ensure!(bytes.len() as u64 == object.size, "Confirmed object size differs.");
         ensure!(
             ciphertext.len() as u64 == object.ciphertext_size
                 && hex::encode(Sha256::digest(&ciphertext)) == object.ciphertext_sha256,
             "Confirmed object ciphertext differs."
         );
-        ensure!(
-            hex::encode(Sha256::digest(&bytes)) == object.sha256,
-            "Confirmed object plaintext digest differs."
-        );
+        ensure!(hex::encode(Sha256::digest(&bytes)) == object.sha256, "Confirmed object plaintext digest differs.");
         Ok(bytes)
     }
 
@@ -1744,14 +1805,11 @@ impl Repository {
     pub async fn read_confirmed_ciphertext(&self, object: &ConfirmedObject) -> Result<Vec<u8>> {
         ensure!(object.encryption_scope == self.scope, "Confirmed object belongs to another encryption scope.");
         let limit = confirmed_object_limit(&object.key)?;
-        let (etag, plaintext, ciphertext) = self
-            .get_envelope(&object.key, limit)
-            .await?
-            .context("Durable database object is missing.")?;
+        let (etag, plaintext, ciphertext) =
+            self.get_envelope(&object.key, limit).await?.context("Durable database object is missing.")?;
         ensure!(etag == object.etag, "Confirmed object ETag changed.");
         ensure!(
-            plaintext.len() as u64 == object.size
-                && hex::encode(Sha256::digest(&plaintext)) == object.sha256,
+            plaintext.len() as u64 == object.size && hex::encode(Sha256::digest(&plaintext)) == object.sha256,
             "Confirmed object plaintext differs."
         );
         ensure!(
@@ -1765,7 +1823,9 @@ impl Repository {
     /// Writes the authenticated envelope for a captured object to `path`.
     pub async fn write_confirmed_ciphertext(&self, object: &ConfirmedObject, path: &Path) -> Result<()> {
         let ciphertext = self.read_confirmed_ciphertext(object).await?;
-        let linked = self.copy_objects.as_ref()
+        let linked = self
+            .copy_objects
+            .as_ref()
             .is_some_and(|objects| objects.link(&objects.name(&self.bucket, &self.scope, &object.key), path).is_ok());
         if !linked {
             std::fs::write(path, ciphertext)?;
@@ -1802,19 +1862,11 @@ impl Repository {
     }
 
     async fn inventory_head(&self, head: Head) -> Result<ConfirmedHistory> {
-        let (descriptor_object, descriptor_bytes) = self
-            .inventory_object(
-                &head.snapshot.manifest.key,
-                &head.snapshot.manifest.sha256,
-                MANIFEST_BYTES,
-            )
-            .await?;
+        let (descriptor_object, descriptor_bytes) =
+            self.inventory_object(&head.snapshot.manifest.key, &head.snapshot.manifest.sha256, MANIFEST_BYTES).await?;
         let descriptor: SnapshotManifest = serde_json::from_slice(&descriptor_bytes)
             .context("Durable snapshot descriptor has an unsupported shape.")?;
-        ensure!(
-            descriptor.bytes >= 512,
-            "Durable snapshot descriptor has an invalid size."
-        );
+        ensure!(descriptor.bytes >= 512, "Durable snapshot descriptor has an invalid size.");
         let block_bytes = self.layout.block_bytes();
         ensure!(
             descriptor.blocks.len() as u64 == descriptor.bytes.div_ceil(block_bytes as u64),
@@ -1827,24 +1879,18 @@ impl Repository {
                 block.key.starts_with("snapshots/") && hex_lower(&block.sha256, 64),
                 "Durable snapshot descriptor has an invalid block reference."
             );
-            let (object, bytes) = self
-                .inventory_object(&block.key, &block.sha256, block_bytes)
-                .await?;
+            let (object, bytes) = self.inventory_object(&block.key, &block.sha256, block_bytes).await?;
             let remaining = descriptor.bytes.saturating_sub(snapshot_bytes);
             let expected = remaining.min(block_bytes as u64) as usize;
             ensure!(
                 !bytes.is_empty() && bytes.len() == expected,
                 "Durable snapshot block {index} has an invalid size."
             );
-            snapshot_bytes = snapshot_bytes
-                .checked_add(bytes.len() as u64)
-                .context("Durable snapshot size overflow.")?;
+            snapshot_bytes =
+                snapshot_bytes.checked_add(bytes.len() as u64).context("Durable snapshot size overflow.")?;
             snapshot_blocks.push(object);
         }
-        ensure!(
-            snapshot_bytes == descriptor.bytes,
-            "Durable snapshot is incomplete."
-        );
+        ensure!(snapshot_bytes == descriptor.bytes, "Durable snapshot is incomplete.");
         let snapshot = ConfirmedSnapshot {
             at: head.snapshot.at,
             created_ms: head.snapshot.created_ms,
@@ -1858,10 +1904,7 @@ impl Repository {
         let mut segments = Vec::with_capacity(head.segments as usize);
         let mut wal_bytes = 0u64;
         while let Some(reference) = next {
-            ensure!(
-                segments.len() < MAX_CHAIN,
-                "Durable WAL chain exceeds the inventory limit."
-            );
+            ensure!(segments.len() < MAX_CHAIN, "Durable WAL chain exceeds the inventory limit.");
             ensure!(
                 reference.object.key.starts_with("segments/")
                     && hex_lower(&reference.object.sha256, 64)
@@ -1870,19 +1913,11 @@ impl Repository {
                     && reference.first <= reference.last,
                 "Durable WAL chain has an invalid sequence or object reference."
             );
-            let (object, payload) = self
-                .inventory_object(
-                    &reference.object.key,
-                    &reference.object.sha256,
-                    SEGMENT_OBJECT_BYTES,
-                )
-                .await?;
-            let metadata_size = u32::from_be_bytes(
-                payload
-                    .get(..4)
-                    .context("WAL segment envelope is incomplete.")?
-                    .try_into()?,
-            ) as usize;
+            let (object, payload) =
+                self.inventory_object(&reference.object.key, &reference.object.sha256, SEGMENT_OBJECT_BYTES).await?;
+            let metadata_size =
+                u32::from_be_bytes(payload.get(..4).context("WAL segment envelope is incomplete.")?.try_into()?)
+                    as usize;
             ensure!(
                 metadata_size <= SEGMENT_METADATA_BYTES && metadata_size + 4 <= payload.len(),
                 "WAL segment metadata is incomplete."
@@ -1898,29 +1933,14 @@ impl Repository {
                 reference.last - reference.first + 1 == u64::from(segment.commit_count()),
                 "WAL segment has the wrong commit count."
             );
-            wal_bytes = wal_bytes
-                .checked_add(segment_bytes.len() as u64)
-                .context("Durable WAL length overflow.")?;
-            segments.push(ConfirmedWalSegment {
-                first: reference.first,
-                last: reference.last,
-                object,
-            });
+            wal_bytes = wal_bytes.checked_add(segment_bytes.len() as u64).context("Durable WAL length overflow.")?;
+            segments.push(ConfirmedWalSegment { first: reference.first, last: reference.last, object });
             expected = reference.first - 1;
             next = metadata.prev;
         }
-        ensure!(
-            segments.len() == head.segments as usize,
-            "Durable WAL chain has the wrong number of segments."
-        );
-        ensure!(
-            expected == head.snapshot.at,
-            "Durable WAL chain does not reach its snapshot."
-        );
-        ensure!(
-            wal_bytes == head.wal_bytes,
-            "Durable WAL byte count differs from its head."
-        );
+        ensure!(segments.len() == head.segments as usize, "Durable WAL chain has the wrong number of segments.");
+        ensure!(expected == head.snapshot.at, "Durable WAL chain does not reach its snapshot.");
+        ensure!(wal_bytes == head.wal_bytes, "Durable WAL byte count differs from its head.");
         segments.reverse();
 
         let app_cut = match head.app_cut {
@@ -1938,20 +1958,27 @@ impl Repository {
                 descriptor: (&snapshot.descriptor).into(),
                 blocks: snapshot.blocks.iter().map(Into::into).collect(),
             },
-            wal_segments: segments.iter().map(|segment| FingerprintWalSegment {
-                first: segment.first,
-                last: segment.last,
-                object: (&segment.object).into(),
-            }).collect(),
+            wal_segments: segments
+                .iter()
+                .map(|segment| FingerprintWalSegment {
+                    first: segment.first,
+                    last: segment.last,
+                    object: (&segment.object).into(),
+                })
+                .collect(),
             app_cut: app_cut.as_ref().map(|cut| FingerprintAppCut {
                 reference: &cut.reference,
                 manifest: (&cut.manifest).into(),
-                files: cut.files.iter().map(|file| FingerprintAppCutFile {
-                    path: &file.path,
-                    size: file.size,
-                    sha256: &file.sha256,
-                    blocks: file.blocks.iter().map(Into::into).collect(),
-                }).collect(),
+                files: cut
+                    .files
+                    .iter()
+                    .map(|file| FingerprintAppCutFile {
+                        path: &file.path,
+                        size: file.size,
+                        sha256: &file.sha256,
+                        blocks: file.blocks.iter().map(Into::into).collect(),
+                    })
+                    .collect(),
             }),
         })?));
         Ok(ConfirmedHistory {
@@ -1965,21 +1992,18 @@ impl Repository {
     }
 
     async fn inventory_app_cut(&self, reference: AppCutRef) -> Result<ConfirmedAppCut> {
-        ensure!(
-            reference.valid_object_reference(),
-            "Invalid app-cut reference."
-        );
-        let (manifest_object, manifest_bytes) = self
-            .inventory_object(&reference.key, &reference.sha256, APP_CUT_BYTES)
-            .await?;
-        let package: AppCutPackage = serde_json::from_slice(&manifest_bytes)
-            .context("App-cut manifest has an unsupported shape.")?;
+        ensure!(reference.valid_object_reference(), "Invalid app-cut reference.");
+        let (manifest_object, manifest_bytes) =
+            self.inventory_object(&reference.key, &reference.sha256, APP_CUT_BYTES).await?;
+        let package: AppCutPackage =
+            serde_json::from_slice(&manifest_bytes).context("App-cut manifest has an unsupported shape.")?;
         ensure!(
             package.version == 1 && reference.matches_metadata(&package.metadata),
             "App-cut manifest differs from its authenticated head reference."
         );
         let mut paths = HashSet::new();
         let mut files = Vec::with_capacity(package.files.len());
+        let mut previous = None::<(ConfirmedObject, Vec<u8>)>;
         for file in package.files {
             ensure!(
                 crate::safe_relative_path(&file.path)
@@ -1997,23 +2021,21 @@ impl Repository {
                     names_app_block(&block.key, &block.sha256)
                         && block.size > 0
                         && block.size as usize <= APP_BLOCK_BYTES
-                        && (index + 1 == file.blocks.len()
-                            || block.size as usize == APP_BLOCK_BYTES),
+                        && (index + 1 == file.blocks.len() || block.size as usize == APP_BLOCK_BYTES),
                     "App-cut file {} has an invalid block reference.",
                     file.path
                 );
-                let (object, bytes) = self
-                    .inventory_object(&block.key, &block.sha256, APP_BLOCK_BYTES)
-                    .await?;
-                ensure!(
-                    bytes.len() == block.size as usize,
-                    "App-cut block size differs for {}.",
-                    file.path
-                );
-                file_size = file_size
-                    .checked_add(bytes.len() as u64)
-                    .context("App-cut file size overflow.")?;
+                let (object, bytes) =
+                    match previous.take().filter(|(last, _)| last.key == block.key && last.sha256 == block.sha256) {
+                        Some(verified) => verified,
+                        None => self.inventory_object(&block.key, &block.sha256, APP_BLOCK_BYTES).await?,
+                    };
+                ensure!(bytes.len() == block.size as usize, "App-cut block size differs for {}.", file.path);
+                file_size = file_size.checked_add(bytes.len() as u64).context("App-cut file size overflow.")?;
                 file_hash.update(&bytes);
+                if block.key.starts_with(APP_DATA) {
+                    previous = Some((object.clone(), bytes));
+                }
                 blocks.push(object);
             }
             ensure!(
@@ -2021,26 +2043,14 @@ impl Repository {
                 "App-cut file {} failed its size or SHA-256 check.",
                 file.path
             );
-            files.push(ConfirmedAppCutFile {
-                path: file.path,
-                size: file.size,
-                sha256: file.sha256,
-                blocks,
-            });
+            files.push(ConfirmedAppCutFile { path: file.path, size: file.size, sha256: file.sha256, blocks });
         }
         for file in &files {
             for (slash, _) in file.path.match_indices('/') {
-                ensure!(
-                    !paths.contains(&file.path[..slash]),
-                    "App-cut path is both a file and a directory."
-                );
+                ensure!(!paths.contains(&file.path[..slash]), "App-cut path is both a file and a directory.");
             }
         }
-        Ok(ConfirmedAppCut {
-            reference: reference.clone(),
-            manifest: manifest_object,
-            files,
-        })
+        Ok(ConfirmedAppCut { reference: reference.clone(), manifest: manifest_object, files })
     }
 
     pub async fn has_head(&self) -> Result<bool> {
@@ -2052,21 +2062,12 @@ impl Repository {
         Ok(self.read_head().await?.map(|current| current.etag))
     }
 
-    pub async fn seed_database_recovery(
-        &self,
-        image: &Path,
-        destination: &Path,
-    ) -> Result<Recovery> {
+    pub async fn seed_database_recovery(&self, image: &Path, destination: &Path) -> Result<Recovery> {
         let lease = self.create(image).await?;
         self.recover_lease(lease, destination).await
     }
 
-    pub async fn seed_recovery(
-        &self,
-        image: &Path,
-        app_cut: PreparedAppCut,
-        destination: &Path,
-    ) -> Result<Recovery> {
+    pub async fn seed_recovery(&self, image: &Path, app_cut: PreparedAppCut, destination: &Path) -> Result<Recovery> {
         let lease = self.create_with_app_cut(image, app_cut).await?;
         self.recover_lease(lease, destination).await
     }
@@ -2097,12 +2098,20 @@ impl Repository {
         Ok(bytes)
     }
 
+    pub async fn put_source_objects(&self, objects: impl IntoIterator<Item = Vec<u8>>) -> Result<()> {
+        stream::iter(objects)
+            .map(|bytes| async move { self.put_source_object(&bytes).await })
+            .buffer_unordered(OBJECT_WRITES)
+            .try_for_each(|_| async { Ok(()) })
+            .await
+    }
+
     pub async fn put_source_object(&self, bytes: &[u8]) -> Result<String> {
         ensure!(bytes.len() <= SOURCE_OBJECT_BYTES, "Source object exceeds 64 MiB.");
         let sha256 = hex::encode(Sha256::digest(bytes));
         let key = format!("sources/{sha256}");
         let _writing = self.rewrite(&key).await;
-        let result = self.prepare_conditional_put(&key, bytes.to_vec(), None)?.send().await;
+        let result = self.prepare_conditional_put(&key, bytes.to_vec(), None)?.send().boxed().await;
         let observed = self.read_source_object(&sha256).await;
         match observed {
             Ok(observed) if observed == bytes => Ok(sha256),
@@ -2137,16 +2146,9 @@ impl Repository {
         Some(format!("{app}/{UPLOADS}"))
     }
 
-    async fn put_app_data(&self, key: &str, sha256: &str, bytes: Vec<u8>) -> Result<()> {
-        let result = self.prepare_conditional_put(key, bytes, None)?.send().await;
-        match result {
-            Ok(_) => Ok(()),
-            Err(failure) if crate::s3_status(&failure) == Some(412) => {
-                self.get_verified(key, sha256, APP_BLOCK_BYTES).await?;
-                Ok(())
-            }
-            Err(failure) => Err(failure).context("Could not write immutable app-cut block."),
-        }
+    async fn put_app_data(&self, key: String, bytes: Vec<u8>) -> Result<()> {
+        self.put_confirmed(&key, bytes).await.context("Could not write immutable app-cut block.")?;
+        Ok(())
     }
 
     async fn keep_recovery_current(&self, lease: &mut Lease) -> Result<()> {
@@ -2181,8 +2183,8 @@ impl Repository {
         std::fs::create_dir_all(directory)?;
         let temporary = Temporary(directory.join(format!(".sqlite-recover-{}", id())));
         let mut image = std::fs::OpenOptions::new().write(true).read(true).create_new(true).open(&temporary.0)?;
-        let descriptor = self
-.get_verified(&head.snapshot.manifest.key, &head.snapshot.manifest.sha256, MANIFEST_BYTES).await?;
+        let descriptor =
+            self.get_verified(&head.snapshot.manifest.key, &head.snapshot.manifest.sha256, MANIFEST_BYTES).await?;
         let descriptor: SnapshotManifest = serde_json::from_slice(&descriptor)?;
         let mut bytes = 0u64;
         for blocks in descriptor.blocks.chunks(SNAPSHOT_READS) {
@@ -2191,8 +2193,10 @@ impl Repository {
             for (position, block) in blocks.iter().cloned().enumerate() {
                 let repository = self.clone();
                 reads.spawn(async move {
-                    let plain = repository.get_verified(&block.key, &block.sha256, repository.layout.block_bytes()).await?;
-                    Ok::<_, anyhow::Error>((position, plain)) });
+                    let plain =
+                        repository.get_verified(&block.key, &block.sha256, repository.layout.block_bytes()).await?;
+                    Ok::<_, anyhow::Error>((position, plain))
+                });
             }
             let mut received = Vec::with_capacity(blocks.len());
             while let Some(result) = reads.join_next().await {
@@ -2220,12 +2224,19 @@ impl Repository {
 
     // A cached prefix must end at the exact immutable object, not just
     // a matching sequence number. Check ancestry before changing the image.
+    // An extended inline tail must match each cached commit and the previous object.
     async fn apply_history(
-        &self, lease: &mut Lease, directory: &Path, image: &mut std::fs::File, base: Option<&Head>,
+        &self,
+        lease: &mut Lease,
+        directory: &Path,
+        image: &mut std::fs::File,
+        base: Option<&Head>,
     ) -> Result<()> {
         let head = lease.version.head.clone();
         let start = base.map_or(head.snapshot.at, |old| old.sequence);
-        let count = head.segments.checked_sub(base.map_or(0, |old| old.segments))
+        let mut count = head
+            .segments
+            .checked_sub(base.map_or(0, |old| old.segments))
             .context("Cached history is newer than the remote head.")?;
         let mut chain = Vec::new();
         let mut expected = head.sequence;
@@ -2236,20 +2247,40 @@ impl Repository {
             ensure!(chain.len() < MAX_CHAIN, "Durable WAL chain exceeds the recovery limit.");
             ensure!(
                 reference.last == expected
-                    && reference.first > start
+                    && reference.first > head.snapshot.at
+                    && reference.last > start
                     && reference.first <= reference.last,
-                "Durable WAL chain has an invalid sequence.");
+                "Durable WAL chain has an invalid sequence."
+            );
             self.renew_during_recovery_if_due(lease).await?;
-            let (metadata, segment) = match ahead.remove(&reference.object.key) {
-                Some(payload) if hex::encode(Sha256::digest(&payload)) == reference.object.sha256 =>
-                    open_segment(&reference, &payload)?,
-                _ => self.get_segment(&reference).await?,
+            let (metadata, mut segment) = if let Some(inline) = &head.inline
+                && head.tail.as_ref() == Some(&reference)
+            {
+                let (metadata, segment, _) = self.open_inline(&head, inline, &reference).await?;
+                (metadata, segment)
+            } else {
+                match ahead.remove(&reference.object.key) {
+                    Some(payload) if hex::encode(Sha256::digest(&payload)) == reference.object.sha256 => {
+                        open_segment(&reference, &payload)?
+                    }
+                    _ => self.get_segment(&reference).await?,
+                }
             };
-            expected = reference.first - 1;
-            next = metadata.prev;
+            let overlaps_cache = reference.first <= start;
+            if overlaps_cache {
+                let cached = base.context("Missing cached WAL prefix.")?;
+                cached.remove_inline_prefix(&metadata, &mut segment)?;
+                count += 1;
+            }
             let path = Temporary(directory.join(format!(".sqlite-segment-{}", id())));
             std::fs::write(&path.0, segment.encode())?;
             chain.push(path);
+            if overlaps_cache {
+                expected = start;
+                break;
+            }
+            expected = reference.first - 1;
+            next = metadata.prev;
         }
         ensure!(chain.len() as u32 == count, "Durable WAL chain has the wrong number of segments.");
         ensure!(expected == start, "Durable WAL chain does not reach its base.");
@@ -2270,21 +2301,37 @@ impl Repository {
     /// cold open list them and read them together. The chain still decides what
     /// is applied. A segment missing here is read when the chain names it.
     async fn read_segments_ahead(
-        &self, lease: &mut Lease, start: u64, head: &Head, count: u32,
+        &self,
+        lease: &mut Lease,
+        start: u64,
+        head: &Head,
+        count: u32,
     ) -> Result<HashMap<String, Vec<u8>>> {
         let mut segments = HashMap::new();
-        if self.layout == BucketLayout::V1 || self.saved.is_some() || count < 3 || head.wal_bytes > MAX_READ_AHEAD_BYTES {
+        if self.layout == BucketLayout::V1 || self.saved.is_some() || count < 3 || head.wal_bytes > MAX_READ_AHEAD_BYTES
+        {
             return Ok(segments);
         }
         let prefix = format!("{}/", self.scope);
-        let listed = self.client.list_objects_v2().bucket(&self.bucket)
+        let listed = self
+            .client
+            .list_objects_v2()
+            .bucket(&self.bucket)
             .prefix(format!("{prefix}segments/"))
             .start_after(format!("{prefix}segments/{:020}", start.saturating_add(1)))
-            .send().await;
+            .send()
+            .boxed()
+            .await;
         let Ok(page) = listed else { return Ok(segments) };
-        let last = format!("segments/{:020}", head.sequence.saturating_add(1));
+        let end = match (&head.inline, &head.tail) {
+            (Some(_), Some(tail)) => tail.first,
+            _ => head.sequence.saturating_add(1),
+        };
+        let last = format!("segments/{end:020}");
         let mut bytes = 0;
-        let keys = page.contents().iter()
+        let keys = page
+            .contents()
+            .iter()
             .filter_map(|object| Some((object.key()?.strip_prefix(&prefix)?.to_owned(), object.size()? as u64)))
             .take_while(|(key, size)| {
                 bytes += size;
@@ -2307,23 +2354,23 @@ impl Repository {
     /// head qualifies, so every reused object still belongs to confirmed history.
     async fn confirmed_blocks(&self, lease: &Lease) -> Vec<Object> {
         let current = &lease.version.head.snapshot.manifest;
-        let descriptor = self.get_verified(&current.key, &current.sha256, MANIFEST_BYTES).await
+        let descriptor = self
+            .get_verified(&current.key, &current.sha256, MANIFEST_BYTES)
+            .await
             .and_then(|bytes| Ok(serde_json::from_slice::<SnapshotManifest>(&bytes)?));
         match descriptor {
             Ok(descriptor) => descriptor.blocks,
             Err(failure) => {
-                eprintln!("{} will upload a complete snapshot because the current one is unreadable: {failure:#}", self.store_label());
+                eprintln!(
+                    "{} will upload a complete snapshot because the current one is unreadable: {failure:#}",
+                    self.store_label()
+                );
                 Vec::new()
             }
         }
     }
 
-    async fn put_snapshot(
-        &self,
-        path: &Path,
-        at: u64,
-        mut lease: Option<&mut Lease>,
-    ) -> Result<Snapshot> {
+    async fn put_snapshot(&self, path: &Path, at: u64, mut lease: Option<&mut Lease>) -> Result<Snapshot> {
         let wal = crate::sqlite_files::with_suffix(path, "-wal");
         if let Ok(metadata) = std::fs::metadata(wal) {
             ensure!(metadata.len() == 0, "Durable snapshots must be closed SQLite images.");
@@ -2361,16 +2408,12 @@ impl Repository {
         }
         let descriptor = serde_json::to_vec(&SnapshotManifest { bytes, blocks })?;
         ensure!(descriptor.len() <= MANIFEST_BYTES, "Durable snapshot descriptor exceeds its limit.");
-        Ok(Snapshot {
-            at,
-            created_ms: now_ms()?,
-            manifest: self.put_object("snapshots", descriptor).await?,
-        })
+        Ok(Snapshot { at, created_ms: now_ms()?, manifest: self.put_object("snapshots", descriptor).await? })
     }
 
     async fn stores(&self, key: &str) -> Result<bool> {
         let request = self.client.head_object().bucket(&self.bucket).key(format!("{}/{key}", self.scope));
-        match request.send().await {
+        match request.send().boxed().await {
             Ok(_) => Ok(true),
             Err(failure) if crate::s3_status(&failure) == Some(404) => Ok(false),
             Err(failure) => Err(failure).context("Could not check a durable database object."),
@@ -2378,9 +2421,7 @@ impl Repository {
     }
 
     async fn versioned_head(&self) -> Result<VersionedHead> {
-        self.read_head()
-            .await?
-            .context("Durable database head is missing.")
+        self.read_head().await?.context("Durable database head is missing.")
     }
 
     async fn ensure_prepared_app_cut(&self, app_cut: Option<&PreparedAppCut>) -> Result<()> {
@@ -2397,10 +2438,7 @@ impl Repository {
         Ok(Lease {
             scope: self.scope.clone(),
             version,
-            state: LeaseState::Held {
-                deadline,
-                pending: None,
-            },
+            state: LeaseState::Held { deadline, pending: None },
             recovered: false,
         })
     }
@@ -2410,9 +2448,7 @@ impl Repository {
             lease.fence();
             bail!("Durable database head is missing.");
         };
-        if (observed.etag == lease.version.etag && observed.head == lease.version.head)
-            || lease.pending().is_some_and(|p| observed.head == *p.proposed)
-        {
+        if observed == lease.version || lease.pending().is_some_and(|p| observed.head == *p.proposed) {
             return Ok(observed);
         }
         lease.fence();
@@ -2420,7 +2456,10 @@ impl Repository {
     }
 
     async fn resolve_pending(
-        &self, lease: &Lease, observed: VersionedHead, pending: &PendingHead,
+        &self,
+        lease: &Lease,
+        observed: VersionedHead,
+        pending: &PendingHead,
     ) -> Result<VersionedHead> {
         if observed.head == *pending.proposed {
             return Ok(observed);
@@ -2440,9 +2479,13 @@ impl Repository {
         Ok(true)
     }
 
-    async fn advance(&self, lease: &mut Lease, mut proposed: Head) -> Result<()> {
+    async fn advance(&self, lease: &mut Lease, proposed: Head) -> Result<()> {
         self.require_writer(lease)?;
         self.reconcile_pending_renewal(lease).await?;
+        self.publish_head(lease, proposed).await
+    }
+
+    async fn publish_head(&self, lease: &mut Lease, mut proposed: Head) -> Result<()> {
         let start = tokio::time::Instant::now();
         self.update_revision(&mut proposed)?;
         let etag = lease.version.etag.clone();
@@ -2465,7 +2508,7 @@ impl Repository {
                 // Both the original PUT and this conditional replacement can lose their
                 // replies. Keep both revisions until one wins against the old ETag.
                 if seal.is_none() {
-                    let mut head = observed.head;
+                    let mut head = Head { epoch: proposed.epoch, ..observed.head };
                     let deadline = tokio::time::Instant::now() + self.duration;
                     self.update_revision(&mut head)?;
                     *seal = Some(PendingHead { proposed: Arc::new(head), deadline });
@@ -2486,18 +2529,19 @@ impl Repository {
         Ok(())
     }
 
+    pub(super) fn renewal_due(&self, lease: &Lease) -> bool {
+        lease.remaining() <= self.duration / 2
+    }
+
     pub(super) async fn renew_if_due(&self, lease: &mut Lease) -> Result<()> {
-        if lease.remaining() <= self.duration / 2 {
+        if self.renewal_due(lease) {
             self.renew(lease).await?;
         }
         Ok(())
     }
 
     pub(super) fn require_writer(&self, lease: &Lease) -> Result<()> {
-        ensure!(
-            lease.scope == self.scope && lease.is_live(),
-            "Durable database writer lease expired or was lost."
-        );
+        ensure!(lease.scope == self.scope && lease.is_live(), "Durable database writer lease expired or was lost.");
         Ok(())
     }
 
@@ -2509,60 +2553,62 @@ impl Repository {
 
     fn update_revision(&self, head: &mut Head) -> Result<()> {
         head.revision = id();
-        head.until_ms = now_ms()?
-.checked_add(self.duration.as_millis() as u64).context("Lease deadline overflow.")?;
+        head.until_ms = now_ms()?.checked_add(self.duration.as_millis() as u64).context("Lease deadline overflow.")?;
         Ok(())
     }
 
-    fn head_call_timeout(&self) -> Duration {
+    pub(super) fn head_call_timeout(&self) -> Duration {
         (self.duration / 5).clamp(Duration::from_secs(2), Duration::from_secs(4))
     }
 
     async fn read_head(&self) -> Result<Option<VersionedHead>> {
         let trace = HeadTrace::new();
         let read = self.fetch_envelope("head", HEAD_BYTES, Some(trace.clone()));
-        let Some((etag, bytes, _)) =
-            trace.observe("GET", self.head_call_timeout(), read)
-                .await
-                .map_err(|_| HeadTimeout("Timed out reading durable database head."))??
+        let Some((etag, bytes, _)) = trace
+            .observe("GET", self.head_call_timeout(), read)
+            .await
+            .map_err(|_| HeadTimeout("Timed out reading durable database head."))??
         else {
             return Ok(None);
         };
         let head: Head = serde_json::from_slice(&bytes)?;
         ensure!(
-            head.format == FORMAT
+            ((head.format == FORMAT && head.inline.is_none())
+                || (head.format == INLINE_FORMAT && head.inline.is_some() && head.app_cut.is_some()))
                 && head.epoch > 0
                 && head.snapshot.at <= head.sequence
                 && head.segments as usize <= MAX_CHAIN
                 && (head.segments == 0) == head.tail.is_none()
                 && (head.snapshot.at == head.sequence) == head.tail.is_none()
-                && head.app_cut.as_ref().is_none_or(|cut| {
-                    cut.sequence <= head.sequence && cut.valid_object_reference()
-                }),
-            "Invalid durable database head.");
+                && head
+                    .app_cut
+                    .as_ref()
+                    .is_none_or(|cut| { cut.sequence <= head.sequence && cut.valid_object_reference() }),
+            "Invalid durable database head."
+        );
+        head.validate_inline()?;
         Ok(Some(VersionedHead { head, etag }))
     }
 
     async fn put_head(&self, proposed: &Head, etag: Option<&str>) -> Result<VersionedHead> {
         let request = self.prepare_conditional_put("head", serde_json::to_vec(proposed)?, etag)?;
         let trace = HeadTrace::new();
-        let write = request.customize().interceptor(trace.clone()).send();
-        let response = trace.observe("PUT", self.head_call_timeout(), write)
+        let write = request.customize().interceptor(trace.clone()).send().boxed();
+        let response = trace
+            .observe("PUT", self.head_call_timeout(), write)
             .await
             .map_err(|_| HeadTimeout("Timed out updating durable database head."))?
             .context("Could not update durable database head.")?;
-        let etag = response
-            .e_tag()
-            .context("Durable database head update returned no ETag.")?
-            .to_owned();
-        Ok(VersionedHead {
-            head: proposed.clone(),
-            etag,
-        })
+        let etag = response.e_tag().context("Durable database head update returned no ETag.")?.to_owned();
+        Ok(VersionedHead { head: proposed.clone(), etag })
     }
 
     async fn confirm_lease_head(
-        &self, proposed: &Head, etag: Option<&str>, start: tokio::time::Instant, phase: &str,
+        &self,
+        proposed: &Head,
+        etag: Option<&str>,
+        start: tokio::time::Instant,
+        phase: &str,
     ) -> Result<(VersionedHead, tokio::time::Instant)> {
         let version = match self.put_head(proposed, etag).await {
             Ok(version) => version,
@@ -2578,19 +2624,29 @@ impl Repository {
     }
 
     fn prepare_conditional_put(
-        &self, key: &str, bytes: Vec<u8>, etag: Option<&str>,
+        &self,
+        key: &str,
+        bytes: Vec<u8>,
+        etag: Option<&str>,
     ) -> Result<aws_sdk_s3::operation::put_object::builders::PutObjectFluentBuilder> {
+        Ok(self.seal_conditional_put(key, bytes, etag)?.request)
+    }
+
+    fn seal_conditional_put(&self, key: &str, bytes: Vec<u8>, etag: Option<&str>) -> Result<SealedPut> {
         let plaintext_sha256 = hex::encode(Sha256::digest(&bytes));
         let encrypted = self.key.seal(&self.scope, key, self.encode(bytes)?)?;
         let ciphertext_sha256 = hex::encode(Sha256::digest(&encrypted));
         let checksum = STANDARD.encode(hex::decode(&ciphertext_sha256)?);
-        let request = self.client.put_object().bucket(&self.bucket)
+        let request = self
+            .client
+            .put_object()
+            .bucket(&self.bucket)
             .key(format!("{}/{key}", self.scope))
-            .metadata("konae-plaintext-sha256", plaintext_sha256)
+            .metadata("konae-plaintext-sha256", &plaintext_sha256)
             .metadata("konae-ciphertext-sha256", ciphertext_sha256)
             .checksum_sha256(checksum)
             .body(encrypted.into());
-        Ok(crate::put_if_current(request, etag))
+        Ok(SealedPut { request: crate::put_if_current(request, etag), plaintext_sha256 })
     }
 
     async fn put_object(&self, group: &str, bytes: Vec<u8>) -> Result<Object> {
@@ -2598,10 +2654,28 @@ impl Repository {
     }
 
     async fn put_named(&self, key: String, bytes: Vec<u8>) -> Result<Object> {
-        let sha256 = hex::encode(Sha256::digest(&bytes));
-        self.prepare_conditional_put(&key, bytes, None)?
-.send().await.context("Could not write immutable durable database object.")?;
+        let sha256 = self.put_confirmed(&key, bytes).await?;
         Ok(Object { key, sha256 })
+    }
+
+    async fn put_confirmed(&self, key: &str, bytes: Vec<u8>) -> Result<String> {
+        let size = bytes.len();
+        let SealedPut { request, plaintext_sha256 } = self.seal_conditional_put(key, bytes, None)?;
+        let Err(upload) = request.send().boxed().await else {
+            return Ok(plaintext_sha256);
+        };
+        let upload = anyhow::Error::from(upload);
+        // The local copy cache cannot confirm that S3 still has the reserved key.
+        let (_, stored, _) = self
+            .fetch_envelope(key, size, None)
+            .await
+            .with_context(|| format!("Could not confirm {key} after its upload failed: {upload:#}"))?
+            .with_context(|| format!("Could not write immutable durable database object {key}: {upload:#}"))?;
+        ensure!(
+            hex::encode(Sha256::digest(&stored)) == plaintext_sha256,
+            "Stored immutable object {key} has other contents."
+        );
+        Ok(plaintext_sha256)
     }
 
     async fn get_verified(&self, key: &str, sha256: &str, limit: usize) -> Result<Vec<u8>> {
@@ -2611,41 +2685,42 @@ impl Repository {
     }
 
     async fn get(&self, key: &str, limit: usize) -> Result<Option<(String, Vec<u8>)>> {
-        Ok(self
-            .get_envelope(key, limit)
-            .await?
-            .map(|(etag, plaintext, _)| (etag, plaintext)))
+        Ok(self.get_envelope(key, limit).await?.map(|(etag, plaintext, _)| (etag, plaintext)))
     }
 
-    async fn get_envelope(
-        &self,
-        key: &str,
-        limit: usize,
-    ) -> Result<Option<(String, Vec<u8>, Vec<u8>)>> {
+    fn cached_envelope(&self, key: &str, limit: usize) -> Result<Option<Envelope>> {
+        if let Some(objects) = &self.copy_objects
+            && let Some((etag, ciphertext)) = objects.read(&objects.name(&self.bucket, &self.scope, key))
+            && ciphertext.len() <= limit + ENVELOPE_BYTES
+            && let Some(plain) = self.open_envelope(key, &ciphertext, limit)?
+        {
+            return Ok(Some((etag, plain, ciphertext)));
+        }
+        Ok(None)
+    }
+
+    async fn get_envelope(&self, key: &str, limit: usize) -> Result<Option<Envelope>> {
         if let Some(saved) = &self.saved {
             let envelope = saved.get(key).with_context(|| format!("The copy has no durable object {key}."))?;
             let ciphertext = std::fs::read(&envelope.path)?;
             ensure!(ciphertext.len() <= limit + ENVELOPE_BYTES, "Saved durable object exceeds its size limit.");
-            let plain = self.open_envelope(key, &ciphertext, limit)?
-                .context("Could not authenticate saved durable object.")?;
+            let plain =
+                self.open_envelope(key, &ciphertext, limit)?.context("Could not authenticate saved durable object.")?;
             return Ok(Some((envelope.etag.clone(), plain, ciphertext)));
         }
         let immutable = key.starts_with("sources/") || confirmed_object_limit(key).is_ok();
         let Some(objects) = self.copy_objects.as_ref().filter(|_| immutable) else {
             return self.fetch_envelope(key, limit, None).await;
         };
-        let name = objects.name(&self.bucket, &self.scope, key);
-        if let Some((etag, ciphertext)) = objects.read(&name)
-            && ciphertext.len() <= limit + ENVELOPE_BYTES
-            && let Some(plain) = self.open_envelope(key, &ciphertext, limit)?
-        {
-            return Ok(Some((etag, plain, ciphertext)));
+        if let Some(cached) = self.cached_envelope(key, limit)? {
+            return Ok(Some(cached));
         }
+        let name = objects.name(&self.bucket, &self.scope, key);
         let fetched = self.fetch_envelope(key, limit, None).await?;
-        if let Some((etag, _, ciphertext)) = &fetched {
-            if let Err(error) = objects.keep(&name, etag, ciphertext) {
-                eprintln!("The next copy will download {key} again: {error:#}");
-            }
+        if let Some((etag, _, ciphertext)) = &fetched
+            && let Err(error) = objects.keep(&name, etag, ciphertext)
+        {
+            eprintln!("The next copy will download {key} again: {error:#}");
         }
         Ok(fetched)
     }
@@ -2689,24 +2764,22 @@ impl Repository {
         Ok(Some(plain))
     }
 
-    async fn fetch_envelope(
-        &self,
-        key: &str,
-        limit: usize,
-        trace: Option<HeadTrace>,
-    ) -> Result<Option<(String, Vec<u8>, Vec<u8>)>> {
+    async fn fetch_envelope(&self, key: &str, limit: usize, trace: Option<HeadTrace>) -> Result<Option<Envelope>> {
         let request = self.client.get_object().bucket(&self.bucket);
         let request = match UploadBlock::parse(key) {
             Some(block) => {
                 let folder = self.uploads_folder().context("Only an app's own database names its uploads.")?;
-                request.key(format!("{folder}{}", block.file))
-                    .range(format!("bytes={}-{}", block.offset, block.offset + limit as u64 - 1))
+                request.key(format!("{folder}{}", block.file)).range(format!(
+                    "bytes={}-{}",
+                    block.offset,
+                    block.offset + limit as u64 - 1
+                ))
             }
             None => request.key(format!("{}/{key}", self.scope)),
         };
         let response = match trace {
-            Some(trace) => request.customize().interceptor(trace).send().await,
-            None => request.send().await,
+            Some(trace) => request.customize().interceptor(trace).send().boxed().await,
+            None => request.send().boxed().await,
         };
         let response = match response {
             Ok(response) => response,
@@ -2717,27 +2790,29 @@ impl Repository {
         };
         let etag = response.e_tag().context("Durable database object has no ETag.")?.to_owned();
         let ciphertext = crate::s3::read_bounded_s3_body(response.body, limit + ENVELOPE_BYTES, || {
-            anyhow::anyhow!("Durable database object exceeds its size limit.") }).await?;
-        let plain = self.open_envelope(key, &ciphertext, limit)?
-            .context("Could not authenticate durable database object.")?;
+            anyhow::anyhow!("Durable database object exceeds its size limit.")
+        })
+        .await?;
+        let plain =
+            self.open_envelope(key, &ciphertext, limit)?.context("Could not authenticate durable database object.")?;
         Ok(Some((etag, plain, ciphertext)))
     }
 }
 
 fn open_segment(reference: &SegmentRef, payload: &[u8]) -> Result<(SegmentMetadata, Segment)> {
-    let size = u32::from_be_bytes(
-        payload.get(..4).context("WAL segment envelope is incomplete.")?.try_into()?) as usize;
-    ensure!(
-        size <= SEGMENT_METADATA_BYTES && size + 4 <= payload.len(),
-        "WAL segment metadata is incomplete.");
+    let size =
+        u32::from_be_bytes(payload.get(..4).context("WAL segment envelope is incomplete.")?.try_into()?) as usize;
+    ensure!(size <= SEGMENT_METADATA_BYTES && size + 4 <= payload.len(), "WAL segment metadata is incomplete.");
     let metadata: SegmentMetadata = serde_json::from_slice(&payload[4..4 + size])?;
     ensure!(
         metadata.first == reference.first && metadata.last == reference.last,
-        "WAL segment sequence differs from its reference.");
+        "WAL segment sequence differs from its reference."
+    );
     let segment = Segment::decode(&payload[4 + size..])?;
     ensure!(
         reference.last - reference.first + 1 == u64::from(segment.commit_count()),
-        "WAL segment has the wrong commit count.");
+        "WAL segment has the wrong commit count."
+    );
     Ok((metadata, segment))
 }
 
@@ -2757,12 +2832,8 @@ fn id() -> String {
 }
 
 fn now_ms() -> Result<u64> {
-    Ok(SystemTime::now()
-        .duration_since(UNIX_EPOCH)?
-        .as_millis()
-        .try_into()?)
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis().try_into()?)
 }
-
 
 struct Temporary(PathBuf);
 impl Drop for Temporary {
@@ -2790,16 +2861,18 @@ fn app_files(root: &Path) -> Result<Vec<(String, PathBuf)>> {
     crate::writer::visit_leaves(root, &mut |path, kind| {
         ensure!(kind.is_file(), "App-cut staging cannot contain links or special files.");
         let relative = path.strip_prefix(root)?;
-        let relative = relative.components()
+        let relative = relative
+            .components()
             .map(|part| match part {
-                std::path::Component::Normal(value) => {
-                    value.to_str().context("App-cut paths must be UTF-8.")
-                }
+                std::path::Component::Normal(value) => value.to_str().context("App-cut paths must be UTF-8."),
                 _ => anyhow::bail!("App-cut path escapes its staging directory."),
-            }).collect::<Result<Vec<_>>>()?.join("/");
+            })
+            .collect::<Result<Vec<_>>>()?
+            .join("/");
         ensure!(crate::safe_relative_path(&relative) && !relative.contains('\0'), "App-cut path is invalid.");
         files.push((relative, path));
-        Ok(()) })?;
+        Ok(())
+    })?;
     files.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(files)
 }

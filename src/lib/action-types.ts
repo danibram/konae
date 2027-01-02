@@ -1,5 +1,5 @@
 import type { ActionContract, ContractAction, ContractColumn, ContractInput, ContractOutput } from "./action-contract";
-import type { FunctionsManifest } from "../kernel/functions";
+import type { FunctionDefinition, FunctionsManifest } from "../kernel/functions";
 
 export const ACTION_TYPES_FILE = "actions.d.ts";
 
@@ -35,19 +35,22 @@ export function renderActionTypes(contract: ActionContract): string {
 export function renderFunctionContextTypes(contract: ActionContract, manifest: FunctionsManifest): string {
   const actions = new Map(contract.actions.map((action) => [action.name, action]));
   const functions = Object.entries(manifest.functions);
-  const filesOpen = functions.filter(([, fn]) => fn.operations?.includes("files.open")).map(([name]) => JSON.stringify(name));
-  const filesSave = functions.filter(([, fn]) => fn.operations?.includes("files.save")).map(([name]) => JSON.stringify(name));
+  const functionsWith = (operation: NonNullable<FunctionDefinition["operations"]>[number]) =>
+    functions.filter(([, fn]) => fn.operations?.includes(operation)).map(([name]) => JSON.stringify(name));
+  const filesOpen = functionsWith("files.open");
+  const filesSave = functionsWith("files.save");
   const hasFiles = filesOpen.length > 0 || filesSave.length > 0;
-  const withDocuments = functions.filter(([, fn]) => fn.operations?.includes("documents.render")).map(([name]) => JSON.stringify(name));
+  const withDocuments = functionsWith("documents.render");
   const documentTypes = withDocuments.length === 0 ? [] : [
     "  export interface FunctionDocuments {",
     "    render(template: string, snapshot: Record<string, unknown>, options?: { name?: string; resources?: Record<string, string> }): Promise<FunctionFile>;",
     "  }",
     `  type FunctionsWithDocuments = ${withDocuments.join(" | ")};`,
   ];
-  const withOcr = functions.filter(([, fn]) => fn.operations?.includes("ocr.scan")).map(([name]) => JSON.stringify(name));
+  const withOcr = functionsWith("ocr.scan");
   const ocrTypes = withOcr.length === 0 ? [] : [
     "  export interface FunctionOcr {",
+    "    scan(range: { id: string; first: number; last: number }, options?: { language?: string }): Promise<{ version: 1; total: number; pages: { page: number; method: 'native' | 'ocr'; status: 'empty' | 'ok'; text: string }[] } | null>;",
     "    scan(id: string, options?: { language?: string }): Promise<string | null>;",
     "  }",
     `  type FunctionsWithOcr = ${withOcr.join(" | ")};`,

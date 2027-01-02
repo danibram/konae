@@ -121,8 +121,6 @@ def exercise(binary, root, gate, cycles, report, supervised):
 
 
 if __name__ == "__main__":
-    if not __debug__:
-        raise SystemExit("run without Python optimization")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--cycles", type=int, choices=[3, 30, 100], default=3)

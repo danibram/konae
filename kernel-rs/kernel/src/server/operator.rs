@@ -6,11 +6,31 @@ use uuid::Uuid;
 
 use crate::installation::Installation;
 use crate::{
-    AppState, Deployment, Settings, SignupMode, Startup, admin_database, copies, file_store,
-    find_project_deployment, http, invitations, layout, recovery, runtime,
+    AppState, Deployment, Settings, SignupMode, Startup, admin_database, copies, file_store, find_project_deployment,
+    http, invitations, layout, recovery, runtime,
 };
 
-const COMMANDS: &[&str] = &["passkey", "users", "invite", "suspend", "resume", "signup-policy", "module", "modules", "api-key", "secret", "sql", "events", "import", "maintenance", "enter", "test", "queues", "ftps", "rebuild"];
+const COMMANDS: &[&str] = &[
+    "passkey",
+    "users",
+    "invite",
+    "suspend",
+    "resume",
+    "signup-policy",
+    "module",
+    "modules",
+    "api-key",
+    "secret",
+    "sql",
+    "events",
+    "import",
+    "maintenance",
+    "enter",
+    "test",
+    "queues",
+    "ftps",
+    "rebuild",
+];
 
 pub fn usage() -> &'static str {
     "Commands on an app this Kernel serves. Add --app <id> when the data directory holds more than one app.
@@ -52,12 +72,17 @@ pub const MAIL_KEY_FILE: &str = "mail-key";
 pub fn mail_key(data_root: &std::path::Path) -> Result<String> {
     use std::io::Write;
     let path = data_root.join(MAIL_KEY_FILE);
-    if let Some(key) = read_mail_key(&path)? { return Ok(key); }
+    if let Some(key) = read_mail_key(&path)? {
+        return Ok(key);
+    }
     std::fs::create_dir_all(data_root)?;
     let key = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let staging = data_root.join(format!(".{MAIL_KEY_FILE}-{}", Uuid::new_v4()));
-    let mut file = crate::private_file_options().write(true).create_new(true)
-        .open(&staging).with_context(|| format!("Could not write {}", path.display()))?;
+    let mut file = crate::private_file_options()
+        .write(true)
+        .create_new(true)
+        .open(&staging)
+        .with_context(|| format!("Could not write {}", path.display()))?;
     let published = (|| -> Result<String> {
         file.write_all(key.as_bytes())?;
         file.sync_all()?;
@@ -70,7 +95,9 @@ pub fn mail_key(data_root: &std::path::Path) -> Result<String> {
             Err(error_value) if error_value.kind() == std::io::ErrorKind::AlreadyExists => {
                 read_mail_key(&path)?.with_context(|| format!("{} cannot be read", path.display()))
             }
-            Err(error_value) => Err(anyhow::Error::from(error_value).context(format!("Could not write {}", path.display()))),
+            Err(error_value) => {
+                Err(anyhow::Error::from(error_value).context(format!("Could not write {}", path.display())))
+            }
         }
     })();
     drop(file);
@@ -80,13 +107,15 @@ pub fn mail_key(data_root: &std::path::Path) -> Result<String> {
 
 fn read_mail_key(path: &std::path::Path) -> Result<Option<String>> {
     let Some(kept) = crate::optional_file(std::fs::read_to_string(path))
-        .with_context(|| format!("{} cannot be read", path.display()))? else {
+        .with_context(|| format!("{} cannot be read", path.display()))?
+    else {
         return Ok(None);
     };
     ensure!(
         kept.len() >= 32,
         "{} holds no key. Remove it, and the next start writes a new one; queued links sealed with the old key stop working.",
-        path.display());
+        path.display()
+    );
     Ok(Some(kept))
 }
 
@@ -94,10 +123,15 @@ pub async fn command(installation: &Installation) -> Result<bool> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|name| name == "capabilities") {
         ensure!(args.len() == 1, "kernel capabilities takes no arguments.");
-        println!("{}", serde_json::to_string_pretty(&{ let mut capabilities = crate::execution::capabilities();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&{
+                let mut capabilities = crate::execution::capabilities();
                 capabilities["kernel"] = json!(env!("CARGO_PKG_VERSION"));
                 capabilities["functionsIpc"] = json!(konae_functions_executor::protocol::ABI);
-                capabilities })?);
+                capabilities
+            })?
+        );
         return Ok(true);
     }
     if args.first().is_some_and(|name| name == "schema") {
@@ -114,11 +148,16 @@ pub async fn command(installation: &Installation) -> Result<bool> {
         println!("{}", usage());
         return Ok(true);
     }
-    let Some(name) = args.first().filter(|name| COMMANDS.contains(&name.as_str())) else { return Ok(false);
+    let Some(name) = args.first().filter(|name| COMMANDS.contains(&name.as_str())) else {
+        return Ok(false);
     };
     if name == "ftps" {
         let mut words = Arguments::new(&args[1..]);
-        ensure!(words.next().as_deref() == Some("status") && words.rest().is_empty(), "kernel ftps status\n{}", usage());
+        ensure!(
+            words.next().as_deref() == Some("status") && words.rest().is_empty(),
+            "kernel ftps status\n{}",
+            usage()
+        );
         let startup = Startup::from_env()?;
         println!("{}", serde_json::to_string_pretty(&crate::ftps::configured_status(&startup.data_root)?)?);
         return Ok(true);
@@ -127,31 +166,39 @@ pub async fn command(installation: &Installation) -> Result<bool> {
     let app = words.option("app")?;
     let startup = Startup::from_env()?;
     let _stopped = if name == "queues" {
-        Some(crate::file_store::hold_while_stopped(&startup.data_root, "queue migration")?) } else { None };
+        Some(crate::file_store::hold_while_stopped(&startup.data_root, "queue migration")?)
+    } else {
+        None
+    };
     if name == "queues" {
         crate::app_recovery::storage::validate_admission(&startup.data_root, None)
             .context("Queue migration is needed only before enabling installation storage.")?;
-        ensure!(crate::app_recovery::StorageConfig::from_env()?.is_none(), "Queue migration is needed only before enabling installation storage.");
-        ensure!(std::env::var("KONAE_QUEUE_CONSUMERS_PAUSED").as_deref() == Ok("1"), "Stop the Kernel service and set KONAE_QUEUE_CONSUMERS_PAUSED=1 for this offline queue operation.");
-        let deployments = crate::installation::queue_migration::deployments(&startup.data_root, &startup.hosts.public_origin)?;
+        ensure!(
+            crate::app_recovery::StorageConfig::from_env()?.is_none(),
+            "Queue migration is needed only before enabling installation storage."
+        );
+        ensure!(
+            std::env::var("KONAE_QUEUE_CONSUMERS_PAUSED").as_deref() == Ok("1"),
+            "Stop the Kernel service and set KONAE_QUEUE_CONSUMERS_PAUSED=1 for this offline queue operation."
+        );
+        let deployments =
+            crate::installation::queue_migration::deployments(&startup.data_root, &startup.hosts.public_origin)?;
         let answer = queues_command(&startup.data_root, &deployments, &mut words)?;
         println!("{}", serde_json::to_string_pretty(&answer)?);
         return Ok(true);
     }
     let _kernel_lock = (!startup.execution_mode.is_test() || matches!(name.as_str(), "import" | "rebuild"))
-        .then(|| crate::file_store::hold_kernel_lock(&startup.data_root)).transpose()?;
+        .then(|| crate::file_store::hold_kernel_lock(&startup.data_root))
+        .transpose()?;
     let _operation = crate::file_store::external_operation(&startup.data_root)?;
     let _generation = if name == "import" {
-        Some(crate::file_store::external_operation(&layout::apps(
-            &startup.data_root,
-))?) } else { None };
-    let state = crate::state_from_env(
-        &startup,
-        installation.clone(),
-        &mail_key(&startup.data_root)?,
-        Vec::new(),
-        None,
-).await?.0;
+        Some(crate::file_store::external_operation(&layout::apps(&startup.data_root))?)
+    } else {
+        None
+    };
+    let state = crate::state_from_env(&startup, installation.clone(), &mail_key(&startup.data_root)?, Vec::new(), None)
+        .await?
+        .0;
     let answer = run_on_app(&state, name, app, &mut words).await;
     // Another volume can write to the app only once this one gives up its lease.
     state.shutdown_exporters().await;
@@ -166,11 +213,18 @@ async fn run_on_app(state: &AppState, name: &str, app: Option<String>, words: &m
         let file = words.option("input")?;
         let output = words.option("sources-out")?;
         let folder = words.option("folder")?;
-        ensure!([file.is_some(), output.is_some(), folder.is_some()].into_iter().filter(|set| *set).count() == 1,
-            "rebuild requires exactly one of --sources-out <new-folder>, --folder <built-folder> or --input <release.json>.");
+        ensure!(
+            [file.is_some(), output.is_some(), folder.is_some()].into_iter().filter(|set| *set).count() == 1,
+            "rebuild requires exactly one of --sources-out <new-folder>, --folder <built-folder> or --input <release.json>."
+        );
         ensure!(words.rest().is_empty(), "{}", usage());
         if let Some(output) = output {
-            let path = crate::installation::source_objects::write_released(&state.data_root, &id, std::path::Path::new(&output)).await?;
+            let path = crate::installation::source_objects::write_released(
+                &state.data_root,
+                &id,
+                std::path::Path::new(&output),
+            )
+            .await?;
             return Ok(json!({"appId":id,"sources":path}).to_string());
         }
         if let Some(folder) = folder {
@@ -178,20 +232,32 @@ async fn run_on_app(state: &AppState, name: &str, app: Option<String>, words: &m
             return Ok(json!({"appId":id,"rebuilt":true}).to_string());
         }
         let file = file.expect("one rebuild input was checked");
-        let bytes = std::fs::read(file)?;
-        ensure!(bytes.len() <= crate::size::MAX_RELEASE_JSON_BYTES, "Rebuild payload exceeds the release limit.");
+        let bytes = read_rebuild_input(std::path::Path::new(&file))?;
         let input = crate::functions::parse_deploy_input(serde_json::from_slice(&bytes)?)?;
         crate::deployments::rebuild_deployment(state, &id, input).await?;
         return Ok(json!({"appId":id,"rebuilt":true}).to_string());
     }
     let id = app_id(state, app).await?;
     let _app_handle = state.open_app(&id).await?;
-    let answer = if name == "test" {
-        test_command(state, &id, words).await } else { run(state, &id, name, words).await };
+    let answer =
+        if name == "test" { test_command(state, &id, words).await } else { run(state, &id, name, words).await };
     ensure!(crate::usage::flush_status(), "Could not drain operator Usage writes.");
     state.app_recovery.verify_available("installation").await?;
     state.app_recovery.verify_available(&id).await?;
     Ok(serde_json::to_string_pretty(&answer?)?)
+}
+
+fn read_rebuild_input(path: &std::path::Path) -> Result<Vec<u8>> {
+    const LIMIT: usize = crate::size::MAX_RELEASE_JSON_BYTES;
+    const TOO_LARGE: &str = "Rebuild payload exceeds the release limit.";
+    let file = std::fs::File::open(path)?;
+    let len = file.metadata().ok().filter(|m| m.is_file()).map_or(0, |m| m.len());
+    ensure!(len <= LIMIT as u64, TOO_LARGE);
+    let mut bytes = Vec::with_capacity(len as usize + 1);
+    // The file may grow after the length check or have no known length.
+    file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= LIMIT, TOO_LARGE);
+    Ok(bytes)
 }
 
 fn schema_fingerprint(schema: Option<&str>, database: Option<&str>) -> Result<String> {
@@ -201,10 +267,8 @@ fn schema_fingerprint(schema: Option<&str>, database: Option<&str>) -> Result<St
             Ok(crate::schema_transform::fingerprint_schema(&sql)?)
         }
         (None, Some(path)) => {
-            let connection = rusqlite::Connection::open_with_flags(
-                path,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-).with_context(|| format!("Cannot read {path}"))?;
+            let connection = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .with_context(|| format!("Cannot read {path}"))?;
             Ok(crate::schema_transform::fingerprint(&connection)?)
         }
         _ => bail!("Choose exactly one of --schema <schema.sql> or --database <database.sqlite>."),
@@ -217,9 +281,10 @@ async fn test_command(state: &AppState, id: &str, words: &mut Arguments) -> Resu
         Some("status") => {
             ensure!(words.rest().is_empty(), "{}", usage());
             let deployment = served(state, id).await?;
-            Ok(
-                json!({"mode": "test", "pausedSchedules": crate::schedule::paused_schedules(&deployment)}),
-) } Some("schedule") => { let action = words.required("a scheduled action name or cron:id")?;
+            Ok(json!({"mode": "test", "pausedSchedules": crate::schedule::paused_schedules(&deployment)}))
+        }
+        Some("schedule") => {
+            let action = words.required("a scheduled action name or cron:id")?;
             ensure!(words.rest().is_empty(), "{}", usage());
             let deployment = served(state, id).await?;
             crate::schedule::run_manually(state, &deployment, &action).await
@@ -235,7 +300,15 @@ async fn test_command(state: &AppState, id: &str, words: &mut Arguments) -> Resu
             let delivery_key = words.option("delivery-key")?;
             ensure!(words.rest().is_empty(), "{}", usage());
             let deployment = served(state, id).await?;
-            let accepted = crate::file_intake::accept_staged(state, &deployment, &source, std::path::Path::new(&staged), &relative_path, delivery_key.as_deref()).await?;
+            let accepted = crate::file_intake::accept_staged(
+                state,
+                &deployment,
+                &source,
+                std::path::Path::new(&staged),
+                &relative_path,
+                delivery_key.as_deref(),
+            )
+            .await?;
             Ok(serde_json::to_value(accepted)?)
         }
         Some("reply") => {
@@ -245,13 +318,19 @@ async fn test_command(state: &AppState, id: &str, words: &mut Arguments) -> Resu
             let result = crate::calls::submit_synthetic_response(state, id, &call, number, outcome).await?;
             Ok(
                 json!({"accepted": result == crate::calls::SyntheticSubmission::Accepted, "callId": call, "responseNumber": number}),
-) } Some("reset-effects") => { ensure!(words.rest().is_empty(), "{}", usage());
+            )
+        }
+        Some("reset-effects") => {
+            ensure!(words.rest().is_empty(), "{}", usage());
             let calls = crate::calls::retire_after_local_reset(state, id).await?;
             let root = state.data_root.clone();
             let app = id.to_owned();
             let mail = tokio::task::spawn_blocking(move || -> Result<usize> {
                 [crate::mail::TEST_MAIL_DATABASE, crate::mail::MAIL_DATABASE].into_iter().try_fold(0, |total, name| {
-                    Ok(total + crate::mail::end_pending_for_local_reset(&root.join(name), &app)?) }) }).await??;
+                    Ok(total + crate::mail::end_pending_for_local_reset(&root.join(name), &app)?)
+                })
+            })
+            .await??;
             Ok(json!({"callsRetired": calls, "mailRetired": mail}))
         }
         _ => bail!("{}", usage()),
@@ -266,7 +345,8 @@ fn queues_command(data_root: &std::path::Path, deployments: &[Deployment], words
             let report = if operation == "migrate" {
                 crate::installation::queue_migration::migrate(data_root, deployments)?
             } else {
-                crate::installation::queue_migration::preflight(data_root, deployments)? };
+                crate::installation::queue_migration::preflight(data_root, deployments)?
+            };
             Ok(serde_json::to_value(report)?)
         }
         "rollback" => {
@@ -303,7 +383,8 @@ fn read_test_reply(reader: impl Read) -> Result<(i64, crate::calls::SyntheticOut
     let mut bytes = Vec::new();
     reader.take(65_537).read_to_end(&mut bytes).context("Could not read response JSON from standard input")?;
     ensure!(bytes.len() <= 65_536, "Synthetic response exceeds 64 KiB.");
-    let reply: Reply = serde_json::from_slice(&bytes).context("Reply JSON needs a positive responseNumber and either status (100 to 599) with body, or error.")?;
+    let reply: Reply = serde_json::from_slice(&bytes)
+        .context("Reply JSON needs a positive responseNumber and either status (100 to 599) with body, or error.")?;
     let (number, outcome) = match reply {
         Reply::Http(reply) => {
             ensure!((100..=599).contains(&reply.status), "HTTP status must be between 100 and 599.");
@@ -311,14 +392,13 @@ fn read_test_reply(reader: impl Read) -> Result<(i64, crate::calls::SyntheticOut
                 Value::String(text) => text.into_bytes(),
                 value => serde_json::to_vec(&value)?,
             };
-            (
-                reply.response_number,
-                crate::calls::SyntheticOutcome::Http {
-                    status: reply.status,
-                    body,
-                },
-) } Reply::Network(reply) => { ensure!(!reply.error.is_empty(), "Reply error must not be empty.");
-            (reply.response_number, crate::calls::SyntheticOutcome::Network { error: reply.error }) } };
+            (reply.response_number, crate::calls::SyntheticOutcome::Http { status: reply.status, body })
+        }
+        Reply::Network(reply) => {
+            ensure!(!reply.error.is_empty(), "Reply error must not be empty.");
+            (reply.response_number, crate::calls::SyntheticOutcome::Network { error: reply.error })
+        }
+    };
     ensure!(number > 0, "Reply JSON needs a positive responseNumber.");
     Ok((number, outcome))
 }
@@ -343,8 +423,7 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
                 let usage = words.option("use")?;
                 let secret = words.required("the secret's name")?;
                 let mut value = String::new();
-                std::io::stdin()
-.read_to_string(&mut value).context("Could not read the value from standard input")?;
+                std::io::stdin().read_to_string(&mut value).context("Could not read the value from standard input")?;
                 let mut arguments = json!({"name": secret, "value": value.trim_end_matches(['\r', '\n'])});
                 if let Some(usage) = usage {
                     arguments["use"] = json!(usage);
@@ -355,7 +434,10 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
                     deployment.as_ref(),
                     "secret_set",
                     &arguments,
-) } _ => bail!("{}", usage()), };
+                )
+            }
+            _ => bail!("{}", usage()),
+        };
     }
     if name == "import" {
         return import(state, id, words).await;
@@ -374,7 +456,7 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
             let key = if action == "revoke" { words.required("credential ID")? } else { String::new() };
             ensure!(words.rest().is_empty(), "Use quotes around a display name with spaces.");
             let who = std::env::var("USER").unwrap_or_else(|_| "operator".to_owned());
-            crate::passkeys::manage(state, &deployment, &format!("local:{who}"), &action, &target, &key).await
+            crate::passkeys::manage(state, &deployment, &format!("local:{who}"), &action, &target, &key, None).await
         }
         "users" | "invite" | "suspend" | "resume" => {
             let (tool, arguments) = match name {
@@ -385,7 +467,10 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
                             arguments[key] = json!(value);
                         }
                     }
-                    ("app_users_list", arguments) } "invite" => { let emails = words.rest();
+                    ("app_users_list", arguments)
+                }
+                "invite" => {
+                    let emails = words.rest();
                     ensure!(!emails.is_empty(), "Name at least one email to invite.");
                     if let Some(queue) = state.accounts.queue.as_ref() {
                         queue.run_preflight().await;
@@ -395,7 +480,10 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
                 "suspend" | "resume" => {
                     let user = words.required("the user's ID, as kernel users lists it")?;
                     let tool = if name == "suspend" { "app_user_suspend" } else { "app_user_resume" };
-                    (tool, json!({"userId": user})) } _ => unreachable!(), };
+                    (tool, json!({"userId": user}))
+                }
+                _ => unreachable!(),
+            };
             invitations::run(state, &deployment, &operator(state, id), tool, &arguments).await
         }
         "signup-policy" => signup_policy(state, deployment, words).await,
@@ -406,9 +494,7 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
         "module" => {
             let name = words.next().context("kernel module needs a module name and on or off.")?;
             let value = words.next().context("kernel module needs on or off.")?;
-            ensure!(
-                words.rest().is_empty() && ["on", "off"].contains(&value.as_str()),
-                "kernel module <name> on|off");
+            ensure!(words.rest().is_empty() && ["on", "off"].contains(&value.as_str()), "kernel module <name> on|off");
             crate::modules::set_for_app(state, &deployment.id, &name, Some(value == "on"), None, None).await
         }
         "maintenance" => {
@@ -417,16 +503,20 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
                 "off" => false,
                 _ => bail!("Say maintenance on or maintenance off."),
             };
-            let _publication = crate::AppLock::lock_project_publication(state, &deployment.project_id, &id, true).await;
+            let _publication = crate::AppLock::lock_project_publication(state, &deployment.project_id, id, true).await;
             let result = crate::maintenance::set_for_app(state, id, on).await?;
             if !on {
                 crate::modules::wake_durable_work(state, id);
             }
-            Ok(result) } "enter" => { let email = words.required("the account's email")?;
+            Ok(result)
+        }
+        "enter" => {
+            let email = words.required("the account's email")?;
             let user = account_with_email(state, id, &email)?;
             let who = std::env::var("USER")
                 .ok()
-.filter(|name| !name.trim().is_empty()).map_or_else(|| "operator".to_owned(), |name| format!("operator:{name}"));
+                .filter(|name| !name.trim().is_empty())
+                .map_or_else(|| "operator".to_owned(), |name| format!("operator:{name}"));
             let link = crate::enter::issue(state, &deployment, &user, &who).await?;
             let account = link["email"].as_str().unwrap_or(&email);
             eprintln!(
@@ -445,10 +535,7 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
                         json!({"name": words.required("the key's name")?, "actions": actions, "files": files}),
                     )
                 }
-                Some("revoke") => (
-                    "api_keys_revoke",
-                    json!({"keyId": words.required("the key's ID")?}),
-                ),
+                Some("revoke") => ("api_keys_revoke", json!({"keyId": words.required("the key's ID")?})),
                 _ => bail!("{}", usage()),
             };
             http::api_keys_call(state, &deployment, tool, &arguments).await
@@ -457,8 +544,10 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
             let sql = words.rest().join(" ");
             ensure!(!sql.trim().is_empty(), "Give the statement in quotes.");
             let body = json!({"operation": "sql", "sql": sql});
-            runtime::response_value(admin_database(state, id, body.to_string().as_bytes()).await)
-.await } "events" => { let (from, to) = (words.required_option("from")?, words.required_option("to")?);
+            runtime::response_value(admin_database(state, id, body.to_string().as_bytes()).await).await
+        }
+        "events" => {
+            let (from, to) = (words.required_option("from")?, words.required_option("to")?);
             let range = json!({"from": from, "to": to});
             Ok(json!({
                 "summary": crate::usage::admin_call(&state.data_root, &deployment, "usage_summary", &range).await?,
@@ -472,25 +561,13 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
     }
 }
 
-async fn signup_policy(
-    state: &AppState,
-    deployment: Deployment,
-    words: &mut Arguments,
-) -> Result<Value> {
-    let mode: SignupMode = serde_json::from_value(json!(
-        words.required("open, invitation or allowlist")?
-)).map_err(|_| anyhow!("The Signup Policy is open, invitation or allowlist."))?;
+async fn signup_policy(state: &AppState, deployment: Deployment, words: &mut Arguments) -> Result<Value> {
+    let mode: SignupMode = serde_json::from_value(json!(words.required("open, invitation or allowlist")?))
+        .map_err(|_| anyhow!("The Signup Policy is open, invitation or allowlist."))?;
     let mut given = words.rest();
     let passkeys = given.iter().any(|word| word == "--passkeys");
     given.retain(|word| word != "--passkeys");
-    crate::set_signup_policy(
-        state,
-        &deployment.id,
-        mode,
-        (!given.is_empty()).then_some(given),
-        passkeys,
-    )
-    .await
+    crate::set_signup_policy(state, &deployment.id, mode, (!given.is_empty()).then_some(given), passkeys).await
 }
 
 async fn import(state: &AppState, id: &str, words: &mut Arguments) -> Result<Value> {
@@ -505,21 +582,14 @@ async fn import(state: &AppState, id: &str, words: &mut Arguments) -> Result<Val
     };
     let _guard = crate::AppLock::Project.acquire(state, &deployment.project_id, true).await;
     let target = Target::sources(state, id)?;
-    match import_folder(
-        state,
-        &deployment,
-        &folder,
-        &target,
-        confirmation.as_deref(),
-    )
-    .await?
-    {
+    match import_folder(state, &deployment, &folder, &target, confirmation.as_deref()).await? {
         Outcome::NeedsConfirmation(change) => {
             let mut details = change.losses.iter().map(|loss| loss.sentence.clone()).collect::<Vec<_>>();
             for transition in change.transformations.iter().flatten() {
                 details.push(format!(
                     "Transition {} changes {} rows, with a limit of {}.",
-                    transition.id, transition.affected_rows, transition.max_rows));
+                    transition.id, transition.affected_rows, transition.max_rows
+                ));
             }
             bail!(
                 "The imported data requires schema change confirmation. {} To import it, run again with --confirm-schema {}.",
@@ -527,9 +597,9 @@ async fn import(state: &AppState, id: &str, words: &mut Arguments) -> Result<Val
                 change.confirmation().unwrap_or_default()
             )
         }
-        Outcome::Imported { backup, change } => Ok(
-            json!({"imported": true, "replace": "data", "backup": backup, "schema": change.to_json()}),
-        ),
+        Outcome::Imported { backup, change } => {
+            Ok(json!({"imported": true, "replace": "data", "backup": backup, "schema": change.to_json()}))
+        }
     }
 }
 
@@ -539,26 +609,20 @@ fn account_with_email(state: &AppState, id: &str, email: &str) -> Result<String>
         crate::app_recovery::open_read_only(&path).with_context(|| format!("{} cannot be read.", path.display()))?;
     use rusqlite::OptionalExtension;
     let normalized = crate::auth::normalize_email(email).map_err(|error_value| anyhow!(error_value.to_string()))?;
-    db.query_row(
-        "SELECT id FROM app_users WHERE email = ?1",
-        [normalized],
-        |row| row.get(0),
-    )
-    .optional()?
-    .ok_or_else(|| anyhow!("This app has no account with the email {}.", email.trim()))
+    db.query_row("SELECT id FROM app_users WHERE email = ?1", [normalized], |row| row.get(0))
+        .optional()?
+        .ok_or_else(|| anyhow!("This app has no account with the email {}.", email.trim()))
 }
 
 fn operator(state: &AppState, id: &str) -> invitations::Inviter {
     let email = Settings::read(&state.data_root, id).ok().and_then(|settings| settings.contact_email);
-    invitations::Inviter {
-        id: "operator".into(),
-        email,
-    }
+    invitations::Inviter { id: "operator".into(), email }
 }
 
 async fn served(state: &AppState, id: &str) -> Result<Deployment> {
-    find_project_deployment(&*state.deployments.read().await, id)
-        .ok_or_else(|| anyhow!("apps/{id} has not been served yet. Start the Kernel on it once, then run the command again."))
+    find_project_deployment(&*state.deployments.read().await, id).ok_or_else(|| {
+        anyhow!("apps/{id} has not been served yet. Start the Kernel on it once, then run the command again.")
+    })
 }
 
 async fn app_id(state: &AppState, app: Option<String>) -> Result<String> {
@@ -566,7 +630,8 @@ async fn app_id(state: &AppState, app: Option<String>) -> Result<String> {
         ensure!(
             layout::settings(&state.data_root, &id).exists(),
             "{} holds no app {id}.",
-            layout::apps(&state.data_root).display());
+            layout::apps(&state.data_root).display()
+        );
         return Ok(id);
     }
     let mut ids = Vec::new();
@@ -578,7 +643,9 @@ async fn app_id(state: &AppState, app: Option<String>) -> Result<String> {
     }
     match ids.as_slice() {
         [id] => Ok(id.clone()),
-        [] => bail!("{} holds no app folder.", layout::apps(&state.data_root).display()), _ => { ids.sort();
+        [] => bail!("{} holds no app folder.", layout::apps(&state.data_root).display()),
+        _ => {
+            ids.sort();
             bail!("Name the app with --app <id>: {}.", ids.join(", "))
         }
     }
@@ -590,18 +657,14 @@ struct Arguments {
 
 impl Arguments {
     fn new(words: &[String]) -> Self {
-        Self {
-            words: words.to_vec(),
-        }
+        Self { words: words.to_vec() }
     }
 
     fn options(&mut self, name: &str) -> Result<Vec<String>> {
         let flag = format!("--{name}");
         let mut values = Vec::new();
         while let Some(index) = self.words.iter().position(|word| *word == flag) {
-            ensure!(
-                index + 1 < self.words.len() && !self.words[index + 1].starts_with("--"),
-                "{flag} needs a value.");
+            ensure!(index + 1 < self.words.len() && !self.words[index + 1].starts_with("--"), "{flag} needs a value.");
             values.push(self.words.remove(index + 1));
             self.words.remove(index);
         }
@@ -615,8 +678,7 @@ impl Arguments {
     }
 
     fn required_option(&mut self, name: &str) -> Result<String> {
-        self.option(name)?
-            .ok_or_else(|| anyhow!("Give --{name}.\n{}", usage()))
+        self.option(name)?.ok_or_else(|| anyhow!("Give --{name}.\n{}", usage()))
     }
 
     fn next(&mut self) -> Option<String> {
@@ -624,17 +686,136 @@ impl Arguments {
     }
 
     fn required(&mut self, what: &str) -> Result<String> {
-        self.next()
-            .ok_or_else(|| anyhow!("Name {what}.\n{}", usage()))
+        self.next().ok_or_else(|| anyhow!("Name {what}.\n{}", usage()))
     }
 
     fn rest(&mut self) -> Vec<String> {
         std::mem::take(&mut self.words)
     }
 }
+
+/// Call this after every command had its turn. A server that starts by mistake can take the bucket from the one that serves.
+pub fn refuse_unknown_command(binary: &str, name: Option<&str>) -> Result<()> {
+    if let Some(name) = name {
+        bail!("{binary} has no command \"{name}\". Run {binary} without arguments to start the server.");
+    }
+    Ok(())
+}
+
+pub async fn operator_command(installation: &Installation) -> Result<bool> {
+    if std::env::args().nth(1).as_deref() == Some("prepare-functions") {
+        ensure!(std::env::args().len() == 2, "prepare-functions takes no arguments.");
+        let root = std::path::PathBuf::from(crate::env("KONAE_DATA_DIR", "/data"));
+        super::startup::prepare_published_functions(&root).await?;
+        return Ok(true);
+    }
+    if std::env::args().nth(1).as_deref() == Some("storage-migrate") {
+        Box::pin(copies::disk::command(installation)).await?;
+        return Ok(true);
+    }
+    if std::env::args().nth(1).as_deref() == Some("storage-config-save") {
+        ensure!(std::env::args().len() == 2, "storage-config-save takes no arguments.");
+        let root = crate::Startup::from_env()?.data_root;
+        let config = crate::app_recovery::StorageConfig::settled(&root)
+            .await?
+            .context("Set the installation storage configuration.")?;
+        ensure!(!config.bootstrap, "Unset KONAE_STORAGE_BOOTSTRAP before saving installation configuration.");
+        let _lock = file_store::hold_while_stopped(&root, "storage-config-save")?;
+        copies::check_activation(&root)?;
+        crate::app_recovery::storage::validate_admission(&root, Some(&config))?;
+        config.require_enforced_conditions().await?;
+        let stores = crate::app_recovery::AppRecovery::default();
+        crate::app_recovery::start_installation(&root, &stores, konae_backup::database_log::HeadClaim::WhenFree)
+            .await?;
+        if crate::installation::historical_restore::resume(&root, &stores, &config).await? {
+            bail!("Historical restore completed. Start the recovered installation before editing its configuration.");
+        }
+        crate::installation::configuration::preserve(&root, &config).await?;
+        crate::installation::configuration::restore(&root, &config).await?;
+        println!("Saved and verified the installation configuration in S3.");
+        return Ok(true);
+    }
+    if std::env::args().nth(1).as_deref() == Some("storage-convert") {
+        ensure!(std::env::args().len() == 2, "storage-convert takes no arguments.");
+        Box::pin(super::startup::convert_storage(&crate::Startup::from_env()?, installation.clone())).await?;
+        println!(
+            "Conversion confirmed. Use KONAE_STORAGE settings for the original durability bucket and secret. Unset the legacy durability settings before starting."
+        );
+        return Ok(true);
+    }
+    if let Some(command) = std::env::args().nth(1).filter(|name| !name.starts_with('-')) {
+        let startup = crate::Startup::from_env()?;
+        crate::app_recovery::reject_offline_command(&startup.data_root, &command)?;
+    }
+    Ok(copies::history::operator_command().await?
+        || Box::pin(copies::operator_command(installation)).await?
+        || Box::pin(file_store::operator_command(installation)).await?
+        || Box::pin(recovery::operator_command(installation)).await?
+        || Box::pin(recovery::drill_check(installation)).await?)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rebuild_input_accepts_the_exact_limit_and_rejects_one_more_byte() -> Result<()> {
+        let root = crate::tests::TempRoot::new("konae-rebuild-input");
+        std::fs::create_dir_all(&root)?;
+        let path = root.join("release.json");
+        let err = read_rebuild_input(&path).unwrap_err();
+        assert_eq!(err.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::NotFound);
+        std::fs::write(&path, b"{}")?;
+        assert_eq!(read_rebuild_input(&path)?, b"{}");
+        let file = std::fs::OpenOptions::new().write(true).open(&path)?;
+        let limit = crate::size::MAX_RELEASE_JSON_BYTES;
+        file.set_len(limit as u64)?;
+        assert_eq!(read_rebuild_input(&path)?.len(), limit);
+        file.set_len(limit as u64 + 1)?;
+        assert_eq!(read_rebuild_input(&path).unwrap_err().to_string(), "Rebuild payload exceeds the release limit.");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "measures the input read before JSON parsing and rebuild"]
+    fn bench_round3_rebuild() -> Result<()> {
+        use std::{io::Write, time::Instant};
+
+        let root = crate::tests::TempRoot::new("konae-bench-rebuild");
+        std::fs::create_dir_all(&root)?;
+        let path = root.join("release.json");
+        for (case, blocks) in [("accepted_64k", 1), ("oversize_64m", 1024)] {
+            {
+                let mut file = std::fs::File::create(&path)?;
+                let mut block = vec![b' '; 65536];
+                block[..2].copy_from_slice(b"{}");
+                file.write_all(&block)?;
+                block[..2].fill(b' ');
+                for _ in 1..blocks {
+                    file.write_all(&block)?;
+                }
+                file.sync_all()?;
+            }
+            let mut samples = Vec::new();
+            for run in 0..34 {
+                let start = Instant::now();
+                let result = read_rebuild_input(&path);
+                let elapsed = start.elapsed().as_nanos();
+                if blocks == 1 {
+                    let bytes = result?;
+                    assert_eq!(bytes.len(), 65536);
+                    assert_eq!(&bytes[..2], b"{}");
+                } else {
+                    assert_eq!(result.unwrap_err().to_string(), "Rebuild payload exceeds the release limit.");
+                }
+                if run >= 3 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("rebuild case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_word_that_is_no_command_does_not_start_a_server() {
@@ -648,10 +829,16 @@ mod tests {
         let root = std::env::temp_dir().join(format!("konae-mail-key-{}", Uuid::new_v4()));
         let start = std::sync::Barrier::new(4);
         let keys = std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..4).map(|_| scope.spawn(|| {
-                start.wait();
-                mail_key(&root) })).collect();
-            workers.into_iter().map(|worker| worker.join().unwrap()).collect::<Result<Vec<_>>>() })?;
+            let workers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        mail_key(&root)
+                    })
+                })
+                .collect();
+            workers.into_iter().map(|worker| worker.join().unwrap()).collect::<Result<Vec<_>>>()
+        })?;
         let path = root.join(MAIL_KEY_FILE);
         let saved = std::fs::read_to_string(&path)?;
         assert_eq!(saved.len(), 64);
@@ -672,8 +859,7 @@ mod tests {
     #[test]
     fn test_reply_requires_one_bounded_outcome() {
         let (number, outcome) =
-            read_test_reply(br#"{"responseNumber":2,"status":200,"body":{"ok":true}}"#.as_slice())
-                .unwrap();
+            read_test_reply(br#"{"responseNumber":2,"status":200,"body":{"ok":true}}"#.as_slice()).unwrap();
         assert_eq!(number, 2);
         assert!(
             matches!(outcome, crate::calls::SyntheticOutcome::Http { status: 200, body } if body == br#"{"ok":true}"#)
@@ -710,57 +896,4 @@ mod tests {
         assert!(mail_key(&root).unwrap_err().to_string().contains("holds no key"));
         std::fs::remove_dir_all(root).unwrap();
     }
-}
-
-/// Call this after every command had its turn. A server that starts by mistake can take the bucket from the one that serves.
-pub fn refuse_unknown_command(binary: &str, name: Option<&str>) -> Result<()> {
-    if let Some(name) = name {
-        bail!("{binary} has no command \"{name}\". Run {binary} without arguments to start the server.");
-    }
-    Ok(())
-}
-
-pub async fn operator_command(installation: &Installation) -> Result<bool> {
-    if std::env::args().nth(1).as_deref() == Some("prepare-functions") {
-        ensure!(std::env::args().len() == 2, "prepare-functions takes no arguments.");
-        let root = std::path::PathBuf::from(crate::env("KONAE_DATA_DIR", "/data"));
-        super::startup::prepare_published_functions(&root).await?;
-        return Ok(true);
-    }
-    if std::env::args().nth(1).as_deref() == Some("storage-migrate") {
-        copies::disk::command(installation).await?;
-        return Ok(true);
-    }
-    if std::env::args().nth(1).as_deref() == Some("storage-config-save") {
-        ensure!(std::env::args().len() == 2, "storage-config-save takes no arguments.");
-        let root = crate::Startup::from_env()?.data_root;
-        let config = crate::app_recovery::StorageConfig::settled(&root).await?.context("Set the installation storage configuration.")?;
-        ensure!(!config.bootstrap, "Unset KONAE_STORAGE_BOOTSTRAP before saving installation configuration.");
-        let _lock = file_store::hold_while_stopped(&root, "storage-config-save")?;
-        copies::check_activation(&root)?;
-        let stores = crate::app_recovery::AppRecovery::default();
-        crate::app_recovery::start_installation(&root, &stores, konae_backup::database_log::HeadClaim::WhenFree).await?;
-        if crate::installation::historical_restore::resume(&root, &stores, &config).await? {
-            bail!("Historical restore completed. Start the recovered installation before editing its configuration.");
-        }
-        crate::installation::configuration::preserve(&root, &config).await?;
-        crate::installation::configuration::restore(&root, &config).await?;
-        println!("Saved and verified the installation configuration in S3.");
-        return Ok(true);
-    }
-    if std::env::args().nth(1).as_deref() == Some("storage-convert") {
-        ensure!(std::env::args().len() == 2, "storage-convert takes no arguments.");
-        super::startup::convert_storage(&crate::Startup::from_env()?, installation.clone()).await?;
-        println!("Conversion confirmed. Use KONAE_STORAGE settings for the original durability bucket and secret. Unset the legacy durability settings before starting.");
-        return Ok(true);
-    }
-    if let Some(command) = std::env::args().nth(1).filter(|name| !name.starts_with('-')) {
-        let startup = crate::Startup::from_env()?;
-        crate::app_recovery::reject_offline_command(&startup.data_root, &command)?;
-    }
-    Ok(copies::history::operator_command().await?
-        || copies::operator_command(installation).await?
-        || file_store::operator_command(installation).await?
-        || recovery::operator_command(installation).await?
-        || recovery::drill_check(installation).await?)
 }

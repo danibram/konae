@@ -114,11 +114,13 @@ const rows = await miniapp.actions.call("tasks.list");
 
 ## Take the app to another machine
 
-Export carries the app folder with its accounts, data and rules. The editor downloads a tar from **More** > **Export**. From a folder:
+Export carries the app folder with its accounts, data and rules. In the editor, choose **Settings > Move the app > Export** to download a tar archive. From the CLI, run the following command.
 
 ```sh
 konae export --dir /tmp/my-list --out /tmp/my-list-export --with-data
 ```
+
+Export before you [delete a project](./docs/reference/projects-and-releases.md#delete-a-project). Deletion closes the app to everyone, including you. The installation retains the stored data.
 
 Keep the export private. It contains the app's data and password hashes. Choose how you want to open it.
 
@@ -137,7 +139,7 @@ cp -R /tmp/my-list-export "/tmp/kernel-data/apps/$(bun -e 'console.log(require("
 KONAE_DATA_DIR=/tmp/kernel-data KONAE_PUBLIC_ORIGIN=http://localhost:8787 kernel-rs/target/debug/kernel
 ```
 
-Open the address the Kernel prints. Check that the item you saved in the published list appears. For an app with accounts, sign in with an existing password. Configure Google sign-in and service secrets again on the destination. The exported folder's `AGENTS.md` lists the commands for managing users, keys and secrets.
+Open the address the Kernel prints. Check that the item you saved in the published list appears. For an app with accounts, sign in as an existing user. If the hostname changes, follow [Moving passkeys](./docs/reference/export-and-import.md#moving-passkeys). Configure Google sign-in and service secrets again on the destination. The exported folder's `AGENTS.md` lists the commands for managing users, keys and secrets.
 
 ## Run it in Docker
 
@@ -151,10 +153,16 @@ docker run -d --name konae -p 127.0.0.1:8787:8787 -v konae-data:/data \
 
 Open [http://localhost:8787](http://localhost:8787), press **Create owner account** and enter that setup key.
 
-- **Version tag.** Pin a version tag such as `0.18.2` on a long-running server. Images ship for `linux/amd64` and `linux/arm64`.
+- **Version tag.** Pin the [release tag](./docs/releasing.md) you tested on a long-running server. Images ship for `linux/amd64` and `linux/arm64`.
 - **Persistence.** Keep the `konae-data` volume across [upgrades](./docs/operate.md#verify-an-upgrade). SQLite runs locally even with [installation storage in S3](./docs/operate.md#installation-storage-in-s3).
 - **Email.** Without `KONAE_MAIL_TRANSPORT`, the container refuses app invitations; set `KONAE_MAIL_TRANSPORT=development` to write links to `mailbox.jsonl` in the volume.
 - **Public access.** Before exposing the installation, configure a domain, a TLS proxy and email as [Operate an installation](./docs/operate.md#before-a-kernel-is-reachable) describes.
+
+### Protect the installation
+
+With [synchronous S3 storage](./docs/operate.md#installation-storage-in-s3), the Kernel confirms writes in the bucket. A new installation keeps one folder per app and records [restore points](./docs/operate.md#restore-points-in-the-bucket) there. Upgrading an older installation preserves its layout until you [convert it](./docs/operate.md#move-an-installation-to-one-folder-per-app).
+
+Keep a copy on another disk in case you lose the bucket. [Choose a recovery path](./docs/reference/store-inventory.md#which-operation-to-run) to recover a lost volume, undo a change or move an app.
 
 ## Run it locally
 
@@ -216,15 +224,47 @@ The documentation is markdown under [`docs/`](./docs/README.md). The docs site i
 ```bash
 cargo test --manifest-path kernel-rs/Cargo.toml
 bun run build
-bun test --timeout 30000
-bun run test:e2e:local
+bun run test
+bun run test:contracts
+bun run test:e2e
 # Needs the Docker stack
-bun run test:e2e:minio
+bun run test:e2e:rustfs
 ```
+
+Run `bun run test` for the default Bun suite. To check one file, run `bun run test tests/import.integration.test.ts`. Passing a filter or flag keeps Bun in one process.
+
+On Apple silicon, run `bun run test:all` for every Bun test. It runs the guest files with Bun 1.5, the copy tests against a private RustFS bucket, and the managed release tests with Wasm in Linux. The other files run locally. With at least four available CPUs and 8 GiB of RAM, Bun builds the local Kernel alongside the guest and Linux tests. The command checks the reports for skipped tests and missing or repeated files. Cargo tests and Playwright have separate commands.
+
+Start the [Podman machine](tests/managed-build/linux-run.md) first. You need the usual local test tools, Git, Python 3, jq and access to the npm registry. The first run downloads RustFS and its client, checks their hashes and caches them under `KONAE_CACHE_DIR`. The process deletes the bucket and temporary credentials on exit. The Linux tests reuse Podman's Cargo caches and leave the machine running.
+
+Bun runs the local integration tests by default. To run only those tests, use `bun run test scripts/*.integration.test.ts`. Cargo builds the owner server and the standalone Kernel from the checkout. To test prebuilt binaries, set `KONAE_KERNEL_BIN` for the standalone Kernel and `KONAE_OWNER_BIN` for the owner server. The Documents test needs `typst` on your path. The FTPS test needs `curl` and `openssl`. Bun skips those tests when their tools are missing.
+
+On machines with at least four available CPUs and 8 GiB of RAM, Bun runs `tests/` alongside the rest of the suite. With at least eight CPUs and 16 GiB, Bun groups the CLI export tests with the local integrations and splits `tests/` into three groups. All groups share one Cargo build. Each group prints its own summary. Setting a `KONAE_*_PORT` override keeps the integrations together so two groups cannot claim the same port.
+
+Run `bun run format:rust` before you commit Rust. It formats every tracked Rust file with the settings in `rustfmt.toml` and the pinned toolchain. Each `vendor` folder turns formatting off. Pull requests run `bun run format:rust --check` and `bun run lint:rust`, which fails on any Clippy warning. Some code builds on Linux only, so on a Mac also run `bun run lint:rust --target x86_64-unknown-linux-musl` and do not apply `--fix` without that check. If you have not installed them, run `rustup component add rustfmt clippy --toolchain 1.91.0`. If you change a source of the SQL checker, run `scripts/render-sql-checks.sh` after formatting. To skip the commit that formatted every Rust file in `git blame`, run `git config blame.ignoreRevsFile .git-blame-ignore-revs`.
+
+`bun run test:contracts` runs the Bun contract tests while TypeScript checks the editor and Cargo checks the Kernel. TypeScript reuses its previous results for unchanged files.
+
+`bun run test:e2e` and `bun run test:e2e:local` run the same editor tests. Playwright uses two workers with at least four available CPUs and 8 GiB of RAM, and one otherwise. Run `bun run test:e2e --workers=1` to run the tests in sequence.
+
+Run `bun run test:guest` to include the guest builds that the default suite skips. Bun 1.5.0 compiles one temporary CLI and runs the tests. The command verifies the Linux toolchain and installs Node and npm in the temporary directory if either is missing. The tests need network access to the npm registry.
+
+Bun distributes the test files across up to three workers. Each worker runs one test at a time.
+
+On Apple silicon, run [`bun run test:managed`](tests/managed-build/linux-run.md) to test publication, app transfers and the editor against a Linux build worker in Podman.
 
 With Bun 1.5, `bun run build:bun` checks types and bundles the editor into `out/editor-bun/`. Set `KONAE_EDITOR_DIR` to that directory to try it locally. Releases still use `bun run build` with TypeScript and Vite.
 
-Some integration tests copy to an S3 store. They read `KONAE_TEST_S3_ENDPOINT`, `http://127.0.0.1:9000` by default, with the `konae` credentials and the `konae` bucket that `docker compose up minio minio-init` creates.
+The local stack and the [recovery tests](./.github/workflows/recovery.yml) use RustFS. Compose starts `rustfs` and `rustfs-init` and creates the `konae` bucket at `http://127.0.0.1:9000`.
+
+For an isolated test on Linux x86-64, Linux ARM64 or Apple silicon, install RustFS and the `mc` client in a temporary directory. The launcher creates an empty bucket with fresh credentials, sets `KONAE_TEST_S3_*` for the command and removes the store on exit.
+
+```bash
+lab=$(mktemp -d)
+bash tests/smoke/install-rustfs.sh "$lab"
+export PATH="$lab:$PATH"
+python3 tests/smoke/with-rustfs.py bun test tests/copy-restore.integration.test.ts --timeout 120000
+```
 
 ## Status
 
@@ -235,8 +275,6 @@ Konae runs as a self-hosted installation. A version tag publishes `ghcr.io/danib
 - App release history. A publish replaces the app's built files, with no rollback.
 - Quotas shown to owners, alerts and account closing.
 - `"access": "granted"` on an action. Both doors refuse it until the Kernel supports deployment grants.
-
-The local stack uses RustFS. The [recovery tests](./.github/workflows/recovery.yml) run against MinIO.
 
 ## License
 

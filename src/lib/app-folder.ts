@@ -99,6 +99,7 @@ function secretNames(actions: ContractAction[]): string[] {
 }
 
 type BuildResources = {
+  guestTypeCheck?: string;
   actionsModuleSource?: string;
   runtime: string;
   staticArtifact: string;
@@ -130,7 +131,7 @@ export function generatedFiles(input: BuildResources & { settings: AppSettings; 
 
 export function generatedBuilderFiles(input: BuildResources): FolderEntry[] {
   return [
-    { path: "scripts/build.mjs", contents: generatedBuildScript(input.actionsModuleSource) },
+    { path: "scripts/build.mjs", contents: generatedBuildScript(input.actionsModuleSource, input.guestTypeCheck) },
     { path: "scripts/typecheck-app.mjs", contents: input.typecheckApp },
     { path: "scripts/static-artifact.mjs", contents: input.staticArtifact },
     { path: "scripts/local-builder.mjs", contents: input.localBuilder },
@@ -295,7 +296,7 @@ Add \`--app ${settings.id}\` when the Kernel serves more than one app.
 
 
 
-export function generatedBuildScript(actionsModuleSource = actionsModuleBody()): string {
+export function generatedBuildScript(actionsModuleSource = actionsModuleBody(), guestTypeCheck?: string): string {
   return `import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -314,7 +315,9 @@ await appBuildSupport.runGeneratedBuild(root, {
   runtime: await readFile(path.join(root, 'scripts/runtime.js'), 'utf8'),
   actionsModuleSource: ${JSON.stringify(actionsModuleSource)},
   tools: {
-    buildStandardPages, bundleFunctions, appEntry, assembleStaticArtifact, checkAppTypes, formatAppTypeDiagnostics, needsTypeCheck,
+    buildStandardPages, bundleFunctions, appEntry, assembleStaticArtifact, checkAppTypes, formatAppTypeDiagnostics, needsTypeCheck,${guestTypeCheck ? `
+    checkGuestTypes: ["tsconfig.json", "app/tsconfig.json"].some(file => require("node:fs").existsSync(path.join(root, file)))
+      ? undefined : ${guestTypeCheck},` : ""}
     loadTypeScript: () => {
       try { return require('typescript'); }
       catch { throw new Error('app/ holds TypeScript, and the build checks its types with the typescript package, which is not installed. Run npm install, then build again.'); }

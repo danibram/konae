@@ -6,12 +6,12 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::json;
 
+use super::identity::{session_token, write_identity};
 use crate::auth::AuthError;
 use crate::{
-    AppState, SIGNUP_REFUSED, accounts, app_cookie_name, auth, authenticate_deployment,
-    database_lock, deployment_for, error, modules, same_origin, usage,
+    AppState, SIGNUP_REFUSED, accounts, app_cookie_name, auth, authenticate_deployment, database_lock, deployment_for,
+    error, modules, same_origin, usage,
 };
-use super::identity::{session_token, write_identity};
 
 pub async fn session(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(deployment) = deployment_for(&state, &headers).await else {
@@ -22,10 +22,9 @@ pub async fn session(State(state): State<AppState>, headers: HeaderMap) -> Respo
     }
     match authenticate_deployment(&state, &deployment, &headers).await {
         Ok(Some(user)) => Json(json!({"result": user})).into_response(),
-        Ok(None) => Json(
-            json!({"result": {"userId": "anonymous", "name": "Anonymous", "role": "anonymous"}}),
-        )
-        .into_response(),
+        Ok(None) => {
+            Json(json!({"result": {"userId": "anonymous", "name": "Anonymous", "role": "anonymous"}})).into_response()
+        }
         Err(response) => response,
     }
 }
@@ -61,15 +60,20 @@ impl ReturnQuery {
 
 /// The app's sign-in page names the page the person wanted. A signed-in person goes there.
 fn past_sign_in(page: String) -> String {
-    if !super::screens::is_sign_in(&page) { return page; }
-    let wanted = url::Url::parse("http://app.invalid").and_then(|base| base.join(&page)).ok()
-        .and_then(|page| page.query_pairs().find(|(name, _)| name == "returnTo").and_then(|(_, value)| app_page(&value)));
+    if !super::screens::is_sign_in(&page) {
+        return page;
+    }
+    let wanted = url::Url::parse("http://app.invalid").and_then(|base| base.join(&page)).ok().and_then(|page| {
+        page.query_pairs().find(|(name, _)| name == "returnTo").and_then(|(_, value)| app_page(&value))
+    });
     wanted.filter(|page| !super::screens::is_sign_in(page)).unwrap_or_else(|| "/".into())
 }
 
 /// Reads a path of this app as a browser would. Another origin and Konae's own routes are not pages of the app.
 fn app_page(raw: &str) -> Option<String> {
-    if raw.len() > 2048 || !raw.starts_with('/') || raw.contains('\\') || raw.chars().any(char::is_control) { return None; }
+    if raw.len() > 2048 || !raw.starts_with('/') || raw.contains('\\') || raw.chars().any(char::is_control) {
+        return None;
+    }
     let base = url::Url::parse("http://app.invalid").ok()?;
     let page = base.join(raw).ok().filter(|page| page.origin() == base.origin())?;
     let path = &page[url::Position::BeforePath..];
@@ -80,7 +84,6 @@ fn app_page(raw: &str) -> Option<String> {
 #[derive(Deserialize)]
 pub struct AuthInput {
     pub email: String,
-
 
     #[serde(default)]
     pub password: String,
@@ -94,12 +97,7 @@ pub async fn login(State(state): State<AppState>, headers: HeaderMap, request: R
     auth_request(&state, &headers, request, false).await
 }
 
-pub async fn auth_request(
-    state: &AppState,
-    headers: &HeaderMap,
-    request: Request,
-    signup: bool,
-) -> Response {
+pub async fn auth_request(state: &AppState, headers: &HeaderMap, request: Request, signup: bool) -> Response {
     if !same_origin(headers) {
         return error(StatusCode::FORBIDDEN, "Cross-origin auth request rejected.");
     }
@@ -109,16 +107,20 @@ pub async fn auth_request(
     if !modules::is_on(&deployment.modules, "auth") {
         return error(StatusCode::NOT_FOUND, "Authentication is not enabled for this app.");
     }
-    if super::policy::passkeys_only(&deployment) { return error(StatusCode::FORBIDDEN, super::policy::PASSKEY_POLICY); }
-    if signup
-        && let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app accounts")
-    {
+    if super::policy::passkeys_only(&deployment) {
+        return error(StatusCode::FORBIDDEN, super::policy::PASSKEY_POLICY);
+    }
+    if signup && let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app accounts") {
         return error(StatusCode::CONFLICT, &failure.to_string());
     }
     let peer = crate::request_peer(&request);
     let input: AuthInput = match accounts::read_account_json(
-        request, "Authentication request is too large.", "Authentication request must include email and password.",
-    ).await {
+        request,
+        "Authentication request is too large.",
+        "Authentication request must include email and password.",
+    )
+    .await
+    {
         Ok(input) => input,
         Err(response) => return response,
     };
@@ -133,20 +135,21 @@ pub async fn auth_request(
                 if let Some(cookie) = accounts::signup_hint_cookie(state, &deployment, &input.email) {
                     response.headers_mut().insert(header::SET_COOKIE, cookie);
                 }
-                response } Err(error_value) => auth_error(error_value), };
+                response
+            }
+            Err(error_value) => auth_error(error_value),
+        };
     }
     if signup {
-
-
-        if let Err(error_value) = auth::normalize_email(&input.email)
-.and_then(|_| auth::validate_password(&input.password)) { return auth_error(error_value);
+        if let Err(error_value) =
+            auth::normalize_email(&input.email).and_then(|_| auth::validate_password(&input.password))
+        {
+            return auth_error(error_value);
         }
         if !deployment.signup_policy.allows(&input.email) {
             return error(StatusCode::FORBIDDEN, SIGNUP_REFUSED);
         }
     }
-
-
 
     let identity = format!("identity:{}", deployment.id);
     let (email, password) = (input.email, input.password);
@@ -157,12 +160,12 @@ pub async fn auth_request(
             Ok(account) => {
                 let _identity_guard = database_lock(state, &identity).await;
 
-
                 let allowed = state
                     .deployments
                     .read()
                     .await
-.values().find(|current| current.id == deployment.id).map(|current| current.signup_policy.allows(&requested));
+                    .by_id(&deployment.id)
+                    .map(|current| current.signup_policy.allows(&requested));
                 match allowed {
                     None => return error(StatusCode::NOT_FOUND, "Deployment not found."),
                     Some(false) => return error(StatusCode::FORBIDDEN, SIGNUP_REFUSED),
@@ -174,7 +177,8 @@ pub async fn auth_request(
             Err(error_value) => Err(error_value),
         }
     } else {
-        password_session(state, &deployment, email, password).await };
+        password_session(state, &deployment, email, password).await
+    };
     if !signup && matches!(result, Err(AuthError::InvalidCredentials)) {
         state.guards.auth_failed(&deployment.id, client, &failed_email);
         if accounts::signup_hint_applies(state, &deployment, headers, &failed_email) {
@@ -188,7 +192,6 @@ pub async fn auth_request(
             let cookie_name = app_cookie_name(state, &deployment.id, headers);
             accounts::app_session_response(&cookie_name, session)
         }
-
 
         Err(AuthError::AccountPending) => {
             let invited = accounts::invitation_pending(state, &deployment, &failed_email).await;
@@ -205,8 +208,7 @@ async fn password_session(
     password: String,
 ) -> Result<auth::AuthSession, AuthError> {
     let lookup_password = password.clone();
-    let stored = write_identity(state, &deployment.id, move |auth| {
-        auth.find_login(&email, &lookup_password) }).await?;
+    let stored = write_identity(state, &deployment.id, move |auth| auth.find_login(&email, &lookup_password)).await?;
     let verified = blocking(move || auth::check_password(&password, stored)).await?;
     write_identity(state, &deployment.id, move |auth| auth.start_password_session(verified)).await
 }
@@ -214,9 +216,7 @@ async fn password_session(
 pub async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, AuthError> + Send + 'static,
 ) -> Result<T, AuthError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .unwrap_or(Err(AuthError::PasswordHash))
+    tokio::task::spawn_blocking(work).await.unwrap_or(Err(AuthError::PasswordHash))
 }
 
 pub fn too_many_attempts(wait: std::time::Duration) -> Response {
@@ -234,7 +234,9 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Respon
     };
     let token = session_token(&state, &deployment, &headers);
     let revoked = write_identity(&state, &deployment.id, move |auth| auth.logout(token.as_deref())).await;
-    if let Err(error_value) = revoked { return error(StatusCode::INTERNAL_SERVER_ERROR, &error_value.to_string()); }
+    if let Err(error_value) = revoked {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, &error_value.to_string());
+    }
     let mut response = Json(json!({"result": {"ok": true}})).into_response();
     response.headers_mut().insert(header::SET_COOKIE, cleared_app_cookie(&state, &deployment.id, &headers));
     response
@@ -245,14 +247,24 @@ pub fn cleared_app_cookie(state: &AppState, deployment_id: &str, headers: &Heade
     http_only_cookie(&name, "", 0, CookieSameSite::Lax).unwrap()
 }
 
-pub enum CookieSameSite { Lax, Strict }
+pub enum CookieSameSite {
+    Lax,
+    Strict,
+}
 
 pub fn http_only_cookie(
-    name: &str, value: &str, max_age: i64, same_site: CookieSameSite,
+    name: &str,
+    value: &str,
+    max_age: i64,
+    same_site: CookieSameSite,
 ) -> Result<HeaderValue, header::InvalidHeaderValue> {
-    let same_site = match same_site { CookieSameSite::Lax => "Lax", CookieSameSite::Strict => "Strict" };
+    let same_site = match same_site {
+        CookieSameSite::Lax => "Lax",
+        CookieSameSite::Strict => "Strict",
+    };
     HeaderValue::from_str(&format!(
-        "{name}={value}; Path=/; HttpOnly; SameSite={same_site}; Max-Age={max_age}{}", cookie_secure(name)
+        "{name}={value}; Path=/; HttpOnly; SameSite={same_site}; Max-Age={max_age}{}",
+        cookie_secure(name)
     ))
 }
 
@@ -262,21 +274,21 @@ pub fn cookie_secure(name: &str) -> &'static str {
 
 pub fn auth_error(error_value: AuthError) -> Response {
     let status = match error_value {
-        AuthError::InvalidEmail | AuthError::WeakPassword => StatusCode::BAD_REQUEST,
+        AuthError::InvalidEmail | AuthError::InvalidCursor | AuthError::WeakPassword => StatusCode::BAD_REQUEST,
         AuthError::EmailTaken | AuthError::AccountExists => StatusCode::CONFLICT,
         AuthError::InvitedEmailDiffers => StatusCode::FORBIDDEN,
         AuthError::InvalidCredentials => StatusCode::UNAUTHORIZED,
         AuthError::AccountPending
         | AuthError::AccountSuspended
         | AuthError::SignupClosed
-        | AuthError::AdmissionRefused(_) => {
-            StatusCode::FORBIDDEN
-        }
+        | AuthError::AdmissionRefused(_) => StatusCode::FORBIDDEN,
         AuthError::InvalidChallenge => StatusCode::GONE,
         AuthError::MailUnavailable | AuthError::MailBlocked(_) => StatusCode::SERVICE_UNAVAILABLE,
         AuthError::MailLimit(_) => StatusCode::TOO_MANY_REQUESTS,
-        AuthError::VerificationRequired
-        | AuthError::Storage(_) | AuthError::PasswordHash => StatusCode::INTERNAL_SERVER_ERROR, };
+        AuthError::VerificationRequired | AuthError::Storage(_) | AuthError::PasswordHash => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    };
     error(status, &error_value.to_string())
 }
 
@@ -293,13 +305,29 @@ mod return_tests {
         assert_eq!(path("/caf\u{e9}"), "/caf%C3%A9");
         assert_eq!(ReturnQuery::default().page(), None);
         assert_eq!(past_sign_in("/auth/sign-in.html?returnTo=%2Fnota.html%3Fid%3D12".into()), "/nota.html?id=12");
-        for nested in ["/auth/sign-in", "/auth/sign-in.html?returnTo=%2F%2Fother.example", "/auth/sign-in.html?returnTo=%2Fauth%2Fsign-in.html"] {
+        for nested in [
+            "/auth/sign-in",
+            "/auth/sign-in.html?returnTo=%2F%2Fother.example",
+            "/auth/sign-in.html?returnTo=%2Fauth%2Fsign-in.html",
+        ] {
             assert_eq!(past_sign_in(nested.into()), "/", "{nested}");
         }
         let long = format!("/{}", "a".repeat(2048));
         for refused in [
-            "", "nota.html", "https://other.example/", "//other.example", "/\\other.example", "/.//other.example", "/a/..//other.example",
-            "/%2e//other.example", "/\t/other.example", "/a\r\nset-cookie: x", "/_konae/login", "/_KONAE/login", "/a/../_konae/auth/google/start", &long,
+            "",
+            "nota.html",
+            "https://other.example/",
+            "//other.example",
+            "/\\other.example",
+            "/.//other.example",
+            "/a/..//other.example",
+            "/%2e//other.example",
+            "/\t/other.example",
+            "/a\r\nset-cookie: x",
+            "/_konae/login",
+            "/_KONAE/login",
+            "/a/../_konae/auth/google/start",
+            &long,
         ] {
             assert_eq!(path(refused), "/", "{refused:?}");
         }

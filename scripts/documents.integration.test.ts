@@ -3,10 +3,11 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { buildLocal, initLocal } from "./konae";
+import { useLocalKernel } from "./local-integration";
 
-const kernel = process.env.KONAE_KERNEL_BIN;
+const kernel = useLocalKernel();
 const typst = Bun.which("typst");
-const integration = kernel && typst ? test : test.skip;
+const integration = typst ? test : test.skip;
 
 integration("Documents serves a second app while one app holds its render slot", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "konae-document-slots-"));
@@ -79,7 +80,7 @@ exec ${shellWord(typst!)} "$@"
     const appA = await prepare("Invoices A");
     const appB = await prepare("Invoices B");
     logFile = Bun.file(log);
-    child = Bun.spawn([kernel!], {
+    child = Bun.spawn([kernel], {
       env: {
         ...process.env,
         KONAE_BIND: "127.0.0.1", KONAE_KERNEL_PORT: String(port), KONAE_HOST_SUFFIX: "localhost",

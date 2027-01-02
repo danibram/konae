@@ -25,13 +25,13 @@ Independent cold opens, automatic client receipts and a single transaction acros
 
 ## Local verification
 
-Use the serving Kernel from the repository root with `minio` and `mc` on PATH. The harness creates a fresh loopback bucket per invocation. Both probes use synthetic accounts and a private app.
+Use the serving Kernel from the repository root with `rustfs` and `mc` on PATH. The harness creates a fresh loopback bucket per invocation. Both probes use synthetic accounts and a private app.
 
 ```sh
 cargo build --locked --manifest-path kernel-rs/Cargo.toml -p konae
 binary="${CARGO_TARGET_DIR:-kernel-rs/target}/debug/konae"
-python3 tests/smoke/with-minio.py python3 tests/smoke/durable-demand.py "$binary"
-python3 tests/smoke/with-minio.py python3 tests/smoke/durable-interruptions.py "$binary"
+python3 tests/smoke/with-rustfs.py python3 tests/smoke/durable-demand.py "$binary"
+python3 tests/smoke/with-rustfs.py python3 tests/smoke/durable-interruptions.py "$binary"
 ```
 
 The selective probe checks the installation, a sibling app, identity, usage, secrets and business data. It permits duplicate request IDs in the fixture so a replay would add a visible row. It checks background recovery before the next request, rejection of a late PUT, a successful PUT whose reply and read-back were lost, and a clean restart.
@@ -41,3 +41,22 @@ In one local run the interruption probe measured 1.103 s, 0.895 s and 0.973 s af
 ## Further work
 
 Keep the writer's recovery state, lease state and transaction guard transitions in one place. A future database API should return the verified generation with each handle and declare required stores once per operation. Independent cold opens must reserve unavailable paths before serving any request. Otherwise a direct SQLite open could create a second unprotected database at the missing path. Test cold starts, eviction, account revocation and exports together before making that change.
+
+### Reduce the cost of a confirmed write
+
+Since 0.32.0 an app's business database keeps its WAL tail in the head. [ADR 0018](../adr/0018-s3-holds-the-confirmed-sqlite-history.md#keep-the-active-wal-tail-in-the-head) describes the write path, and [the prototype measurements](evidence/confirmed-writes-2026-12-27.md) explain the choice. These tests cover what the prototype left open.
+
+| What must hold | Test |
+| --- | --- |
+| With an active lease, a small commit sends one conditional PUT. Its row survives a killed Kernel. | `tests/smoke/inline-history.py` |
+| A commit larger than the tail recovers whole. The next small commit also recovers if S3 loses the reply to a segment or head PUT. | `a_small_commit_after_a_split_one_keeps_its_lease_during_slow_transfers` |
+| If the process stalls past its lease after uploading a segment, the database keeps the previous commit. | `a_writer_that_stalls_during_an_upload_never_names_that_segment` |
+| Either the delayed head PUT wins or the recovery does. The app never shows a row that S3 refused. | `tests/smoke/durable-demand.py` and `a_delayed_claiming_put_and_its_recovery_agree_on_one_history` |
+| Buckets created by 0.29.1 and 0.31.0 open without conversion. Classic and v3 copies verify without a request to the live bucket. Verifying a point sends only GET and HEAD requests. | `tests/smoke/inline-history.py` with `--reader` and `--layout1` |
+| A point restores its rows and private files on an empty volume after later writes and two sweeps. | `tests/smoke/inline-history.py` and `inline_point_survives_sweeps_snapshot_and_restart` |
+| A sweep deletes nothing if a WAL segment is missing, even when an older copy covers part of its range. | `old_inline_tail_cannot_hide_a_missing_middle_segment` |
+
+Two checks are still open.
+
+- Take a restore point in the bucket, suspend an account and restore the point on an empty volume. The account must stay suspended. `tests/copy-restore.integration.test.ts` and `a_restore_applies_the_revocation_record_or_holds_without_it` check this for copies. No test checks it for a point.
+- Run release builds of 0.31.0 and a later version against the same S3 provider, host, region and bucket layout. Record PUT counts and p50 and p95 latency for single writes and bursts.

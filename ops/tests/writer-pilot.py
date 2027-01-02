@@ -1,4 +1,4 @@
-"""Compare installation writers on one cut. Run one case per empty MinIO bucket."""
+"""Compare installation writers on one cut. Run one case per empty RustFS bucket."""
 import argparse
 from collections import Counter
 from contextlib import ExitStack
@@ -14,8 +14,8 @@ import time
 import uuid
 
 from pilot_delay import delayed_reads
-from pilot_fixture import check_access, check_six_files, compare, compare_image, installation, edit_restored_draft, historical_indexes, inventory, invoke, session, small_profile, year
-from pilot_observation import observed_server, Traffic, tree_bytes
+from pilot_fixture import check_access, check_six_files, compare, compare_image, installation, edit_restored_draft, historical_indexes, inventory, invoke, session, small_profile, traffic_meter, year
+from pilot_observation import observed_server, tree_bytes
 
 
 def save(report, path):
@@ -104,7 +104,9 @@ def run(args, root, report):
         return subprocess.run([args.mc, *args_], check=True, capture_output=True, timeout=120, **kwargs).stdout
 
     with ExitStack() as stack:
-        traffic = stack.enter_context(Traffic(args.mc)) if remote else None
+        traffic = stack.enter_context(traffic_meter()) if remote else None
+        if traffic:
+            env["KONAE_S3_ENDPOINT"] = traffic.endpoint
         if args.delay_file_get:
             assert args.profile == "standalone" and live_s3
             endpoint, slow, hits = stack.enter_context(delayed_reads(env["KONAE_S3_ENDPOINT"]))
@@ -187,7 +189,6 @@ def run(args, root, report):
             for s in statuses}
         if traffic:
             report["traffic"] = traffic.stats
-            report["serverCounters"] = traffic.counters
         failures = [(s["kind"], "publish", s["lastError"]) for s in statuses if s["lastError"]]
         for s in statuses:
             if s["lastCopyId"] is None:
@@ -275,6 +276,8 @@ def run(args, root, report):
                     failures.append((target, "inventory", str(error)))
             save(report, args.report)
         phase("end")
+        if traffic:
+            report["proxyCounters"] = traffic.totals()
         if not args.historical and not report["sourceCatalogue"]["certified"]:
             failures.append(("source", "catalogue", report["sourceCatalogue"]["reason"]))
         if failures:

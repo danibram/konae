@@ -8,19 +8,32 @@ Use [the domain map](#domain-map) to find the code and tests for a product chang
 
 The [product vocabulary](../CONTEXT.md) names the concepts. Start in the module that can decide whether a change is valid and confirm it. The editor, CLI, HTTP and MCP carry requests to those modules.
 
-| Product work | Start here | Check the result here |
+Run `bun run test:contracts` to check the editor types, generated SDK readers, module settings, SQL refusals and store inventory. For a change that crosses processes, follow the last column to a test that uses the public entry point.
+
+| Change | Who decides and who calls it | Example to run |
 | --- | --- | --- |
-| Describe and edit an app | `src/agent/apply.ts` merges a validated proposal. `src/EditorApp.tsx` coordinates the workbench, `src/runtime/` runs the preview, and `kernel-rs/konae/src/conversations/` owns saved conversation history and execution leases. | `src/agent/apply.test.ts`, `tests/durable-mvp/` |
-| Validate app rules | `src/agent/gate.ts` checks the Capsule. `kernel-rs/kernel/src/actions/` and `deployments/validation.rs` check what will run. The two sides use the shared case files in `kernel-rs/kernel/src/`. | [Gate and Kernel](./gate-and-kernel.md#how-the-two-doors-stay-the-same) |
-| Save sources and publish | `kernel-rs/konae/src/projects/` works with saved sources and release plans. `projects/catalog.rs` confirms Project revisions and receipts. `kernel-rs/kernel/src/deployments/` confirms and activates the live Deployment. `src/deployments/release.ts` drives the same owner tools from the CLI and editor. | `src/deployments/release.test.ts`, `tests/mcp.integration.test.ts` |
-| Decide who can act | `kernel-rs/konae/src/owners/` owns installation accounts and OAuth. `kernel-rs/konae/src/mcp/mod.rs::owned_project` checks delegated scope and Project ownership. `kernel-rs/kernel/src/app_accounts/` owns app accounts and sessions. `actions/` and `files/` use the app actor to apply row and file rules. | [Accounts and access](./accounts-and-access.md), `tests/kernel-export.integration.test.ts` |
-| Run a published app | `kernel-rs/kernel/src/routing/` resolves addresses and serves pages. `actions/`, `functions/`, and the other [Kernel modules](#modules-of-kernel) own their declarations and effects. | `tests/page-paths.integration.test.ts`, `tests/static-publishing.integration.test.ts` |
-| Take an app with its data and rules | `kernel-rs/kernel/src/app_folders/` owns the portable format, startup, and replacement. `app_data/` owns schema changes and database backups. Start an editor export at `src/lib/export-project.ts`, a CLI export at `scripts/konae.ts::exportLocal`, or an archive import at `src/lib/import-folder.ts`. | `tests/package.integration.test.ts`, `tests/kernel-export.integration.test.ts` |
-| Operate or recover an installation | `kernel-rs/kernel/src/installation/` owns installation stores. `app_recovery/` confirms and recovers protected app state. `copies.rs` and `copies/` copy and restore the whole installation. `kernel-rs/backup/` implements the storage format. | [Recovery drill](./recovery-drill.md), `tests/copy-restore.integration.test.ts` |
+| Apply a proposed edit | [Apply](../src/agent/apply.ts) compares the validated files with the current draft. [The editor](../src/EditorApp.tsx) submits the observed revision. [Conversations](../kernel-rs/konae/src/conversations/) owns the saved history and execution leases. | [Draft conflicts](../src/agent/apply.test.ts), [two editor tabs](../tests/e2e/local-platform.e2e.ts) |
+| Change a shortcut or preview | [Shortcuts](../src/ui/shortcuts.ts) maps keys to commands. [The workbench](../src/components/WorkbenchLayout.tsx) displays the tools. [Preview](../src/runtime/preview.ts) runs the draft under the [preview constraints](./divergences.md). | [Shortcuts](../src/ui/shortcuts.test.ts), [preview](../src/runtime/preview.test.ts) |
+| Add a module dependency | Edit `requires` in [the SDK contract](../src/sdk/contract.ts) and run `bun run sdk:render`. [The Gate](../src/agent/gate.ts) and [Kernel modules](../kernel-rs/kernel/src/modules/mod.rs) consume the generated registry. | [HTTP with Actions off and on](../kernel-rs/kernel/src/module-cases.json), [editor checks](../src/lib/module-state.test.ts), [Kernel changes](../kernel-rs/kernel/src/module-set-cases.json), [live `module_set` refusals](../tests/mcp.integration.test.ts) |
+| Change the query bound | [SQL rules](../kernel-rs/kernel/src/actions/sql.rs) decide whether a query needs a LIMIT. [The editor](../src/kernel/actions.ts) and [the Kernel](../kernel-rs/kernel/src/actions/validation.rs) build the refusal. | [SQL cases](../kernel-rs/kernel/src/sql-rule-cases.json) run in [TypeScript](../src/kernel/sql-rules.test.ts) and [Rust](../kernel-rs/kernel/src/actions/sql_rules.rs) |
+| Give an app user access to a row or file | [Owner MCP](../kernel-rs/konae/src/mcp/mod.rs) checks Project ownership. [App accounts](../kernel-rs/kernel/src/app_accounts/) identify the runtime actor. [Gallery](../src/lib/templates/gallery.ts) binds that actor in `photos.remove`. [Files](../kernel-rs/kernel/src/files/policy.rs) checks access to the bytes. | [Guards](../kernel-rs/kernel/src/guard-cases.json), [published gallery](../tests/gallery-release.integration.test.ts) |
+| Route an app page or an HTTP action | [Routing](../kernel-rs/kernel/src/routing/) selects the Deployment and page. [HTTP bindings](../kernel-rs/kernel/src/integrations/http.rs) identify callers for the declared route. | [Page paths](../tests/page-paths.integration.test.ts), [HTTP routes](../tests/http-routes.integration.test.ts), [SEO](../tests/kernel-seo.integration.test.ts) |
+| Record a change or send a notice | [Actions](../kernel-rs/kernel/src/actions/) commits the row and its effects. [Calls](../kernel-rs/kernel/src/integrations/calls/outbox.rs) and [notices](../kernel-rs/kernel/src/notify/outbox.rs) keep delivery state. [Usage](../kernel-rs/kernel/src/usage/) records Signals. | [manual schedule and notices](../examples/probes/notify-rows/replay.ts), [Usage and Signals](../tests/usage-signals.integration.test.ts), [worker restarts](../.github/workflows/recovery.yml) |
+| Decide what a query reads while S3 confirms a save | [Confirmed reads](../kernel-rs/kernel/src/actions/confirmed.rs) answers from the last confirmed rows or sends the query to the app lock. [Group commit](../kernel-rs/kernel/src/actions/group_commit.rs) knows which account has a save pending. [ADR 0018](./adr/0018-s3-holds-the-confirmed-sqlite-history.md) states the rule. | [Reads during publication](../tests/smoke/confirmed-reads.py), [pending saves](../kernel-rs/kernel/src/actions/group_commit/tests.rs) |
+| Receive or process a file | [FTPS](../kernel-rs/kernel/src/ftps.rs) passes uploads to [File intake](../kernel-rs/kernel/src/file_intake/accept.rs). [Documents](../kernel-rs/kernel/src/documents.rs) issues private files. [Processing](../kernel-rs/processing/src/) runs OCR and rendering. | [Intake](../kernel-rs/kernel/src/file_intake/tests.rs), [FTPS](../scripts/ftps.integration.test.ts), [Documents](../scripts/documents.integration.test.ts) |
+| Publish sources or a reviewed build | [The CLI](../scripts/konae.ts) and [editor client](../src/deployments/client.ts) use [release plans](../src/deployments/release.ts). [Projects](../kernel-rs/konae/src/projects/release.rs) records receipts. After a lost reply, use `release_read` for the same plan and verify the active revision with `project_inspect`. [Deployments](../kernel-rs/kernel/src/deployments/) activates the candidate. | [Lost apply response](../tests/mcp.integration.test.ts), [reviewed build](../src/deployments/release-reviewed.test.ts), [build jobs](../tests/build-jobs.integration.test.ts) |
+| Run a Function or cron | [Functions](../kernel-rs/kernel/src/functions/invocation.rs) enforces allowed actions and binds the actor. [Cron](../kernel-rs/kernel/src/functions/cron.rs) admits scheduled runs. [Background](../kernel-rs/kernel/src/functions/background.rs) checks operator grants and pending work at publication. [The executor](../kernel-rs/functions-executor/) supervises the [two adapters](./adr/0017-typescript-functions-and-wasm-runner.md). | [build the cron guide](../src/runtime/functions-build.test.ts), [both packaged runners](../scripts/test-exported-functions-compose.sh), [cron](../kernel-rs/kernel/src/functions/cron_tests.rs) |
+| Move one app | [App Folders](../kernel-rs/kernel/src/app_folders/) owns the format. [App Data](../kernel-rs/kernel/src/app_data/) applies schema changes. [Export](../src/lib/export-project.ts) and [import](../src/lib/import-folder.ts) carry the folder. | [Standalone Kernel](../tests/kernel-export.integration.test.ts), [package](../tests/package.integration.test.ts), [interrupted downloads](../scripts/package-files.test.ts), [private club](../examples/showcase/club/replay.ts) |
+| Recover an installation | [Installation](../kernel-rs/kernel/src/installation/) owns its stores. [App recovery](../kernel-rs/kernel/src/app_recovery/) restores confirmed app state. [Copies](../kernel-rs/kernel/src/copies.rs) uses [backup](../kernel-rs/backup/) for the whole installation. [CopyStatus](../kernel-rs/kernel/src/copies/health.rs) coordinates shutdown of scheduled copies and the disk replica. | [Committed revocations in the WAL](../tests/recovery-work.test.ts), [access after restore](../tests/copy-restore.integration.test.ts), [S3 shutdown](../tests/smoke/copy-shutdown.py), [operator drill](./recovery-drill.md) |
+| Change a generated example | [SDK rendering](../src/sdk/render.ts) writes the prompt, guide, reference and module registry. [Project templates](../scripts/project-templates.ts) renders [template sources](../src/lib/templates/). [The docs builder](../scripts/docs-site.ts) reads the guides. | [SDK readers](../src/sdk/contract.test.ts), [templates](../src/lib/templates/templates.test.ts), [site links](../scripts/docs-site.test.ts) |
+| Add a store or change packaging | [Inventory](../kernel-rs/kernel/src/inventory.tsv) gives each store a policy. [Release](../.github/workflows/release.yml) packages the binaries and images. Follow [the release procedure](./releasing.md) for a version change. | [Inventory policy](../scripts/inventory-policy.test.ts), [build recipes](../.github/workflows/build-recipes.yml) |
 
 Keep a capability's declarations, decisions, and state together. For example, Files decides which app actor may read a file. File Store retrieves the bytes, and the HTTP or MCP adapter returns them. When moving a decision, follow its callers and the code that confirms it. Put tests for the decision with its owner and keep tests that cross owners at the product entry point.
 
 ### Tests, examples and experiments
+
+- For tool versions and build flags, check the root manifests and the workflow that runs the command. Treat editor settings as local integration examples. Keep changes to vendored code with its upstream source and version.
+- A negative fixture shows a refusal. A legacy folder shows what the current reader must still accept. Start new apps from a current template. Plans record work at a point in time. When a decision changes, update the map and its example in the same change.
 
 - Tests next to a module cover its rules. `tests/` drives Konae, the Kernel and the editor across module boundaries. CLI tests also live beside `scripts/konae.ts`. Root `package.json`, the Cargo manifests and `.github/workflows/` list the commands that run them.
 - `tests/smoke/` contains runnable scenarios. Share server controls, S3 test helpers, app fixtures and assertions through `tests/smoke/support/`. Keep scenario entry points independent so a restart drill can run without loading the upgrade or restore scripts.
@@ -40,13 +53,13 @@ flowchart TB
   R -->|Functions| F["Runner process"]
 ```
 
-Owners reach Konae on the editor host through the editor, CLI or an MCP client. Visitors, app users and other services reach the Kernel on the app's host. The `konae` binary runs both in one process. Its Functions supervisor starts child runners on demand and communicates over IPC/7. The standalone `kernel` binary runs without Konae.
+Owners reach Konae on the editor host through the editor, CLI or an MCP client. Visitors, app users and other services reach the Kernel on the app's host. The `konae` binary runs both in one process. Its Functions supervisor starts child runners on demand and communicates over IPC/8. The standalone `kernel` binary runs without Konae.
 
 Konae keeps owners, projects, conversations and credentials in `konae.sqlite`. The Kernel uses that database for installation mail, transfers and App MCP grants. Each app folder holds pending Calls and Notify requests. The installation mail queue tracks delivery. The legacy `calls.sqlite` remains until queue migration.
 
 ## Kernel, Konae and the functions executor
 
-The Cargo workspace under `kernel-rs` contains the Kernel, Konae, the backup library, the processing adapters and the Functions executor. Each runner and the preparer have their own Cargo workspace and lockfile. The Kernel owns app accounts, app authorization, SQLite, and runtime admission. Konae owns owner accounts and access to Projects. The executor supervises workers and sends bounded `konae-functions-ipc/7` messages. StarlingMonkey is the default runner. The Kernel uses its preparer before serving a published bundle. [ADR-0017](./adr/0017-typescript-functions-and-wasm-runner.md)
+The Cargo workspace under `kernel-rs` contains the Kernel, Konae, the backup library, the processing adapters and the Functions executor. Each runner and the preparer have their own Cargo workspace and lockfile. The Kernel owns app accounts, app authorization, SQLite, and runtime admission. Konae owns owner accounts and access to Projects. The executor supervises workers and sends bounded `konae-functions-ipc/8` messages. StarlingMonkey is the default runner. The Kernel uses its preparer before serving a published bundle. [ADR-0017](./adr/0017-typescript-functions-and-wasm-runner.md)
 
 ```text
 kernel-rs/
@@ -91,12 +104,12 @@ The Kernel groups code under `kernel-rs/kernel/src/` by the decisions it makes. 
 | `file_intake/` | Accepted file versions, email events, consumer jobs and their outcomes |
 | `ftps.rs` | FTPS listener and delivery to the declared device or member destination |
 | `ocr.rs`, `documents.rs` | Inputs and results for OCR and rendering. The processing adapters perform the calculation. Documents also owns its issued PDFs and read policy. |
-| `functions/`, `function-operations.json` | Function manifests, operation grants, admission of HTTP, cron and Intake invocations, worker reuse and idempotency receipts |
+| `functions/`, `function-operations.json` | Function manifests, operation grants, admission of HTTP, cron, background and Intake invocations, worker reuse and idempotency receipts |
 | `execution.rs` | App, release and actor context, operation allowlists, transaction effects, and the bounded in-process dispatcher |
 | `server/state.rs`, `server/startup.rs` | Assembly of installation state, workers, and runtime admission |
 | `integrations/calls.rs` | Portable Calls records, accepted declaration and input, job handler, transport boundary, and guarded completion |
 | `notify.rs`, `notify/` | Portable notice intents, per-recipient delivery state, and idempotent handoff to installation mail |
-| `modules.json`, `modules/` | Module state, options, dependencies, reserved tables, migrations, and package components |
+| `modules/`, `modules.json` generated from `src/sdk/contract.ts` | Module state, options, dependencies, reserved tables, migrations, and package components |
 | `app_data/schema_change.rs`, `app_data/schema_transform.rs` | Registered table ownership, schema planning, and module migrations |
 | `routing/` | Hostnames, domains, path addresses, pages, static responses, and SEO |
 | `installation/` | Installation stores, source objects, mail transport, maintenance, and revocations |
@@ -186,29 +199,32 @@ Both binaries open `konae.sqlite`. The standalone Kernel creates no owner accoun
 | Configuration | What the bucket holds | What the volume holds |
 | --- | --- | --- |
 | [File store only](./operate.md#file-bytes-in-a-bucket) with `KONAE_S3_BUCKET` | Uploaded bytes under `<app id>/<file id>` by default | Authoritative SQLite databases, the file index, sources and builds |
-| [Installation storage](./operate.md#installation-storage-in-s3) with `KONAE_STORAGE_*` | Confirmed SQLite histories, configuration, separate draft and published sources, uploads and optional [published builds](./operate.md#keep-exact-published-artifacts-in-installation-storage) | Active SQLite databases and WAL, closed images and receipts, working folders, file indexes, builds, staging and quarantine |
+| [Installation storage](./operate.md#installation-storage-in-s3) with `KONAE_STORAGE_*` | Confirmed SQLite histories, configuration, separate draft and published sources, uploads and [published builds](./operate.md#keep-exact-published-artifacts-in-installation-storage) for all apps on layout 2 or selected apps on layout 1 | Active SQLite databases and WAL, closed images and receipts, working folders, file indexes, builds, staging and quarantine |
 | [Disk with an S3 replica](./disk-async.md) with `KONAE_STORAGE_MODE=disk-async`, experimental | Encrypted points captured in the background. The scope selects databases, assets or both. | All authoritative databases, files, sources and builds. A separate authority directory holds the writer grant and revocations. |
 
-A scheduled copy has its own recovery points and retention policy in each mode. With installation storage, the Kernel verifies each source object before recording its reference in `konae.sqlite`. Each database confirms writes independently. A transaction cannot span apps.
+A [restore point](./adr/0028-a-restore-point-names-what-the-bucket-already-holds.md) references objects in the live bucket. To recover after losing that bucket, keep an independent copy elsewhere. With installation storage, the Kernel verifies each source object before recording its reference in `konae.sqlite`. Each database confirms writes independently. A transaction cannot span apps.
 
 The [file index](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md) controls access. An installed app can reopen and verify its index while uploads stay in S3. The Kernel checks each requested file on download.
 
 ### How an app opens and closes with installation storage
 
-This table covers synchronous S3 storage. In [disk-async mode](./adr/0025-serve-from-disk-and-replicate-to-s3.md) apps stay on disk, and a write returns after the local commit.
+This table covers synchronous S3 storage. In [disk-async mode](./adr/0025-serve-from-disk-and-replicate-to-s3.md) apps stay on disk. Writes return after the local commit unless the operator [requires a verified S3 point](./disk-async.md#require-s3-for-selected-actions) for the action.
 
 | Event | Work on the Kernel | What remains durable |
 | --- | --- | --- |
 | Ordinary S3 startup | Recover the installation and load routes and deadlines. Migration, pending operations and source recovery can still require work. | `konae.sqlite`, installation configuration and the catalog |
 | Eligible public asset on a sleeping app's primary host | Check the stored publication and serve the requested asset without opening the app databases. | The published manifest and its referenced objects |
 | Dynamic request, owner operation or due job | Concurrent callers share the opening. Check each S3 head and the publication before serving the app. | Four independent histories for business data, identity, Usage and secrets |
+| Mail retry or receipt due | The [mail worker](./adr/0012-email-leaves-through-one-queue-to-addresses-the-app-has-proved.md#waking-the-worker) opens one app at a time. | The installation queue holds the job and its deadline. |
+| [Background grant](./adr/0029-background-work-for-an-app-account.md) | The worker can reopen the app to check for jobs even after sign-out. | The app owns the queue. The installation owns the grant. |
 | Protected write | Commit locally and publish the confirmed change to S3 before reporting success. | The corresponding head references its snapshot and WAL history |
 | Last operation finishes | After the idle window, drain Usage, release owned leases and close the databases. Only recoverable images enter the disk cache. | The same confirmed histories, even if the cache is empty |
-| Scheduled copy | Capture the dormant app through its catalog entry and confirmed objects. | A historical recovery point with its own retention policy |
+| Scheduled round on layout 2 | Skip unchanged sleeping apps. Save references when the app state changes. | A point in the app folder and a point for the installation |
+| Directory copy or layout 1 bucket copy | Read confirmed histories even for dormant apps. | A copy with its own data and file bytes |
 
 After a clean restart, matching installation and identity [receipts](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#idle-close-and-verified-reuse) can preserve sessions. A crash requires a new sign-in even if the Kernel can reuse an older SQLite image.
 
-A [scheduled copy](./adr/0021-historical-copies-run-per-app-in-object-storage.md#capture-a-complete-point) snapshots local SQLite stores or captures the confirmed histories of enrolled apps. Each copy retains its own file bytes. [Restore](./adr/0021-historical-copies-run-per-app-in-object-storage.md#choose-the-restore-scope) keeps the installation's authority and applies later suspensions and key revocations.
+A [separate copy](./adr/0021-historical-copies-run-per-app-in-object-storage.md#capture-a-complete-point) snapshots local SQLite stores or captures the confirmed histories of enrolled apps. Each copy retains its own file bytes. [Restore](./adr/0021-historical-copies-run-per-app-in-object-storage.md#choose-the-restore-scope) keeps the installation's authority and applies later suspensions and key revocations.
 
 ### Moving an app
 
@@ -320,7 +336,7 @@ The preview is a development boundary, not a sandbox for hostile code. It applie
 
 A Capsule meets two checks. The Validation Gate (`src/agent/gate.ts`, with the parser in `src/kernel/actions.ts`) runs in the editor before Apply. When Actions is on, the Kernel validates `actions.json` and `schema.sql` when planning or applying a release, including a new or rebuilt app folder. When Actions is off, the Kernel can accept both files missing. Durable storage can still initialize an app database. Both checks refuse a used module that is off with the same code and sentence.
 
-Shared rules have case files that both test suites run, such as `module-use-cases.json`, `sql-rule-cases.json`, `action-cases.json`, `http-binding-cases.json`, `guard-cases.json`, `schedule-cases.json` and `call-cases.json`. Other case files cover one side only ([ADR-0004](./adr/0004-the-gate-and-the-kernel-refuse-with-the-same-code-and-words.md)). The query bound is `src/lib/query-bound.ts` on one side and its port in `actions/sql.rs` on the other.
+Shared rules have case files that both test suites run, such as `module-use-cases.json`, `sql-rule-cases.json`, `action-cases.json`, `http-binding-cases.json`, `guard-cases.json`, `schedule-cases.json` and `call-cases.json`. Other case files cover one side only ([ADR-0004](./adr/0004-the-gate-and-the-kernel-refuse-with-the-same-code-and-words.md)). After editing `actions/sql.rs`, run `bash scripts/render-sql-checks.sh` to compile the same rule for the editor.
 
 An artifact holds pages and the files they load. The standard recipes in the CLI, editor and generated app folder use `src/lib/static-artifact.js` to decide which Capsule files become the artifact.
 
@@ -441,7 +457,7 @@ Register modules explicitly when compiling the Kernel. Ordinary app logic uses A
 
 | Module responsibility | Registration point |
 | --- | --- |
-| Settings, internal tables and portable format | `modules.json`, with validation cases and the module's migration code |
+| Settings, internal tables and portable format | `src/sdk/contract.ts` and `bun run sdk:render`, with validation cases and the module's migration code |
 | Rows and effects in one commit | `TransactionEffect::prepare` on the supplied app connection |
 | Work after the response | A handler in the compiled registry, durable app records and a dispatcher resource |
 | Stored bytes | A blob-reference provider in `modules`; Files keeps its own download ACL |
@@ -461,7 +477,7 @@ A dependency follows a declared operation. A Function that calls a Server Action
 | --- | --- |
 | Issue a document | An Actions mutation returns the document ID, recipient and snapshot. Before commit, Documents records the pending issue on the same SQLite connection and pins the template, fonts, assets and compiler version. Rollback cancels both writes. After commit a worker renders the PDF. Retries publish one result per issue ID. Downloads run the app's access query for the current actor and serve the stored PDF. |
 | Receive a file | One FTPS listener maps each credential to one app destination. A member destination requires auth and Files, issues a 10-minute credential for one confirmed upload, and keeps the Files object private to its owner. A device destination issues a permanent rotatable credential for one destination and records uploads as durable Intake data without enabling `file-intake` or `actions`. The legacy listener still accepts credentials bound to a published File intake source. |
-| Process a file | A direct Action consumer commits its mutation and completion in one transaction. A Function consumer gets one automatic attempt against the release recorded at acceptance. After an interrupted attempt, Intake records an uncertain outcome. |
+| Process a file | A direct Action consumer commits its mutation and completion in one transaction. An ordinary Function consumer runs once against the accepted release. An interruption can leave an uncertain outcome. A [retained Markdown computation](./file-intake.md#publish-markdown-without-a-session) can retry up to three attempts because the Kernel controls publication. |
 
 See [File intake](file-intake.md) for source and consumer declarations and [FTPS](ftps.md) for destination rules.
 

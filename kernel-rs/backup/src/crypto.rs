@@ -23,7 +23,10 @@ impl CopyKey {
         let okm = prk.expand(&[b"copy file"], &AES_256_GCM).expect("HKDF output fits AES-256");
         let key = LessSafeKey::new(UnboundKey::from(okm));
         let mut check = [0u8; 32];
-        prk.expand(&[b"key check"], HkdfLength(32)).expect("HKDF output fits 32 bytes").fill(&mut check).expect("32 bytes");
+        prk.expand(&[b"key check"], HkdfLength(32))
+            .expect("HKDF output fits 32 bytes")
+            .fill(&mut check)
+            .expect("32 bytes");
         let manifest_mac = prk.expand(&[b"manifest mac"], hmac::HMAC_SHA256).expect("HKDF output fits HMAC-SHA256");
         let blocks_root = hkdf::Salt::new(hkdf::HKDF_SHA256, b"konae-copy-v3").extract(secret.as_bytes());
         Self { blocks_root, key, check: hex::encode(check), manifest_mac: hmac::Key::from(manifest_mac) }
@@ -34,14 +37,19 @@ impl CopyKey {
     }
 
     pub fn verify_manifest(&self, copy: &str, manifest: &Manifest, mac: &str) -> bool {
-        hex::decode(mac).is_ok_and(|mac| hmac::verify(&self.manifest_mac, &manifest_message(copy, manifest), &mac).is_ok())
+        hex::decode(mac)
+            .is_ok_and(|mac| hmac::verify(&self.manifest_mac, &manifest_message(copy, manifest), &mac).is_ok())
     }
 
     pub fn seal(&self, copy: &str, path: &str, mut bytes: Vec<u8>) -> Result<Vec<u8>> {
         let mut nonce = [0u8; NONCE_LEN];
         SystemRandom::new().fill(&mut nonce).map_err(|_| anyhow::anyhow!("Could not generate a nonce."))?;
         self.key
-            .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(format!("{copy}/{path}").as_bytes()), &mut bytes)
+            .seal_in_place_append_tag(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::from(format!("{copy}/{path}").as_bytes()),
+                &mut bytes,
+            )
             .map_err(|_| anyhow::anyhow!("Could not encrypt {path}."))?;
         let mut sealed = nonce.to_vec();
         sealed.extend_from_slice(&bytes);

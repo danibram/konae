@@ -20,10 +20,10 @@ cargo test --locked --manifest-path kernel-rs/Cargo.toml -p konae owners::
 bun tests/smoke/owner-passkeys.ts
 ```
 
-Run the same test with `minio` and `mc` on your path to exercise the S3 writer lock. The test checks that registration, dashboard reads and removal finish and write their audit entries. It also checks that the grant survives a restart.
+Run the same test with `rustfs` and `mc` on your path to exercise the S3 writer lock. The test checks that registration, dashboard reads and removal finish and write their audit entries. It also checks that the grant survives a restart.
 
 ```sh
-python3 tests/smoke/with-minio.py bun tests/smoke/owner-passkeys.ts
+python3 tests/smoke/with-rustfs.py bun tests/smoke/owner-passkeys.ts
 ```
 
 The [browser test](../../tests/smoke/owner-passkeys.ts) uses a virtual authenticator, two owners, a draft and a published app. It checks password confirmation, sign-in, replay, origin checks, bearer rejection, grants, the exact four response fields, revocation and key removal. The [dashboard tests](../../kernel-rs/konae/src/owners/passkeys/dashboard.rs) cover upgrades, enrollment order, revocation across restarts, suspension, password recovery and the durable catalog.

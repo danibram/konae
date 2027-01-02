@@ -16,3 +16,6 @@ zeroize = { version = "1.9", optional = true }
 
 [features]
 webcrypto = ["dep:base64", "dep:openssl", "dep:zeroize"]
+
+[lints]
+workspace = true

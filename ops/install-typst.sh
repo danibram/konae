@@ -12,7 +12,7 @@ name="typst-$(uname -m)-unknown-linux-musl"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' 0
 archive="$scratch/$name.tar.xz"
-curl --fail --silent --show-error --location \
+curl --retry 3 --fail --silent --show-error --location \
   "https://github.com/typst/typst/releases/download/v$version/$name.tar.xz" -o "$archive"
 printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --status
 tar -xJf "$archive" -C "$scratch" "$name/typst"

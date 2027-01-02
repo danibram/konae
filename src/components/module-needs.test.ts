@@ -17,6 +17,7 @@ describe("what a feature needs", () => {
 
   test("says which feature is off by its title and where to turn it on", () => {
     expect(moduleRefusal(new McpError("Module http is off. Turn it on with module_set."))).toBe("Incoming routes is off. Turn it on in Settings > Features.");
+    expect(moduleRefusal(new McpError("Module auth is off."))).toContain("Settings > Access > Users");
     expect(moduleRefusal(new McpError("Another refusal."))).toBeNull();
   });
 

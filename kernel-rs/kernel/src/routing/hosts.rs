@@ -1,5 +1,4 @@
-
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 
 const DEFAULT_PUBLIC_ORIGIN: &str = "http://localhost:8080";
 const DEFAULT_HOST_SUFFIX: &str = "localhost";
@@ -33,7 +32,9 @@ pub fn resolve(get: impl Fn(&str) -> Option<String>) -> Result<Hosts> {
         None => "https".to_owned(),
     };
     let port = match non_empty(&get, "KONAE_PUBLIC_PORT") {
-        Some(port) if port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok() => format!(":{port}"),
+        Some(port) if port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok() => {
+            format!(":{port}")
+        }
         Some(port) => bail!("KONAE_PUBLIC_PORT={port} must be a port number."),
         None => String::new(),
     };
@@ -51,7 +52,9 @@ pub fn resolve(get: impl Fn(&str) -> Option<String>) -> Result<Hosts> {
 pub fn refuse_on_domain(name: &str, origin: &str, domain: &str) -> Result<()> {
     let host = url::Url::parse(origin).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase));
     if host.as_deref() == Some(domain) {
-        bail!("{name}={origin} is on {domain}, where the home and path addresses answer. Put the editor and MCP on another host, such as app.{domain}.");
+        bail!(
+            "{name}={origin} is on {domain}, where the home and path addresses answer. Put the editor and MCP on another host, such as app.{domain}."
+        );
     }
     Ok(())
 }
@@ -59,10 +62,15 @@ pub fn refuse_on_domain(name: &str, origin: &str, domain: &str) -> Result<()> {
 #[cfg(test)]
 #[test]
 fn the_editor_may_not_share_the_path_host() {
-    let get = |pairs: &'static [(&'static str, &'static str)]| move |name: &str| pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| value.to_string());
-    let refused = resolve(get(&[("KONAE_DOMAIN", "localhost"), ("KONAE_PUBLIC_ORIGIN", "http://localhost:8790")])).unwrap_err();
+    let get = |pairs: &'static [(&'static str, &'static str)]| {
+        move |name: &str| pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| value.to_string())
+    };
+    let refused =
+        resolve(get(&[("KONAE_DOMAIN", "localhost"), ("KONAE_PUBLIC_ORIGIN", "http://localhost:8790")])).unwrap_err();
     assert!(refused.to_string().contains("where the home and path addresses answer"), "{refused}");
-    assert!(resolve(get(&[("KONAE_DOMAIN", "localhost"), ("KONAE_PUBLIC_ORIGIN", "http://app.localhost:8790")])).is_ok());
+    assert!(
+        resolve(get(&[("KONAE_DOMAIN", "localhost"), ("KONAE_PUBLIC_ORIGIN", "http://app.localhost:8790")])).is_ok()
+    );
 }
 
 pub fn non_empty(get: &impl Fn(&str) -> Option<String>, name: &str) -> Option<String> {
@@ -76,7 +84,8 @@ fn domain_name(raw: &str) -> Result<String> {
             !label.is_empty()
                 && !label.starts_with('-')
                 && !label.ends_with('-')
-                && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') });
+                && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        });
     if !labels_ok {
         bail!("KONAE_DOMAIN={raw} is not a domain name, such as konae.es or localhost.");
     }
@@ -105,7 +114,8 @@ mod tests {
             ("KONAE_PUBLIC_ORIGIN", "https://apps.example.com"),
             ("KONAE_HOST_SUFFIX", "apps.example.com"),
             ("KONAE_PUBLIC_PORT", "9000"),
-        ])).unwrap();
+        ]))
+        .unwrap();
         assert_eq!(hosts.public_origin, "https://apps.example.com");
         assert_eq!(hosts.host_suffix, "apps.example.com");
     }
@@ -153,15 +163,17 @@ mod tests {
             ("KONAE_DOMAIN", "konae.es"),
             ("KONAE_PUBLIC_ORIGIN", "https://home.example.org"),
             ("KONAE_HOST_SUFFIX", "apps.example.org"),
-        ])).unwrap();
+        ]))
+        .unwrap();
         assert_eq!(hosts.public_origin, "https://home.example.org");
         assert_eq!(hosts.host_suffix, "apps.example.org");
     }
 
-
     #[test]
     fn empty_variables_count_as_unset_when_the_domain_is_set() {
-        let hosts = resolve(env(&[("KONAE_DOMAIN", "konae.es"), ("KONAE_PUBLIC_ORIGIN", ""), ("KONAE_HOST_SUFFIX", "")])).unwrap();
+        let hosts =
+            resolve(env(&[("KONAE_DOMAIN", "konae.es"), ("KONAE_PUBLIC_ORIGIN", ""), ("KONAE_HOST_SUFFIX", "")]))
+                .unwrap();
         assert_eq!(hosts.public_origin, "https://app.konae.es");
         assert_eq!(hosts.host_suffix, "konae.es");
     }
