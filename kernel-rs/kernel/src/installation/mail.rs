@@ -461,28 +461,59 @@ impl MailQueue {
         self.preflight()
     }
 
-    pub fn wake(&self) {
+    fn wake(&self) {
         self.wake.notify_one();
     }
 
-    fn commit_and_wake(&self, transaction: rusqlite::Transaction<'_>) -> Result<()> {
-        let committed = transaction.commit();
+    fn write_and_wake<T, E>(&self, write: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        let result = write();
+        // An S3 commit can reach storage even when the caller receives an error.
         self.wake();
-        Ok(committed?)
+        result
+    }
+
+    fn write_queue<T>(&self, write: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>) -> Result<T> {
+        let mut connection = self.connection()?;
+        self.write_queue_on(&mut connection, write)
+    }
+
+    fn write_queue_on<T>(
+        &self,
+        connection: &mut Connection,
+        write: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let value = write(&transaction)?;
+        self.write_and_wake(|| transaction.commit())?;
+        Ok(value)
+    }
+
+    pub(crate) fn issue_challenge<T>(
+        &self,
+        delivery: &accounts::Delivery,
+        issue: impl FnOnce(Option<&dyn ChallengeOutbox>) -> Result<T, AuthError>,
+    ) -> Result<T, AuthError> {
+        let outbox = self.outbox(
+            &delivery.scope,
+            delivery.creator.as_deref(),
+            &delivery.app_name,
+            delivery.inviter.as_deref(),
+            &delivery.page,
+        );
+        self.write_and_wake(|| issue(Some(&outbox)))
     }
 
     pub fn record_notice(&self, notice: &Notice<'_>) -> Result<NoticeOutcome> {
-        let mut connection = self.connection()?;
-        let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let at = now();
-        if let Some(kind) = check_notice_budget(&transaction, &self.limits, notice, at)? {
-            return Ok(NoticeOutcome::Refused(kind));
-        }
-        let error_kind = (self.preflight().state != "ready").then_some("sender-not-ready");
-        let id = Uuid::new_v4().to_string();
-        self.insert_notice_job(&transaction, notice, &id, at, error_kind)?;
-        self.commit_and_wake(transaction)?;
-        if let Some(kind) = error_kind { Ok(NoticeOutcome::Refused(kind)) } else { Ok(NoticeOutcome::Queued) }
+        self.write_queue(|transaction| {
+            let at = now();
+            if let Some(kind) = check_notice_budget(transaction, &self.limits, notice, at)? {
+                return Ok(NoticeOutcome::Refused(kind));
+            }
+            let error_kind = (self.preflight().state != "ready").then_some("sender-not-ready");
+            let id = Uuid::new_v4().to_string();
+            self.insert_notice_job(transaction, notice, &id, at, error_kind)?;
+            if let Some(kind) = error_kind { Ok(NoticeOutcome::Refused(kind)) } else { Ok(NoticeOutcome::Queued) }
+        })
     }
 
     fn insert_notice_job(
@@ -529,36 +560,35 @@ impl MailQueue {
 
     pub fn record_notice_intent(&self, notice: &Notice<'_>) -> Result<NoticeOutcome> {
         let intent_id = notice.intent_id.ok_or_else(|| anyhow::anyhow!("Notify intent ID is missing."))?;
-        let mut connection = self.connection()?;
-        let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let receipt: Option<String> = transaction
-            .query_row(
-                "SELECT outcome FROM notice_receipts WHERE intent_id=?1 AND recipient=?2",
-                params![intent_id, notice.recipient],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(outcome) = receipt {
-            self.commit_and_wake(transaction)?;
-            return Ok(notice_outcome(&outcome));
-        }
-        let at = now();
-        let job_id = hex::encode(sha2::Sha256::digest(format!("notify:{intent_id}:{}", notice.recipient).as_bytes()));
-        let (outcome, receipt_job, receipt_kind) =
-            if let Some(kind) = check_notice_budget(&transaction, &self.limits, notice, at)? {
-                (NoticeOutcome::Refused(kind), None, kind)
-            } else {
-                self.insert_notice_job(&transaction, notice, &job_id, at, None)?;
-                (NoticeOutcome::Queued, Some(job_id.as_str()), "queued")
-            };
-        transaction.execute(
-            "INSERT INTO notice_receipts (intent_id, recipient, job_id, account_id, outcome, created_at)
+        let (outcome, new_job) = self.write_queue(|transaction| {
+            let receipt: Option<String> = transaction
+                .query_row(
+                    "SELECT outcome FROM notice_receipts WHERE intent_id=?1 AND recipient=?2",
+                    params![intent_id, notice.recipient],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(outcome) = receipt {
+                return Ok((notice_outcome(&outcome), None));
+            }
+            let at = now();
+            let job_id =
+                hex::encode(sha2::Sha256::digest(format!("notify:{intent_id}:{}", notice.recipient).as_bytes()));
+            let (outcome, receipt_job, receipt_kind) =
+                if let Some(kind) = check_notice_budget(transaction, &self.limits, notice, at)? {
+                    (NoticeOutcome::Refused(kind), None, kind)
+                } else {
+                    self.insert_notice_job(transaction, notice, &job_id, at, None)?;
+                    (NoticeOutcome::Queued, Some(job_id.as_str()), "queued")
+                };
+            transaction.execute(
+                "INSERT INTO notice_receipts (intent_id, recipient, job_id, account_id, outcome, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![intent_id, notice.recipient, receipt_job, notice.account_id, receipt_kind, at],
-        )?;
-        self.commit_and_wake(transaction)?;
-        drop(connection);
-        if outcome == NoticeOutcome::Queued {
+                params![intent_id, notice.recipient, receipt_job, notice.account_id, receipt_kind, at],
+            )?;
+            Ok((outcome, receipt_job.map(str::to_owned)))
+        })?;
+        if let Some(job_id) = new_job {
             self.sync_notice_result(&job_id, "queued")?;
         }
         Ok(outcome)
@@ -626,7 +656,7 @@ impl MailQueue {
         transaction.commit().map_err(Into::into)
     }
 
-    pub fn outbox<'a>(
+    fn outbox<'a>(
         &'a self,
         scope: &'a str,
         creator: Option<&'a str>,
@@ -1456,7 +1486,7 @@ fn notice_outcome(value: &str) -> NoticeOutcome {
     NoticeOutcome::Refused(kind)
 }
 
-pub struct JobOutbox<'a> {
+struct JobOutbox<'a> {
     queue: &'a MailQueue,
     scope: &'a str,
     creator: Option<&'a str>,
@@ -1635,17 +1665,16 @@ async fn resend_events(State(state): State<AppState>, headers: HeaderMap, body: 
     let kind = event["type"].as_str().unwrap_or("").to_owned();
     let email_id = event["data"]["email_id"].as_str().map(str::to_owned);
     let result = tokio::task::spawn_blocking(move || -> Result<bool> {
-        let mut connection = queue.connection()?;
-        let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let inserted = transaction.execute(
-            "INSERT INTO provider_events(id, type, email_id, received_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO NOTHING",
-            params![id, kind, email_id, now()],
-        )?;
-        if inserted == 1 && let Some(email_id) = &email_id {
-            advance(&transaction, email_id, &kind)?;
-        }
-        queue.commit_and_wake(transaction)?;
-        Ok(inserted == 1)
+        queue.write_queue(|transaction| {
+            let inserted = transaction.execute(
+                "INSERT INTO provider_events(id, type, email_id, received_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO NOTHING",
+                params![id, kind, email_id, now()],
+            )?;
+            if inserted == 1 && let Some(email_id) = &email_id {
+                advance(transaction, email_id, &kind)?;
+            }
+            Ok(inserted == 1)
+        })
     }).await;
     match result {
         Ok(Ok(fresh)) => Json(json!({"ok": true, "duplicate": !fresh})).into_response(),
@@ -2394,10 +2423,10 @@ mod tests {
         let queue = fixture.queue();
         let mut writer = fixture.db();
         writer.wal_hook(Some(|_, _| Err(rusqlite::Error::InvalidQuery)));
-        let transaction = writer.transaction()?;
         let notice = intent_notice("owner@example.test", "intent-1", None);
-        queue.insert_notice_job(&transaction, &notice, "stored", now(), None)?;
-        assert!(queue.commit_and_wake(transaction).is_err());
+        let result =
+            queue.write_queue_on(&mut writer, |tx| queue.insert_notice_job(tx, &notice, "stored", now(), None));
+        assert!(result.is_err());
         wait_until(|| transport.sent().iter().any(|email| email.to == "owner@example.test")).await;
         Ok(())
     }
