@@ -53,7 +53,7 @@ flowchart TB
   R -->|Functions| F["Runner process"]
 ```
 
-Owners reach Konae on the editor host through the editor, CLI or an MCP client. Visitors, app users and other services reach the Kernel on the app's host. The `konae` binary runs both in one process. Its Functions supervisor starts child runners on demand and communicates over IPC/7. The standalone `kernel` binary runs without Konae.
+Owners reach Konae on the editor host through the editor, CLI or an MCP client. Visitors, app users and other services reach the Kernel on the app's host. The `konae` binary runs both in one process. Its Functions supervisor starts child runners on demand and communicates over IPC/8. The standalone `kernel` binary runs without Konae.
 
 Konae keeps owners, projects, conversations and credentials in `konae.sqlite`. The Kernel uses that database for installation mail, transfers and App MCP grants. Each app folder holds pending Calls and Notify requests. The installation mail queue tracks delivery. The legacy `calls.sqlite` remains until queue migration.
 

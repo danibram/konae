@@ -77,13 +77,18 @@ fn compile_component(output: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-fn inherited_pipe(fd: u32) -> Result<File> {
+fn inherited_pipe(components: &std::collections::BTreeMap<String, u32>) -> Result<File> {
+    let fd = std::env::var(protocol::INTERRUPT_FD_ENV)?.parse::<u32>()?;
+    anyhow::ensure!(!components.values().any(|component| *component == fd), "invalid_init");
     let raw = i32::try_from(fd)?;
     let mut status = std::mem::MaybeUninit::<libc::stat>::zeroed();
+    let inherited = unsafe { libc::fcntl(raw, libc::F_GETFD) } == 0;
     let is_pipe = raw > 2
+        && inherited
         && unsafe { libc::fstat(raw, status.as_mut_ptr()) } == 0
         && unsafe { status.assume_init() }.st_mode & libc::S_IFMT == libc::S_IFIFO;
-    anyhow::ensure!(is_pipe, "invalid_init");
+    let flags = unsafe { libc::fcntl(raw, libc::F_GETFL) };
+    anyhow::ensure!(is_pipe && flags >= 0 && flags & libc::O_ACCMODE == libc::O_RDONLY, "invalid_init");
     Ok(unsafe { File::from_raw_fd(raw) })
 }
 
@@ -109,7 +114,7 @@ fn worker() -> Result<()> {
         bail!("the Wasm runner requires the Wasm launch policy");
     }
     let mut channel = Channel::standard_streams()?;
-    let ParentMessage::InitPrepared { abi, generation, limits, components, interrupts } = channel.receive()? else {
+    let ParentMessage::InitPrepared { abi, generation, limits, components } = channel.receive()? else {
         bail!("init_prepared_required");
     };
     if let Err(code) = protocol::validate_worker_init(&abi, &limits, || PreparedComponents::accepts(&components)) {
@@ -117,9 +122,13 @@ fn worker() -> Result<()> {
         bail!("{code}");
     }
 
+    let Ok(interrupts) = inherited_pipe(&components) else {
+        channel.send(&ChildMessage::Failure { capability: None, code: "invalid_init".into(), detail: None })?;
+        bail!("invalid_init");
+    };
     let compiler = Compiler::new()?;
     let cancellations = Arc::new(Cancellations::default());
-    cancel_on_interrupt(inherited_pipe(interrupts)?, cancellations.clone(), compiler.engine.clone());
+    cancel_on_interrupt(interrupts, cancellations.clone(), compiler.engine.clone());
 
     // Cancel and EOF already interrupt Wasm immediately. Each new invocation
     // moves the fallback deadline later, so the sleeper never needs waking early.
