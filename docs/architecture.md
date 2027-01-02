@@ -344,6 +344,12 @@ When the build needs the SDK, the builder checks whether the app entry can run. 
 
 `kernel-rs/kernel/src/routing/artifact.rs` decides which file answers a path. It tries an exact file first, then `<path>.html` for a path with no extension, and `<path>/index.html` for one that ends in `/`. Under the default `pages` routing anything else answers 404 with the artifact's `404.html` or a small Kernel page. Under `spa` it serves `index.html`.
 
+### Reusing parsed Server Actions
+
+When an Action runs, the Kernel can reuse the parsed program only if the data root, Deployment ID, artifact version and exact `actions.json` source match. The [invocation cache](../kernel-rs/kernel/src/actions/program_cache.rs) keeps up to 64 entries and 1 MiB of source across the process. A single entry can use up to 256 KiB. Larger programs still run and get parsed on each miss. The source budget excludes the memory used by parsed objects.
+
+Validation has its own cache. Reusing a parsed program never skips access checks or binds a previous caller's identity.
+
 ### A shared parser for action declarations
 
 The two parsers can disagree about which rule failed first. Give them 101 actions with `bindings` missing from one. The editor parser reports the 100-action limit. The Kernel reports the missing field. A proposed Rust parser would return either the normalized action program or the first refusal with its code, message and hint. The Kernel would call it natively. The editor would load it as WebAssembly on the first Actions validation and pass the resulting program to Preview. Published pages would ship none of the parser. Each host would still check statements against its own SQLite database, and the Kernel would enforce runtime access.
