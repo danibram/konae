@@ -190,7 +190,7 @@ Local data stays under `data/kernel-local`, and `KONAE_DATA_DIR` moves it. Nothi
 
 The [Rust workspace](./kernel-rs/Cargo.toml) disables debug information in development and test builds. This reduces the disk space used by debug artifacts on macOS.
 
-`scripts/dev-compose.sh up --build` builds both function runners and the Wasm preparer, then starts the stack with a gateway and S3 store at [http://app.localhost:8080](http://app.localhost:8080). Plain `docker compose up` refuses to start without the runner hashes that script sets. [Operate an installation](./docs/operate.md) covers the stack, environment variables, copies, restores, and email.
+`scripts/dev-compose.sh up --build` builds the StarlingMonkey runner and the Wasm preparer, then starts the stack with a gateway and S3 store at [http://app.localhost:8080](http://app.localhost:8080). Plain `docker compose up` refuses to start without the runner hashes that script sets. [Operate an installation](./docs/operate.md) covers the stack, environment variables, copies, restores, and email.
 
 ## Documentation
 

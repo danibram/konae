@@ -151,7 +151,7 @@ fn worker() -> Result<()> {
     channel.send(&ChildMessage::Ready {
         abi,
         generation: generation.clone(),
-        engine: Some(protocol::EngineKind::Starlingmonkey),
+        engine: protocol::EngineKind::Starlingmonkey,
     })?;
 
     let channel = Arc::new(Mutex::new(channel));

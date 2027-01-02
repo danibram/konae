@@ -35,8 +35,14 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - When the installation's S3 read window expires during a write, other apps can verify the last confirmed head without waiting for the write to finish.
 - With StarlingMonkey on Linux, a Function worker that died could be reported as `worker_memory_limit`. It is now reported as `worker_failed`, and a [File intake](./docs/file-intake.md) job whose worker died records an uncertain outcome where it could record a failed one.
 
+### Removed
+
+- The deno_core engine for Functions. StarlingMonkey was the default since v0.13 and is now the only engine, so apps that never chose another one see no change. The images no longer carry the deno runner, and the Kernel refuses to start with `KONAE_FUNCTIONS_RUNNER_KIND=deno`.
+
 ### Upgrade
 
+- If an installation set `KONAE_FUNCTIONS_RUNNER_KIND=deno`, remove that variable, `KONAE_FUNCTIONS_CGROUP` and any `KONAE_FUNCTIONS_RUNNER` that names the deno runner before you change the image. If you added `cap_add: SYS_ADMIN`, `security_opt: apparmor=unconfined` or a delegated cgroup for deno_core, remove those from the service too. StarlingMonkey does not need them.
+- A Kernel built from source needs the preparer to publish or serve Functions, as the images already do. Build it with [`scripts/build-functions-runner.sh`](./docs/operate.md#typescript-function-workers). Pass two arguments to `ops/install-functions-tools.sh` if your own Dockerfile calls it, the runner digest and the preparer digest.
 - Run the first [guest build](./docs/cli.md#build) with registry access before using `--offline`. The updated install command changes the package cache key.
 - Upgrade the [OCR sidecar](./docs/operate.md#deploy-ocr-as-a-sidecar) before the Kernel. Publication and import check both `ocr.scan/1` and `ocr.pages/1` for the shared `ocr.scan` grant. Match the file count limit on recovery targets before importing.
 - The new version prepares every published Function again. Run [`prepare-functions`](./docs/operate.md#prepare-functions-before-an-upgrade) with the new image before you change it, so the Functions are ready at the first start.

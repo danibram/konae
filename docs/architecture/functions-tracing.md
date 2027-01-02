@@ -36,7 +36,7 @@ Use the following field allowlist at collection time. Record canonical codes in 
 | Span or record | Fields |
 | --- | --- |
 | HTTP server | `http.request.method`, `http.route` as the declared mount or route template, `url.scheme` as `http` or `https`, `http.response.status_code`, `http.request.body.size`, `http.response.body.size`, `konae.refusal.code`, `error.type` |
-| Function | `konae.function.name`, `konae.artifact.version`, `konae.runner.kind` (`deno` or `wasm`), `konae.worker.reused`, `konae.outcome`, `konae.trace.truncated` on the root when true |
+| Function | `konae.function.name`, `konae.artifact.version`, `konae.runner.kind` (`wasm`, or `deno` in traces recorded through v0.36.0), `konae.worker.reused`, `konae.outcome`, `konae.trace.truncated` on the root when true |
 | Action | `konae.action.name`, `konae.action.kind`, `konae.action.origin`, `konae.action.sequence` within the invocation, `konae.action.rows_read`, `konae.action.rows_written`, `konae.action.reply_bytes`, `konae.action.sqlite.duration_us`, `error.type` |
 | SQLite | `db.system.name=sqlite`, `db.operation.name` when the parsed statement supplies a known verb, `db.response.returned_rows` for a successful query, `db.response.status_code` as the numeric SQLite code in a string on failure when available, `error.type` |
 | Transaction | `konae.transaction.outcome` (`committed`, `rolled_back`, `unknown`), `error.type` |
@@ -93,7 +93,7 @@ Measured November 23, 2026 on an Apple M3 Pro with macOS 26.6.1. The Kernel used
 
 The loopback budget was 121.977 µs, 2% of baseline p50. Full capture added 0.82%. The median within-group loopback deltas were +54.104 µs for metrics and +65.958 µs for full capture. A second 1,200-per-mode run used worker PID 80997 and measured 6,027.375 µs baseline p50, +28.834 µs for metrics and +33.334 µs for full capture against a 120.548 µs budget. A 60-per-mode smoke run exceeded the gate. The sample counts and shared host load matter when comparing these results.
 
-Reproduce from a clean checkout with dependencies installed. Apply the probe in a disposable copy of the checkout and use its built binary.
+These commands document the original experiment. They require the V8 runner from [v0.36.0](https://github.com/danibram/konae/tree/v0.36.0). For current measurements, use the [Functions benchmark](../../spikes/functions-performance/k6/README.md).
 
 ```sh
 df -h /System/Volumes/Data
@@ -105,7 +105,7 @@ python3 spikes/functions-tracing/measure.py kernel-rs/target/debug/kernel \
 git apply -R spikes/functions-tracing/instrumentation.patch
 ```
 
-Kernel time comes from a header stamped after Usage enqueue and probe handoff. Loopback time includes HTTP handling and receipt of the full response. The probe appends bounded typed timing records and hands the buffer to a background sink. Full capture also generates a trace ID and a root span ID. The off mode uses the same patched binary and checks the probe header. Parent graph assembly, propagation of inbound context, OTLP serialization and transport, persistent per-action writes and POST finalization remain implementation checks. Repeat on both runners after B2c merges.
+Kernel time comes from a header stamped after Usage enqueue and probe handoff. Loopback time includes HTTP handling and receipt of the full response. The probe appends bounded typed timing records and hands the buffer to a background sink. Full capture also generates a trace ID and a root span ID. The off mode uses the same patched binary and checks the probe header. Parent graph assembly, propagation of inbound context, OTLP serialization and transport, persistent per-action writes and POST finalization remain implementation checks.
 
 | Slice | Files |
 | --- | --- |

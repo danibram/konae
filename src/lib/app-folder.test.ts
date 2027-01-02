@@ -28,7 +28,7 @@ test("the app folder's AGENTS.md tells a person or agent to escape text written 
   const files = generated({ settings, actionsSource: `{"version":1,"actions":{}}`, schemaSource: "", runtime: "", staticArtifact: "", localBuilder: "" });
   const guide = files.find((file) => file.path === "AGENTS.md")?.contents as string;
   expect(guide).toContain("`textContent` or the template's `escapeHtml`, in attributes too");
-  expect(guide).toContain("StarlingMonkey is the default production runner.");
+  expect(guide).toContain("StarlingMonkey runs Functions.");
   expect(guide).toContain("may draw its own access pages in `app/pages/auth/sign-in.html`, `invitation.html` and `password.html`");
   expect(guide).toContain("Read `platform_guide` topic `sdk` for each call and a complete sign-in page.");
   expect(guide).toContain("Set `KONAE_MAIL_TRANSPORT` to `resend`, `smtp` or `development`.");
@@ -89,11 +89,6 @@ test("the generated compose configures the packaged Wasm runner and persistent c
   expect(env).not.toContain("KONAE_FUNCTIONS_CGROUP");
   expect(env).toContain("KONAE_FUNCTIONS_UID=10002");
   expect(env).toContain("KONAE_FUNCTIONS_GID=10002");
-});
-
-test("the dev Compose passes the deno runner checksum required by the image build", () => {
-  const compose = readFileSync(path.join(repo, "docker-compose.yml"), "utf8");
-  expect(compose).toContain("FUNCTIONS_DENO_RUNNER_SHA256: ${KONAE_FUNCTIONS_DENO_RUNNER_SHA256");
 });
 
 test("an exported function app selects the packaged Wasm runner from its parsed declaration", () => {

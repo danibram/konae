@@ -7,6 +7,9 @@ import time
 import urllib.request
 from contextlib import closing, contextmanager
 
+# A publication can wait 90 seconds while the Kernel prepares its Functions.
+REQUEST_SECONDS = 100
+
 
 def wait(check, reason, seconds=30):
     end = time.monotonic() + seconds
@@ -22,7 +25,7 @@ def request(port, path, body=None, headers=None):
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data,
                                  headers={"Content-Type": "application/json", **(headers or {})})
-    with urllib.request.urlopen(req, timeout=30) as response:
+    with urllib.request.urlopen(req, timeout=REQUEST_SECONDS) as response:
         return json.load(response), response.headers
 
 

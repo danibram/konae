@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
-use std::sync::mpsc::SyncSender;
 
 pub const COMPONENT_CRYPTO_INTERFACE: &str = "konae:worker/crypto";
 pub const ALLOWED_COMPONENT_IMPORTS: [&str; 16] = [
@@ -27,9 +26,8 @@ pub const ALLOWED_COMPONENT_IMPORTS: [&str; 16] = [
 pub const ABI: &str = "konae-functions-ipc/8";
 // Keep InitPrepared readable by IPC/7 until the runner has checked the ABI.
 pub const INTERRUPT_FD_ENV: &str = "KONAE_INTERNAL_FUNCTIONS_INTERRUPT_FD";
-pub const STRICT_WORKER_BOOTSTRAP: [u8; 4] = *b"KFS1";
+
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
-pub const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_REPLY_HEADER_BYTES: usize = 128 * 1024;
 const WARM_RECEIVE_BYTES: usize = 64 * 1024;
@@ -58,23 +56,6 @@ pub fn select_worker_function<'a, T>(
         Some(name) => functions.get_key_value(name).ok_or("invalid_function_name"),
         None => functions.first_key_value().ok_or("invalid_init"),
     }
-}
-
-pub fn validate_bundles(bundles: &BTreeMap<String, String>) -> Result<(), &'static str> {
-    let mut total = 0usize;
-    for (name, source) in bundles {
-        if !worker_function_name(name) {
-            return Err("invalid_function_name");
-        }
-        if source.len() > 1024 * 1024 {
-            return Err("bundle_too_large");
-        }
-        total = total.saturating_add(source.len());
-    }
-    if bundles.is_empty() || total > MAX_SOURCE_BYTES {
-        return Err("bundle_too_large");
-    }
-    Ok(())
 }
 
 pub fn validate_worker_init(
@@ -176,19 +157,11 @@ pub struct Capability {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EngineKind {
-    Deno,
     Starlingmonkey,
-    Quickjs,
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum ParentMessage {
-    Init {
-        abi: String,
-        bundles: BTreeMap<String, String>,
-        generation: String,
-        limits: WorkerLimits,
-    },
     InitPrepared {
         abi: String,
         generation: String,
@@ -284,47 +257,13 @@ impl ParentMessage {
     }
 }
 
-pub enum WorkerInterrupt {
-    Cancel,
-    OperationInterrupted,
-}
-
-pub fn dispatch_worker_messages(
-    input: &mut impl Read,
-    replies: &SyncSender<ParentMessage>,
-    mut command: impl FnMut(ParentMessage) -> bool,
-    mut interrupt: impl FnMut(&Capability, WorkerInterrupt),
-) {
-    while let Ok(message) = read_parent(input) {
-        let delivered = match &message {
-            ParentMessage::OperationResult { capability, result, .. } => {
-                if matches!(result, Err(code) if code == "cancelled" || code == "deadline_exceeded") {
-                    interrupt(capability, WorkerInterrupt::OperationInterrupted);
-                }
-                replies.try_send(message).is_ok()
-            }
-            ParentMessage::BodyChunk { .. } | ParentMessage::ResourceChunk { .. } => replies.try_send(message).is_ok(),
-            ParentMessage::Cancel { capability } => {
-                interrupt(capability, WorkerInterrupt::Cancel);
-                true
-            }
-            ParentMessage::Invoke { .. } | ParentMessage::Spin { .. } => command(message),
-            ParentMessage::Init { .. } | ParentMessage::InitPrepared { .. } => false,
-        };
-        if !delivered {
-            break;
-        }
-    }
-}
-
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum ChildMessage {
     Ready {
         abi: String,
         generation: String,
-        #[serde(default)]
-        engine: Option<EngineKind>,
+        engine: EngineKind,
     },
     Operation {
         capability: Capability,
@@ -739,12 +678,9 @@ mod tests {
 
     #[test]
     fn init_invoke_and_failure_round_trip() {
-        let init = ParentMessage::Init {
+        let init = ParentMessage::InitPrepared {
             abi: ABI.into(),
-            bundles: BTreeMap::from([
-                ("orders".into(), "export function handle() {}".into()),
-                ("users".into(), "export function handle() {}".into()),
-            ]),
+            components: BTreeMap::from([("orders".into(), 3), ("users".into(), 4)]),
             generation: "generation".into(),
             limits: WorkerLimits::default(),
         };
@@ -843,63 +779,6 @@ mod tests {
         *frame.last_mut().unwrap() = 0xff;
         assert!(read_child(&mut Cursor::new(frame)).is_err());
         assert!(read_child(&mut Cursor::new(encode(&reply).unwrap())).is_err());
-    }
-
-    #[test]
-    fn worker_routes_replies_and_interrupts_before_accepting_more_commands() {
-        let capability = Capability { generation: "g".into(), request: 1, token: "t".into() };
-        let messages = [
-            ParentMessage::Spin { capability: capability.clone() },
-            ParentMessage::OperationResult {
-                capability: capability.clone(),
-                sequence: 1,
-                result: Err("deadline_exceeded".into()),
-            },
-            ParentMessage::Cancel { capability: capability.clone() },
-            ParentMessage::BodyChunk {
-                capability: capability.clone(),
-                sequence: 2,
-                body_len: 1,
-                bytes: vec![42],
-                done: false,
-            },
-            ParentMessage::Init {
-                abi: ABI.into(),
-                bundles: BTreeMap::new(),
-                generation: "g".into(),
-                limits: WorkerLimits::default(),
-            },
-            ParentMessage::Spin { capability: capability.clone() },
-        ];
-        let bytes: Vec<u8> = messages.iter().flat_map(|message| encode_parent(message).unwrap()).collect();
-        let (replies, read_reply) = std::sync::mpsc::sync_channel(2);
-        let events = std::cell::RefCell::new(Vec::new());
-        dispatch_worker_messages(
-            &mut Cursor::new(bytes),
-            &replies,
-            |command| {
-                assert!(matches!(command, ParentMessage::Spin { .. }));
-                events.borrow_mut().push("spin");
-                true
-            },
-            |received, reason| {
-                assert_eq!(received, &capability);
-                match reason {
-                    WorkerInterrupt::OperationInterrupted => {
-                        assert!(read_reply.try_recv().is_err());
-                        events.borrow_mut().push("operation interrupted");
-                    }
-                    WorkerInterrupt::Cancel => events.borrow_mut().push("cancel"),
-                }
-            },
-        );
-        assert_eq!(events.into_inner(), ["spin", "operation interrupted", "cancel"]);
-        assert_eq!(
-            read_reply.try_recv().unwrap().operation_result(&capability, 1),
-            Some(Err("deadline_exceeded".into()))
-        );
-        let (length, chunk) = read_reply.try_recv().unwrap().body_reply(&capability, 2, 1).unwrap();
-        assert_eq!((length, chunk.bytes, chunk.done), (1, vec![42], false));
     }
 
     #[test]

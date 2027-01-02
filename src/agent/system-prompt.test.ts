@@ -58,7 +58,7 @@ describe("system prompt", () => {
       "Never put SQL in a function",
       "no fetch",
       "Use an HTTP Server Action for a single SQL statement",
-      "StarlingMonkey is the default production runner", "new Hono({ router: new TrieRouter() })"]) { expect(prompt).toContain(fragment);
+      "StarlingMonkey runs Functions", "new Hono({ router: new TrieRouter() })"]) { expect(prompt).toContain(fragment);
     }
     expect(prompt.split("# Server functions")[1].split("\n# ")[0].split("\n").length).toBeLessThan(25);
   });

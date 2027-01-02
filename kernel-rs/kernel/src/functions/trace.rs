@@ -258,10 +258,11 @@ impl Drop for TracePhase<'_> {
 #[cfg(test)]
 type CompletionHook = Box<dyn FnOnce(CompletedTrace) + Send>;
 
+const RUNNER_KIND: &str = "wasm";
+
 struct Inner {
     started: Instant,
     context: TraceContext,
-    runner_kind: &'static str,
     response_span: [u8; 8],
     records: Mutex<Recorder>,
     completion: Mutex<CompletionState>,
@@ -289,20 +290,18 @@ struct CompletionState {
 
 impl TraceBuffer {
     #[cfg(test)]
-    pub fn new(context: TraceContext, started: Instant, runner_kind: &'static str) -> Self {
-        Self::new_with_exporter(context, started, runner_kind, None)
+    pub fn new(context: TraceContext, started: Instant) -> Self {
+        Self::new_with_exporter(context, started, None)
     }
 
     pub(crate) fn new_with_exporter(
         context: TraceContext,
         started: Instant,
-        runner_kind: &'static str,
         exporter: Option<super::otlp::Exporter>,
     ) -> Self {
         Self(Arc::new(Inner {
             started,
             context,
-            runner_kind,
             response_span: context.child(),
             records: Mutex::new({
                 let mut recorder = Recorder::new();
@@ -458,7 +457,7 @@ impl CompletedTrace {
             let parent = row.parent.map(|parent| span_ids[parent as usize].clone()).or_else(|| {
                 self.inner.context.response_seed.is_none().then(|| hex(&self.inner.context.parent_id)) });
             let mut attributes = vec![
-                json!({"key":"konae.runner.kind","value":{"stringValue":self.inner.runner_kind}}),
+                json!({"key":"konae.runner.kind","value":{"stringValue":RUNNER_KIND}}),
                 json!({"key":"http.response.status_code","value":{"intValue":self.status.to_string()}}),
             ];
             if let Some(action) = records.name(row.action_name) { attributes.push(json!({"key":"konae.action.name","value":{"stringValue":action}})); }
@@ -492,7 +491,7 @@ impl CompletedTrace {
             .collect::<Vec<_>>();
         let mut trace = json!({
             "at": at, "traceId": hex(&self.inner.context.trace_id), "spanId": hex(&self.inner.response_span),
-            "runnerKind": self.inner.runner_kind, "status": self.status, "outcome": self.outcome,
+            "runnerKind": RUNNER_KIND, "status": self.status, "outcome": self.outcome,
             "truncated": records.truncated
         });
         trace["spans"] = Value::Array(spans);
@@ -592,14 +591,14 @@ mod function_trace_tests {
     #[test]
     fn response_gets_a_distinct_server_span() {
         let context = TraceContext::new();
-        let trace = TraceBuffer::new(context, Instant::now(), "deno");
+        let trace = TraceBuffer::new(context, Instant::now());
         assert_ne!(trace.0.response_span, context.parent_id);
         assert!(trace.response_header().to_str().unwrap().ends_with("-00"));
     }
 
     #[test]
     fn function_trace_caps_records_and_serializes_only_allowlisted_values() {
-        let trace = TraceBuffer::new(TraceContext::new(), Instant::now(), "deno");
+        let trace = TraceBuffer::new(TraceContext::new(), Instant::now());
         for sequence in 0..MAX_RECORDS + 20 {
             let _ = trace.push(TraceRecord {
                 parent: Some(0),
@@ -627,7 +626,7 @@ mod function_trace_tests {
         assert_eq!(value["spans"].as_array().unwrap().len(), MAX_RECORDS - 2);
         assert!(completed.is_truncated());
         assert_eq!(value["status"], 403);
-        assert_eq!(value["runnerKind"], "deno");
+        assert_eq!(value["runnerKind"], "wasm");
         let text = value.to_string();
         assert!(!text.contains("fixture-data"));
         assert!(!text.contains("SQL text"));
@@ -636,7 +635,7 @@ mod function_trace_tests {
     }
 
     fn completed_query_trace(actions: u16) -> CompletedTrace {
-        let trace = TraceBuffer::new(TraceContext::new(), Instant::now(), "wasm");
+        let trace = TraceBuffer::new(TraceContext::new(), Instant::now());
         for sequence in 1..=actions {
             let start = u64::from(sequence) * 10;
             let Some(parent) = trace.push(TraceRecord {
@@ -728,7 +727,7 @@ mod function_trace_tests {
 
     #[test]
     fn function_trace_waits_for_late_native_completion_after_http_response() {
-        let trace = TraceBuffer::new(TraceContext::new(), Instant::now(), "deno");
+        let trace = TraceBuffer::new(TraceContext::new(), Instant::now());
         trace.retain_native();
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         trace.set_completion_hook(Box::new(move |completed| {
@@ -764,7 +763,7 @@ mod function_trace_tests {
 
     #[test]
     fn action_summaries_keep_resolved_names_and_match_sqlite_children() {
-        let trace = TraceBuffer::new(TraceContext::new(), Instant::now(), "wasm");
+        let trace = TraceBuffer::new(TraceContext::new(), Instant::now());
         let long_action = format!("sample.{}", "a".repeat(70));
         for (sequence, action, duration, rows) in [(1, long_action.as_str(), 28, Some(2)), (2, "<unknown>", 9, None)] {
             let _ = trace.push(TraceRecord {
@@ -814,7 +813,7 @@ mod function_trace_tests {
     fn otlp_spans_keep_parentage_and_only_export_recorded_fields() {
         let mut context = parse("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01").unwrap();
         context.sampled = true;
-        let trace = TraceBuffer::new(context, Instant::now(), "wasm");
+        let trace = TraceBuffer::new(context, Instant::now());
         let _ = trace.push(TraceRecord {
             parent: Some(0),
             name: "konae.action",
