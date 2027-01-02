@@ -176,6 +176,8 @@ The dispatcher starts pending jobs after a restart. Each Function job runs once 
 
 Package export includes Intake versions, private blobs, jobs and their recorded outcomes. Export and import reject retained Files deliveries that lack a matching Intake version. Wait for registration on the source and retry the export. If a consumer has an active lease, retry the export after the attempt finishes. The exported database pauses pending Function jobs because the destination may lack the accepted release ID. Completed jobs keep their results. Import restores the blob references and wakes pending direct Action jobs.
 
+When you import a database without Files or restore a SQLite backup, Konae keeps the current Files index. The database must contain the Intake version for each retained delivery in that index. Otherwise, the dispatcher could run a completed Function again. Restore a package with the matching database and Files index together. If a delivery still awaits registration, Konae stops before creating the local backup for an import. Wait for registration and retry.
+
 ## FTPS and File intake
 
 New FTPS destinations use `app/ftp.json` and do not require the `file-intake` module. The legacy FTPS adapter can bind installation credentials to a published File intake source, and the operator binds it to the [listener](./ftps.md) only after the source is published. [Receive files over FTPS](./ftps.md) covers both paths.

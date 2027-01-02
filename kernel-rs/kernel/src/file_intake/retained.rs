@@ -105,16 +105,32 @@ fn unregistered<'a>(db: Option<&rusqlite::Connection>, files: &'a [Value]) -> Re
     Ok(pending)
 }
 
-pub(crate) fn check_transfer(database: Option<&std::path::Path>, files: &[Value]) -> Result<()> {
+fn all_registered(database: Option<&std::path::Path>, files: &[Value]) -> Result<bool> {
     if !files.iter().any(|file| file.get(MARKER).is_some()) {
-        return Ok(());
+        return Ok(true);
     }
     let db = database.map(crate::app_db::read_optional).transpose()?.flatten();
     let ready = unregistered(db.as_deref(), files)?.is_empty();
     if let Some(db) = db {
         db.verify_read()?;
     }
-    ensure!(ready, "Wait for Files to register all accepted deliveries before transferring the app.");
+    Ok(ready)
+}
+
+pub(crate) fn check_transfer(database: Option<&std::path::Path>, files: &[Value]) -> Result<()> {
+    ensure!(
+        all_registered(database, files)?,
+        "Wait for Files to register all accepted deliveries before transferring the app."
+    );
+    Ok(())
+}
+
+pub(crate) fn check_kept_files(database: &std::path::Path, files: &std::path::Path) -> Result<()> {
+    let index = read_index(&files.join("index.json"))?;
+    ensure!(
+        all_registered(Some(database), &index)?,
+        "The replacement database lacks records for retained deliveries. Restore a matching database and Files index together."
+    );
     Ok(())
 }
 

@@ -148,15 +148,21 @@ fn copy_component(source: Option<&Path>, destination: PathBuf) -> Result<Option<
 }
 
 fn stage_database(
-    source: Option<&Path>,
+    incoming: &Incoming,
+    current_files: Option<PathBuf>,
     destination: PathBuf,
     schema: Option<(&Target, Option<&str>)>,
     published: Option<&Deployment>,
 ) -> Result<(Option<PathBuf>, Change)> {
-    let database = copy_component(source, destination)?;
+    let database = copy_component(incoming.database.as_deref(), destination)?;
     let Some(path) = database.as_deref() else {
         return Ok((None, Change::default()));
     };
+    if incoming.files.is_none()
+        && let Some(files) = current_files
+    {
+        crate::file_intake::retained::check_kept_files(path, &files)?;
+    }
     let change = if let Some((target, confirmation)) = schema {
         schema_change::apply_target(path, target.schema(), Mode::Apply(confirmation))?
     } else {
@@ -931,7 +937,8 @@ async fn replace_held_with_access(
         let live = layout::data(&state.data_root, &deployment.id);
         let requested = purpose == RestorePurpose::Requested;
         let (database, change) = stage_database(
-            incoming.database.as_deref(),
+            &incoming,
+            requested.then(|| layout::files(&state.data_root, &deployment.id)),
             stage.join("database.sqlite"),
             schema,
             requested.then_some(deployment),
@@ -1282,6 +1289,36 @@ mod tests {
         let locked = ProjectImport::lock(&state, &observed).await.unwrap();
         assert_eq!(locked.deployment.artifact_version, "v2");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn database_only_import_cannot_forget_retained_deliveries() -> Result<()> {
+        let root = crate::tests::TempRoot::new("konae-import-retained");
+        let deployment = stub_deployment("archive", "Archive", "archive", "archive.localhost");
+        let files = layout::files(&root, &deployment.id);
+        std::fs::create_dir_all(&files)?;
+        let state = AppState::for_test(&root);
+        let id = Uuid::new_v4().to_string();
+        let index = json!([{"id":id,"name":"input.csv","size":4,"retained":true,"intakePlan":"a".repeat(64)}]);
+        std::fs::write(files.join("index.json"), index.to_string())?;
+        let live = layout::database(&root, &deployment.id);
+        let old = root.join("old.sqlite");
+        initialize_database(&live)?;
+        copies::vacuum_into(&live, &old)?;
+        let db = Connection::open(&live)?;
+        db.execute_batch(include_str!("../file_intake/schema.sql"))?;
+        db.execute("INSERT INTO __konae_intake_versions VALUES(?1,'files:nas',1,'input.csv','hash',4,0)", [&id])?;
+        drop(db);
+        let incoming = Incoming { database: Some(old), ..Default::default() };
+        let error = replace_held(&state, &deployment, incoming, None).await.unwrap_err();
+        assert!(error.to_string().contains("retained deliveries"), "{error:#}");
+        let count: usize =
+            Connection::open(&live)?.query_row("SELECT count(*) FROM __konae_intake_versions", [], |row| row.get(0))?;
+        assert_eq!(count, 1);
+        let matched = root.join("matched.sqlite");
+        copies::vacuum_into(&live, &matched)?;
+        replace_held(&state, &deployment, Incoming { database: Some(matched), ..Default::default() }, None).await?;
+        Ok(())
     }
 
     #[tokio::test]

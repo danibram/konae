@@ -261,7 +261,8 @@ async fn replace_configured(
             Replacement::Data(schema) => (*schema, Some(deployment)),
             Replacement::Publication(_) => (None, None),
         };
-        let (_, change) = stage_database(incoming.database.as_deref(), main.clone(), schema, publication)?;
+        let (_, change) =
+            stage_database(&incoming, Some(layout::files(&stage, id)), main.clone(), schema, publication)?;
         if incoming.database.is_some() {
             crate::modules::resume_imported_work(&main, id)?;
         }
