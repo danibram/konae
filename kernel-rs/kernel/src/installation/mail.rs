@@ -2310,14 +2310,35 @@ mod tests {
         fixture.signup(&fixture.app, "held@example.test").await?;
         fixture.signup(&fixture.other, "ready@example.test").await?;
         fixture.state.app_recovery.mark_dormant(&fixture.app.id);
-        fixture.state.app_recovery.mark_dormant(crate::app_recovery::storage::INSTALLATION_ID);
-        let barrier = fixture.state.app_lifecycle.copy_barrier(&fixture.app.id).await?;
         fixture.start_worker(transport.clone(), SHORT_INTERVAL);
         wait_until(|| transport.sent().iter().any(|email| email.to == "ready@example.test")).await;
         assert_eq!(fixture.jobs()[0].1, "pending");
         fixture.state.app_recovery.clear_dormant_for_test(&fixture.app.id);
-        drop(barrier);
         wait_until(|| transport.sent().iter().any(|email| email.to == "held@example.test")).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_copy_barrier_defers_only_its_own_mail_until_the_next_pass() -> Result<()> {
+        let transport = Scripted::new();
+        let fixture = fixture(transport.clone()).await;
+        fixture.signup(&fixture.app, "held@example.test").await?;
+        fixture.signup(&fixture.other, "ready@example.test").await?;
+        fixture.due_now();
+        fixture.state.app_recovery.mark_dormant(&fixture.app.id);
+        fixture.state.app_recovery.mark_dormant(crate::app_recovery::storage::INSTALLATION_ID);
+        let barrier = fixture.state.app_lifecycle.copy_barrier(&fixture.app.id).await?;
+        let queue = fixture.queue();
+        let sent = tokio::time::timeout(Duration::from_secs(3), queue.run_due(&fixture.state, now())).await??;
+        assert_eq!(sent, 1);
+        assert_eq!(transport.sent()[0].to, "ready@example.test");
+        assert_eq!(fixture.jobs()[0].1, "pending");
+        assert_eq!(fixture.jobs()[0].2, 0);
+
+        drop(barrier);
+        fixture.state.app_recovery.clear_dormant_for_test(&fixture.app.id);
+        assert_eq!(queue.run_due(&fixture.state, now()).await?, 1);
+        assert_eq!(transport.sent()[1].to, "held@example.test");
         Ok(())
     }
 
