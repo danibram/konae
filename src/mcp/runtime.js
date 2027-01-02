@@ -186,13 +186,17 @@
       const create = step.purpose !== 'login';
       let credential;
       try {
-        credential = create
+        const key = create
           ? await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(step.options) })
           : await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(step.options) });
-      } catch (error) {
-        throw error.name === 'NotAllowedError' ? Error('No passkey confirmed. Try again.') : error;
+        credential = key.toJSON();
+      } catch (cause) {
+        if (cause?.name === 'NotAllowedError') {
+          throw Object.assign(Error('No passkey confirmed. Try again.', { cause }), { code: 'passkey.unconfirmed' });
+        }
+        throw Object.assign(Error('The device could not complete the passkey request. Try again.', { cause }), { code: 'passkey.device' });
       }
-      step = await account('/_konae/passkeys', { purpose: step.purpose, credential: credential.toJSON() });
+      step = await account('/_konae/passkeys', { purpose: step.purpose, credential });
     }
     return entered();
   }

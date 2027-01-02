@@ -28,8 +28,8 @@ pub struct Editor {
 
 impl Editor {
     pub fn from_env(public_origin: &str, https: bool) -> Result<Option<Self>> {
-        let Some(dir) = std::env::var("KONAE_EDITOR_DIR")
-.ok().filter(|value| !value.trim().is_empty()) else { return Ok(None);
+        let Some(dir) = std::env::var("KONAE_EDITOR_DIR").ok().filter(|value| !value.trim().is_empty()) else {
+            return Ok(None);
         };
         Self::new(PathBuf::from(dir), public_origin, https).map(Some)
     }
@@ -37,10 +37,9 @@ impl Editor {
     pub fn new(root: PathBuf, public_origin: &str, https: bool) -> Result<Self> {
         match root.canonicalize().and_then(|root| open_build_file(&root, Path::new(INDEX))) {
             Ok(Some(_)) => {}
-            Err(error) if error.kind() != ErrorKind::NotFound => anyhow::bail!(
-                "KONAE_EDITOR_DIR={} cannot open index.html. {error}",
-                root.display()
-            ),
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                anyhow::bail!("KONAE_EDITOR_DIR={} cannot open index.html. {error}", root.display())
+            }
             _ => anyhow::bail!(
                 "KONAE_EDITOR_DIR={} has no index.html. Point it at the folder `bun run build` writes, or unset it to serve no editor.",
                 root.display()
@@ -49,12 +48,12 @@ impl Editor {
         let host = url::Url::parse(public_origin)
             .ok()
             .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
-            .ok_or_else(|| anyhow::anyhow!("KONAE_PUBLIC_ORIGIN={public_origin} names no host, so Konae cannot tell where the editor answers."))?;
-        Ok(Self {
-            root,
-            host,
-            hsts: https.then_some(kernel::security::HSTS),
-        })
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "KONAE_PUBLIC_ORIGIN={public_origin} names no host, so Konae cannot tell where the editor answers."
+                )
+            })?;
+        Ok(Self { root, host, hsts: https.then_some(kernel::security::HSTS) })
     }
 
     pub(crate) fn answers_host(&self, headers: &HeaderMap) -> bool {
@@ -62,9 +61,9 @@ impl Editor {
             .get(header::HOST)
             .and_then(|value| value.to_str().ok())
             .map(|value| {
-                value
-                    .rsplit_once(':')
-.filter(|(_, port)| port.parse::<u16>().is_ok()).map_or(value, |(name, _)| name) }).map(str::to_ascii_lowercase);
+                value.rsplit_once(':').filter(|(_, port)| port.parse::<u16>().is_ok()).map_or(value, |(name, _)| name)
+            })
+            .map(str::to_ascii_lowercase);
         host.as_deref() == Some(self.host.as_str())
     }
 
@@ -72,12 +71,9 @@ impl Editor {
         if !matches!(*method, Method::GET | Method::HEAD) || !self.answers_host(headers) {
             return false;
         }
-        !PLATFORM_PATHS.iter().any(|prefix| {
-            path == *prefix
-                || path
-                    .strip_prefix(prefix)
-                    .is_some_and(|rest| rest.starts_with('/'))
-        })
+        !PLATFORM_PATHS
+            .iter()
+            .any(|prefix| path == *prefix || path.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('/')))
     }
 
     async fn respond(&self, method: &Method, path: &str) -> Response {
@@ -129,39 +125,32 @@ fn open_build_file(root: &Path, relative: &Path) -> io::Result<Option<File>> {
 
 fn read_editor_response(root: &Path, path: &str, head: bool) -> io::Result<Response> {
     let relative = Path::new(path.trim_start_matches('/'));
-    if path.contains('\\')
-        || !relative
-.components().all(|part| matches!(part, Component::Normal(_))) { return Err(ErrorKind::InvalidInput.into());
+    if path.contains('\\') || !relative.components().all(|part| matches!(part, Component::Normal(_))) {
+        return Err(ErrorKind::InvalidInput.into());
     }
 
     let root = root.canonicalize()?;
-    let entry = if relative.as_os_str().is_empty() {
-        Path::new(INDEX) } else { relative };
+    let entry = if relative.as_os_str().is_empty() { Path::new(INDEX) } else { relative };
     let (mut file, entry, cache) = match open_build_file(&root, entry)? {
-        Some(file) => (
-            file,
-            entry,
-            if path.starts_with("/assets/") {
-                IMMUTABLE
-            } else {
-                "no-cache"
-            },
-        ),
+        Some(file) => (file, entry, if path.starts_with("/assets/") { IMMUTABLE } else { "no-cache" }),
         None if !path.rsplit('/').next().unwrap_or_default().contains('.') => {
             let file = open_build_file(&root, Path::new(INDEX))?.ok_or(ErrorKind::NotFound)?;
-            (file, Path::new(INDEX), "no-cache") } None => return Err(ErrorKind::NotFound.into()), };
+            (file, Path::new(INDEX), "no-cache")
+        }
+        None => return Err(ErrorKind::NotFound.into()),
+    };
 
     let (body, len) = if head {
-        (Body::empty(), file.metadata()?.len()) } else { let mut bytes = Vec::new();
+        (Body::empty(), file.metadata()?.len())
+    } else {
+        let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         let len = bytes.len() as u64;
-        (Body::from(bytes), len) };
+        (Body::from(bytes), len)
+    };
     Ok((
         [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static(kernel::content_type(&entry.to_string_lossy())),
-            ),
+            (header::CONTENT_TYPE, HeaderValue::from_static(kernel::content_type(&entry.to_string_lossy()))),
             (header::CACHE_CONTROL, HeaderValue::from_static(cache)),
             (header::CONTENT_LENGTH, HeaderValue::from(len)),
         ],
@@ -188,7 +177,11 @@ mod tests {
         std::fs::write(root.join("index.html"), "<!doctype html><div id=root></div>").unwrap();
         std::fs::write(root.join("favicon.svg"), "<svg/>").unwrap();
         std::fs::write(root.join("assets/index-abc.js"), "console.log(1)").unwrap();
-        std::fs::write(root.parent().unwrap().join(format!("{}-secret", root.file_name().unwrap().to_string_lossy())), "secret").unwrap();
+        std::fs::write(
+            root.parent().unwrap().join(format!("{}-secret", root.file_name().unwrap().to_string_lossy())),
+            "secret",
+        )
+        .unwrap();
         root
     }
 
@@ -200,7 +193,8 @@ mod tests {
     }
 
     async fn get(app: &Router, method: &str, host: &str, path: &str) -> (StatusCode, HeaderMap, String) {
-        let request = Request::builder().method(method).uri(path).header(header::HOST, host).body(Body::empty()).unwrap();
+        let request =
+            Request::builder().method(method).uri(path).header(header::HOST, host).body(Body::empty()).unwrap();
         let response = app.clone().oneshot(request).await.unwrap();
         let (parts, body) = response.into_parts();
         let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
@@ -225,7 +219,10 @@ mod tests {
         assert_eq!(headers[header::CONTENT_TYPE], "text/javascript; charset=utf-8");
         assert_eq!(headers[header::CACHE_CONTROL], IMMUTABLE);
         let (status, headers, _) = get(&app, "GET", "APP.example.com", "/favicon.svg").await;
-        assert_eq!((status, &headers[header::CONTENT_TYPE]), (StatusCode::OK, &HeaderValue::from_static("image/svg+xml")));
+        assert_eq!(
+            (status, &headers[header::CONTENT_TYPE]),
+            (StatusCode::OK, &HeaderValue::from_static("image/svg+xml"))
+        );
         let (status, _, _) = get(&app, "GET", "app.example.com", "/assets/missing.js").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
@@ -256,7 +253,9 @@ mod tests {
         let root = folder();
         let name = root.file_name().unwrap().to_string_lossy().into_owned();
         let app = app(root);
-        for path in [format!("/../{name}-secret"), format!("/assets/../../{name}-secret"), "/assets/..%2f..%2fx.js".to_owned()] {
+        for path in
+            [format!("/../{name}-secret"), format!("/assets/../../{name}-secret"), "/assets/..%2f..%2fx.js".to_owned()]
+        {
             let (status, _, body) = get(&app, "GET", "app.example.com", &path).await;
             assert_ne!(body, "secret", "{path}");
             assert_eq!(status, StatusCode::NOT_FOUND, "{path}");

@@ -13,7 +13,7 @@ const secrets = {
 
 await probe("hub", 23010, async (kit) => {
   const { url, owner } = kit;
-  const app = await kit.publish(here, { projectId: "probe_hub", visibility: "private", signup: { mode: "closed" }, secrets });
+  const app = await kit.publish(here, { projectId: "probe_hub", visibility: "private", signup: { mode: "invitation" }, secrets });
   const post = (route: string, body: string, headers: Record<string, string> = {}) =>
     kit.appFetch(app.host)(url + route, { method: "POST", headers: { "content-type": "application/json", ...headers }, body });
   const answer = async (response: Response) => ({ status: response.status, body: await response.json() as any });
@@ -31,7 +31,7 @@ await probe("hub", 23010, async (kit) => {
   assert.deepEqual(tampered, { status: 401, body: { error: "invalid-signature" } });
   kit.pass("Provider signature", `A push signed the code host's way, "sha256=<hex>" over the body, on a route that declares "scheme": "hmac-body", answers 200 { changes: 1 }. The same delivery again answers ${replayed.status} ${JSON.stringify(replayed.body)}, even with a new X-GitHub-Delivery, because the MAC is what is remembered; a wrong secret and a changed byte answer 401 "invalid-signature".`);
 
-  const shopKey = await owner.call<{ key: string }>("api_keys_create", { deploymentId: app.deploymentId, name: "shop", actions: ["orders.create", "orders.list"], files: [] });
+  const shopKey = await owner.call<{ key: string }>("api_keys_create", { projectId: app.projectId, name: "shop", actions: ["orders.create", "orders.list"], files: [] });
   const keyed = { authorization: `Bearer ${shopKey.key}` };
   assert.equal((await post("/api/orders", JSON.stringify({ id: "ord_1", item: "Print, A3" }), keyed)).status, 200);
   const stripe = (body: string, t = seconds()) => ({ "Stripe-Signature": `t=${t},v1=${createHmac("sha256", secrets.payment_hook).update(`${t}.${body}`).digest("hex")}` });
@@ -60,7 +60,7 @@ await probe("hub", 23010, async (kit) => {
   assert.deepEqual(retried, { status: 409, body: { error: "replayed-signature" } });
   kit.pass("Svix sender", `A Resend-style event with svix-id, svix-timestamp and svix-signature on a route that declares "scheme": "svix" answers 200. The same svix-id signed again a second later answers ${retried.status} ${JSON.stringify(retried.body)}.`);
 
-  const deployKey = await owner.call<{ key: string }>("api_keys_create", { deploymentId: app.deploymentId, name: "deploy bot", actions: ["deploys.receive"], files: [] });
+  const deployKey = await owner.call<{ key: string }>("api_keys_create", { projectId: app.projectId, name: "deploy bot", actions: ["deploys.receive"], files: [] });
   const strict = await answer(await post("/hooks/deploy", JSON.stringify({ ref: "main", detail: null, pusher: "ana" }), { authorization: `Bearer ${deployKey.key}` }));
   assert.deepEqual(strict, { status: 400, body: { error: "Unexpected action input: pusher" } });
   kit.pass("Undeclared fields", `The push carried after, private, email and commits, which no input names, and the route that declares fields stored it. A route without fields still answers ${strict.status} ${JSON.stringify(strict.body)}.`);
@@ -89,7 +89,7 @@ await probe("hub", 23010, async (kit) => {
   assert.equal(deployed.status, 200);
   kit.pass("Key only in a header", `Without a key the route answers ${keyless.status} ${JSON.stringify(keyless.body)}; the key in the query string answers ${keyInQuery.status} ${JSON.stringify(keyInQuery.body)}; in Authorization: Bearer it answers 200.`);
 
-  const reader = await owner.call<{ key: string }>("api_keys_create", { deploymentId: app.deploymentId, name: "dashboard", actions: ["events.feed"], files: [] });
+  const reader = await owner.call<{ key: string }>("api_keys_create", { projectId: app.projectId, name: "dashboard", actions: ["events.feed"], files: [] });
   const feed = await kit.appFetch(app.host)(`${url}/api/events`, { headers: { authorization: `Bearer ${reader.key}` } });
   const rows = (await feed.json() as any).result;
   assert.deepEqual(rows.map((row: any) => [row.source, row.ref, row.detail]), [
@@ -98,7 +98,7 @@ await probe("hub", 23010, async (kit) => {
   kit.pass("Program API", `GET /api/events with a key that names events.feed returns the push, with "acme/site by ana" read from $.repository.full_name and $.pusher.name, the bounce and the deploy.`);
 
   const publicSecrets = { push_hook: `public-${secrets.push_hook}`, payment_hook: `${secrets.payment_hook}_public`, email_hook: `whsec_${Buffer.from("public-email-key-0123456789").toString("base64")}` };
-  const open = await kit.publish(here, { projectId: "probe_hub_public", visibility: "public", signup: { mode: "closed" }, secrets: publicSecrets });
+  const open = await kit.publish(here, { projectId: "probe_hub_public", visibility: "public", signup: { mode: "invitation" }, secrets: publicSecrets });
   const spoofed = await kit.appFetch(open.host)(`${url}/hooks/deploy`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ref: "main", detail: "from anyone" }) });
   assert.equal(spoofed.status, 200);
   kit.pass("Unsigned route on a public app", "POST /hooks/deploy with no signature, key or session answers 200 and stores the row: a sender that cannot sign in one of the four schemes or send a key lands only where anyone can post.");

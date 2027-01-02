@@ -1,19 +1,44 @@
+import json
 from pathlib import Path
 import runpy
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-module = runpy.run_path(str(Path(__file__).parents[2] / "tests/smoke/qualify-images.py"))
+smoke = Path(__file__).parents[2] / "tests/smoke"
+module = runpy.run_path(str(smoke / "qualify-images.py"))
 qualify, release_failures = module["qualify"], module["release_failures"]
+
+
+class SmokeCommands(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("rustfs") and shutil.which("mc"), "requires rustfs and mc on PATH")
+    def test_rustfs_meter_counts_upload_and_preserves_command_output(self):
+        command = [sys.executable, smoke / "with-rustfs.py", sys.executable, smoke / "s3-measure.py",
+                   "sh", "-ec", "mc pipe lab/konae-test/files/probe >/dev/null && mc cat lab/konae-test/files/probe"]
+        result = subprocess.run(command, input=b"probe\n", capture_output=True, timeout=60, check=True)
+        payload, report = result.stdout.splitlines(keepends=True)
+        self.assertEqual(payload, b"probe\n")
+        counts = json.loads(report)["s3ProxyCounters"]
+        self.assertGreaterEqual(counts["PUT"], 1)
+        self.assertGreaterEqual(counts["GET"], 1)
+        self.assertGreaterEqual(counts["receivedBytes"], len(payload))
+        self.assertGreaterEqual(counts["sentBytes"], len(payload))
+
+    def test_require_assertions_before_starting_a_drill(self):
+        for script in ("app-recovery.py", "block-retention.py", "copy-health.py", "upgrade.py"):
+            with self.subTest(script=script):
+                result = subprocess.run([sys.executable, "-BO", smoke / script], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Smoke tests require assertions", result.stderr)
 
 
 class Placement(unittest.TestCase):
     def test_isolation_groups_smt_threads_and_keeps_small_workers_shared(self):
-        smoke = Path(__file__).parents[2] / "tests/smoke"
         with patch.object(sys, "path", [str(smoke), *sys.path]):
-            isolate = runpy.run_path(str(smoke / "with-minio.py"))["isolate_load_generator"]
+            isolate = runpy.run_path(str(smoke / "with-rustfs.py"))["isolate_load_generator"]
         with patch.object(sys, "platform", "linux"), \
                 patch("os.sched_getaffinity", create=True, side_effect=[{0, 1}, {0, 1, 2, 3}]), \
                 patch("os.sched_setaffinity", create=True) as place, \
@@ -109,6 +134,9 @@ class ReleaseLatency(unittest.TestCase):
         self.assertTrue(self.failures([1.0] * 5, [1.0] * 5, functionalOk=False))
         self.assertTrue(self.failures([1.0] * 5, [1.0] * 5, generatorDelayed=True))
         self.assertTrue(self.failures([1.0] * 5, [1.0] * 5, budgetFailures=["neighborIdle"]))
+
+    def test_a_partial_candidate_report_cannot_qualify_the_release(self):
+        self.assertEqual(self.failures([1.0] * 4, [1.0] * 5), ["too few valid runs to compare"])
 
     def test_a_reference_that_cannot_be_measured_blocks(self):
         self.assertEqual(self.failures([1.0] * 5, [1.0] * 2), ["too few valid runs to compare"])

@@ -94,12 +94,12 @@ Reconciliation checks the chain again, applies any newer revocations and transfe
 
 ## Exercise it locally
 
-Install MinIO and mc on PATH. The harness strips storage credentials and uses disposable loopback endpoints. Use `--previous` to supply a compatible older binary. The optional clinic test reads local declarations, compiled artifacts and function sources. It uses synthetic accounts and rows.
+Put [RustFS and `mc`](../README.md#tests) on PATH. The harness strips storage credentials and uses disposable loopback endpoints. Use `--previous` to supply a compatible older binary. The optional clinic test reads local declarations, compiled artifacts and function sources. It uses synthetic accounts and rows.
 
 ```sh
-python3 tests/smoke/with-minio.py python3 tests/smoke/disk-scopes.py "$binary"
-python3 tests/smoke/with-minio.py python3 tests/smoke/disk-async.py "$binary" --previous "$old_binary" --outage 120 --clinic-source "$clinic/app"
-python3 tests/smoke/with-minio.py python3 tests/smoke/disk-clinic.py "$binary" "$clinic" "$deno_runner"
+python3 tests/smoke/with-rustfs.py python3 tests/smoke/disk-scopes.py "$binary"
+python3 tests/smoke/with-rustfs.py python3 tests/smoke/disk-async.py "$binary" --previous "$old_binary" --outage 120 --clinic-source "$clinic/app"
+python3 tests/smoke/with-rustfs.py python3 tests/smoke/disk-clinic.py "$binary" "$clinic" "$deno_runner"
 ```
 
 The last test needs Playwright, Chromium and a matching development runner. These drills cover process death. Test physical power loss, exclusive volume attachment and loss of the machine with the selected provider before any live rollout.

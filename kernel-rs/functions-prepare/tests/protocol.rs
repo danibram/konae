@@ -30,7 +30,9 @@ fn prepare_emits_a_component_and_hashes_the_exact_bytes() {
     let source = b"export async function handle() { return new Response('ready'); }\n";
     fs::write(&input, source).unwrap();
     let result = Command::new(binary())
-.args([ "prepare", "--input", input.to_str().unwrap(), "--output", output.to_str().unwrap(), ]).output().unwrap();
+        .args(["prepare", "--input", input.to_str().unwrap(), "--output", output.to_str().unwrap()])
+        .output()
+        .unwrap();
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     let reply: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(reply["status"], "ok", "{reply}");
@@ -47,7 +49,9 @@ fn prepare_source(source: &str) -> Value {
     let output = dir.path().join("component.wasm");
     fs::write(&input, source).unwrap();
     let result = Command::new(binary())
-.args([ "prepare", "--input", input.to_str().unwrap(), "--output", output.to_str().unwrap(), ]).output().unwrap();
+        .args(["prepare", "--input", input.to_str().unwrap(), "--output", output.to_str().unwrap()])
+        .output()
+        .unwrap();
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     serde_json::from_slice(&result.stdout).unwrap()
 }
@@ -87,23 +91,15 @@ fn dynamic_import_refuses_loading_after_evaluating_its_arguments() {
 fn initialization_refusals_have_typed_statuses() {
     let cases = [
         ("export const handle = 1;", "bundle_contract"),
-        (
-            "setTimeout(() => {}, 1); export function handle() {}",
-            "init_effect",
-        ),
-        (
-            "const timer = setTimeout; try { timer(() => {}, 1); } catch {} export function handle() {}",
-            "init_effect",
-        ),
+        ("setTimeout(() => {}, 1); export function handle() {}", "init_effect"),
+        ("const timer = setTimeout; try { timer(() => {}, 1); } catch {} export function handle() {}", "init_effect"),
         (
             "const request = fetch; try { request('https://example.test'); } catch {} export function handle() {}",
             "init_effect",
         ),
-        (
-            "throw new Error('initialization is pending and unsettled'); export function handle() {}",
-            "init_failed",
-        ),
-        ("const module = new WebAssembly.Module(new Uint8Array()); export function handle() {}", "unsupported_api"), ];
+        ("throw new Error('initialization is pending and unsettled'); export function handle() {}", "init_failed"),
+        ("const module = new WebAssembly.Module(new Uint8Array()); export function handle() {}", "unsupported_api"),
+    ];
     for (source, expected) in cases {
         let reply = prepare_source(source);
         assert_eq!(reply["status"], expected, "source {source:?}, reply {reply}");

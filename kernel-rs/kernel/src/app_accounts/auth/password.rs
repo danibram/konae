@@ -1,4 +1,7 @@
-use ring::{pbkdf2, rand::{SecureRandom, SystemRandom}};
+use ring::{
+    pbkdf2,
+    rand::{SecureRandom, SystemRandom},
+};
 
 use super::{AuthError, normalize_email};
 
@@ -33,10 +36,7 @@ impl NewAccount {
     pub fn prepare(email: &str, password: &str) -> Result<Self, AuthError> {
         let email = normalize_email(email)?;
         validate_password(password)?;
-        Ok(Self {
-            email,
-            password_hash: hash_password(password)?,
-        })
+        Ok(Self { email, password_hash: hash_password(password)? })
     }
 }
 
@@ -47,9 +47,7 @@ pub struct NewPassword {
 impl NewPassword {
     pub fn prepare(password: &str) -> Result<Self, AuthError> {
         validate_password(password)?;
-        Ok(Self {
-            hash: hash_password(password)?,
-        })
+        Ok(Self { hash: hash_password(password)? })
     }
 }
 
@@ -60,7 +58,10 @@ pub(in crate::app_accounts) struct StoredLogin {
 
 pub(in crate::app_accounts) struct VerifiedPassword(pub(super) StoredLogin);
 
-pub(in crate::app_accounts) fn check_password(password: &str, stored: Option<StoredLogin>) -> Result<VerifiedPassword, AuthError> {
+pub(in crate::app_accounts) fn check_password(
+    password: &str,
+    stored: Option<StoredLogin>,
+) -> Result<VerifiedPassword, AuthError> {
     let Some(stored) = stored.filter(|stored| stored.password_hash != NO_PASSWORD) else {
         let _ = verify_password(password, DUMMY_PASSWORD_HASH);
         return Err(AuthError::InvalidCredentials);
@@ -87,11 +88,7 @@ pub(super) fn hash_password(password: &str) -> Result<String, AuthError> {
         password.as_bytes(),
         &mut hash,
     );
-    Ok(format!(
-        "pbkdf2-sha256${PASSWORD_HASH_ITERATIONS}${}${}",
-        hex::encode(salt),
-        hex::encode(hash)
-    ))
+    Ok(format!("pbkdf2-sha256${PASSWORD_HASH_ITERATIONS}${}${}", hex::encode(salt), hex::encode(hash)))
 }
 
 pub(super) struct PasswordHash {
@@ -101,8 +98,8 @@ pub(super) struct PasswordHash {
 }
 
 pub(super) fn parse_password_hash(encoded: &str) -> Option<PasswordHash> {
-    if encoded.len()
-        > "pbkdf2-sha256".len() + 3 + 10 + PASSWORD_SALT_BYTES * 2 + PASSWORD_HASH_BYTES * 2 { return None;
+    if encoded.len() > "pbkdf2-sha256".len() + 3 + 10 + PASSWORD_SALT_BYTES * 2 + PASSWORD_HASH_BYTES * 2 {
+        return None;
     }
     let mut parts = encoded.split('$');
     if parts.next() != Some("pbkdf2-sha256") {
@@ -111,7 +108,8 @@ pub(super) fn parse_password_hash(encoded: &str) -> Option<PasswordHash> {
     let iterations = parts
         .next()
         .and_then(|value| value.parse::<u32>().ok())
-.filter(|value| WRITTEN_HASH_ITERATIONS.contains(value)).and_then(std::num::NonZeroU32::new)?;
+        .filter(|value| WRITTEN_HASH_ITERATIONS.contains(value))
+        .and_then(std::num::NonZeroU32::new)?;
     let mut salt = [0; PASSWORD_SALT_BYTES];
     let mut expected = [0; PASSWORD_HASH_BYTES];
     hex::decode_to_slice(parts.next()?, &mut salt).ok()?;
@@ -131,12 +129,8 @@ pub(super) fn verify_password(password: &str, encoded: &str) -> Result<(), AuthE
         Some(hash) => (hash, true),
         None => (parse_password_hash(DUMMY_PASSWORD_HASH).ok_or(AuthError::PasswordHash)?, false),
     };
-    let checked = pbkdf2::verify(
-        pbkdf2::PBKDF2_HMAC_SHA256,
-        hash.iterations,
-        &hash.salt,
-        password.as_bytes(),
-        &hash.expected,
-).map_err(|_| AuthError::InvalidCredentials);
+    let checked =
+        pbkdf2::verify(pbkdf2::PBKDF2_HMAC_SHA256, hash.iterations, &hash.salt, password.as_bytes(), &hash.expected)
+            .map_err(|_| AuthError::InvalidCredentials);
     if recognized { checked } else { Err(AuthError::InvalidCredentials) }
 }

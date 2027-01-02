@@ -74,11 +74,12 @@ test("the registry guest receives only install metadata and never runs package s
       dependencies: { [pkg]: "1.1.1" }, trustedDependencies: [pkg],
     });
     expect(request.command).toContain("--ignore-scripts");
+    expect(request.command).toContain("--backend=hardlink");
     expect(request.command).not.toContain("npm run");
     return Buffer.from("archive");
   } });
   const offline = offlineInstallScript([root]);
-  expect(offline).toMatch(/bun install --frozen-lockfile.*--offline/);
+  expect(offline).toMatch(/bun install --frozen-lockfile.*--backend=hardlink.*--offline/);
   expect(offline.indexOf("npm run")).toBeGreaterThan(offline.indexOf("node_modules"));
 });
 
@@ -162,9 +163,11 @@ test.skipIf(!distro || !toolsPath)("real guests edit npm, fill two locks, instal
   const { runGuest } = await import("./guest-exec");
   const config = await options([]);
   const tools = await readFile(toolsPath!);
+  const npm = { distro: distro!, tools, toolchainDigest: toolchain.toolchainDigest };
+  const edited = await editGuestDependencies({ ...config, runGuest, toolchain: npm, edit: { root: "app", package: pkg, version: "1.0.0" } });
+  Bun.gc(true);
   const bun = bunPath ? await readFile(bunPath) : (await (await import("./guest-toolchain")).loadToolchain({ profile: "bun", offline: true, signal })).bun!;
-  const common = { ...config, runGuest, toolchain: { ...toolchain, tools, bun, distro: distro! } };
-  const edited = await editGuestDependencies({ ...common, edit: { root: "app", package: pkg, version: "1.0.0" } });
+  const common = { ...config, runGuest, toolchain: { ...npm, bun } };
   const hooks = { preinstall: "node hook.cjs preinstall", postinstall: "node hook.cjs postinstall", prepare: "node hook.cjs prepare" };
   const roots = [{ ...recipe, manifest: JSON.stringify({ ...JSON.parse(recipe.manifest), scripts: hooks }) }, { dir: "app" as const, ...edited }];
   const archive = await prepareNpmCache({ ...common, roots });
@@ -175,6 +178,7 @@ test.skipIf(!distro || !toolsPath)("real guests edit npm, fill two locks, instal
   const mismatched = { ...recipe, manifest: edited.manifest };
   await expect(prepareNpmCache({ ...common, roots: [mismatched] })).rejects.toThrow();
   expect(await readdir(config.cacheDir)).toHaveLength(1);
+  Bun.gc(true);
   const noDeps = { dir: "." as const, manifest: JSON.stringify({ scripts: hooks }) };
   const result = await runGuest({ distro: distro!, bun, signal, inputs: {
     "tools.tgz": tools, "cache.tar.gz": archive!, "recipe.json": Buffer.from(roots[0].manifest), "recipe-lock.json": Buffer.from(recipe.lock!),
@@ -196,8 +200,7 @@ test.skipIf(!distro || !toolsPath)("real guests edit npm, fill two locks, instal
     cp /inputs/app-lock.json app/package-lock.json
     ${offlineInstallScript(roots)}
     cmp order hooks-without-deps
-    node -p "require('./node_modules/picocolors/package.json').version" > /tmp/result.txt
-    node -p "require('./app/node_modules/picocolors/package.json').version" >> /tmp/result.txt
+    node -e "for (const root of ['.', './app']) console.log(require(root + '/node_modules/picocolors/package.json').version)" > /tmp/result.txt
     cat order >> /tmp/result.txt
   `, capture: "/tmp/result.txt" });
   expect(Buffer.from(result!).toString()).toBe("1.1.1\n1.0.0\npreinstall\npostinstall\nprepare\n");

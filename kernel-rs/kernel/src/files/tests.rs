@@ -10,7 +10,10 @@ macro_rules! on_both_stores {
             }
             #[tokio::test]
             async fn s3() {
-                super::$name(true).await } } };
+                super::$name(true).await
+            }
+        }
+    };
 }
 
 async fn login_on(root: &std::path::Path, visibility: &str, s3: bool) -> (AppState, HeaderMap) {
@@ -59,21 +62,43 @@ async fn app_users_policy_covers_existing_and_new_files() {
     updated.modules.get_mut("files").unwrap()["fileAccess"] = json!("app-users");
     state.deployments.write().await.insert(updated.hostname.clone(), updated);
     for id in [&old_private, &old_public] {
-        assert_eq!(serve_file(State(state.clone()), AxumPath(id.clone()), visitor.clone()).await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            serve_file(State(state.clone()), AxumPath(id.clone()), visitor.clone()).await.status(),
+            StatusCode::NOT_FOUND
+        );
         assert_eq!(serve_file(State(state.clone()), AxumPath(id.clone()), bob.clone()).await.status(), StatusCode::OK);
     }
     let listed = response_json(list_files(State(state.clone()), bob.clone()).await).await;
     assert_eq!(listed["result"].as_array().unwrap().len(), 2);
     assert!(listed["result"].as_array().unwrap().iter().all(|f| f["visibility"] == "app-users"));
     assert_eq!(response_json(list_files(State(state.clone()), visitor.clone()).await).await["result"], json!([]));
-    assert_eq!(status_and_error(update_file(&state, &bob, &old_private, Some("public")).await).await, (StatusCode::FORBIDDEN, json!(NOT_UPLOADER)));
-    assert_eq!(status_and_error(update_file(&state, &alice, &old_private, Some("public")).await).await, (StatusCode::BAD_REQUEST, json!(FIXED_VISIBILITY)));
-    assert_eq!(response_json(update_file(&state, &alice, &old_private, Some("app-users")).await).await["result"]["visibility"], "app-users");
+    assert_eq!(
+        status_and_error(update_file(&state, &bob, &old_private, Some("public")).await).await,
+        (StatusCode::FORBIDDEN, json!(NOT_UPLOADER))
+    );
+    assert_eq!(
+        status_and_error(update_file(&state, &alice, &old_private, Some("public")).await).await,
+        (StatusCode::BAD_REQUEST, json!(FIXED_VISIBILITY))
+    );
+    assert_eq!(
+        response_json(update_file(&state, &alice, &old_private, Some("app-users")).await).await["result"]["visibility"],
+        "app-users"
+    );
     let created = response_json(upload_file(State(state.clone()), alice.clone(), upload_body(2, None)).await).await;
     assert_eq!(created["result"]["visibility"], "app-users");
-    assert_eq!(status_and_error(upload_file(State(state.clone()), alice.clone(), upload_body(2, Some("public"))).await).await, (StatusCode::BAD_REQUEST, json!(FIXED_VISIBILITY)));
-    assert_eq!(response_json(upload_file(State(state.clone()), alice.clone(), upload_body(2, Some("app-users"))).await).await["result"]["visibility"], "app-users");
-    assert_eq!(status_and_error(upload_file(State(state.clone()), visitor.clone(), upload_body(2, None)).await).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        status_and_error(upload_file(State(state.clone()), alice.clone(), upload_body(2, Some("public"))).await).await,
+        (StatusCode::BAD_REQUEST, json!(FIXED_VISIBILITY))
+    );
+    assert_eq!(
+        response_json(upload_file(State(state.clone()), alice.clone(), upload_body(2, Some("app-users"))).await).await
+            ["result"]["visibility"],
+        "app-users"
+    );
+    assert_eq!(
+        status_and_error(upload_file(State(state.clone()), visitor.clone(), upload_body(2, None)).await).await.0,
+        StatusCode::UNAUTHORIZED
+    );
     let id = created["result"]["id"].as_str().unwrap();
     assert_eq!(serve_file(State(state.clone()), AxumPath(id.to_owned()), bob.clone()).await.status(), StatusCode::OK);
     state.deployments.write().await.insert(deployment.hostname.clone(), deployment);
@@ -87,12 +112,14 @@ async fn published_policy_protects_existing_file_routes() {
     use tower::ServiceExt;
     let root = std::env::temp_dir().join(format!("konae-file-publish-{}", Uuid::new_v4()));
     let state = AppState::for_test(&root);
-    let release = |project: &str, shared: bool| json!({
-        "initialModules": {"auth":{"on":true},"files":{"on":true,"fileAccess":if shared { json!("app-users") } else { Value::Null }}},
-        "project": {"id": project, "name": project, "slug": project, "manifest": {},
-            "files": {"actions.json": json!({"version":1,"actions":{"items.count":{"kind":"query","access":"anonymous","statement":"SELECT 1 AS n LIMIT 1","bindings":[]}}}).to_string(), "schema.sql":""}},
-        "visibility":"public", "artifact":{"version":1,"entrypoint":"index.html","files":{"index.html":"<main>attachments</main>"}}
-    });
+    let release = |project: &str, shared: bool| {
+        json!({
+            "initialModules": {"auth":{"on":true},"files":{"on":true,"fileAccess":if shared { json!("app-users") } else { Value::Null }}},
+            "project": {"id": project, "name": project, "slug": project, "manifest": {},
+                "files": {"actions.json": json!({"version":1,"actions":{"items.count":{"kind":"query","access":"anonymous","statement":"SELECT 1 AS n LIMIT 1","bindings":[]}}}).to_string(), "schema.sql":""}},
+            "visibility":"public", "artifact":{"version":1,"entrypoint":"index.html","files":{"index.html":"<main>attachments</main>"}}
+        })
+    };
     assert_eq!(deploy(&state, release("attachments", false).to_string().as_bytes()).await.status(), StatusCode::OK);
     let app = state.deployments.read().await.values().find(|d| d.project_id == "attachments").unwrap().clone();
     let mut visitor = HeaderMap::new();
@@ -101,7 +128,10 @@ async fn published_policy_protects_existing_file_routes() {
     let (alice, alice_id) = signed_in(&state, &app.id, &visitor, "alice@example.test");
     let (bob, _) = signed_in(&state, &app.id, &visitor, "bob@example.test");
     let mut stored = Vec::new();
-    for (name, ty, bytes, visibility) in [("photo.png", "image/png", &b"synthetic png"[..], "public"), ("document.pdf", "application/pdf", &b"%PDF-1.4 synthetic"[..], "private")] {
+    for (name, ty, bytes, visibility) in [
+        ("photo.png", "image/png", &b"synthetic png"[..], "public"),
+        ("document.pdf", "application/pdf", &b"%PDF-1.4 synthetic"[..], "private"),
+    ] {
         let body = json!({"name":name,"type":ty,"dataUrl":encode_base64(bytes),"visibility":visibility});
         let request = Request::builder().body(Body::from(body.to_string())).unwrap();
         let saved = response_json(upload_file(State(state.clone()), alice.clone(), request).await).await;
@@ -109,14 +139,22 @@ async fn published_policy_protects_existing_file_routes() {
         stored.push((saved["result"]["id"].as_str().unwrap().to_owned(), ty, bytes));
     }
     let request = |headers: HeaderMap, id: &str| {
-        let mut request = Request::builder().method("GET").uri(format!("/_konae/files/{id}")).body(Body::empty()).unwrap();
+        let mut request =
+            Request::builder().method("GET").uri(format!("/_konae/files/{id}")).body(Body::empty()).unwrap();
         *request.headers_mut() = headers;
-        request };
+        request
+    };
     let read = |headers: HeaderMap, id: &str| crate::stack(state.clone(), Router::new()).oneshot(request(headers, id));
     let public = read(visitor.clone(), &stored[0].0).await.unwrap();
     assert_eq!(public.status(), StatusCode::OK);
-    let key = crate::http::api_keys_call(&state, &app, "api_keys_create",
-        &json!({"name":"Public attachment reader","files":["public"]})).await.unwrap();
+    let key = crate::http::api_keys_call(
+        &state,
+        &app,
+        "api_keys_create",
+        &json!({"name":"Public attachment reader","files":["public"]}),
+    )
+    .await
+    .unwrap();
     let mut key_headers = visitor.clone();
     key_headers.insert(header::AUTHORIZATION, format!("Bearer {}", key["key"].as_str().unwrap()).parse().unwrap());
     assert_eq!(read(key_headers.clone(), &stored[1].0).await.unwrap().status(), StatusCode::NOT_FOUND);
@@ -149,8 +187,14 @@ async fn published_policy_protects_existing_file_routes() {
         }
         assert_eq!(read(visitor.clone(), id).await.unwrap().status(), StatusCode::NOT_FOUND);
         assert_ne!(read(foreign.clone(), id).await.unwrap().status(), StatusCode::OK);
-        assert_eq!(status_and_error(update_file(&state, &alice, id, Some("public")).await).await, (StatusCode::BAD_REQUEST, json!(FIXED_VISIBILITY)));
-        assert_eq!(status_and_error(delete_file(&state, &bob, id).await).await, (StatusCode::FORBIDDEN, json!(NOT_UPLOADER)));
+        assert_eq!(
+            status_and_error(update_file(&state, &alice, id, Some("public")).await).await,
+            (StatusCode::BAD_REQUEST, json!(FIXED_VISIBILITY))
+        );
+        assert_eq!(
+            status_and_error(delete_file(&state, &bob, id).await).await,
+            (StatusCode::FORBIDDEN, json!(NOT_UPLOADER))
+        );
         assert_eq!(read(visitor.clone(), id).await.unwrap().status(), StatusCode::NOT_FOUND);
     }
     AuthService::open(crate::layout::identity(&root, &app.id)).unwrap().suspend("bob@example.test").unwrap();
@@ -161,12 +205,26 @@ async fn published_policy_protects_existing_file_routes() {
 
 #[test]
 fn a_type_that_can_run_script_is_served_as_bytes() {
-    for stored in ["text/javascript", "TEXT/JavaScript", "application/javascript", "application/x-javascript",
-        "text/ecmascript", "text/jscript", "text/livescript", "text/html", "application/xhtml+xml",
-        "image/svg+xml", "text/xml", "application/xml", ""] {
+    for stored in [
+        "text/javascript",
+        "TEXT/JavaScript",
+        "application/javascript",
+        "application/x-javascript",
+        "text/ecmascript",
+        "text/jscript",
+        "text/livescript",
+        "text/html",
+        "application/xhtml+xml",
+        "image/svg+xml",
+        "text/xml",
+        "application/xml",
+        "",
+    ] {
         assert_eq!(served_type(stored), "application/octet-stream", "{stored}");
     }
-    for stored in ["image/png", "image/jpeg", "application/pdf", "text/plain", "text/csv", "application/json", "audio/mpeg"] {
+    for stored in
+        ["image/png", "image/jpeg", "application/pdf", "text/plain", "text/csv", "application/json", "audio/mpeg"]
+    {
         assert_eq!(served_type(stored), stored);
     }
 }
@@ -181,7 +239,8 @@ async fn file_route_uses_safe_headers_and_keeps_the_stored_type_in_listing() {
         ("text/javascript", "application/octet-stream", "attachment"),
         ("image/svg+xml", "application/octet-stream", "attachment"),
         ("image/png", "image/png", "inline"),
-    ] { let payload = json!({ "name": "sample", "visibility": "public", "type": stored_type, "dataUrl": encode_base64(b"sample"), });
+    ] {
+        let payload = json!({ "name": "sample", "visibility": "public", "type": stored_type, "dataUrl": encode_base64(b"sample"), });
         let request = Request::new(Body::from(payload.to_string()));
         let uploaded = response_json(upload_file(State(state.clone()), alice.clone(), request).await).await;
         let id = uploaded["result"]["id"].as_str().unwrap();
@@ -219,25 +278,34 @@ async fn concurrent_streams_check_quota_again_before_publishing() {
         let ready = ready.clone();
         let body = Body::from_stream(futures_util::stream::once(async move {
             ready.wait().await;
-            Ok::<_, std::io::Error>(Bytes::from_static(bytes)) }));
+            Ok::<_, std::io::Error>(Bytes::from_static(bytes))
+        }));
         let upload = Upload { name: Some("example"), content_type: None, visibility: None, folder: None };
-        super::upload::upload_body(&state, &deployment, &actor, upload, body, (id, size, &checksum)) };
+        super::upload::upload_body(&state, &deployment, &actor, upload, body, (id, size, &checksum))
+    };
     let first_id = Uuid::new_v4().to_string();
     let second_id = Uuid::new_v4().to_string();
     let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        tokio::join!(send(&first_id), send(&second_id)) }).await.unwrap();
+        tokio::join!(Box::pin(send(&first_id)), Box::pin(send(&second_id)))
+    })
+    .await
+    .unwrap();
     let (accepted, refused) = match (first, second) {
         (Ok(accepted), Err(refused)) | (Err(refused), Ok(accepted)) => (accepted, refused),
         pair => panic!("Expected one accepted file and one quota refusal, got {pair:?}"),
     };
-    assert_eq!(status_and_error(refused).await, (StatusCode::PAYLOAD_TOO_LARGE, json!(state.files.limits.quota_reached())));
+    assert_eq!(
+        status_and_error(refused).await,
+        (StatusCode::PAYLOAD_TOO_LARGE, json!(state.files.limits.quota_reached()))
+    );
     let files = response_json(list_files(State(state), alice).await).await;
     assert_eq!(files["result"], json!([accepted]));
     tokio::fs::remove_dir_all(root).await.unwrap();
 }
 
 fn upload_body(size: usize, visibility: Option<&str>) -> Request {
-    let mut value = json!({"name": "a.bin", "type": "application/octet-stream", "dataUrl": encode_base64(&vec![7u8; size])});
+    let mut value =
+        json!({"name": "a.bin", "type": "application/octet-stream", "dataUrl": encode_base64(&vec![7u8; size])});
     if let Some(visibility) = visibility {
         value["visibility"] = json!(visibility);
     }
@@ -245,7 +313,8 @@ fn upload_body(size: usize, visibility: Option<&str>) -> Request {
 }
 
 async fn upload(state: &AppState, headers: &HeaderMap, size: usize, visibility: Option<&str>) -> String {
-    let response = response_json(upload_file(State(state.clone()), headers.clone(), upload_body(size, visibility)).await).await;
+    let response =
+        response_json(upload_file(State(state.clone()), headers.clone(), upload_body(size, visibility)).await).await;
     response["result"]["id"].as_str().unwrap().to_owned()
 }
 
@@ -262,42 +331,63 @@ async fn the_uploader_publishes_a_private_file_and_takes_it_back(s3: bool) {
     let (alice, alice_id) = signed_in(&state, &deployment.id, &visitor, "alice@example.test");
     let (bob, _) = signed_in(&state, &deployment.id, &visitor, "bob@example.test");
     let draft = upload(&state, &alice, 2, None).await;
-    assert_eq!(serve_file(State(state.clone()), AxumPath(draft.clone()), visitor.clone()).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        serve_file(State(state.clone()), AxumPath(draft.clone()), visitor.clone()).await.status(),
+        StatusCode::NOT_FOUND
+    );
 
     let published = response_json(update_file(&state, &alice, &draft, Some("public")).await).await;
     assert_eq!(published["result"]["visibility"], "public");
     assert_eq!(published["result"]["ownerId"], alice_id);
-    assert_eq!(serve_file(State(state.clone()), AxumPath(draft.clone()), visitor.clone()).await.status(), StatusCode::OK);
+    assert_eq!(
+        serve_file(State(state.clone()), AxumPath(draft.clone()), visitor.clone()).await.status(),
+        StatusCode::OK
+    );
     assert_eq!(serve_file(State(state.clone()), AxumPath(draft.clone()), bob.clone()).await.status(), StatusCode::OK);
 
     assert_eq!(
         status_and_error(update_file(&state, &bob, &draft, Some("private")).await).await,
-        (StatusCode::FORBIDDEN, json!(NOT_UPLOADER)));
-    assert_eq!(status_and_error(delete_file(&state, &bob, &draft).await).await, (StatusCode::FORBIDDEN, json!(NOT_UPLOADER)));
+        (StatusCode::FORBIDDEN, json!(NOT_UPLOADER))
+    );
+    assert_eq!(
+        status_and_error(delete_file(&state, &bob, &draft).await).await,
+        (StatusCode::FORBIDDEN, json!(NOT_UPLOADER))
+    );
 
     let hidden = response_json(update_file(&state, &alice, &draft, Some("private")).await).await;
     assert_eq!(hidden["result"]["visibility"], "private");
-    assert_eq!(serve_file(State(state.clone()), AxumPath(draft.clone()), visitor.clone()).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        serve_file(State(state.clone()), AxumPath(draft.clone()), visitor.clone()).await.status(),
+        StatusCode::NOT_FOUND
+    );
     assert_eq!(
         status_and_error(update_file(&state, &bob, &draft, Some("public")).await).await,
-        (StatusCode::NOT_FOUND, json!("File not found.")));
-    assert_eq!(status_and_error(delete_file(&state, &bob, &draft).await).await, (StatusCode::NOT_FOUND, json!("File not found.")));
+        (StatusCode::NOT_FOUND, json!("File not found."))
+    );
+    assert_eq!(
+        status_and_error(delete_file(&state, &bob, &draft).await).await,
+        (StatusCode::NOT_FOUND, json!("File not found."))
+    );
 
     for value in [None, Some("organizers"), Some("Public")] {
         assert_eq!(
             status_and_error(update_file(&state, &alice, &draft, value).await).await,
-            (StatusCode::BAD_REQUEST, json!(BAD_VISIBILITY)));
+            (StatusCode::BAD_REQUEST, json!(BAD_VISIBILITY))
+        );
     }
     assert_eq!(
         status_and_error(update_file(&state, &visitor, &draft, Some("public")).await).await,
-        (StatusCode::UNAUTHORIZED, json!("authentication-required")));
+        (StatusCode::UNAUTHORIZED, json!("authentication-required"))
+    );
     assert_eq!(
         status_and_error(delete_file(&state, &visitor, &draft).await).await,
-        (StatusCode::UNAUTHORIZED, json!("authentication-required")));
+        (StatusCode::UNAUTHORIZED, json!("authentication-required"))
+    );
     for missing in [Uuid::new_v4().to_string(), "../index.json".to_owned()] {
         assert_eq!(
             status_and_error(update_file(&state, &alice, &missing, Some("public")).await).await,
-            (StatusCode::NOT_FOUND, json!("File not found.")));
+            (StatusCode::NOT_FOUND, json!("File not found."))
+        );
     }
     let _ = tokio::fs::remove_dir_all(root).await;
 }
@@ -309,13 +399,27 @@ async fn a_deployment_holds_a_bounded_number_of_files_with_bounded_names(s3: boo
     let deployment = state.deployments.read().await.values().next().cloned().unwrap();
     let (alice, _) = signed_in(&state, &deployment.id, &visitor, "alice@example.test");
     let named = json!({"name": format!("{}a{}", "\u{1}".repeat(500), "\u{7f}"), "type": "text/plain", "dataUrl": encode_base64(b"x")});
-    let stored = response_json(upload_file(State(state.clone()), alice.clone(), Request::builder().body(Body::from(named.to_string())).unwrap()).await).await;
+    let stored = response_json(
+        upload_file(
+            State(state.clone()),
+            alice.clone(),
+            Request::builder().body(Body::from(named.to_string())).unwrap(),
+        )
+        .await,
+    )
+    .await;
     assert_eq!(stored["result"]["name"], "a");
     let directory = crate::layout::files(&root, &deployment.id);
     let full: Vec<Value> = (0..MAX_FILES).map(|index| json!({"id": format!("{index:036}"), "name": "f", "type": "text/plain", "size": 1, "visibility": "private", "ownerId": "x"})).collect();
     std::fs::write(directory.join("index.json"), serde_json::to_vec(&full).unwrap()).unwrap();
     let refused = upload_file(State(state.clone()), alice.clone(), upload_body(1, None)).await;
     assert_eq!(status_and_error(refused).await, (StatusCode::PAYLOAD_TOO_LARGE, json!(TOO_MANY_FILES)));
+    let mut expanded = state.clone();
+    expanded.files.limits.max_count = MAX_FILES + 1;
+    let stored = upload_file(State(expanded.clone()), alice.clone(), upload_body(1, None)).await;
+    assert!(stored.status().is_success());
+    let refused = upload_file(State(expanded), alice, upload_body(1, None)).await;
+    assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
     let _ = tokio::fs::remove_dir_all(root).await;
 }
 
@@ -331,22 +435,53 @@ async fn a_deleted_file_frees_its_quota_and_reads_as_missing(s3: bool) {
         ids.push(upload(&state, &alice, 2 * 1024 * 1024, Some("public")).await);
     }
     let full = upload_file(State(state.clone()), alice.clone(), upload_body(1, None)).await;
-    assert_eq!(status_and_error(full).await, (StatusCode::PAYLOAD_TOO_LARGE, json!(state.files.limits.quota_reached())));
+    assert_eq!(
+        status_and_error(full).await,
+        (StatusCode::PAYLOAD_TOO_LARGE, json!(state.files.limits.quota_reached()))
+    );
 
     let gone = ids.pop().unwrap();
     let deleted = response_json(delete_file(&state, &alice, &gone).await).await;
     assert_eq!(deleted["result"], json!({"id": gone, "deleted": true}));
     assert!(!directory.join(format!("{gone}.blob")).exists() || s3);
     assert!(!state.files.store.list(&deployment.id).await.unwrap().contains(&gone));
-    assert_eq!(serve_file(State(state.clone()), AxumPath(gone.clone()), alice.clone()).await.status(), StatusCode::NOT_FOUND);
-    assert_eq!(serve_file(State(state.clone()), AxumPath(gone.clone()), visitor.clone()).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        serve_file(State(state.clone()), AxumPath(gone.clone()), alice.clone()).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        serve_file(State(state.clone()), AxumPath(gone.clone()), visitor.clone()).await.status(),
+        StatusCode::NOT_FOUND
+    );
     let listed = response_json(list_files(State(state.clone()), alice.clone()).await).await;
     assert!(listed["result"].as_array().unwrap().iter().all(|file| file["id"] != gone.as_str()));
-    assert_eq!(status_and_error(delete_file(&state, &alice, &gone).await).await, (StatusCode::NOT_FOUND, json!("File not found.")));
+    assert_eq!(
+        status_and_error(delete_file(&state, &alice, &gone).await).await,
+        (StatusCode::NOT_FOUND, json!("File not found."))
+    );
 
     let again = upload_file(State(state.clone()), alice.clone(), upload_body(2 * 1024 * 1024, None)).await;
     assert_eq!(again.status(), StatusCode::OK);
     let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
+async fn a_file_the_store_cannot_read_is_not_reported_as_missing() {
+    let root = crate::tests::TempRoot::new("konae-file-unreadable");
+    let (state, visitor) = login_on(&root, "public", false).await;
+    let deployment = state.deployments.read().await.values().next().cloned().unwrap();
+    let (alice, _) = signed_in(&state, &deployment.id, &visitor, "alice@example.test");
+    let id = upload(&state, &alice, 2, Some("public")).await;
+    let folder = crate::layout::files(&root, &deployment.id);
+    let set_aside = root.join("files-set-aside");
+    let read = || serve_file(State(state.clone()), AxumPath(id.clone()), visitor.clone());
+
+    std::fs::rename(&folder, &set_aside).unwrap();
+    std::fs::write(&folder, b"not a folder").unwrap();
+    assert_eq!(read().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    std::fs::remove_file(&folder).unwrap();
+    std::fs::rename(&set_aside, &folder).unwrap();
+    assert_eq!(read().await.status(), StatusCode::OK);
 }
 
 #[tokio::test]
@@ -383,18 +518,25 @@ async fn raised_limits_admit_a_file_the_defaults_refuse(s3: bool) {
     assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
     let mut raised = state.clone();
-    raised.files = raised.files.clone().with_limits(file_store::FileLimits::parse(Some("7340032"), Some("4194304")).unwrap());
+    raised.files =
+        raised.files.clone().with_limits(file_store::FileLimits::parse(Some("7340032"), Some("4194304")).unwrap());
     let id = upload(&raised, &alice, three_mib, Some("public")).await;
     let read = serve_file(State(raised.clone()), AxumPath(id.clone()), visitor.clone()).await;
     assert_eq!(read.status(), StatusCode::OK);
     assert_eq!(axum::body::to_bytes(read.into_body(), usize::MAX).await.unwrap().len(), three_mib);
 
     let too_big = upload_file(State(raised.clone()), alice.clone(), upload_body(4 * 1024 * 1024 + 1, None)).await;
-    assert_eq!(status_and_error(too_big).await, (StatusCode::PAYLOAD_TOO_LARGE, json!("Files must be between 1 byte and 4 MiB.")));
+    assert_eq!(
+        status_and_error(too_big).await,
+        (StatusCode::PAYLOAD_TOO_LARGE, json!("Files must be between 1 byte and 4 MiB."))
+    );
     let second = upload(&raised, &alice, three_mib, None).await;
     assert!(!second.is_empty());
     let full = upload_file(State(raised.clone()), alice.clone(), upload_body(1024 * 1024 + 1, None)).await;
-    assert_eq!(status_and_error(full).await, (StatusCode::PAYLOAD_TOO_LARGE, json!("This deployment has reached its 7 MiB file quota.")));
+    assert_eq!(
+        status_and_error(full).await,
+        (StatusCode::PAYLOAD_TOO_LARGE, json!("This deployment has reached its 7 MiB file quota."))
+    );
     let _ = tokio::fs::remove_dir_all(root).await;
 }
 
@@ -408,7 +550,8 @@ async fn the_file_path_serves_one_byte_range(s3: bool) {
     let ranged = |range: &'static str| {
         let mut headers = visitor.clone();
         headers.insert(header::RANGE, HeaderValue::from_static(range));
-        serve_file(State(state.clone()), AxumPath(id.clone()), headers) };
+        serve_file(State(state.clone()), AxumPath(id.clone()), headers)
+    };
     let part = ranged("bytes=10-19").await;
     assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(part.headers()[header::CONTENT_RANGE], "bytes 10-19/1000");
@@ -440,7 +583,8 @@ async fn a_browser_that_holds_a_file_revalidates_it_without_the_store(s3: bool) 
     let asking = |tag: &str| {
         let mut headers = visitor.clone();
         headers.insert(header::IF_NONE_MATCH, HeaderValue::from_str(tag).unwrap());
-        headers };
+        headers
+    };
     let tag = etag.to_str().unwrap().to_owned();
     let kept = read(asking(&tag)).await;
     assert_eq!(kept.status(), StatusCode::NOT_MODIFIED);
@@ -475,10 +619,12 @@ async fn a_file_without_an_uploader_cannot_be_changed_from_the_app(s3: bool) {
     tokio::fs::write(directory.join("index.json"), index.to_string()).await.unwrap();
     assert_eq!(
         status_and_error(delete_file(&state, &alice, &private_legacy).await).await,
-        (StatusCode::NOT_FOUND, json!("File not found.")));
+        (StatusCode::NOT_FOUND, json!("File not found."))
+    );
     assert_eq!(
         status_and_error(update_file(&state, &alice, &public_legacy, Some("private")).await).await,
-        (StatusCode::FORBIDDEN, json!(NOT_UPLOADER)));
+        (StatusCode::FORBIDDEN, json!(NOT_UPLOADER))
+    );
     let _ = tokio::fs::remove_dir_all(root).await;
 }
 
@@ -492,15 +638,27 @@ async fn the_owner_lists_every_upload_with_its_uploader_and_readers(s3: bool) {
     let private_file = upload(&state, &alice, 3, None).await;
     let page = owner_files(&state, &deployment, 1, None, true).await.unwrap();
     let rest = owner_files(&state, &deployment, 1, page["nextCursor"].as_str(), true).await.unwrap();
-    assert_eq!((page["total"].clone(), page["totalBytes"].clone(), rest["nextCursor"].clone()), (json!(2), json!(5), Value::Null));
+    assert_eq!(
+        (page["total"].clone(), page["totalBytes"].clone(), rest["nextCursor"].clone()),
+        (json!(2), json!(5), Value::Null)
+    );
     let listed = [&page["files"][0], &rest["files"][0]];
     for (id, visibility) in [(&public_file, "public"), (&private_file, "private")] {
         let file = listed.iter().find(|file| file["id"] == json!(id)).unwrap();
-        assert_eq!((file["visibility"].clone(), file["uploadedByEmail"].clone()), (json!(visibility), json!("alice@example.test")));
+        assert_eq!(
+            (file["visibility"].clone(), file["uploadedByEmail"].clone()),
+            (json!(visibility), json!("alice@example.test"))
+        );
         assert!(file.get("sha256").is_none() && file.get("url").is_none());
     }
     let hidden = owner_files(&state, &deployment, 50, None, false).await.unwrap();
-    assert!(hidden["files"].as_array().unwrap().iter().all(|file| file["uploadedByEmail"].is_null() && file["uploadedBy"].is_string()));
+    assert!(
+        hidden["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|file| file["uploadedByEmail"].is_null() && file["uploadedBy"].is_string())
+    );
     deployment.modules.insert("files".into(), json!({"on": true, "fileAccess": "app-users"}));
     let shared = owner_files(&state, &deployment, 50, None, false).await.unwrap();
     assert!(shared["files"].as_array().unwrap().iter().all(|file| file["visibility"] == "app-users"));
@@ -534,8 +692,8 @@ async fn a_visitor_is_asked_to_sign_in_on_a_private_app_and_told_not_found_on_a_
 
 #[tokio::test]
 async fn ftps_journal_recovers_pending_and_keeps_consumption_after_delete() {
-    ftps_journal_recovery(false).await;
-    ftps_journal_recovery(true).await;
+    Box::pin(ftps_journal_recovery(false)).await;
+    Box::pin(ftps_journal_recovery(true)).await;
 }
 
 async fn ftps_journal_recovery(s3: bool) {
@@ -552,8 +710,8 @@ async fn ftps_journal_recovery(s3: bool) {
     tokio::fs::create_dir_all(&root).await.unwrap();
     tokio::fs::write(&staged, b"journal bytes").await.unwrap();
     let (first, second) = tokio::join!(
-        accept_ftps_staged(&state, &deployment, &upload_id, &owner_id, "photos/a.bin", &staged, || anyhow::Ok(())),
-        accept_ftps_staged(&state, &deployment, &upload_id, &owner_id, "photos/a.bin", &staged, || anyhow::Ok(())),
+        accept_ftps_staged(&state, &deployment, &upload_id, &owner_id, "photos/a.bin", &staged, async { Ok(()) }),
+        accept_ftps_staged(&state, &deployment, &upload_id, &owner_id, "photos/a.bin", &staged, async { Ok(()) }),
     );
     let file_id = first.unwrap();
     assert_eq!(second.unwrap(), file_id);
@@ -563,28 +721,61 @@ async fn ftps_journal_recovery(s3: bool) {
     drop(db);
     let _ = list_files(State(state.clone()), visitor.clone()).await;
     let db = Connection::open(&database).unwrap();
-    assert_eq!(db.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0)).unwrap().to_ascii_lowercase(), "wal");
+    assert_eq!(
+        db.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0)).unwrap().to_ascii_lowercase(),
+        "wal"
+    );
 
     let before_rejections = state.files.store.list(&deployment.id).await.unwrap().len();
-    assert!(accept_ftps_staged(&state, &deployment, &Uuid::new_v4().to_string(), &owner_id, "photos/rejected.bin", &staged, || anyhow::bail!("suspended")).await.is_err());
+    assert!(
+        accept_ftps_staged(
+            &state,
+            &deployment,
+            &Uuid::new_v4().to_string(),
+            &owner_id,
+            "photos/rejected.bin",
+            &staged,
+            async { anyhow::bail!("suspended") }
+        )
+        .await
+        .is_err()
+    );
     assert_eq!(state.files.store.list(&deployment.id).await.unwrap().len(), before_rejections);
     let original_limits = state.files.limits;
     state.files.limits.quota_bytes = 0;
-    assert!(accept_ftps_staged(&state, &deployment, &Uuid::new_v4().to_string(), &owner_id, "photos/full.bin", &staged, || anyhow::Ok(())).await.is_err());
+    assert!(
+        accept_ftps_staged(
+            &state,
+            &deployment,
+            &Uuid::new_v4().to_string(),
+            &owner_id,
+            "photos/full.bin",
+            &staged,
+            async { Ok(()) }
+        )
+        .await
+        .is_err()
+    );
     state.files.limits = original_limits;
     assert_eq!(state.files.store.list(&deployment.id).await.unwrap().len(), before_rejections);
 
     let db = Connection::open(crate::layout::database(&root, &deployment.id)).unwrap();
     db.execute("UPDATE __konae_ftps_uploads SET state='pending' WHERE upload_id=?1", [&upload_id]).unwrap();
     let files_dir = crate::layout::files(&root, &deployment.id);
-    let mut index: Vec<Value> = serde_json::from_slice(&tokio::fs::read(files_dir.join("index.json")).await.unwrap()).unwrap();
+    let mut index: Vec<Value> =
+        serde_json::from_slice(&tokio::fs::read(files_dir.join("index.json")).await.unwrap()).unwrap();
     index.retain(|file| file["id"] != file_id);
     tokio::fs::write(files_dir.join("index.json"), serde_json::to_vec(&index).unwrap()).await.unwrap();
-    assert_eq!(ftps_upload_file_id(&root, &deployment.id, &owner_id, &upload_id).unwrap().as_deref(), Some(file_id.as_str()));
+    assert_eq!(
+        ftps_upload_file_id(&root, &deployment.id, &owner_id, &upload_id).unwrap().as_deref(),
+        Some(file_id.as_str())
+    );
     let index = crate::modules::blob_references_in_files_dir(&files_dir).unwrap();
     assert!(index.iter().all(|reference| reference.id != file_id));
     let inventory = crate::modules::blob_references(&root, &deployment.id).unwrap();
-    assert!(inventory.iter().any(|reference| reference.id == file_id && reference.size == b"journal bytes".len() as u64));
+    assert!(
+        inventory.iter().any(|reference| reference.id == file_id && reference.size == b"journal bytes".len() as u64)
+    );
     {
         let _guard = database_lock(&state, &deployment.id).await;
         reconcile_ftps_uploads(&state, &deployment).await.unwrap();
@@ -597,8 +788,18 @@ async fn ftps_journal_recovery(s3: bool) {
     assert!(!file_readable(&shared, &recovered, Some("another-user")));
     assert_eq!(serve_file(State(state.clone()), AxumPath(file_id.clone()), bob).await.status(), StatusCode::NOT_FOUND);
     assert_eq!(delete_file(&state, &alice, &file_id).await.status(), StatusCode::OK);
-    assert_eq!(ftps_upload_file_id(&root, &deployment.id, &owner_id, &upload_id).unwrap().as_deref(), Some(file_id.as_str()));
-    assert_eq!(accept_ftps_staged(&state, &deployment, &upload_id, &owner_id, "photos/a.bin", &staged, || anyhow::bail!("receipt already consumed")).await.unwrap(), file_id);
+    assert_eq!(
+        ftps_upload_file_id(&root, &deployment.id, &owner_id, &upload_id).unwrap().as_deref(),
+        Some(file_id.as_str())
+    );
+    assert_eq!(
+        accept_ftps_staged(&state, &deployment, &upload_id, &owner_id, "photos/a.bin", &staged, async {
+            anyhow::bail!("receipt already consumed")
+        })
+        .await
+        .unwrap(),
+        file_id
+    );
     {
         let _guard = database_lock(&state, &deployment.id).await;
         reconcile_ftps_uploads(&state, &deployment).await.unwrap();
@@ -615,14 +816,15 @@ async fn assigning_folders_preserves_file_identity_and_access() {
     let id = Uuid::new_v4().to_string();
     let directory = crate::layout::files(&root, &deployment.id);
     std::fs::create_dir_all(&directory).unwrap();
-    let before = json!({"id": id, "name":"report.pdf","ownerOnly":true,"ownerId":"author","size":9,"visibility":"private"});
+    let before =
+        json!({"id": id, "name":"report.pdf","ownerOnly":true,"ownerId":"author","size":9,"visibility":"private"});
     std::fs::write(directory.join("index.json"), json!([before.clone()]).to_string()).unwrap();
-    let paths = [(id,"patient/42/log/7/report.pdf".to_string())].into_iter().collect();
-    assert_eq!(apply_placement_folders(&state,&deployment.id,&paths).await.unwrap(),1);
-    assert_eq!(apply_placement_folders(&state,&deployment.id,&paths).await.unwrap(),0);
+    let paths = [(id, "patient/42/log/7/report.pdf".to_string())].into_iter().collect();
+    assert_eq!(apply_placement_folders(&state, &deployment.id, &paths).await.unwrap(), 1);
+    assert_eq!(apply_placement_folders(&state, &deployment.id, &paths).await.unwrap(), 0);
     let mut after = index::read_file_index(&directory).await.unwrap().remove(0);
     assert_eq!(after.as_object_mut().unwrap().remove("folder").unwrap(), "patient/42/log/7");
-    assert_eq!(after,before);
+    assert_eq!(after, before);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -646,16 +848,22 @@ async fn file_lists_keep_index_order_and_hide_internal_fields_per_reader() -> an
     tokio::fs::write(directory.join("index.json"), rows.to_string()).await?;
 
     let listed = response_json(list_files_in(&state, &visitor, Some("docs")).await).await;
-    assert_eq!(listed, json!({"result":[
-        {"id":"z","folder":"docs","visibility":"public"},
-        {"id":"a","folder":"docs","visibility":"public"}
-    ]}));
+    assert_eq!(
+        listed,
+        json!({"result":[
+            {"id":"z","folder":"docs","visibility":"public"},
+            {"id":"a","folder":"docs","visibility":"public"}
+        ]})
+    );
     let mine = response_json(list_files_in(&state, &alice, Some("docs")).await).await;
-    assert_eq!(mine, json!({"result":[
-        {"id":"z","folder":"docs","visibility":"public","ownerId":owner},
-        {"id":"y","folder":"docs","visibility":"private","ownerId":owner,"ownerOnly":true},
-        {"id":"a","folder":"docs","visibility":"public"}
-    ]}));
+    assert_eq!(
+        mine,
+        json!({"result":[
+            {"id":"z","folder":"docs","visibility":"public","ownerId":owner},
+            {"id":"y","folder":"docs","visibility":"private","ownerId":owner,"ownerOnly":true},
+            {"id":"a","folder":"docs","visibility":"public"}
+        ]})
+    );
     let empty = response_json(list_files_in(&state, &visitor, Some("empty")).await).await;
     assert_eq!(empty, json!({"result":[]}));
     Ok(())
@@ -675,19 +883,25 @@ async fn bench_round6_fileviews() -> anyhow::Result<()> {
         ("folder", 1000, Some("docs"), "public", 250),
         ("hidden", 1000, None, "private", 0),
     ] {
-        let rows = (0..count).map(|i| json!({
-            "id":format!("00000000-0000-4000-8000-{i:012x}"),
-            "name":format!("report-{i}.txt"),"type":"text/plain","size":i+1,"createdAt":i,
-            "folder":if i % 4 == 0 { "docs" } else { "archive" },
-            "visibility":visibility,"ownerId":"alice","sha256":"a".repeat(64)
-        })).collect::<Vec<_>>();
+        let rows = (0..count)
+            .map(|i| {
+                json!({
+                    "id":format!("00000000-0000-4000-8000-{i:012x}"),
+                    "name":format!("report-{i}.txt"),"type":"text/plain","size":i+1,"createdAt":i,
+                    "folder":if i % 4 == 0 { "docs" } else { "archive" },
+                    "visibility":visibility,"ownerId":"alice","sha256":"a".repeat(64)
+                })
+            })
+            .collect::<Vec<_>>();
         tokio::fs::write(directory.join("index.json"), serde_json::to_vec_pretty(&rows)?).await?;
         let mut samples = Vec::with_capacity(31);
         for run in 0..36 {
             let start = std::time::Instant::now();
             let response = list_files_in(&state, &visitor, folder).await;
             let elapsed = start.elapsed().as_nanos();
-            if run >= 5 { samples.push(elapsed); }
+            if run >= 5 {
+                samples.push(elapsed);
+            }
             assert_eq!(response.status(), StatusCode::OK);
             let page = response_json(response).await;
             let files = page["result"].as_array().unwrap();

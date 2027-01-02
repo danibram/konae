@@ -1,4 +1,4 @@
-"""Run with with-minio.py and a Konae binary. Use only a disposable copy bucket."""
+"""Run with with-rustfs.py and a Konae binary. Use only a disposable copy bucket."""
 import os
 from pathlib import Path
 import subprocess
@@ -20,7 +20,7 @@ def run(binary, duration):
         env.update(KONAE_COPY_SECRET="test-local-only-restore-secret-key", KONAE_DOMAIN="localhost",
                    KONAE_SETUP_KEY=app.SETUP_KEY, KONAE_PUBLIC_ORIGIN="http://app.localhost",
                    KONAE_COPY_S3="1", KONAE_COPY_S3_ENDPOINT=gate.endpoint,
-                   KONAE_COPY_S3_PATH_STYLE="1", RUST_MIN_STACK="16777216")
+                   KONAE_COPY_S3_PATH_STYLE="1")
         for key in ("ACCESS_KEY", "SECRET_KEY", "BUCKET"):
             env["KONAE_COPY_S3_" + key] = env["KONAE_TEST_S3_" + key]
         host = fixtures.SLEEPER

@@ -1,8 +1,11 @@
 use super::{AppRecovery, ProtectedConnection, StorageConfig, Store};
-use anyhow::{Context, Result, ensure};
-use konae_backup::{SqliteSnapshot, database_log::{Database, HeadClaim}};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use crate::temporary::TemporaryDirectory;
+use anyhow::{Context, Result, ensure};
+use konae_backup::{
+    SqliteSnapshot,
+    database_log::{Database, HeadClaim},
+};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -29,11 +32,7 @@ impl Kind {
 
 pub fn identity(app_id: &str, kind: Kind) -> Result<String> {
     ensure!(crate::runtime::valid_app_id(app_id), "Invalid app ID for auxiliary storage.");
-    Ok(format!(
-        "aux-{}-{}",
-        crate::digest(app_id.as_bytes()),
-        kind.name()
-    ))
+    Ok(format!("aux-{}-{}", crate::digest(app_id.as_bytes()), kind.name()))
 }
 
 pub fn path(root: &Path, app_id: &str, kind: Kind) -> Result<PathBuf> {
@@ -49,16 +48,12 @@ pub fn acquire_write(root: &Path, app_id: &str, kind: Kind) -> Result<ProtectedC
     open_auxiliary(root, app_id, kind, OpenFlags::SQLITE_OPEN_READ_WRITE)
 }
 
-pub fn open_auxiliary(
-    root: &Path,
-    app_id: &str,
-    kind: Kind,
-    flags: OpenFlags,
-) -> Result<ProtectedConnection> {
+pub fn open_auxiliary(root: &Path, app_id: &str, kind: Kind, flags: OpenFlags) -> Result<ProtectedConnection> {
     let path = path(root, app_id, kind)?;
     ensure!(
         super::protects_path(&path),
-        "Auxiliary database must be enrolled before it can be opened through its durable fence.");
+        "Auxiliary database must be enrolled before it can be opened through its durable fence."
+    );
     super::open_database(&path, flags)
 }
 
@@ -83,7 +78,8 @@ fn catalog_state(root: &Path, app_id: &str, kind: Kind) -> Result<Option<String>
             "SELECT state FROM installation_storage_auxiliary WHERE app_id=?1 AND kind=?2",
             params![app_id, kind.name()],
             |row| row.get(0),
-).optional()?;
+        )
+        .optional()?;
     connection.verified_read(state)
 }
 
@@ -128,17 +124,17 @@ fn begin_enrollment(root: &Path, app_id: &str) -> Result<()> {
     let transaction = connection.transaction()?;
     install_catalog(&transaction)?;
     for kind in KINDS {
-        transaction.execute("INSERT OR IGNORE INTO installation_storage_auxiliary(app_id,kind,state) VALUES(?1,?2,'pending')",
-            params![app_id, kind.name()])?;
+        transaction.execute(
+            "INSERT OR IGNORE INTO installation_storage_auxiliary(app_id,kind,state) VALUES(?1,?2,'pending')",
+            params![app_id, kind.name()],
+        )?;
     }
     transaction.commit()?;
     connection.verify_read()
 }
 
 fn group(stores: &AppRecovery, app_id: &str) -> Result<()> {
-    let identities = KINDS.into_iter()
-        .map(|kind| Ok((kind, identity(app_id, kind)?)))
-        .collect::<Result<Vec<_>>>()?;
+    let identities = KINDS.into_iter().map(|kind| Ok((kind, identity(app_id, kind)?))).collect::<Result<Vec<_>>>()?;
     stores.registry().auxiliaries.insert(app_id.into(), identities);
     Ok(())
 }
@@ -200,8 +196,10 @@ async fn start_app(
                     if config.may_start_again() {
                         repository.retire_head().await?;
                     } else {
-                        ensure!(!repository.has_head().await?,
-                            "Auxiliary S3 head exists without an installation catalog entry.");
+                        ensure!(
+                            !repository.has_head().await?,
+                            "Auxiliary S3 head exists without an installation catalog entry."
+                        );
                     }
                 }
             }
@@ -222,7 +220,9 @@ async fn start_app(
             super::repository::verify_file_owners_against_identity(root, app_id)?;
         }
         stores.verify_available(app_id).await?;
-        stores.link_auxiliary_group(app_id) }.await;
+        stores.link_auxiliary_group(app_id)
+    }
+    .await;
     if result.is_err() {
         stores.mark_unavailable(app_id);
     }
@@ -242,12 +242,14 @@ async fn start_one(
     let destination = path(root, app_id, kind)?;
     ensure!(
         !super::protects_path(&destination),
-        "Auxiliary database is already registered; do not replay an app cut over an active store.");
+        "Auxiliary database is already registered; do not replay an app cut over an active store."
+    );
     let state = catalog_state(root, app_id, kind)?;
     ensure!(
         start == Start::Enroll || state.is_some(),
         "App {app_id} has no auxiliary enrollment for {}. Enroll it explicitly before serving it.",
-        kind.name());
+        kind.name()
+    );
     let repository = config.app_repository(root, Store::Auxiliary(app_id, kind))?;
     // A confirmed store must recover from a current head. Only pending
     // enrollment may test for absence and fall through to local seeding.
@@ -261,18 +263,17 @@ async fn start_one(
     let staging = &temporary.0;
     let restored = staging.join("restored.sqlite");
     let mut recovery = if exists {
-        let claim = if start == Start::Recover && claim == HeadClaim::Startup {
-            HeadClaim::ReadOnly
-        } else {
-            claim
-        };
-        stores.recover_database(&repository, &id, &restored, claim).await
+        let claim = if start == Start::Recover && claim == HeadClaim::Startup { HeadClaim::ReadOnly } else { claim };
+        stores
+            .recover_database(&repository, &id, &restored, claim)
+            .await
             .with_context(|| format!("Cannot recover auxiliary database {} from its S3 head.", kind.name()))?
     } else {
         if !destination.is_file() {
             ensure!(
                 start == Start::Enroll,
-                "Pending auxiliary database has no head or local seed. Recovery cannot invent its data.");
+                "Pending auxiliary database has no head or local seed. Recovery cannot invent its data."
+            );
             fs::create_dir_all(destination.parent().context("Auxiliary path has no parent.")?)?;
             match kind {
                 Kind::Identity => {
@@ -285,7 +286,8 @@ async fn start_one(
         }
         let seed = staging.join("seed.sqlite");
         SqliteSnapshot::pin(&destination)?.materialize(&seed, || Ok(()))?;
-        repository.seed_database_recovery(&seed, &restored).await? };
+        repository.seed_database_recovery(&seed, &restored).await?
+    };
     // Database::open_recovered verifies the head after relocation.
     let keep_sessions = stores.resumed_database(&recovery);
     // During an ordinary wake the verified remote head supersedes the
@@ -322,7 +324,8 @@ fn invalidate_recovered_credentials(root: &Path, app_id: &str, kind: Kind, keep_
                 format!(r#"SELECT EXISTS(SELECT 1 FROM "{table}")"#)
             } else {
                 "SELECT EXISTS(SELECT 1 FROM __konae_ftps_credentials
-                    WHERE kind='member' OR reserved_at IS NOT NULL)".to_owned()
+                    WHERE kind='member' OR reserved_at IS NOT NULL)"
+                    .to_owned()
             };
             if reader.query_row(&sql, [], |row| row.get::<_, bool>(0))? {
                 needs_write = true;
@@ -372,9 +375,7 @@ mod tests {
 
     fn loopback_config() -> Result<StorageConfig> {
         let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
-        ensure!(
-            endpoint.starts_with("http://127.0.0.1:"),
-            "Test requires loopback S3.");
+        ensure!(endpoint.starts_with("http://127.0.0.1:"), "Test requires loopback S3.");
         let config = StorageConfig {
             bootstrap: true,
             s3: crate::file_store::S3Settings {
@@ -386,9 +387,7 @@ mod tests {
                 access_key: std::env::var("KONAE_TEST_S3_ACCESS_KEY")?,
                 secret_key: std::env::var("KONAE_TEST_S3_SECRET_KEY")?,
             },
-            key: Arc::new(konae_backup::CopyKey::derive(
-                "auxiliary fixture encryption secret",
-            )),
+            key: Arc::new(konae_backup::CopyKey::derive("auxiliary fixture encryption secret")),
             copy_objects: None,
         };
         Ok(config)
@@ -398,7 +397,9 @@ mod tests {
     struct Interrupt(Arc<std::sync::atomic::AtomicBool>, &'static str);
 
     impl aws_sdk_s3::config::Intercept for Interrupt {
-        fn name(&self) -> &'static str { "interrupt a protected database request" }
+        fn name(&self) -> &'static str {
+            "interrupt a protected database request"
+        }
 
         fn read_before_transmit(
             &self,
@@ -418,8 +419,7 @@ mod tests {
     async fn identity_rechecks_after_interrupted_close_verification() -> Result<()> {
         for kind in KINDS.map(Some).into_iter().chain([None]) {
             for scenario in [Scenario::ExpiredRead, Scenario::UnconfirmedWrite, Scenario::Abandoned] {
-                interrupt_database(kind, scenario).await
-                    .with_context(|| format!("{kind:?} during {scenario:?}"))?;
+                interrupt_database(kind, scenario).await.with_context(|| format!("{kind:?} during {scenario:?}"))?;
             }
         }
         Ok(())
@@ -473,7 +473,11 @@ mod tests {
         let seed = root.join("seed.sqlite");
         Connection::open(&seed)?.execute_batch("CREATE TABLE fixture(id INTEGER PRIMARY KEY)")?;
         let repository = konae_backup::database_log::Repository::new(
-            crate::file_store::s3_client(&config.s3), config.s3.bucket.clone(), &app, config.key.clone(), Duration::from_secs(30),
+            crate::file_store::s3_client(&config.s3),
+            config.s3.bucket.clone(),
+            &app,
+            config.key.clone(),
+            Duration::from_secs(30),
         )?;
         let repository = if same_volume {
             repository.for_app_volume(Some(uuid::Uuid::new_v4()), Duration::from_secs(1))?
@@ -492,8 +496,11 @@ mod tests {
         let writer = stores.database(&app).unwrap();
         assert!(writer.write(|tx| Ok(tx.execute("INSERT INTO fixture VALUES (1)", [])?)).await.is_err());
         tokio::time::timeout(Duration::from_secs(10), async {
-            while !writer.is_stopped() { tokio::time::sleep(Duration::from_millis(20)).await; }
-        }).await?;
+            while !writer.is_stopped() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
         assert!(stores.verify_available(&app).await.is_err());
         assert_eq!(stores.failed_apps().await.contains(&app), same_volume);
         if same_volume {
@@ -504,7 +511,12 @@ mod tests {
     }
 
     #[derive(Clone, Copy, Debug)]
-    enum Scenario { ExpiredRead, UnconfirmedWrite, Attached, Abandoned }
+    enum Scenario {
+        ExpiredRead,
+        UnconfirmedWrite,
+        Attached,
+        Abandoned,
+    }
 
     async fn interrupt_database(kind: Option<Kind>, scenario: Scenario) -> Result<()> {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -523,15 +535,26 @@ mod tests {
         let block = Arc::new(AtomicBool::new(false));
         let client = crate::file_store::s3_client(&config.s3);
         let client = aws_sdk_s3::Client::from_conf(
-            client.config().to_builder()
-                .interceptor(Interrupt(block.clone(), match scenario {
-                    Scenario::UnconfirmedWrite | Scenario::Attached => "PUT",
-                    _ => "GET",
-                })).build(),
+            client
+                .config()
+                .to_builder()
+                .interceptor(Interrupt(
+                    block.clone(),
+                    match scenario {
+                        Scenario::UnconfirmedWrite | Scenario::Attached => "PUT",
+                        _ => "GET",
+                    },
+                ))
+                .build(),
         );
         let repository = konae_backup::database_log::Repository::new(
-            client, config.s3.bucket.clone(), &id, config.key.clone(), Duration::from_secs(30),
-        )?.for_app_volume(None, Duration::from_secs(1))?;
+            client,
+            config.s3.bucket.clone(),
+            &id,
+            config.key.clone(),
+            Duration::from_secs(30),
+        )?
+        .for_app_volume(None, Duration::from_secs(1))?;
         let db = Database::create(repository.clone(), seed, destination.clone()).await?;
         let stores = AppRecovery::default();
         let sibling = format!("{app}_sibling");
@@ -551,9 +574,13 @@ mod tests {
             let mut writer = crate::app_recovery::open_read_write(&main)?;
             writer.attach_protected(&destination, "other")?;
             block.store(true, Ordering::Release);
-            assert!(writer.execute_batch(
-                "BEGIN; INSERT INTO main.fixture VALUES(1); INSERT INTO other.fixture VALUES(2); COMMIT;"
-            ).is_err());
+            assert!(
+                writer
+                    .execute_batch(
+                        "BEGIN; INSERT INTO main.fixture VALUES(1); INSERT INTO other.fixture VALUES(2); COMMIT;"
+                    )
+                    .is_err()
+            );
             drop(writer);
             block.store(false, Ordering::Release);
             assert!(crate::app_recovery::open_read_only(&main).is_err());
@@ -611,8 +638,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires isolated loopback S3"]
-    async fn auxiliary_heads_override_old_cut_images_and_confirm_recovery_invalidations()
-    -> Result<()> {
+    async fn auxiliary_heads_override_old_cut_images_and_confirm_recovery_invalidations() -> Result<()> {
         let config = loopback_config()?;
         let root = std::env::temp_dir().join(format!("konae-aux-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root)?;
@@ -666,7 +692,9 @@ mod tests {
         }
         for kind in [Kind::Usage, Kind::Secrets] {
             let connection = acquire_write(&original, app_id, kind)?;
-            connection.execute_batch("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('confirmed-auxiliary');")?;
+            connection.execute_batch(
+                "CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('confirmed-auxiliary');",
+            )?;
             super::super::allow_path_store_change(&path(&original, app_id, kind)?, "write auxiliary")?;
         }
         let mut state = crate::AppState::for_test(&original);
@@ -697,13 +725,13 @@ mod tests {
         open_app(&original, &stores, &config, app_id, HeadClaim::ReadOnly, true).await?;
         {
             let connection = open_auxiliary(&original, app_id, Kind::Identity, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            let session_count = connection.query_row("SELECT count(*) FROM app_sessions", [], |row| row.get::<_, i64>(0))?;
+            let session_count =
+                connection.query_row("SELECT count(*) FROM app_sessions", [], |row| row.get::<_, i64>(0))?;
             assert_eq!(connection.verified_read(session_count)?, 1);
         }
         let replacement = root.join("usage-replacement.sqlite");
-        Connection::open(&replacement)?.execute_batch(
-            "CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('historical-usage');",
-        )?;
+        Connection::open(&replacement)?
+            .execute_batch("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('historical-usage');")?;
         stores.database(&identity(app_id, Kind::Usage)?).unwrap().replace_image(replacement).await?;
         let package_root = root.join("package");
         fs::create_dir(&package_root)?;
@@ -711,7 +739,13 @@ mod tests {
         let packages = config.repository(Store::App("auxiliary-history-fixture"))?;
         let permissions = "a".repeat(64);
         let prepared = packages
-.prepare_app_cut(&package_root, serde_json::json!({"publishedRevision":1,"permissionsSha256":permissions}), 1, &permissions).await?;
+            .prepare_app_cut(
+                &package_root,
+                serde_json::json!({"publishedRevision":1,"permissionsSha256":permissions}),
+                1,
+                &permissions,
+            )
+            .await?;
         let encoded = serde_json::to_vec(&prepared)?;
         let mut tampered: serde_json::Value = serde_json::from_slice(&encoded)?;
         tampered["published_revision"] = serde_json::json!(99);
@@ -741,17 +775,25 @@ mod tests {
         {
             let connection = open_auxiliary(&recovered, app_id, Kind::Identity, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             assert_eq!(
-                connection.query_row("SELECT count(*) FROM app_users WHERE id='confirmed-account'", [], |r| r.get::<_, i64>(0))?, 1);
+                connection.query_row("SELECT count(*) FROM app_users WHERE id='confirmed-account'", [], |r| r
+                    .get::<_, i64>(0))?,
+                1
+            );
             assert_eq!(connection.query_row("SELECT count(*) FROM app_sessions", [], |r| r.get::<_, i64>(0))?, 0);
             connection.verify_read()?;
         }
         let connection = open_auxiliary(&recovered, app_id, Kind::Usage, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        assert_eq!(connection.query_row("SELECT value FROM fixture", [], |r| r.get::<_, String>(0))?, "historical-usage");
+        assert_eq!(
+            connection.query_row("SELECT value FROM fixture", [], |r| r.get::<_, String>(0))?,
+            "historical-usage"
+        );
         drop(connection);
         stores.mark_unavailable(&identity(app_id, Kind::Secrets)?);
         assert!(stores.ensure_available(app_id).is_err());
         assert!(stores.allow_store_change(app_id, "write account").is_err());
-        assert!(super::super::allow_path_store_change(&path(&recovered, app_id, Kind::Identity)?, "write account").is_err());
+        assert!(
+            super::super::allow_path_store_change(&path(&recovered, app_id, Kind::Identity)?, "write account").is_err()
+        );
         Ok(())
     }
 }

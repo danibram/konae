@@ -4,8 +4,8 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 use serde::Serialize;
 
-use crate::exact_table_exists as table_exists;
 use crate::Deployment;
+use crate::exact_table_exists as table_exists;
 
 const BACKUP_ROOT: &str = ".konae-queue-migration";
 
@@ -62,13 +62,13 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
     if calls_path.is_file() {
         let db = Connection::open_with_flags(&calls_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         if table_exists(&db, "calls")? {
-            calls_rows = db.query_row("SELECT count(*) FROM calls", [], |row| {
-                row.get::<_, usize>(0) })?;
-            affected_apps = crate::query_rows(&db,
-                "SELECT DISTINCT deployment FROM calls ORDER BY deployment", [], |row| row.get::<_, String>(0))?;
+            calls_rows = db.query_row("SELECT count(*) FROM calls", [], |row| row.get::<_, usize>(0))?;
+            affected_apps =
+                crate::query_rows(&db, "SELECT DISTINCT deployment FROM calls ORDER BY deployment", [], |row| {
+                    row.get::<_, String>(0)
+                })?;
             for app in &affected_apps {
-                let Some(deployment) = deployments.iter().find(|deployment| &deployment.id == app)
-                else {
+                let Some(deployment) = deployments.iter().find(|deployment| &deployment.id == app) else {
                     blockers.push(format!("Legacy Calls references app {app}, which this Kernel does not serve. Keep the source row and restore that app's previous release before retrying."));
                     consumers_paused = false;
                     continue;
@@ -89,7 +89,7 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
         let db = Connection::open_with_flags(&mail_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let (user_tables, has_jobs): (usize, bool) = db.query_row(
             "SELECT count(*), count(*) FILTER (WHERE name='jobs')
-             FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+             FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
@@ -119,13 +119,10 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
                     "mail.sqlite uses an unsupported jobs format (missing {column}). Preserve the backup and run the matching previous Kernel to drain or upgrade this queue."
                 );
             }
-            mail_rows = db.query_row("SELECT count(*) FROM jobs", [], |row| {
-                row.get::<_, usize>(0) })?;
-            if db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM jobs WHERE link_sealed IS NOT NULL)",
-                [],
-                |row| row.get::<_, bool>(0),
-            )? {
+            mail_rows = db.query_row("SELECT count(*) FROM jobs", [], |row| row.get::<_, usize>(0))?;
+            if db.query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE link_sealed IS NOT NULL)", [], |row| {
+                row.get::<_, bool>(0)
+            })? {
                 let secret = migration_secret(data_root)?;
                 crate::mail::validate_migration_key(&db, &secret)?;
                 key_fingerprint = Some(crate::digest(secret.as_bytes())[..12].to_owned());
@@ -151,13 +148,14 @@ pub fn migrate(data_root: &Path, deployments: &[Deployment]) -> Result<Preflight
     ensure!(report.blockers.is_empty(), "Queue preflight found blockers: {}", report.blockers.join("; "));
     ensure!(
         report.consumers_paused,
-        "Stop queue consumers and put every affected app into maintenance, then rerun preflight and migration.");
+        "Stop queue consumers and put every affected app into maintenance, then rerun preflight and migration."
+    );
     let backup = create_backup(data_root)?;
     report.backup = Some(backup.display().to_string());
     let mut converted = 0usize;
     for app in &report.affected_apps {
-        let deployment = deployments
-.iter().find(|deployment| &deployment.id == app).context("Preflight app disappeared")?;
+        let deployment =
+            deployments.iter().find(|deployment| &deployment.id == app).context("Preflight app disappeared")?;
         converted += crate::calls::migrate_legacy_calls_explicit(data_root, deployment)
             .with_context(|| format!("Queue migration stopped. The backup remains at {}. Correct the reported source issue, then rerun preflight and migration.", backup.display()))?;
     }
@@ -165,32 +163,32 @@ pub fn migrate(data_root: &Path, deployments: &[Deployment]) -> Result<Preflight
         converted == report.calls_rows,
         "Converted {converted} of {} legacy Calls rows. The backup remains at {}. Re-run preflight before any retry.",
         report.calls_rows,
-        backup.display());
-    report.notes.push(format!(
-        "Converted {converted} Calls rows. mail.sqlite was validated and retained in place."));
+        backup.display()
+    );
+    report.notes.push(format!("Converted {converted} Calls rows. mail.sqlite was validated and retained in place."));
     Ok(report)
 }
 
 pub fn rollback(data_root: &Path, backup: &Path) -> Result<()> {
-    let backup = if backup.is_absolute() {
-        backup.to_path_buf() } else { data_root.join(backup) };
+    let backup = if backup.is_absolute() { backup.to_path_buf() } else { data_root.join(backup) };
     ensure!(
         backup.starts_with(data_root.join(BACKUP_ROOT)),
         "Rollback backup must be inside {}.",
-        data_root.join(BACKUP_ROOT).display());
+        data_root.join(BACKUP_ROOT).display()
+    );
     let manifest: Vec<(String, Option<String>)> =
         serde_json::from_slice(&std::fs::read(backup.join("manifest.json"))?)?;
     for (relative, expected) in &manifest {
         ensure!(
             !relative.is_empty()
-                && Path::new(relative)
-                    .components()
-                    .all(|part| matches!(part, std::path::Component::Normal(_))),
-            "Backup entry {relative} is not a relative data path.");
+                && Path::new(relative).components().all(|part| matches!(part, std::path::Component::Normal(_))),
+            "Backup entry {relative} is not a relative data path."
+        );
         if let Some(expected) = expected {
             ensure!(
                 checksum(&backup.join(relative))? == *expected,
-                "Backup file {relative} failed its SHA-256 check; rollback stopped.");
+                "Backup file {relative} failed its SHA-256 check; rollback stopped."
+            );
         }
     }
     for (relative, expected) in manifest {
@@ -233,11 +231,7 @@ fn create_backup(data_root: &Path) -> Result<PathBuf> {
             if !entry.file_type()?.is_dir() {
                 continue;
             }
-            for name in [
-                "data/database.sqlite",
-                "data/database.sqlite-wal",
-                "data/database.sqlite-shm",
-            ] {
+            for name in ["data/database.sqlite", "data/database.sqlite-wal", "data/database.sqlite-shm"] {
                 let relative = format!("apps/{}/{}", entry.file_name().to_string_lossy(), name);
                 record_backup_file(data_root, &backup, &relative, &mut files)?;
             }
@@ -272,7 +266,9 @@ fn checksum(path: &Path) -> Result<String> {
 fn migration_secret(data_root: &Path) -> Result<String> {
     for name in ["KONAE_MAIL_SECRET", "KONAE_SETUP_KEY"] {
         if let Ok(value) = std::env::var(name)
-            && !value.is_empty() { return Ok(value);
+            && !value.is_empty()
+        {
+            return Ok(value);
         }
     }
     std::fs::read_to_string(data_root.join(crate::operator::MAIL_KEY_FILE))
@@ -286,11 +282,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("konae-preflight-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root)?;
         let db = Connection::open(root.join(crate::calls::CALLS_DATABASE))?;
-        db.execute_batch(&format!(
-            include_str!("../integrations/calls.sql"),
-            table = "calls",
-            release_columns = ""
-        ))?;
+        db.execute_batch(&format!(include_str!("../integrations/calls.sql"), table = "calls", release_columns = ""))?;
         let mut apps = Vec::new();
         let tx = db.unchecked_transaction()?;
         for i in 0..count {
@@ -299,7 +291,8 @@ mod tests {
             app.actions = serde_json::json!({"version": 1, "actions": {
                 "hook.send": {"kind":"call","access":"anonymous","method":"POST",
                               "url":"https://hooks.invalid/legacy","bindings":[]}
-            }}).to_string();
+            }})
+            .to_string();
             tx.execute(
                 "INSERT INTO calls(id,deployment,action,input,state,next_attempt_at,created_at,updated_at)
                  VALUES (?1,?2,'hook.send','{}','pending',0,1,1)",

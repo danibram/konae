@@ -10,7 +10,7 @@ Declarative Server Actions cover most queries and mutations, but some apps need 
 
 - Each Function is a TypeScript entry exporting `handle(request, context) -> Response` (frameworks such as Hono adapt via `app.fetch`). `app/functions.json` declares name, entry, mount, methods (`GET`/`POST`), access (authenticated by default), allowed Server Actions, and module `operations` (Files, Documents, OCR).
 - The published `serverArtifact` uses ABI `konae-functions/1` and lives in `server/` inside the app folder with SHA-256 digests, separate from public `dist/`. The app folder carries portable ESM, accounts, data, and rules; engine snapshots and native caches are built on the destination and never imported as trusted state.
-- Functions follow ADR-0015: when the `functions` module is off or idle, no worker runs. HTTP requests, [cron jobs](0011-the-kernel-runs-a-declared-schedule.md) with `scheduled` access, and File Intake consumers (SMTP, webhook, FTPS) can invoke Functions.
+- With the Functions module enabled, an HTTP request, a [cron job](0011-the-kernel-runs-a-declared-schedule.md), a [File intake consumer](../file-intake.md) or an [installation grant](0029-background-work-for-an-app-account.md) can invoke a Function. The supervisor starts workers on demand and retires them after the idle timeout.
 
 ### Kernel services, transactions, and idempotency
 
@@ -20,7 +20,8 @@ Declarative Server Actions cover most queries and mutations, but some apps need 
 
 ### Bounded streaming IPC and worker limits
 
-- The private Kernel–runner protocol is `konae-functions-ipc/7` (and `konae-functions-wasm/1` for the preparer); Kernel, runner, and preparer upgrade together and reject mismatches at handshake.
+- The Kernel and runner use `konae-functions-ipc/8`. The preparer uses `konae-functions-wasm/1`. [Upgrade all three together](../operate.md#prepare-functions-before-an-upgrade). The StarlingMonkey launcher passes its interrupt pipe separately so both sides can read the initialization message and check the protocol first. Pairing an IPC/7 binary from 0.36.0 with its IPC/8 counterpart returns `503 worker_protocol_mismatch` before the handler runs. Restart with matching binaries.
+- The invocation can carry the first request bytes. A reply carries its metadata and raw body in one frame. This saves a separate exchange for short requests and avoids JSON encoding the body. The Kernel still checks the response and enforces the body limit.
 - HTTP request bodies stream in 64 KiB binary frames up to 100,000,000 bytes (100 MB decimal, enforced on actual bytes, returning 413 above the limit), with an 8 MiB installation-wide pending-chunk budget. `Content-Length` POSTs signal EOF on the final data chunk. Each serialized Action call is capped at 1 MiB, 64 operations per request, 16 KiB response headers, and 1 MiB response body.
 - Admission defaults to 64 requests per installation (`KONAE_FUNCTIONS_ADMISSION`) and 8 per Deployment (`KONAE_FUNCTIONS_DEPLOYMENT_ADMISSION`), returning `503 queue_full` when full. Workers default to 8 per installation (`KONAE_FUNCTIONS_INSTANCES`) and 2 per Deployment (`KONAE_FUNCTIONS_APP_SLOTS`), with 64 MiB heap / 256 MiB RSS limits.
 - Worker reservations queue in FIFO arrival order per Deployment. Mutating Functions with declared Actions are capped at `(app_slots / 2).clamp(1, 4)` concurrent worker slots per Deployment before reserving a worker, keeping worker headroom for concurrent reads while pipelining writes ahead of `write:{app}`.

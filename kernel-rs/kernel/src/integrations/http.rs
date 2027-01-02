@@ -5,12 +5,12 @@ use std::sync::{Arc, OnceLock};
 
 mod credentials;
 
-pub use credentials::{
-    ApiKey, REVOKED_AT_IMPORT, SECRET_REUSED, VALUE_INVALID, add_revoked_reason, api_keys_call,
-    google_client, holds_route_secret, project_secret, read_secrets, require_secrets,
-    revoke_imported_keys, secrets_call, secrets_store, sets_route_secret,
-};
 pub(crate) use credentials::{API_KEY_COLUMNS, is_revoked, keys_table, restore_revocation};
+pub use credentials::{
+    ApiKey, REVOKED_AT_IMPORT, SECRET_REUSED, VALUE_INVALID, add_revoked_reason, api_keys_call, google_client,
+    holds_route_secret, project_secret, read_secrets, require_secrets, revoke_imported_keys, secrets_call,
+    secrets_store, sets_route_secret,
+};
 use credentials::{KEY_PREFIX, find_key, identity_connection, secret_value};
 #[cfg(test)]
 use credentials::{key_hash, require_api_key_modules};
@@ -49,12 +49,10 @@ pub fn binding(name: &str, action: &ActionDefinition) -> Result<Option<HttpBindi
             ),
         ));
     }
-    let invalid = || {
-        refuse("route.invalid", format!("Action {name} has an invalid http binding.")) };
+    let invalid = || refuse("route.invalid", format!("Action {name} has an invalid http binding."));
     let record = value.as_object().ok_or_else(invalid)?;
-    if record
-        .keys()
-.any(|key| !["method", "path", "signature", "callers", "fields"].contains(&key.as_str())) { return Err(invalid());
+    if record.keys().any(|key| !["method", "path", "signature", "callers", "fields"].contains(&key.as_str())) {
+        return Err(invalid());
     }
     let path = record.get("path").and_then(Value::as_str).ok_or_else(invalid)?;
     let method = record.get("method").and_then(Value::as_str);
@@ -92,8 +90,7 @@ pub fn binding(name: &str, action: &ActionDefinition) -> Result<Option<HttpBindi
             ),
         ));
     }
-    let signature = record.get("signature")
-.map(|value| crate::provider::signature(name, method, value)).transpose()?;
+    let signature = record.get("signature").map(|value| crate::provider::signature(name, method, value)).transpose()?;
     let callers = match record.get("callers") {
         None => None,
         Some(value) => {
@@ -103,12 +100,13 @@ pub fn binding(name: &str, action: &ActionDefinition) -> Result<Option<HttpBindi
                     format!(
                         r#"Action {name} has an invalid callers list. List one or more of "signature", "key" and "session", each once."#
                     ),
-) };
+                )
+            };
             let items = value.as_array().filter(|items| !items.is_empty()).ok_or_else(invalid_callers)?;
             let mut callers: Vec<String> = Vec::new();
             for item in items {
-                let caller = item
-.as_str().filter(|caller| ROUTE_CALLERS.contains(caller)).ok_or_else(invalid_callers)?;
+                let caller =
+                    item.as_str().filter(|caller| ROUTE_CALLERS.contains(caller)).ok_or_else(invalid_callers)?;
                 if callers.iter().any(|seen| seen == caller) {
                     return Err(invalid_callers());
                 }
@@ -118,35 +116,29 @@ pub fn binding(name: &str, action: &ActionDefinition) -> Result<Option<HttpBindi
             if signs && signature.is_none() {
                 return Err(refuse(
                     "route.callers-no-signature",
-                    format!(
-                        r#"Action {name} lists "signature" among its callers but declares no signature."#
-                    ),
+                    format!(r#"Action {name} lists "signature" among its callers but declares no signature."#),
                 ));
             }
             if !signs && signature.is_some() {
                 return Err(refuse(
                     "route.callers-without-signature",
-                    format!(
-                        r#"Action {name} declares a signature, so its callers must include "signature"."#
-                    ),
+                    format!(r#"Action {name} declares a signature, so its callers must include "signature"."#),
                 ));
             }
-            Some(callers) } };
+            Some(callers)
+        }
+    };
     let fields = match record.get("fields") {
         None => None,
         Some(value) => Some(crate::provider::fields(name, method, action, value)?),
     };
-    Ok(Some(HttpBinding {
-        method: method.to_owned(),
-        path: path.to_owned(),
-        signature,
-        callers,
-        fields,
-    }))
+    Ok(Some(HttpBinding { method: method.to_owned(), path: path.to_owned(), signature, callers, fields }))
 }
 
 pub fn route_callers(http: &HttpBinding, private: bool) -> Option<Vec<String>> {
-    if let Some(callers) = &http.callers { return Some(callers.clone()); }
+    if let Some(callers) = &http.callers {
+        return Some(callers.clone());
+    }
     if http.signature.is_some() {
         return Some(vec!["signature".into(), "key".into()]);
     }
@@ -175,7 +167,6 @@ pub fn validate_routes(program: &ActionProgram) -> Result<(), Refusal> {
     Ok(())
 }
 
-
 enum Caller {
     Key(ApiKey),
     Person(AuthUser),
@@ -194,16 +185,21 @@ async fn resolve_caller(
     client: std::net::IpAddr,
 ) -> Result<Caller, Response> {
     if let Some(token) = crate::runtime::bearer(headers).filter(|token| token.starts_with(KEY_PREFIX)) {
-        if let Err(wait) = state.guards.key_attempt(&deployment.id, client) { return Err(rate_limited(wait)); }
+        if let Err(wait) = state.guards.key_attempt(&deployment.id, client) {
+            return Err(rate_limited(wait));
+        }
         let path = crate::layout::identity(&state.data_root, &deployment.id);
         let token = token.to_owned();
-        return match crate::app_accounts::runtime_identity(state, &deployment.id, move || {
-            find_key(&path, &token)
-        })
-.await? { Ok(Some(key)) => Ok(Caller::Key(key)), Ok(None) => { state.guards.key_failed(&deployment.id, client);
+        return match crate::app_accounts::runtime_identity(state, &deployment.id, move || find_key(&path, &token))
+            .await?
+        {
+            Ok(Some(key)) => Ok(Caller::Key(key)),
+            Ok(None) => {
+                state.guards.key_failed(&deployment.id, client);
                 Err(refusal(StatusCode::UNAUTHORIZED, "invalid-api-key"))
             }
-            Err(error_value) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, &error_value.to_string())), };
+            Err(error_value) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, &error_value.to_string())),
+        };
     }
     if !own_origin(headers) {
         return Ok(Caller::Visitor);
@@ -247,17 +243,12 @@ pub struct SignedRequest<'a> {
 pub fn canonical_query(query: &str) -> String {
     let mut pairs: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes()).into_owned().collect();
     pairs.sort();
-    url::form_urlencoded::Serializer::new(String::new())
-        .extend_pairs(pairs)
-        .finish()
+    url::form_urlencoded::Serializer::new(String::new()).extend_pairs(pairs).finish()
 }
 
 fn signed_message(timestamp: u64, nonce: &str, request: &SignedRequest<'_>) -> Vec<u8> {
-    let head = format!(
-        "{timestamp}\n{nonce}\n{}\n{}\n{}\n",
-        request.method,
-        request.path,
-        canonical_query(request.query));
+    let head =
+        format!("{timestamp}\n{nonce}\n{}\n{}\n{}\n", request.method, request.path, canonical_query(request.query));
     [head.as_bytes(), request.body].concat()
 }
 
@@ -291,9 +282,9 @@ pub fn verify_signature(
     for part in value.split(',') {
         match part.trim().split_once('=') {
             Some(("t", digits))
-                if !digits.is_empty()
-                    && digits.len() <= 12
-                    && digits.bytes().all(|b| b.is_ascii_digit()) => { timestamp = digits.parse::<u64>().ok();
+                if !digits.is_empty() && digits.len() <= 12 && digits.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                timestamp = digits.parse::<u64>().ok();
             }
             Some(("n", text)) if crate::valid_component_id(text) => nonce = Some(text.to_owned()),
             Some(("v1", tag)) => match hex::decode(tag) {
@@ -314,8 +305,8 @@ pub fn verify_signature(
     }
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
     let message = signed_message(timestamp, &nonce, request);
-    let Some(tag) = tags
-.iter().find(|tag| ring::hmac::verify(&key, &message, tag).is_ok()) else { return Ok(SignatureCheck::Invalid);
+    let Some(tag) = tags.iter().find(|tag| ring::hmac::verify(&key, &message, tag).is_ok()) else {
+        return Ok(SignatureCheck::Invalid);
     };
     signatures_table(db)?;
     let cutoff = now.saturating_sub(2 * SIGNATURE_WINDOW_SECONDS) as i64;
@@ -324,13 +315,8 @@ pub fn verify_signature(
         "INSERT INTO route_signatures(path, tag, seen_at) VALUES(?1, ?2, ?3) ON CONFLICT(path, tag) DO NOTHING",
         rusqlite::params![request.path, hex::encode(tag), now as i64],
     )?;
-    Ok(if inserted == 1 {
-        SignatureCheck::Valid
-    } else {
-        SignatureCheck::Replayed
-    })
+    Ok(if inserted == 1 { SignatureCheck::Valid } else { SignatureCheck::Replayed })
 }
-
 
 struct PageRoute {
     name: String,
@@ -349,14 +335,18 @@ fn first_segment(path: &str) -> &str {
 
 impl PageRoutes {
     fn new(program: &ActionProgram) -> Self {
-        let mut pages = program.actions.iter().filter_map(|(name, action)| {
-            let pattern = action.page.as_ref()?.get("path")?.as_str()?;
-            Some(PageRoute {
-                name: name.clone(),
-                pattern: pattern.to_owned(),
-                literals: pattern.split('/').filter(|part| !part.starts_with(':')).count(),
+        let mut pages = program
+            .actions
+            .iter()
+            .filter_map(|(name, action)| {
+                let pattern = action.page.as_ref()?.get("path")?.as_str()?;
+                Some(PageRoute {
+                    name: name.clone(),
+                    pattern: pattern.to_owned(),
+                    literals: pattern.split('/').filter(|part| !part.starts_with(':')).count(),
+                })
             })
-        }).collect::<Vec<_>>();
+            .collect::<Vec<_>>();
         pages.sort_unstable_by(|a, b| b.literals.cmp(&a.literals).then_with(|| a.name.cmp(&b.name)));
 
         // A leading parameter can compete with any prefix, so keep the full priority order.
@@ -369,10 +359,7 @@ impl PageRoutes {
         }
         let mut groups = HashMap::<String, Vec<PageRoute>>::new();
         for page in pages {
-            groups
-                .entry(first_segment(&page.pattern).to_owned())
-                .or_insert_with(|| Vec::with_capacity(1))
-                .push(page);
+            groups.entry(first_segment(&page.pattern).to_owned()).or_insert_with(|| Vec::with_capacity(1)).push(page);
         }
         Self::ByPrefix(groups)
     }
@@ -393,36 +380,25 @@ pub struct RouteTable {
 
 impl RouteTable {
     fn parse(actions: &str) -> Self {
-        let program: ActionProgram = serde_json::from_str(actions).unwrap_or(ActionProgram {
-            version: 1,
-            actions: HashMap::new(),
-        });
+        let program: ActionProgram =
+            serde_json::from_str(actions).unwrap_or(ActionProgram { version: 1, actions: HashMap::new() });
         let routes = program
             .actions
             .iter()
             .filter_map(|(name, action)| match binding(name, action) {
-                Ok(Some(http)) => Some((
-                    format!("{} {}", http.method, http.path),
-                    (name.clone(), http),
-                )),
+                Ok(Some(http)) => Some((format!("{} {}", http.method, http.path), (name.clone(), http))),
                 _ => None,
-            }).collect();
+            })
+            .collect();
         let pages = PageRoutes::new(&program);
-        Self {
-            program,
-            routes,
-            pages,
-        }
+        Self { program, routes, pages }
     }
 
     fn find(&self, method: &str, path: &str) -> Option<&(String, HttpBinding)> {
         self.routes.get(&format!("{method} {path}"))
     }
 
-    fn find_page(
-        &self,
-        path: &str,
-    ) -> Option<(&ActionDefinition, &Value, serde_json::Map<String, Value>)> {
+    fn find_page(&self, path: &str) -> Option<(&ActionDefinition, &Value, serde_json::Map<String, Value>)> {
         self.pages.candidates(path).iter().find_map(|route| {
             let params = match_page(&route.pattern, path)?;
             let action = self.program.actions.get(&route.name)?;
@@ -436,11 +412,7 @@ impl RouteTable {
     }
 
     fn allowed(&self, path: &str) -> &'static str {
-        if self.find("GET", path).is_some() {
-            "GET"
-        } else {
-            "GET, HEAD"
-        }
+        if self.find("GET", path).is_some() { "GET" } else { "GET, HEAD" }
     }
 }
 
@@ -458,8 +430,11 @@ fn route_cache() -> &'static std::sync::Mutex<HashMap<String, CachedRoutes>> {
 fn cache_table(deployment: &Deployment) -> Arc<RouteTable> {
     let table = Arc::new(RouteTable::parse(&deployment.actions));
     let mut cache = route_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let entry = cache
-.entry(deployment.id.clone()).or_insert_with(|| CachedRoutes { revision: None, table: table.clone(), parses: 0, });
+    let entry = cache.entry(deployment.id.clone()).or_insert_with(|| CachedRoutes {
+        revision: None,
+        table: table.clone(),
+        parses: 0,
+    });
     entry.revision = Some(deployment.artifact_version.clone());
     entry.table = table.clone();
     entry.parses += 1;
@@ -469,9 +444,10 @@ fn cache_table(deployment: &Deployment) -> Arc<RouteTable> {
 pub(crate) fn route_table(deployment: &Deployment) -> Arc<RouteTable> {
     {
         let cache = route_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(cached) = cache.get(&deployment.id).filter(|cached| {
-            cached.revision.as_deref() == Some(deployment.artifact_version.as_str())
-        }) {
+        if let Some(cached) = cache
+            .get(&deployment.id)
+            .filter(|cached| cached.revision.as_deref() == Some(deployment.artifact_version.as_str()))
+        {
             return cached.table.clone();
         }
     }
@@ -484,11 +460,7 @@ pub fn routes_published(deployment: &Deployment) {
 
 #[cfg(test)]
 fn route_parses(deployment_id: &str) -> u64 {
-    route_cache()
-        .lock()
-        .unwrap()
-        .get(deployment_id)
-        .map_or(0, |cached| cached.parses)
+    route_cache().lock().unwrap().get(deployment_id).map_or(0, |cached| cached.parses)
 }
 
 pub async fn get_route(
@@ -517,27 +489,27 @@ pub(crate) async fn serve_page_path(
         return None;
     }
     let (definition, page, params) = table.find_page(path)?;
-    if is_private(deployment) && let Err(response) = crate::routing::require_page_session(state, deployment, headers).await {
+    if is_private(deployment)
+        && let Err(response) = crate::routing::require_page_session(state, deployment, headers).await
+    {
         return Some(response);
     }
     let input = Value::Object(page_query_input(definition, &params));
-    let Ok(bindings) = resolve_bindings(definition, &input, None) else { return Some(page_not_found(state, deployment).await); };
-    let database = crate::action_lock(state, &deployment.id, &definition.kind).await;
-    let permit = match state.guards.statement_permit(&deployment.id).await { Ok(v) => v, Err(wait) => return Some(rate_limited(wait)) };
-    let result = match database.run_sql(
-        state,
-        definition,
-        bindings,
-        permit,
-        crate::actions::SqlExecution::Standard,
-    )
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => {
-            return Some(crate::security::no_store((StatusCode::INTERNAL_SERVER_ERROR, "The page query failed.")));
-        }
+    let Ok(bindings) = resolve_bindings(definition, &input, None) else {
+        return Some(page_not_found(state, deployment).await);
     };
+    let database = crate::action_lock(state, &deployment.id, &definition.kind).await;
+    let permit = match state.guards.statement_permit(&deployment.id).await {
+        Ok(v) => v,
+        Err(wait) => return Some(rate_limited(wait)),
+    };
+    let result =
+        match database.run_sql(state, definition, bindings, permit, crate::actions::SqlExecution::Standard).await {
+            Ok(result) => result,
+            Err(_) => {
+                return Some(crate::security::no_store((StatusCode::INTERNAL_SERVER_ERROR, "The page query failed.")));
+            }
+        };
     let Some(rows) = result.answer.as_array() else {
         return Some(error(StatusCode::INTERNAL_SERVER_ERROR, "The page query did not return rows."));
     };
@@ -560,8 +532,8 @@ pub(crate) async fn serve_page_path(
     let seo_on = modules::is_on(&deployment.modules, "seo");
     let address = seo_on.then(|| seo::address(state, deployment));
     let canonical = address.as_ref().and_then(|address| {
-        page.get("path")
-.and_then(Value::as_str).map(|pattern| seo::page_path_canonical(&address.url, pattern, &params)) });
+        page.get("path").and_then(Value::as_str).map(|pattern| seo::page_path_canonical(&address.url, pattern, &params))
+    });
     let row_bytes = serde_json::to_vec(row).unwrap_or_default();
     let seo_state = serde_json::to_vec(&deployment.modules["seo"]).unwrap_or_default();
     let digest = sha2::Sha256::digest(
@@ -570,7 +542,9 @@ pub(crate) async fn serve_page_path(
             row_bytes.as_slice(),
             canonical.as_deref().unwrap_or("").as_bytes(),
             seo_state.as_slice(),
-        ].concat());
+        ]
+        .concat(),
+    );
     let etag = format!("\"{}-{}\"", deployment.artifact_version, hex::encode(digest));
     count_page_view(state, deployment, headers, file).await;
     let title = row.get("title").and_then(Value::as_str).filter(|title| !title.is_empty());
@@ -597,8 +571,8 @@ pub(crate) async fn serve_page_path(
     response.headers_mut().insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
     response.headers_mut().insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static(if is_private(deployment) {
-            "private, no-cache" } else { "no-cache" }));
+        HeaderValue::from_static(if is_private(deployment) { "private, no-cache" } else { "no-cache" }),
+    );
     if !seo_on || title.is_none() {
         response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex"));
     }
@@ -636,9 +610,11 @@ fn match_page(pattern: &str, path: &str) -> Option<serde_json::Map<String, Value
 
 fn typed_route_input(kind: Option<&str>, text: &str) -> Option<Value> {
     match kind {
-        Some("number") => text.parse::<i64>().map(Value::from).ok().or_else(|| {
-            text.parse::<f64>().ok().and_then(serde_json::Number::from_f64).map(Value::Number)
-        }),
+        Some("number") => text
+            .parse::<i64>()
+            .map(Value::from)
+            .ok()
+            .or_else(|| text.parse::<f64>().ok().and_then(serde_json::Number::from_f64).map(Value::Number)),
         Some("boolean") => match text {
             "true" => Some(Value::Bool(true)),
             "false" => Some(Value::Bool(false)),
@@ -654,8 +630,12 @@ fn page_query_input(
 ) -> serde_json::Map<String, Value> {
     let mut input = params.clone();
     for binding in action.inputs() {
-        let Some(key) = binding.key.as_deref() else { continue; };
-        let Some(Value::String(value)) = params.get(key) else { continue; };
+        let Some(key) = binding.key.as_deref() else {
+            continue;
+        };
+        let Some(Value::String(value)) = params.get(key) else {
+            continue;
+        };
         if let Some(typed) = typed_route_input(binding.value_type.as_deref(), value) {
             input.insert(key.to_owned(), typed);
         }
@@ -669,12 +649,15 @@ mod page_path_tests {
     fn page_program(paths: impl IntoIterator<Item = String>) -> String {
         let mut actions = serde_json::Map::new();
         for (i, path) in paths.into_iter().enumerate() {
-            actions.insert(format!("posts.item{i:02}"), json!({
-                "kind":"query", "access":"anonymous",
-                "statement":"SELECT title FROM posts WHERE slug = ?1 LIMIT 1",
-                "bindings":[{"source":"input","key":"slug","type":"string"}],
-                "page":{"path":path,"file":"post.html"}
-            }));
+            actions.insert(
+                format!("posts.item{i:02}"),
+                json!({
+                    "kind":"query", "access":"anonymous",
+                    "statement":"SELECT title FROM posts WHERE slug = ?1 LIMIT 1",
+                    "bindings":[{"source":"input","key":"slug","type":"string"}],
+                    "page":{"path":path,"file":"post.html"}
+                }),
+            );
         }
         json!({"version":1,"actions":actions}).to_string()
     }
@@ -698,22 +681,38 @@ mod page_path_tests {
         // Include overlapping and legacy patterns because RouteTable also parses unchecked actions.
         for first in ["/shop/:id", "/:shop/new"] {
             let paths = [
-                first, "/shop/new", "/shop/:name", "/posts/:slug/more", "/posts/:slug",
-                "/posts/:slug/by/:author", "/posts/:slug/by/:author/edit", "/pair/:id/:id",
+                first,
+                "/shop/new",
+                "/shop/:name",
+                "/posts/:slug/more",
+                "/posts/:slug",
+                "/posts/:slug/by/:author",
+                "/posts/:slug/by/:author/edit",
+                "/pair/:id/:id",
             ];
             let table = RouteTable::parse(&page_program(paths.map(str::to_owned)));
             let mut reference = paths;
-            reference.sort_by_key(|path| {
-                std::cmp::Reverse(path.split('/').filter(|part| !part.starts_with(':')).count())
-            });
+            reference
+                .sort_by_key(|path| std::cmp::Reverse(path.split('/').filter(|part| !part.starts_with(':')).count()));
             for path in [
-                "/pair/first/second", "/shop/new", "/shop/item", "///shop/", "/other/new", "/posts/100%",
-                "/posts/xy/by/abc", "/posts/xy/by/abc/edit", "/posts/xy/by/abc/view",
-                "posts/雪/more", "/posts//more", "/posts/a/", "/posts", "/", "/post/one",
+                "/pair/first/second",
+                "/shop/new",
+                "/shop/item",
+                "///shop/",
+                "/other/new",
+                "/posts/100%",
+                "/posts/xy/by/abc",
+                "/posts/xy/by/abc/edit",
+                "/posts/xy/by/abc/view",
+                "posts/雪/more",
+                "/posts//more",
+                "/posts/a/",
+                "/posts",
+                "/",
+                "/post/one",
             ] {
-                let expected = reference.iter().find_map(|pattern| {
-                    ordered_match(pattern, path).map(|params| (*pattern, params))
-                });
+                let expected =
+                    reference.iter().find_map(|pattern| ordered_match(pattern, path).map(|params| (*pattern, params)));
                 let actual = table.find_page(path).map(|(action, page, params)| {
                     assert_eq!(action.page.as_ref(), Some(page));
                     (page["path"].as_str().unwrap(), params)
@@ -735,13 +734,19 @@ mod page_path_tests {
         }
 
         for (label, count, shared) in [("single", 1, false), ("distinct", 100, false), ("shared", 100, true)] {
-            let source = page_program((0..count).map(|i| {
-                if shared { format!("/posts/:slug/view{i:02}") } else { format!("/s{i:02}/:slug") }
-            }));
+            let source = page_program(
+                (0..count).map(|i| if shared { format!("/posts/:slug/view{i:02}") } else { format!("/s{i:02}/:slug") }),
+            );
             let table = RouteTable::parse(&source);
             assert_eq!(table.program.actions.len(), count);
             crate::action_shape::check_program(&table.program).unwrap();
-            let hit = if shared { "/posts/abc/view99" } else if count == 1 { "/s00/abc" } else { "/s99/abc" };
+            let hit = if shared {
+                "/posts/abc/view99"
+            } else if count == 1 {
+                "/s00/abc"
+            } else {
+                "/s99/abc"
+            };
             let miss = if shared { "/posts/abc/absent" } else { "/absent/abc" };
             for (kind, path, found) in [("hit", hit, true), ("miss", miss, false)] {
                 let mut samples = Vec::new();
@@ -776,7 +781,10 @@ mod page_path_tests {
 
     #[test]
     fn page_path_keeps_axum_decoded_percent_values() {
-        assert_eq!(match_page("/posts/:slug", "/posts/100%"), Some(serde_json::json!({"slug": "100%"}).as_object().unwrap().clone()));
+        assert_eq!(
+            match_page("/posts/:slug", "/posts/100%"),
+            Some(serde_json::json!({"slug": "100%"}).as_object().unwrap().clone())
+        );
     }
 }
 
@@ -785,10 +793,15 @@ pub async fn post_route(State(state): State<AppState>, request: Request) -> Resp
     let not_allowed = |allow: &'static str| {
         let mut response = error(StatusCode::METHOD_NOT_ALLOWED, "No route accepts POST on this path.");
         response.headers_mut().insert(header::ALLOW, HeaderValue::from_static(allow));
-        response };
-    let Some(deployment) = deployment_for(&state, request.headers()).await else { return not_allowed("GET, HEAD"); };
+        response
+    };
+    let Some(deployment) = deployment_for(&state, request.headers()).await else {
+        return not_allowed("GET, HEAD");
+    };
     let table = route_table(&deployment);
-    let Some(route) = table.find("POST", &path) else { return not_allowed(table.allowed(&path)); };
+    let Some(route) = table.find("POST", &path) else {
+        return not_allowed(table.allowed(&path));
+    };
     serve_action_route(&state, &deployment, &table, route, request).await
 }
 
@@ -813,12 +826,18 @@ async fn serve_action_route(
         let client = state.guards.client_ip(crate::request_peer(&request), &headers);
         let body = if is_get {
             axum::body::Bytes::new()
-        } else { axum::body::to_bytes(request.into_body(), MAX_BODY_BYTES).await.map_err(|_| post_body_too_large())? };
-        let mut response = run_route(state, deployment, table, name, http, &headers, client, input, &raw_query, &body).await.into_response();
+        } else {
+            axum::body::to_bytes(request.into_body(), MAX_BODY_BYTES).await.map_err(|_| post_body_too_large())?
+        };
+        let mut response = run_route(state, deployment, table, name, http, &headers, client, input, &raw_query, &body)
+            .await
+            .into_response();
         if is_get && route_callers(http, is_private(deployment)).is_none() {
             response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
         }
-        Ok(response) }.await;
+        Ok(response)
+    }
+    .await;
     let mut response = outcome.into_response();
     crate::functions::trace::attach_request_response(&headers, &mut response);
     response
@@ -849,12 +868,11 @@ pub async fn call_route(
     if method == "POST" && body.len() > MAX_BODY_BYTES {
         return post_body_too_large();
     }
-    let query = match route_query(&table, name, method == "GET", raw_query) { Ok(input) => input, Err(response) => return response, };
-    run_route(
-        state, deployment, &table, name, http, headers, client, query, raw_query, body,
-    )
-    .await
-    .into_response()
+    let query = match route_query(&table, name, method == "GET", raw_query) {
+        Ok(input) => input,
+        Err(response) => return response,
+    };
+    run_route(state, deployment, &table, name, http, headers, client, query, raw_query, body).await.into_response()
 }
 
 fn route_query(table: &RouteTable, name: &str, is_get: bool, raw_query: &str) -> Result<Value, Response> {
@@ -872,7 +890,9 @@ fn query_input(program: &ActionProgram, name: &str, query: &str) -> Result<Value
         if input.contains_key(&key) {
             return Err(format!("Repeated query parameter: {key}"));
         }
-        let declared = action.inputs().find(|binding| binding.key.as_deref() == Some(key.as_str()))
+        let declared = action
+            .inputs()
+            .find(|binding| binding.key.as_deref() == Some(key.as_str()))
             .and_then(|binding| binding.value_type.as_deref());
         let value = typed_route_input(declared, &text).unwrap_or_else(|| Value::String(text.into_owned()));
         input.insert(key, value);
@@ -895,7 +915,7 @@ async fn run_route(
 ) -> Result<Response, Response> {
     let mut caller = resolve_caller(state, deployment, headers, client).await?;
     let callers = route_callers(http, is_private(deployment));
-    let accepts = |proof: &str| { callers.as_ref().is_none_or(|list| list.iter().any(|caller| caller == proof)) };
+    let accepts = |proof: &str| callers.as_ref().is_none_or(|list| list.iter().any(|caller| caller == proof));
     match &caller {
         Caller::Key(_) if !accepts("key") => {
             return Err(refusal(StatusCode::FORBIDDEN, "This route does not accept API keys."));
@@ -909,7 +929,8 @@ async fn run_route(
     let limited = match &caller {
         Caller::Visitor => state.guards.check_action(&deployment.id, None, || client),
         Caller::Person(user) => state.guards.check_action(&deployment.id, Some(&user.user_id), || client),
-        Caller::Key(key) => state.guards.signed_in_actions.check(&format!("key:{}:{}", deployment.id, key.id)), };
+        Caller::Key(key) => state.guards.signed_in_actions.check(&format!("key:{}:{}", deployment.id, key.id)),
+    };
     limited.map_err(rate_limited)?;
     let signs = matches!(caller, Caller::Visitor) && callers.is_some();
     if signs && !accepts("signature") {
@@ -920,31 +941,35 @@ async fn run_route(
         let (signature, headers) = (signature.clone(), headers.clone());
         let (method, path, query, body) = (http.method.clone(), http.path.clone(), raw_query.to_owned(), body.to_vec());
         crate::app_accounts::runtime_identity(state, &deployment.id, move || {
-            let request = SignedRequest { method: &method, path: &path, query: &query, body: &body, };
-            check_route_signature(
-                &worker_state,
-                &worker_deployment,
-                &signature,
-                &headers,
-                request,
-) }).await?? } else { None };
+            let request = SignedRequest { method: &method, path: &path, query: &query, body: &body };
+            check_route_signature(&worker_state, &worker_deployment, &signature, &headers, request)
+        })
+        .await??
+    } else {
+        None
+    };
     let actor = match &caller {
         Caller::Key(key) => crate::execution::Actor::ApiKey(key.id.clone()),
         Caller::Person(user) => crate::execution::Actor::Human(user.user_id.clone()),
         Caller::Visitor if signs => crate::execution::Actor::SignedRequest,
         Caller::Visitor => crate::execution::Actor::Anonymous,
     };
-    let authority = crate::execution::Context::new(&deployment.id, &deployment.artifact_version, actor, [name.to_owned()]);
+    let authority =
+        crate::execution::Context::new(&deployment.id, &deployment.artifact_version, actor, [name.to_owned()]);
     let counted = !matches!(&caller, Caller::Person(user) if user.entered_by.is_some());
-    let response = run_verified(state, deployment, table, name, http, &authority, counted, query, body).await.into_response();
+    let response =
+        run_verified(state, deployment, table, name, http, &authority, counted, query, body).await.into_response();
     if let Some(key) = delivery.filter(|_| !response.status().is_success()) {
         let guard = crate::named_lock(state, &format!("identity:{}", deployment.id), false).await;
         let (worker_state, worker_deployment, path) = (state.clone(), deployment.clone(), http.path.clone());
         let released = tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            identity_connection(&worker_state, &worker_deployment).and_then(|db| crate::provider::release(&db, &path, &key)) }).await;
-        if let Err(error_value) = released
-.map_err(anyhow::Error::from).and_then(|result| result) { eprintln!("Could not release a delivery on {}: {error_value}", http.path);
+            identity_connection(&worker_state, &worker_deployment)
+                .and_then(|db| crate::provider::release(&db, &path, &key))
+        })
+        .await;
+        if let Err(error_value) = released.map_err(anyhow::Error::from).and_then(|result| result) {
+            eprintln!("Could not release a delivery on {}: {error_value}", http.path);
         }
     }
     Ok(response)
@@ -957,12 +982,15 @@ fn check_route_signature(
     headers: &HeaderMap,
     request: SignedRequest<'_>,
 ) -> std::result::Result<Option<String>, Response> {
-    state.app_recovery.allow_store_change(&deployment.id, "record a signed HTTP delivery")
+    state
+        .app_recovery
+        .allow_store_change(&deployment.id, "record a signed HTTP delivery")
         .map_err(|failure| refusal(StatusCode::CONFLICT, &failure.to_string()))?;
-    let storage_error = |error_value: anyhow::Error| { error(StatusCode::INTERNAL_SERVER_ERROR, &error_value.to_string()) };
+    let storage_error = |error_value: anyhow::Error| error(StatusCode::INTERNAL_SERVER_ERROR, &error_value.to_string());
     let secret = read_secrets(&state.data_root, &deployment.id)
         .and_then(|db| secret_value(&db, &signature.secret))
-.map_err(storage_error)?.ok_or_else(|| { refusal(StatusCode::SERVICE_UNAVAILABLE, "The route's signing secret is not set.") })?;
+        .map_err(storage_error)?
+        .ok_or_else(|| refusal(StatusCode::SERVICE_UNAVAILABLE, "The route's signing secret is not set."))?;
     let now = now_ms() / 1000;
     if signature.scheme == crate::provider::Scheme::Konae {
         let header = headers.get(signature.header.as_str()).and_then(|value| value.to_str().ok());
@@ -974,31 +1002,18 @@ fn check_route_signature(
             SignatureCheck::Replayed => Err(refusal(StatusCode::CONFLICT, "replayed-signature")),
         };
     }
-    let read = |name: &str| { crate::server::header_text(headers, name).map(str::to_owned) };
-    match crate::provider::verify(
-        &signature.scheme,
-        &signature.header,
-        &secret,
-        &read,
-        request.body,
-        now,
-    ) {
+    let read = |name: &str| crate::server::header_text(headers, name).map(str::to_owned);
+    match crate::provider::verify(&signature.scheme, &signature.header, &secret, &read, request.body, now) {
         crate::provider::Delivery::Valid { key, expires } => {
             let db = identity_connection(state, deployment).map_err(storage_error)?;
-            if crate::provider::claim(&db, request.path, &key, expires, now)
-                .map_err(storage_error)?
-            {
+            if crate::provider::claim(&db, request.path, &key, expires, now).map_err(storage_error)? {
                 Ok(Some(key))
             } else {
                 Err(refusal(StatusCode::CONFLICT, "replayed-signature"))
             }
         }
-        crate::provider::Delivery::Invalid => {
-            Err(refusal(StatusCode::UNAUTHORIZED, "invalid-signature"))
-        }
-        crate::provider::Delivery::Stale => {
-            Err(refusal(StatusCode::UNAUTHORIZED, "stale-timestamp"))
-        }
+        crate::provider::Delivery::Invalid => Err(refusal(StatusCode::UNAUTHORIZED, "invalid-signature")),
+        crate::provider::Delivery::Stale => Err(refusal(StatusCode::UNAUTHORIZED, "stale-timestamp")),
     }
 }
 
@@ -1019,13 +1034,18 @@ async fn run_verified(
             json!({})
         } else {
             serde_json::from_slice::<Value>(body)
-.map_err(|_| refusal(StatusCode::BAD_REQUEST, "The request body must be a JSON object."))? } } else { query };
+                .map_err(|_| refusal(StatusCode::BAD_REQUEST, "The request body must be a JSON object."))?
+        }
+    } else {
+        query
+    };
     let input = match &http.fields {
         Some(fields) => crate::provider::project(fields, &table.program.actions[name], &input),
         None => input,
     };
     let action = &table.program.actions[name];
-    let authorized = authority.authorize_action(name, &action.access)
+    let authorized = authority
+        .authorize_action(name, &action.access)
         .map_err(|code| refusal(StatusCode::FORBIDDEN, &code.to_string()))?;
     if action.issue.is_some()
         && let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "issue a document attachment")
@@ -1035,7 +1055,9 @@ async fn run_verified(
     let params = resolve_bindings(action, &input, authorized.binding_id())
         .map_err(|message| refusal(StatusCode::BAD_REQUEST, &message))?;
     let guard = action_lock(state, &deployment.id, &action.kind).await;
-    state.app_recovery.ensure_available(&deployment.id)
+    state
+        .app_recovery
+        .ensure_available(&deployment.id)
         .map_err(|failure| refusal(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()))?;
     let response = crate::copies::operation::action(state, &deployment.id, name, action, async {
         use crate::actions::SqlExecution;
@@ -1044,11 +1066,19 @@ async fn run_verified(
             Err(wait) => return rate_limited(wait),
         };
         let execution = if action.notify.is_some() {
-            SqlExecution::MutationWithEffects(
-                crate::notify::MutationContext { app: deployment.id.clone(), release: deployment.artifact_version.clone(), action: name.to_owned(),
-                    input: input.clone(), account: authorized.account_id().map(str::to_owned),
-                    actor_id: authorized.binding_id().map(str::to_owned), at: crate::now_ms(), documents_rule: None })
-        } else { SqlExecution::Standard };
+            SqlExecution::MutationWithEffects(crate::notify::MutationContext {
+                app: deployment.id.clone(),
+                release: deployment.artifact_version.clone(),
+                action: name.to_owned(),
+                input: input.clone(),
+                account: authorized.account_id().map(str::to_owned),
+                actor_id: authorized.binding_id().map(str::to_owned),
+                at: crate::now_ms(),
+                documents_rule: None,
+            })
+        } else {
+            SqlExecution::Standard
+        };
         let result = guard.run_sql(state, action, params, permit, execution).await;
         drop(guard);
         match result {
@@ -1057,7 +1087,11 @@ async fn run_verified(
                     crate::guard::Outcome::Refused(message) => {
                         if counted {
                             crate::usage::execution(&state.data_root, &deployment.id, name, "route", "refused");
-                            crate::usage::count(&state.data_root, &deployment.id, crate::usage::Operation::Refused(name.to_owned()));
+                            crate::usage::count(
+                                &state.data_root,
+                                &deployment.id,
+                                crate::usage::Operation::Refused(name.to_owned()),
+                            );
                         }
                         return refusal(StatusCode::FORBIDDEN, &message);
                     }
@@ -1073,25 +1107,39 @@ async fn run_verified(
                 }
                 if changed {
                     if counted {
-                        crate::usage::signal(&state.data_root, &deployment.id, name, action, &input, authorized.binding_id());
+                        crate::usage::signal(
+                            &state.data_root,
+                            &deployment.id,
+                            name,
+                            action,
+                            &input,
+                            authorized.binding_id(),
+                        );
                     }
-                    if ran.notify_intent.is_some() { crate::notify::wake_for_commit(state, &deployment.id); }
+                    if ran.notify_intent.is_some() {
+                        crate::notify::wake_for_commit(state, &deployment.id);
+                    }
                 }
                 crate::security::no_store(Json(json!({"result": ran.answer})))
             }
-            Err(error_value) => { if counted { crate::usage::execution(&state.data_root, &deployment.id, name, "route", "failed");
+            Err(error_value) => {
+                if counted {
+                    crate::usage::execution(&state.data_root, &deployment.id, name, "route", "failed");
                 }
-                refusal(StatusCode::BAD_REQUEST, &error_value.to_string()) } } }).await;
+                refusal(StatusCode::BAD_REQUEST, &error_value.to_string())
+            }
+        }
+    })
+    .await;
     Ok(response)
 }
 
-async fn read_file(
-    State(state): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    request: Request,
-) -> Response {
+async fn read_file(State(state): State<AppState>, AxumPath(id): AxumPath<String>, request: Request) -> Response {
     let client = state.guards.client_ip(crate::request_peer(&request), request.headers());
-    let headers = request.headers().clone();
+    let mut headers = request.headers().clone();
+    if request.method() == axum::http::Method::HEAD {
+        headers.remove(header::RANGE);
+    }
     let Some(deployment) = deployment_for(&state, &headers).await else {
         return error(StatusCode::NOT_FOUND, "Deployment not found.");
     };
@@ -1152,9 +1200,7 @@ mod tests {
         modules.get_mut("http").unwrap()["on"] = json!(true);
         modules.get_mut("actions").unwrap()["on"] = json!(false);
         assert_eq!(
-            require_api_key_modules(&modules, &["hooks.receive".into()], &[])
-                .unwrap_err()
-                .to_string(),
+            require_api_key_modules(&modules, &["hooks.receive".into()], &[]).unwrap_err().to_string(),
             "Module actions is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run."
         );
     }
@@ -1172,7 +1218,9 @@ mod tests {
             let mut names = program.actions.keys().collect::<Vec<_>>();
             names.sort();
             let outcome = names
-.into_iter().try_for_each(|name| validate_action(name, &program.actions[name])).and_then(|_| validate_routes(&program));
+                .into_iter()
+                .try_for_each(|name| validate_action(name, &program.actions[name]))
+                .and_then(|_| validate_routes(&program));
             crate::refusal::assert_case(&case, outcome);
         }
     }
@@ -1185,15 +1233,12 @@ mod tests {
         let open = || Connection::open(&file).unwrap();
         let secret = "orders-secret-0123";
         let body = br#"{"id":"A-1","total":12}"#;
-        let post = |path: &'static str| SignedRequest { method: "POST", path, query: "", body, };
+        let post = |path: &'static str| SignedRequest { method: "POST", path, query: "", body };
         let now = 1_800_000_000;
         let header = sign(secret, now, "n1", &post("/hooks/orders"));
-        let verify =
-            |db: &Connection,
-             request: &SignedRequest<'_>,
-             secret: &str,
-             header: Option<&str>,
-             at: u64| { verify_signature(db, request, secret, header, at).unwrap() };
+        let verify = |db: &Connection, request: &SignedRequest<'_>, secret: &str, header: Option<&str>, at: u64| {
+            verify_signature(db, request, secret, header, at).unwrap()
+        };
         assert_eq!(verify(&open(), &post("/hooks/orders"), secret, Some(&header), now + 10), SignatureCheck::Valid);
         assert_eq!(verify(&open(), &post("/hooks/orders"), secret, Some(&header), now + 20), SignatureCheck::Replayed);
         let retry = sign(secret, now, "n2", &post("/hooks/orders"));
@@ -1201,8 +1246,13 @@ mod tests {
         let db = open();
         let post_fresh = || post("/hooks/fresh");
         let check = |request: &SignedRequest<'_>, secret: &str, header: Option<&str>, at: u64| {
-            verify(&db, request, secret, header, at) };
-        assert_eq!(check(&post("/hooks/other"), secret, Some(&header), now), SignatureCheck::Invalid, "the path is signed");
+            verify(&db, request, secret, header, at)
+        };
+        assert_eq!(
+            check(&post("/hooks/other"), secret, Some(&header), now),
+            SignatureCheck::Invalid,
+            "the path is signed"
+        );
         let get = SignedRequest { method: "GET", path: "/hooks/orders", query: "", body };
         assert_eq!(check(&get, secret, Some(&header), now), SignatureCheck::Invalid, "the method is signed");
         let fresh = |n: &str| sign(secret, now, n, &post_fresh());
@@ -1211,8 +1261,13 @@ mod tests {
         assert_eq!(
             check(&post_fresh(), "another-secret-0123", Some(&fresh("a")), now + 301),
             SignatureCheck::Stale,
-            "a stale t is refused before the MAC");
-        assert_eq!(check(&post_fresh(), "another-secret-0123", Some(&fresh("a")), now), SignatureCheck::Invalid, "wrong secret");
+            "a stale t is refused before the MAC"
+        );
+        assert_eq!(
+            check(&post_fresh(), "another-secret-0123", Some(&fresh("a")), now),
+            SignatureCheck::Invalid,
+            "wrong secret"
+        );
         let tampered = SignedRequest { body: br#"{"id":"A-1","total":99}"#, ..post_fresh() };
         assert_eq!(check(&tampered, secret, Some(&fresh("a")), now), SignatureCheck::Invalid, "tampered body");
         let moved = fresh("a").replacen(&format!("t={now}"), &format!("t={}", now + 1), 1);
@@ -1225,13 +1280,22 @@ mod tests {
         assert_eq!(check(&post_fresh(), secret, Some("n=a,v1=00"), now), SignatureCheck::Invalid, "no timestamp");
         assert_eq!(check(&post_fresh(), secret, Some(&fresh("a")), now), SignatureCheck::Valid);
         let crowded = fresh("c").replacen("v1=", &format!("{}v1=", "v1=,v1=00,".repeat(5000)), 1);
-        assert_eq!(check(&post_fresh(), secret, Some(&crowded), now), SignatureCheck::Valid, "short values are ignored");
+        assert_eq!(
+            check(&post_fresh(), secret, Some(&crowded), now),
+            SignatureCheck::Valid,
+            "short values are ignored"
+        );
         let third = fresh("d").replacen("v1=", &format!("v1={0},v1={0},v1=", "ab".repeat(32)), 1);
         assert_eq!(check(&post_fresh(), secret, Some(&third), now), SignatureCheck::Invalid, "three tags");
         let rotated = fresh("d").replacen("v1=", &format!("v1={},v1=", "ab".repeat(32)), 1);
-        assert_eq!(check(&post_fresh(), secret, Some(&rotated), now), SignatureCheck::Valid, "two tags, the second one valid");
+        assert_eq!(
+            check(&post_fresh(), secret, Some(&rotated), now),
+            SignatureCheck::Valid,
+            "two tags, the second one valid"
+        );
         let stored = |db: &Connection| {
-            db.query_row("SELECT COUNT(*) FROM route_signatures", [], |row| { row.get::<_, i64>(0) }).unwrap() };
+            db.query_row("SELECT COUNT(*) FROM route_signatures", [], |row| row.get::<_, i64>(0)).unwrap()
+        };
         assert_eq!(stored(&db), 5);
         let later = now + 2 * SIGNATURE_WINDOW_SECONDS + 30;
         let late = sign(secret, later, "n3", &post("/hooks/orders"));
@@ -1265,7 +1329,12 @@ mod tests {
                 query: vector["query"].as_str().unwrap(),
                 body: vector["body"].as_str().unwrap().as_bytes(),
             };
-            assert_eq!(canonical_query(request.query), vector["canonicalQuery"].as_str().unwrap(), "{}", vector["case"]);
+            assert_eq!(
+                canonical_query(request.query),
+                vector["canonicalQuery"].as_str().unwrap(),
+                "{}",
+                vector["case"]
+            );
             let header = sign(
                 vector["secret"].as_str().unwrap(),
                 vector["t"].as_u64().unwrap(),
@@ -1277,7 +1346,7 @@ mod tests {
     }
 
     fn test_state(root: &std::path::Path) -> AppState {
-        AppState::for_test(&root)
+        AppState::for_test(root)
     }
 
     #[tokio::test]
@@ -1300,17 +1369,19 @@ mod tests {
         let status = deployed.status();
         let receipt = axum::body::to_bytes(deployed.into_body(), 100_000).await?;
         assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&receipt));
-        let deployment = state.deployments.read().await.values().find(|deployment| deployment.id == app).cloned().unwrap();
+        let deployment =
+            state.deployments.read().await.values().find(|deployment| deployment.id == app).cloned().unwrap();
         let client = "127.0.0.1".parse()?;
-        for (size, status) in [
-            (MAX_BODY_BYTES, StatusCode::OK),
-            (MAX_BODY_BYTES + 1, StatusCode::PAYLOAD_TOO_LARGE),
-        ] {
+        for (size, status) in [(MAX_BODY_BYTES, StatusCode::OK), (MAX_BODY_BYTES + 1, StatusCode::PAYLOAD_TOO_LARGE)] {
             let body = vec![b' '; size];
-            let request = Request::builder().method("POST").uri("/record")
-                .header(header::HOST, &deployment.hostname).body(Body::from(body.clone()))?;
+            let request = Request::builder()
+                .method("POST")
+                .uri("/record")
+                .header(header::HOST, &deployment.hostname)
+                .body(Body::from(body.clone()))?;
             let external = post_route(State(state.clone()), request).await;
-            let internal = call_route(&state, &deployment, "POST", "/record", "", &body, &HeaderMap::new(), client).await;
+            let internal =
+                call_route(&state, &deployment, "POST", "/record", "", &body, &HeaderMap::new(), client).await;
             assert_eq!(external.status(), status);
             assert_eq!(internal.status(), status);
         }
@@ -1333,20 +1404,15 @@ mod tests {
             "visibility": "public",
             "artifact": {"version": 1, "entrypoint": "index.html", "files": {"index.html": "<p>shell</p>", "app.js": "app"}}
         });
-        assert_eq!(deploy(&state, body.to_string().as_bytes()).await.status(), StatusCode::OK);
-        state
-            .deployments
-            .read()
-            .await
-            .values()
-            .next()
-            .cloned()
-            .unwrap()
+        assert_eq!(deploy(state, body.to_string().as_bytes()).await.status(), StatusCode::OK);
+        state.deployments.read().await.values().next().cloned().unwrap()
     }
 
     async fn get(state: &AppState, deployment: &Deployment, path: &str) -> (StatusCode, String) {
-        let request = Request::builder().uri(path).header(header::HOST, &deployment.hostname).body(Body::empty()).unwrap();
-        let response = get_route(State(state.clone()), AxumPath(path.trim_start_matches('/').to_owned()), request).await;
+        let request =
+            Request::builder().uri(path).header(header::HOST, &deployment.hostname).body(Body::empty()).unwrap();
+        let response =
+            get_route(State(state.clone()), AxumPath(path.trim_start_matches('/').to_owned()), request).await;
         let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), 1_000_000).await.unwrap();
         (status, String::from_utf8_lossy(&bytes).into_owned())
@@ -1362,15 +1428,16 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(get(&state, &first, "/app.js").await, (StatusCode::OK, "app".into()));
         }
-        assert_eq!(
-            get(&state, &first, "/api/count").await,
-            (StatusCode::OK, r#"{"result":[{"n":1}]}"#.into())
-        );
+        assert_eq!(get(&state, &first, "/api/count").await, (StatusCode::OK, r#"{"result":[{"n":1}]}"#.into()));
         assert_eq!(route_parses(&first.id), 1, "static files and the route reuse the parsed table");
         // HEAD on the route refuses before SQL. Running a query opens, and so
         // creates, the database file; after a HEAD it is still missing.
         let head = Request::builder()
-.method(axum::http::Method::HEAD).uri("/api/count").header(header::HOST, &first.hostname).body(Body::empty()).unwrap();
+            .method(axum::http::Method::HEAD)
+            .uri("/api/count")
+            .header(header::HOST, &first.hostname)
+            .body(Body::empty())
+            .unwrap();
         tokio::fs::remove_file(database_path(&state, &first.id)).await.unwrap();
         let refused = get_route(State(state.clone()), AxumPath("api/count".into()), head).await;
         assert_eq!(refused.status(), StatusCode::METHOD_NOT_ALLOWED);
@@ -1406,7 +1473,8 @@ mod tests {
         tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
         let state = test_state(&root);
         let deployment = publish_route(&state, "route_http_off", "/hooks/incoming").await;
-        state.deployments.write().await.get_mut(&deployment.hostname).unwrap().modules.get_mut("http").unwrap()["on"] = json!(false);
+        state.deployments.write().await.get_mut(&deployment.hostname).unwrap().modules.get_mut("http").unwrap()["on"] =
+            json!(false);
         let get_response = get(&state, &deployment, "/hooks/incoming").await;
         let get_refusal: Value = serde_json::from_str(&get_response.1).unwrap();
         assert_eq!(get_refusal["code"], "module.off");
@@ -1415,8 +1483,15 @@ mod tests {
             "Module http is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run."
         );
         let head = Request::builder()
-.method(axum::http::Method::HEAD).uri("/hooks/incoming").header(header::HOST, &deployment.hostname).body(Body::empty()).unwrap();
-        assert_eq!(get_route(State(state.clone()), AxumPath("hooks/incoming".into()), head).await.status(), StatusCode::BAD_REQUEST);
+            .method(axum::http::Method::HEAD)
+            .uri("/hooks/incoming")
+            .header(header::HOST, &deployment.hostname)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            get_route(State(state.clone()), AxumPath("hooks/incoming".into()), head).await.status(),
+            StatusCode::BAD_REQUEST
+        );
         let actions = json!({"version": 1, "actions": {"hooks.signed": {"kind": "mutation", "access": "anonymous",
             "statement": "INSERT INTO events (name) VALUES (?1)", "bindings": [{"source":"input","key":"name","type":"string"}],
             "http": {"method":"POST","path":"/hooks/signed","signature":{"header":"X-Signature","secret":"hook_secret"}}}}});
@@ -1426,7 +1501,8 @@ mod tests {
             None,
             "secret_set",
             &json!({"name":"hook_secret","value":"test-secret-123456"}),
-).unwrap();
+        )
+        .unwrap();
         let body = json!({"project":{"id":"route_signed","name":"Signed route","slug":"route-signed","manifest":{},"files":{"actions.json":actions.to_string(),"schema.sql":"CREATE TABLE IF NOT EXISTS events(name TEXT);"}},
             "visibility":"public","artifact":{"version":1,"entrypoint":"index.html","files":{"index.html":"<p>shell</p>"}}});
         let deployed = deploy(&state, body.to_string().as_bytes()).await;
@@ -1434,18 +1510,28 @@ mod tests {
             deployed.status(),
             StatusCode::OK,
             "{}",
-            String::from_utf8_lossy(&axum::body::to_bytes(deployed.into_body(), 100_000).await.unwrap()));
+            String::from_utf8_lossy(&axum::body::to_bytes(deployed.into_body(), 100_000).await.unwrap())
+        );
         let mut post_deployment = state
-.deployments.read().await.values().find(|deployment| deployment.id == "route_signed").cloned().unwrap();
+            .deployments
+            .read()
+            .await
+            .values()
+            .find(|deployment| deployment.id == "route_signed")
+            .cloned()
+            .unwrap();
         post_deployment.modules.get_mut("http").unwrap()["on"] = json!(false);
         state.deployments.write().await.insert(post_deployment.hostname.clone(), post_deployment.clone());
         let post = Request::builder()
             .method("POST")
-.uri("/hooks/signed").header(header::HOST, &post_deployment.hostname).header("x-signature", "invalid").body(Body::from("{}"));
+            .uri("/hooks/signed")
+            .header(header::HOST, &post_deployment.hostname)
+            .header("x-signature", "invalid")
+            .body(Body::from("{}"));
         let response = post_route(State(state.clone()), post.unwrap()).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "signature verification never runs with http off");
-        let signature_refusal: Value = serde_json::from_slice(
-            &axum::body::to_bytes(response.into_body(), 100_000).await.unwrap()).unwrap();
+        let signature_refusal: Value =
+            serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 100_000).await.unwrap()).unwrap();
         assert_eq!(signature_refusal["code"], "module.off");
         assert_eq!(
             signature_refusal["error"],
@@ -1455,15 +1541,26 @@ mod tests {
         let db = identity_connection(&state, &post_deployment).unwrap();
         db.execute(
             "INSERT INTO api_keys(id, token_hash, name, actions, files, created_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params!["key_http_off", key_hash(&token), "HTTP off", "[\"hooks.signed\"]", "[]", now_ms() as i64],
-        ).unwrap();
+            rusqlite::params![
+                "key_http_off",
+                key_hash(&token),
+                "HTTP off",
+                "[\"hooks.signed\"]",
+                "[]",
+                now_ms() as i64
+            ],
+        )
+        .unwrap();
         let keyed = Request::builder()
             .method("POST")
             .uri("/hooks/signed")
-.header(header::HOST, &post_deployment.hostname).header(header::AUTHORIZATION, format!("Bearer {token}")).body(Body::from("{}"));
+            .header(header::HOST, &post_deployment.hostname)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::from("{}"));
         let keyed = post_route(State(state.clone()), keyed.unwrap()).await;
         assert_eq!(keyed.status(), StatusCode::BAD_REQUEST, "the API key path refuses before running the route");
-        let keyed_refusal: Value = serde_json::from_slice(&axum::body::to_bytes(keyed.into_body(), 100_000).await.unwrap()).unwrap();
+        let keyed_refusal: Value =
+            serde_json::from_slice(&axum::body::to_bytes(keyed.into_body(), 100_000).await.unwrap()).unwrap();
         assert_eq!(keyed_refusal["code"], "module.off");
         assert_eq!(keyed_refusal["error"], signature_refusal["error"]);
         let response = call_route(
@@ -1475,10 +1572,11 @@ mod tests {
             b"{}",
             &HeaderMap::new(),
             "127.0.0.1".parse().unwrap(),
-).await;
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "the internal route path refuses too");
-        let internal_refusal: Value = serde_json::from_slice(
-            &axum::body::to_bytes(response.into_body(), 100_000).await.unwrap()).unwrap();
+        let internal_refusal: Value =
+            serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 100_000).await.unwrap()).unwrap();
         assert_eq!(internal_refusal["code"], "module.off");
         assert_eq!(internal_refusal["error"], signature_refusal["error"]);
         let _ = tokio::fs::remove_dir_all(root).await;
@@ -1497,7 +1595,8 @@ mod tests {
             None,
             "secret_set",
             &json!({"name": "github_webhook", "value": secret}),
-).unwrap();
+        )
+        .unwrap();
         let actions = json!({"version": 1, "actions": {"issues.receive": {"kind": "mutation", "access": "anonymous",
             "statement": "INSERT INTO issues (node_id, title) VALUES (?1, ?2)",
             "bindings": [{"source": "input", "key": "id", "type": "string"}, {"source": "input", "key": "title", "type": "string"}],
@@ -1521,47 +1620,53 @@ mod tests {
                 hex::encode(
                     ring::hmac::sign(
                         &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes()),
-                        payload.as_bytes()).as_ref())) };
+                        payload.as_bytes()
+                    )
+                    .as_ref()
+                )
+            )
+        };
         let post = |payload: String, signature: String| {
             let state = state.clone();
             let host = deployment.hostname.clone();
             async move {
                 let request = Request::builder()
                     .method("POST")
-.uri("/hooks/github").header(header::HOST, host).header("x-hub-signature-256", signature).body(Body::from(payload)).unwrap();
+                    .uri("/hooks/github")
+                    .header(header::HOST, host)
+                    .header("x-hub-signature-256", signature)
+                    .body(Body::from(payload))
+                    .unwrap();
                 let response = post_route(State(state), request).await;
                 let status = response.status();
                 let bytes = axum::body::to_bytes(response.into_body(), 1_000_000).await.unwrap();
-                (status, String::from_utf8_lossy(&bytes).into_owned()) } };
+                (status, String::from_utf8_lossy(&bytes).into_owned())
+            }
+        };
         let event = r#"{"action":"opened","issue":{"node_id":"I_1","title":"Broken link","user":{"login":"ana"}},"repository":{"full_name":"acme/site"}}"#;
         assert_eq!(
             post(event.into(), sign(event)).await,
-            (
-                StatusCode::OK,
-                r#"{"result":{"changes":1,"lastInsertId":1}}"#.into()
-            ),
-            "undeclared keys are left out");
+            (StatusCode::OK, r#"{"result":{"changes":1,"lastInsertId":1}}"#.into()),
+            "undeclared keys are left out"
+        );
         assert_eq!(
             post(event.into(), sign(event)).await,
-            (
-                StatusCode::CONFLICT,
-                r#"{"error":"replayed-signature"}"#.into()
-));
+            (StatusCode::CONFLICT, r#"{"error":"replayed-signature"}"#.into())
+        );
         let tampered = event.replace("Broken link", "Fixed");
         assert_eq!(
             post(tampered, sign(event)).await,
-            (
-                StatusCode::UNAUTHORIZED,
-                r#"{"error":"invalid-signature"}"#.into()
-));
+            (StatusCode::UNAUTHORIZED, r#"{"error":"invalid-signature"}"#.into())
+        );
         assert_eq!(post(event.into(), sign("{}")).await.0, StatusCode::UNAUTHORIZED, "another body's MAC");
         let untitled = r#"{"action":"opened","issue":{"node_id":"I_2"}}"#;
-        let missing = (
-            StatusCode::BAD_REQUEST,
-            r#"{"error":"Missing action input: title"}"#.to_owned(),
-        );
+        let missing = (StatusCode::BAD_REQUEST, r#"{"error":"Missing action input: title"}"#.to_owned());
         assert_eq!(post(untitled.into(), sign(untitled)).await, missing);
-        assert_eq!(post(untitled.into(), sign(untitled)).await, missing, "a failed delivery is not remembered, so its retry runs");
+        assert_eq!(
+            post(untitled.into(), sign(untitled)).await,
+            missing,
+            "a failed delivery is not remembered, so its retry runs"
+        );
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 
@@ -1569,32 +1674,33 @@ mod tests {
     async fn an_api_key_gets_the_module_off_refusal_for_a_file_url() {
         let root = std::env::temp_dir().join(format!("konae-key-files-off-{}", uuid::Uuid::new_v4()));
         let mut state = AppState::for_test(&root);
-        let mut deployment =
-            crate::Settings::new("app", "App", "app", &json!({"visibility":"public"})).deployment(
-                crate::Installed {
-                    hostname: "app.localhost".into(),
-                    created_at: 1,
-                    released_at: Some(2),
-                    source_digest: None,
-                    actions: "{}".into(),
-                    artifact_version: "v1".into(),
-                    released: None,
-                },
-                "http://localhost",
-            );
+        let mut deployment = crate::Settings::new("app", "App", "app", &json!({"visibility":"public"})).deployment(
+            crate::Installed {
+                hostname: "app.localhost".into(),
+                created_at: 1,
+                released_at: Some(2),
+                source_digest: None,
+                actions: "{}".into(),
+                artifact_version: "v1".into(),
+                released: None,
+            },
+            "http://localhost",
+        );
         deployment.modules.get_mut("files").unwrap()["on"] = json!(false);
         state.deployments =
-            std::sync::Arc::new(tokio::sync::RwLock::new(crate::deployments::LiveDeployments::from([
-                (deployment.hostname.clone(), deployment.clone()),
-            ])));
-        let key = ApiKey { id: "key".into(), actions: Vec::new(), files: vec!["public".into()], };
+            std::sync::Arc::new(tokio::sync::RwLock::new(crate::deployments::LiveDeployments::from([(
+                deployment.hostname.clone(),
+                deployment.clone(),
+            )])));
+        let key = ApiKey { id: "key".into(), actions: Vec::new(), files: vec!["public".into()] };
         let response = serve_file_for_caller(
             &state,
             &deployment,
             &Caller::Key(key),
             "018f2b2c-4a10-7a01-8000-000000000001",
             &HeaderMap::new(),
-).await;
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
         assert_eq!(
@@ -1613,16 +1719,15 @@ mod tests {
             if let Some(usage) = usage {
                 input["use"] = json!(usage);
             }
-            secrets_call(&store(project), project, None, "secret_set", &input).map_err(|error| error.to_string()) };
+            secrets_call(&store(project), project, None, "secret_set", &input).map_err(|error| error.to_string())
+        };
         let id = "1001-practice.apps.googleusercontent.com";
         assert_eq!(set("project_a", "google_client_id", id, Some("route")).unwrap_err(), crate::google::NAMES_RESERVED);
         assert_eq!(set("project_a", "client_id", id, Some("google")).unwrap_err(), crate::google::NAMES_ONLY);
         assert_eq!(
-            set(
-                "project_a",
-                "google_client_id",
-                "GOCSPX-pasted-in-the-wrong-field",
-                None).unwrap_err(), crate::google::ID_LOOKS_LIKE_SECRET);
+            set("project_a", "google_client_id", "GOCSPX-pasted-in-the-wrong-field", None).unwrap_err(),
+            crate::google::ID_LOOKS_LIKE_SECRET
+        );
         assert_eq!(set("project_a", "google_client_id", id, None).unwrap()["use"], "google");
         set("project_a", "google_client_secret", "GOCSPX-shared-secret-value", Some("google")).unwrap();
         set("project_b", "google_client_secret", "GOCSPX-shared-secret-value", Some("google")).unwrap();
@@ -1632,8 +1737,9 @@ mod tests {
         assert_eq!((client.id.as_deref(), client.secret.as_deref()), (None, Some("GOCSPX-shared-secret-value")));
         let listed = secrets_call(&store("project_a"), "project_a", None, "secrets_list", &json!({})).unwrap();
         assert_eq!(
-            listed["secrets"]
-.as_array().unwrap().iter().map(|row| row["use"].clone()).collect::<Vec<_>>(), vec![json!("google"), json!("google")]);
+            listed["secrets"].as_array().unwrap().iter().map(|row| row["use"].clone()).collect::<Vec<_>>(),
+            vec![json!("google"), json!("google")]
+        );
         assert!(!listed.to_string().contains("GOCSPX"));
         assert_eq!(project_secret(&store("project_a"), "google_client_secret").unwrap(), None);
         let _ = std::fs::remove_dir_all(root);
@@ -1644,11 +1750,9 @@ mod tests {
         let root = std::env::temp_dir().join(format!("konae-secrets-{}", uuid::Uuid::new_v4()));
         let db = secrets_store(&root, "project_a").unwrap();
         let other = secrets_store(&root, "project_b").unwrap();
-        let signed = program(
-            &json!({"orders.receive": {"kind": "mutation", "access": "anonymous",
+        let signed = program(&json!({"orders.receive": {"kind": "mutation", "access": "anonymous",
             "statement": "INSERT INTO orders (external_id) VALUES (?1)", "bindings": [{"source": "input", "key": "id", "type": "string"}],
-            "http": {"method": "POST", "path": "/hooks/orders", "signature": {"header": "X-Signature", "secret": "orders_webhook"}}}}),
-        );
+            "http": {"method": "POST", "path": "/hooks/orders", "signature": {"header": "X-Signature", "secret": "orders_webhook"}}}}));
         assert_eq!(
             require_secrets(&db, &signed).unwrap_err().to_string(),
             "Action orders.receive signs with the secret orders_webhook, which is not set for this project. Set it with secret_set before publishing."
@@ -1659,45 +1763,49 @@ mod tests {
             None,
             "secret_set",
             &json!({"name": "orders_webhook", "value": "a-long-enough-secret"}),
-).unwrap();
+        )
+        .unwrap();
         require_secrets(&db, &signed).unwrap();
         let route = |path: &str, secret: &str| {
             json!({"kind": "mutation", "access": "anonymous",
             "statement": "INSERT INTO orders (external_id) VALUES (?1)", "bindings": [{"source": "input", "key": "id", "type": "string"}],
-            "http": {"method": "POST", "path": path, "signature": {"header": "X-Signature", "secret": secret}}}) };
+            "http": {"method": "POST", "path": path, "signature": {"header": "X-Signature", "secret": secret}}})
+        };
         let shared = program(&json!({"a.one": route("/one", "hook"), "b.two": route("/two", "hook")}));
         assert_eq!(
             require_secrets(&db, &shared).unwrap_err().to_string(),
             "Actions a.one and b.two sign with the secret hook, which is not set for this project. Set it with secret_set before publishing."
         );
-        let three = program(
-            &json!({"a.one": route("/one", "feed"), "b.two": route("/two", "orders_webhook"),
-            "c.three": route("/three", "hook"), "d.four": route("/four", "feed")}),
-        );
+        let three = program(&json!({"a.one": route("/one", "feed"), "b.two": route("/two", "orders_webhook"),
+            "c.three": route("/three", "hook"), "d.four": route("/four", "feed")}));
         assert_eq!(
             require_secrets(&db, &three).unwrap_err().to_string(),
             "Actions a.one, c.three and d.four sign with the secrets feed and hook, which are not set for this project. Set each with secret_set before publishing.",
-            "one refusal names every unset secret and leaves out the one that is set");
+            "one refusal names every unset secret and leaves out the one that is set"
+        );
         assert!(require_secrets(&other, &signed).is_err(), "secrets belong to one app");
         let listed = secrets_call(&db, "project_a", None, "secrets_list", &json!({})).unwrap();
         assert!(!listed.to_string().contains("a-long-enough-secret"), "a listing never shows a value");
-        assert!(secrets_call(&db, "project_a", None, "secret_set", &json!({"name": "orders_webhook", "value": "short"})).is_err());
+        assert!(
+            secrets_call(&db, "project_a", None, "secret_set", &json!({"name": "orders_webhook", "value": "short"}))
+                .is_err()
+        );
         assert!(
             holds_route_secret(&db, "a-long-enough-secret").unwrap(),
-            "Konae asks this before another app of the owner takes the value");
-        assert!(!holds_route_secret(&other, "a-long-enough-secret").unwrap());
-        let svix = program(
-            &json!({"emails.receive": {"kind": "mutation", "access": "anonymous",
-            "statement": "INSERT INTO orders (external_id) VALUES (?1)", "bindings": [{"source": "input", "key": "id", "type": "string"}],
-            "http": {"method": "POST", "path": "/hooks/email", "signature": {"scheme": "svix", "secret": "resend_webhook"}}}}),
+            "Konae asks this before another app of the owner takes the value"
         );
+        assert!(!holds_route_secret(&other, "a-long-enough-secret").unwrap());
+        let svix = program(&json!({"emails.receive": {"kind": "mutation", "access": "anonymous",
+            "statement": "INSERT INTO orders (external_id) VALUES (?1)", "bindings": [{"source": "input", "key": "id", "type": "string"}],
+            "http": {"method": "POST", "path": "/hooks/email", "signature": {"scheme": "svix", "secret": "resend_webhook"}}}}));
         secrets_call(
             &db,
             "project_a",
             None,
             "secret_set",
             &json!({"name": "resend_webhook", "value": "whsec_not*base64*at*all"}),
-).unwrap();
+        )
+        .unwrap();
         assert_eq!(
             require_secrets(&db, &svix).unwrap_err().to_string(),
             "Action emails.receive verifies svix signatures with the secret resend_webhook, which is not a whsec_ signing secret. Set it to the value the provider shows, starting with whsec_."
@@ -1708,7 +1816,8 @@ mod tests {
             None,
             "secret_set",
             &json!({"name": "resend_webhook", "value": "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"}),
-).unwrap();
+        )
+        .unwrap();
         require_secrets(&db, &svix).unwrap();
         let _ = std::fs::remove_dir_all(root);
     }

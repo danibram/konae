@@ -1,7 +1,6 @@
-
-use rusqlite::OptionalExtension;
 #[cfg(test)]
 use rusqlite::Connection;
+use rusqlite::OptionalExtension;
 use serde_json::{Map, Value};
 
 use super::mail::{self, Notice, NoticeOutcome};
@@ -10,15 +9,20 @@ use super::{ActionDefinition, AppState, Deployment};
 mod declaration;
 mod outbox;
 
-pub use outbox::{IntentEffect, MutationContext, spawn_worker};
-pub(crate) use outbox::{TransferHold, pause_exported_intents, prepare_transfer, record_delivery_result, resume_imported_intents, validate_imported_intents, wake_for_commit};
-#[cfg(test)]
-pub(crate) use outbox::{handle_intent, wake_pending};
 #[cfg(test)]
 use outbox::ensure_intent_schema;
+#[cfg(test)]
+pub(crate) use outbox::wake_pending;
+pub use outbox::{IntentEffect, MutationContext, spawn_worker};
+pub(crate) use outbox::{
+    TransferHold, handle_intent, pause_exported_intents, prepare_transfer, record_delivery_result,
+    resume_imported_intents, validate_imported_intents, wake_for_commit,
+};
 
 use declaration::Part;
-pub use declaration::{Declaration, MAX_BODY_CHARS, MAX_SUBJECT_CHARS, Recipient, check_columns, declaration, returning, with_returning};
+pub use declaration::{
+    Declaration, MAX_BODY_CHARS, MAX_SUBJECT_CHARS, Recipient, check_columns, declaration, returning, with_returning,
+};
 
 pub const CONTACT_EMAIL_INVALID: &str = "The contact email is not a valid email address.";
 
@@ -26,7 +30,13 @@ pub fn owner_notices(actions: &str) -> Vec<String> {
     let program: Value = serde_json::from_str(actions).unwrap_or(Value::Null);
     let mut names: Vec<String> = program["actions"]
         .as_object()
-        .map(|actions| actions.iter().filter(|(_, action)| action["notify"]["to"] == "owner").map(|(name, _)| name.clone()).collect())
+        .map(|actions| {
+            actions
+                .iter()
+                .filter(|(_, action)| action["notify"]["to"] == "owner")
+                .map(|(name, _)| name.clone())
+                .collect()
+        })
         .unwrap_or_default();
     names.sort();
     names
@@ -40,9 +50,14 @@ pub fn contact_view(deployment: &Deployment) -> Value {
     })
 }
 
-pub async fn set_contact_email(state: &AppState, deployment: &Deployment, email: Option<&str>) -> anyhow::Result<Value> {
+pub async fn set_contact_email(
+    state: &AppState,
+    deployment: &Deployment,
+    email: Option<&str>,
+) -> anyhow::Result<Value> {
     let email = email
-.map(|email| super::auth::normalize_email(email).map_err(|_| anyhow::anyhow!(CONTACT_EMAIL_INVALID))).transpose()?;
+        .map(|email| super::auth::normalize_email(email).map_err(|_| anyhow::anyhow!(CONTACT_EMAIL_INVALID)))
+        .transpose()?;
     let updated = Deployment { contact_email: email, ..deployment.clone() };
     super::persist_deployment(state, &updated).await?;
     crate::deployments::register_deployment(state, &updated).await;
@@ -93,7 +108,9 @@ fn listed(fill: &Fill<'_>) -> String {
         .take(MAX_LISTED_ROWS)
         .map(|row| {
             let values: Vec<String> = fill.columns.iter().map(|column| value_text(row.get(column))).collect();
-            format!("- {}", values.join(" · ")) }).collect();
+            format!("- {}", values.join(" · "))
+        })
+        .collect();
     let more = fill.count.saturating_sub(lines.len() as u64);
     if more > 0 {
         lines.push(format!("- and {more} more"));
@@ -125,7 +142,9 @@ fn render(declared: &Declaration, app_name: &str, values: &Fill<'_>) -> (String,
     let why = match declared.to {
         Recipient::Owner => format!("{app} sent this notice through Konae because you own the app."),
         Recipient::Actor => format!("{app} sent this notice through Konae after something you did in the app."),
-        Recipient::Column(_) => format!("{app} sent this notice through Konae because a change in the app names your account."),
+        Recipient::Column(_) => {
+            format!("{app} sent this notice through Konae because a change in the app names your account.")
+        }
     };
     let text = format!("{body}\n\n-- \n{why}\n");
     let html = format!(
@@ -160,24 +179,34 @@ pub async fn record(
     let (count, rows, now) = (changed.count, changed.rows.to_vec(), changed.now);
     let outcome = tokio::task::spawn_blocking(move || {
         let run = Changed { count, rows: &rows, now };
-        let outcomes = queue_notices(&state, &deployment, &name, &declared, &input, account.as_deref(), actor_id.as_deref(), &run)
-            .unwrap_or_else(|error_value| {
-                eprintln!("Notice of {name} on {} could not be recorded: {error_value}", deployment.id);
-                vec![NoticeOutcome::Refused("storage-error")] });
+        let outcomes =
+            queue_notices(&state, &deployment, &name, &declared, &input, account.as_deref(), actor_id.as_deref(), &run)
+                .unwrap_or_else(|error_value| {
+                    eprintln!("Notice of {name} on {} could not be recorded: {error_value}", deployment.id);
+                    vec![NoticeOutcome::Refused("storage-error")]
+                });
         for outcome in outcomes {
             let reason = match outcome {
                 NoticeOutcome::Queued => "queued",
                 NoticeOutcome::Refused(kind) => kind,
             };
-            super::usage::count(&state.data_root, &deployment.id, super::usage::Operation::Notify(format!("{name}: {reason}")));
+            super::usage::count(
+                &state.data_root,
+                &deployment.id,
+                super::usage::Operation::Notify(format!("{name}: {reason}")),
+            );
         }
-    }).await;
+    })
+    .await;
     if let Err(error_value) = outcome {
         eprintln!("Notice task failed: {error_value}");
     }
 }
 
-fn recipients<'a>(column: &str, rows: &'a [Map<String, Value>]) -> std::collections::BTreeMap<&'a str, Vec<&'a Map<String, Value>>> {
+fn recipients<'a>(
+    column: &str,
+    rows: &'a [Map<String, Value>],
+) -> std::collections::BTreeMap<&'a str, Vec<&'a Map<String, Value>>> {
     let mut named: std::collections::BTreeMap<&str, Vec<&Map<String, Value>>> = std::collections::BTreeMap::new();
     for row in rows {
         if let Some(id) = row.get(column).and_then(Value::as_str).filter(|id| !id.is_empty()) {
@@ -202,7 +231,11 @@ fn queue_notices(
         return Ok(vec![NoticeOutcome::Refused("no-transport")]);
     };
     let creator = super::accounts::project_creator(state, &deployment.project_id).unwrap_or_else(|| "operator".into());
-    let send = |account_id: Option<&str>, recipient: &str, rows: &[&Map<String, Value>], count: u64| -> anyhow::Result<NoticeOutcome> {
+    let send = |account_id: Option<&str>,
+                recipient: &str,
+                rows: &[&Map<String, Value>],
+                count: u64|
+     -> anyhow::Result<NoticeOutcome> {
         let values = Fill { input, actor: actor_id, now: changed.now, columns: &declared.changes, rows, count };
         let (subject, text, html) = render(declared, &deployment.project_name, &values);
         let scope = super::auth::deployment_scope(&deployment.id);
@@ -217,7 +250,8 @@ fn queue_notices(
             html: &html,
             account_id,
             intent_id: None,
-        }) };
+        })
+    };
     let all: Vec<&Map<String, Value>> = changed.rows.iter().collect();
     match &declared.to {
         Recipient::Owner => match deployment.contact_email.as_deref() {
@@ -251,14 +285,14 @@ fn queue_notices(
 }
 
 fn verified_email(state: &AppState, deployment_id: &str, account: &str) -> anyhow::Result<Option<String>> {
-    let path = crate::layout::identity(&state.data_root, &deployment_id);
+    let path = crate::layout::identity(&state.data_root, deployment_id);
     if !path.try_exists()? {
         return Ok(None);
     }
     Ok(crate::app_db::read_current_identity(&path, |db| {
-        db.prepare_cached(
-            "SELECT email FROM app_users WHERE id = ?1 AND state = 'active' AND verified_at IS NOT NULL",
-        )?.query_row([account], |row| row.get(0)).optional()
+        db.prepare_cached("SELECT email FROM app_users WHERE id = ?1 AND state = 'active' AND verified_at IS NOT NULL")?
+            .query_row([account], |row| row.get(0))
+            .optional()
     })?)
 }
 #[cfg(test)]
@@ -281,25 +315,34 @@ mod tests {
         drop(connection);
         let today = crate::usage::day(crate::now_ms());
         for (recipient, result) in [
-            ("first", "queued"), ("first", "queued"), ("first", "delivered"), ("first", "queued"),
-            ("second", "delivered"), ("third", "refused:unverified-email"), ("third", "refused:unverified-email"),
-            ("fourth", "failed"), ("fourth", "accepted"),
+            ("first", "queued"),
+            ("first", "queued"),
+            ("first", "delivered"),
+            ("first", "queued"),
+            ("second", "delivered"),
+            ("third", "refused:unverified-email"),
+            ("third", "refused:unverified-email"),
+            ("fourth", "failed"),
+            ("fourth", "accepted"),
         ] {
             record_delivery_result(&root, "deployment:booking", "test", recipient, result).unwrap();
         }
         crate::usage::flush();
         let end = crate::usage::day(crate::now_ms());
         let usage = crate::usage::read_usage(&crate::layout::usage(&root, app), &today, &end).unwrap();
-        assert_eq!(usage["totals"], json!([
-            {"kind":"notify","name":"bookings.create: queued","count":3},
-            {"kind":"notify","name":"bookings.create: unverified-email","count":1}
-        ]));
+        assert_eq!(
+            usage["totals"],
+            json!([
+                {"kind":"notify","name":"bookings.create: queued","count":3},
+                {"kind":"notify","name":"bookings.create: unverified-email","count":1}
+            ])
+        );
         let state = AppState::for_test(&root);
         prepare_transfer(&state, app).unwrap();
         let connection = Connection::open(crate::layout::database(&root, app)).unwrap();
-        let saved: String = connection.query_row(
-            "SELECT payload_json FROM __konae_notify_intents WHERE id='test'", [], |row| row.get(0),
-        ).unwrap();
+        let saved: String = connection
+            .query_row("SELECT payload_json FROM __konae_notify_intents WHERE id='test'", [], |row| row.get(0))
+            .unwrap();
         let saved: Value = serde_json::from_str(&saved).unwrap();
         assert_eq!(saved["results"]["first"], "delivered");
         assert_eq!(saved["results"]["fourth"], "failed");
@@ -316,7 +359,8 @@ mod tests {
             "slug": "notice-app", "url": "http://notice-app.localhost", "createdAt": 1,
             "manifest": {}, "hostname": "notice-app.localhost", "actions": "{}",
             "artifactVersion": "v1", "signupPolicy": {"mode": "open", "allowlist": []},
-            "signInMethods": ["password"] })).unwrap();
+            "signInMethods": ["password"] }))
+        .unwrap();
         state.deployments.write().await.insert(deployment.hostname.clone(), deployment.clone());
         let database = crate::layout::data(&root, &deployment.id).join("database.sqlite");
         std::fs::create_dir_all(database.parent().unwrap()).unwrap();
@@ -362,7 +406,8 @@ mod tests {
             connection.execute_batch(case["schema"].as_str().unwrap()).unwrap();
             let outcome = program.actions.iter().try_for_each(|(name, action)| {
                 connection.prepare(&action.statement).expect("the statement prepares on its own");
-                check_columns(&connection, name, action) });
+                check_columns(&connection, name, action)
+            });
             crate::refusal::assert_case(&case, outcome);
         }
     }
@@ -370,8 +415,14 @@ mod tests {
     #[test]
     fn the_kernel_appends_its_returning_clause_after_cutting_a_trailing_semicolon() {
         let columns = vec!["title".to_owned(), "assignee_id".to_owned()];
-        assert_eq!(with_returning("UPDATE t SET a = 1 ; -- done", &columns), "UPDATE t SET a = 1\nRETURNING [title], [assignee_id]");
-        assert_eq!(with_returning("UPDATE t SET a = ';' -- x", &columns), "UPDATE t SET a = ';' -- x\nRETURNING [title], [assignee_id]");
+        assert_eq!(
+            with_returning("UPDATE t SET a = 1 ; -- done", &columns),
+            "UPDATE t SET a = 1\nRETURNING [title], [assignee_id]"
+        );
+        assert_eq!(
+            with_returning("UPDATE t SET a = ';' -- x", &columns),
+            "UPDATE t SET a = ';' -- x\nRETURNING [title], [assignee_id]"
+        );
     }
 
     #[test]
@@ -400,15 +451,31 @@ mod tests {
         let program = reminders();
         let declared = declaration("tasks.remind", &program.actions["tasks.remind"]).unwrap().unwrap();
         assert_eq!(declared.returning(), vec!["title", "due_day", "assignee_id"]);
-        let rows = vec![row("Water\nplants", json!("ana")), row("File taxes", json!("ben")), row("Call mum", json!("ana")), row("Nobody", Value::Null), row("Number", json!(7))];
+        let rows = vec![
+            row("Water\nplants", json!("ana")),
+            row("File taxes", json!("ben")),
+            row("Call mum", json!("ana")),
+            row("Nobody", Value::Null),
+            row("Number", json!(7)),
+        ];
         let named = recipients("assignee_id", &rows);
         assert_eq!(named.keys().copied().collect::<Vec<_>>(), vec!["ana", "ben"]);
         let input = json!({});
         let ana = &named["ana"];
-        let values = Fill { input: &input, actor: None, now: 1_793_948_400_000, columns: &declared.changes, rows: ana, count: ana.len() as u64 };
+        let values = Fill {
+            input: &input,
+            actor: None,
+            now: 1_793_948_400_000,
+            columns: &declared.changes,
+            rows: ana,
+            count: ana.len() as u64,
+        };
         let (subject, text, _) = render(&declared, "Chores", &values);
         assert_eq!(subject, "2 due");
-        assert!(text.starts_with("At 2026-11-06 07:00 UTC:\n- Water plants · 2026-11-08\n- Call mum · 2026-11-08\n\n-- \n"), "{text}");
+        assert!(
+            text.starts_with("At 2026-11-06 07:00 UTC:\n- Water plants · 2026-11-08\n- Call mum · 2026-11-08\n\n-- \n"),
+            "{text}"
+        );
         assert!(!text.contains("File taxes"));
         assert!(text.contains("because a change in the app names your account."));
     }
@@ -420,7 +487,8 @@ mod tests {
         let rows: Vec<Map<String, Value>> = (0..60).map(|index| row(&format!("t{index}"), json!("ana"))).collect();
         let listed: Vec<&Map<String, Value>> = rows.iter().collect();
         let input = json!({});
-        let values = Fill { input: &input, actor: None, now: 0, columns: &declared.changes, rows: &listed, count: 1200 };
+        let values =
+            Fill { input: &input, actor: None, now: 0, columns: &declared.changes, rows: &listed, count: 1200 };
         let (_, text, _) = render(&declared, "Chores", &values);
         assert!(text.contains("- t49 · 2026-11-08\n- and 1150 more\n"), "{text}");
         assert!(!text.contains("t50 "));
@@ -449,9 +517,14 @@ mod tests {
         assert!(!subject.contains(['\r', '\n']));
         assert!(subject.starts_with("Booked Oak Bcc: x@example.test <b>"));
         assert_eq!(subject.chars().count(), MAX_RENDERED_SUBJECT_CHARS);
-        assert!(text.starts_with("Room Oak Bcc: x@example.test <b> for 2 h.\nBooked by user-1. Braces } stay.\n\n-- \n"));
+        assert!(
+            text.starts_with("Room Oak Bcc: x@example.test <b> for 2 h.\nBooked by user-1. Braces } stay.\n\n-- \n")
+        );
         assert!(text.contains("Room board sent this notice through Konae after something you did in the app."));
-        assert!(html.contains("Room Oak Bcc: x@example.test &lt;b&gt; for 2 h.<br>Booked by user-1.") && !html.contains("<b>"));
+        assert!(
+            html.contains("Room Oak Bcc: x@example.test &lt;b&gt; for 2 h.<br>Booked by user-1.")
+                && !html.contains("<b>")
+        );
         let (subject, text, _) = render(&declared, "Rooms", &plain(&json!({"room": "Oak", "title": null}), None));
         assert_eq!(subject, "Booked Oak");
         assert!(text.starts_with("Room Oak for  h.\nBooked by . Braces } stay."));
@@ -478,9 +551,12 @@ mod recipient_reads {
     fn seed(path: &std::path::Path) -> Connection {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let db = Connection::open(path).unwrap();
-        db.execute_batch("CREATE TABLE app_users(id TEXT PRIMARY KEY, email TEXT, state TEXT, verified_at INTEGER);
+        db.execute_batch(
+            "CREATE TABLE app_users(id TEXT PRIMARY KEY, email TEXT, state TEXT, verified_at INTEGER);
             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<49)
-            INSERT INTO app_users SELECT 'id'||i, i||'@example.test', 'active', 1 FROM n;").unwrap();
+            INSERT INTO app_users SELECT 'id'||i, i||'@example.test', 'active', 1 FROM n;",
+        )
+        .unwrap();
         db
     }
 
@@ -521,7 +597,9 @@ mod recipient_reads {
                 for id in &ids {
                     std::hint::black_box(verified_email(&app.state, "notes", id).unwrap().unwrap());
                 }
-                if run >= 10 { samples.push(start.elapsed().as_nanos()); }
+                if run >= 10 {
+                    samples.push(start.elapsed().as_nanos());
+                }
             }
             samples.sort_unstable();
             eprintln!("notices recipients={count} n=100 p50={} p95={} ns", samples[49], samples[94]);

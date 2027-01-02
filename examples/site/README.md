@@ -32,6 +32,12 @@ The home opens with the Refugio landscape. A working list lets visitors add a na
 
 `bun run docs:site` writes `pages/docs/`, `public/docs/content/`, `public/docs/vendor/`, `public/llms.txt` and `seed.sql` from `docs/` and `docs/site.json`. Git ignores all of them.
 
+## Update the discovery files
+
+Add each skill under `public/discovery/agent-skills/<name>/SKILL.md`. Its YAML header must include a `name` that matches the directory and a `description`. Run `bun run docs:site` to update the SHA-256 digest of each file in `public/discovery/agent-skills/index.json`. Commit the index with the skill.
+
+The generator links the guides, OpenAPI file, catalogs and skill index from `public/llms.txt`. For another domain, update `siteOrigin` in `scripts/docs-site.ts` and the URLs in `public/openapi.json` and `public/discovery/`. Check the links and skill index with `bun test --timeout 30000 scripts/docs-site.test.ts scripts/site-discovery.test.ts`.
+
 ## Add or change a docs page
 
 Edit the markdown under `docs/`. Add a page to the navigation in `docs/site.json`. The generator already includes every file under `docs/adr/`, so link a new decision from `docs/adr/README.md`. Write links to other pages as relative `.md` paths, such as `./capsule.md#layout`, so they work in the repository and on the site. Write a diagram as a `mermaid` code block and say the same in the paragraph under it, because an agent reads the markdown and search skips the block. `bun run docs:site` copies `@mermaid-js/tiny` into `public/docs/vendor/`, about 2.9 MB that only a page with a diagram loads. A page that only keeps an old address alive goes under `unlisted` in `docs/site.json`.
@@ -61,7 +67,15 @@ bun run konae -- publish --dir /tmp/konae-site
 bun run docs:site --seed /tmp/konae-site
 ```
 
-To answer on its own domain, run `bun run konae -- domain --set konae.es --dir /tmp/konae-site`, add the TXT record it names, and run it again. An installation without a domain for the site gives it the path name `konae-home` instead, with `acceptSharedOrigin: true`, so it answers `<domain>/`. Turn on `seo` with `module_set` and set its image to `card.png`.
+To answer on its own domain, run `bun run konae -- domain --set konae.es --dir /tmp/konae-site`, add the TXT record it names, and run it again. An installation without a domain for the site gives it the path name `konae-home` instead, with `acceptSharedOrigin: true`, so it answers `<domain>/`.
+
+To list the public site in search and serve its discovery files under `/.well-known/`, run this once after publishing.
+
+```sh
+bun run docs:site --enable-seo /tmp/konae-site
+```
+
+The command reads the SEO settings first. If SEO is off, it requires publish access, keeps the configured image or selects `card.png`, then reads the settings again to confirm the change. Run `bun test tests/kernel-seo.integration.test.ts` to check the published routes on a local Kernel.
 
 ## Limits
 

@@ -4,23 +4,22 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ring::{
-    rand::{SecureRandom, SystemRandom},
-};
 #[cfg(test)]
 use ring::pbkdf2;
+use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use uuid::Uuid;
 
 mod password;
 
-pub use password::{NO_PASSWORD, NewAccount, NewPassword, is_stored_password_hash, validate_password};
 pub(super) use password::check_password;
-use password::{StoredLogin, VerifiedPassword, unusable_password_hash};
 #[cfg(test)]
-use password::{DUMMY_PASSWORD_HASH, PASSWORD_HASH_BYTES,
-    PASSWORD_SALT_BYTES, hash_password, parse_password_hash, verify_password};
+use password::{
+    DUMMY_PASSWORD_HASH, PASSWORD_HASH_BYTES, PASSWORD_SALT_BYTES, hash_password, parse_password_hash, verify_password,
+};
+pub use password::{NO_PASSWORD, NewAccount, NewPassword, is_stored_password_hash, validate_password};
+use password::{StoredLogin, VerifiedPassword, unusable_password_hash};
 
 /// How long a session lasts without use.
 pub(super) const SESSION_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
@@ -50,9 +49,7 @@ impl Verification {
         match std::env::var("KONAE_ACCOUNT_VERIFICATION").as_deref() {
             Err(_) | Ok("") | Ok("local") => Ok(Self::Local),
             Ok("required") => Ok(Self::Required),
-            Ok(other) => Err(format!(
-                "KONAE_ACCOUNT_VERIFICATION={other} is not valid. Use required or local."
-            )),
+            Ok(other) => Err(format!("KONAE_ACCOUNT_VERIFICATION={other} is not valid. Use required or local.")),
         }
     }
 
@@ -99,7 +96,8 @@ pub fn is_suspended(db: &Connection, user: &str) -> anyhow::Result<bool> {
 }
 
 pub fn restore_suspension(db: &Connection, user: &str) -> anyhow::Result<usize> {
-    let mut changed = db.execute("UPDATE app_users SET state='suspended' WHERE id=?1 AND state<>'suspended'", [user])?;
+    let mut changed =
+        db.execute("UPDATE app_users SET state='suspended' WHERE id=?1 AND state<>'suspended'", [user])?;
     changed += delete_user_sessions(db, user)?;
     if crate::table_exists(db, "account_challenges")? {
         changed += delete_pending_challenges(db, user)?;
@@ -161,6 +159,7 @@ pub struct AuthSession {
 #[derive(Debug)]
 pub enum AuthError {
     InvalidEmail,
+    InvalidCursor,
     WeakPassword,
     InvalidCredentials,
     EmailTaken,
@@ -183,23 +182,21 @@ impl fmt::Display for AuthError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidEmail => write!(f, "Enter a valid email address."),
+            Self::InvalidCursor => write!(f, "Invalid cursor. Pass back the nextCursor of an earlier page."),
             Self::WeakPassword => write!(f, "Password must contain 8 to 1024 bytes."),
             Self::InvalidCredentials => write!(f, "Email or password is incorrect."),
             Self::EmailTaken => write!(f, "An account with that email already exists."),
-            Self::AccountPending => write!(
-                f,
-                "Confirm your email before signing in. Use the link we sent, or ask for a new one."
-            ),
+            Self::AccountPending => {
+                write!(f, "Confirm your email before signing in. Use the link we sent, or ask for a new one.")
+            }
             Self::AccountSuspended => write!(f, "This account is suspended."),
-            Self::AccountExists => write!(
-                f,
-                "This email already has an account on this app. Sign in with its password instead."
-            ),
+            Self::AccountExists => {
+                write!(f, "This email already has an account on this app. Sign in with its password instead.")
+            }
             Self::InvalidChallenge => write!(f, "This link is invalid, expired or already used."),
-            Self::MailUnavailable => write!(
-                f,
-                "Email is not configured on this installation, so it cannot send account links."
-            ),
+            Self::MailUnavailable => {
+                write!(f, "Email is not configured on this installation, so it cannot send account links.")
+            }
             Self::MailLimit(message) | Self::MailBlocked(message) => write!(f, "{message}"),
             Self::SignupClosed => {
                 write!(f, "This app is not accepting new accounts for this email address.")
@@ -233,11 +230,10 @@ impl From<rusqlite::Error> for AuthError {
 }
 
 pub(super) fn account_state(db: &Connection, email: &str) -> rusqlite::Result<Option<(String, String)>> {
-    db.query_row(
-        "SELECT id, state FROM app_users WHERE email = ?1 COLLATE NOCASE",
-        [email],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    ).optional()
+    db.query_row("SELECT id, state FROM app_users WHERE email = ?1 COLLATE NOCASE", [email], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })
+    .optional()
 }
 
 pub(super) fn insert_pending_account(db: &Connection, email: &str) -> rusqlite::Result<String> {
@@ -254,11 +250,7 @@ impl AuthService {
         Self::install(path, "", Verification::Local, false)
     }
 
-    pub fn open_in(
-        path: impl AsRef<Path>,
-        scope: &str,
-        verification: Verification,
-    ) -> Result<Self, AuthError> {
+    pub fn open_in(path: impl AsRef<Path>, scope: &str, verification: Verification) -> Result<Self, AuthError> {
         Self::install(path, scope, verification, true)
     }
 
@@ -268,15 +260,10 @@ impl AuthService {
         verification: Verification,
         apply_mode: bool,
     ) -> Result<Self, AuthError> {
-        let service = Self {
-            path: path.as_ref().to_path_buf(),
-            scope: scope.to_owned(),
-            verification,
-        };
+        let service = Self { path: path.as_ref().to_path_buf(), scope: scope.to_owned(), verification };
         let mut connection = service.connection()?;
-        connection
-            .execute_batch(
-                "PRAGMA journal_mode = WAL;
+        connection.execute_batch(
+            "PRAGMA journal_mode = WAL;
              CREATE TABLE IF NOT EXISTS app_users (
                id TEXT PRIMARY KEY,
                email TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -294,8 +281,14 @@ impl AuthService {
                entered_by TEXT NOT NULL,
                expires_at INTEGER NOT NULL
              );",
-            )?;
-        migrate(&mut connection, apply_mode.then_some(verification), scope.starts_with("deployment:") || (!apply_mode && service.path.file_name().is_none_or(|name| name != crate::installation::database::FILE)))?;
+        )?;
+        migrate(
+            &mut connection,
+            apply_mode.then_some(verification),
+            scope.starts_with("deployment:")
+                || (!apply_mode
+                    && service.path.file_name().is_none_or(|name| name != crate::installation::database::FILE)),
+        )?;
         Ok(service)
     }
 
@@ -323,19 +316,14 @@ impl AuthService {
         if self.verification == Verification::Required {
             return Err(AuthError::VerificationRequired);
         }
-        let user = AuthUser {
-            user_id: Uuid::new_v4().to_string(),
-            name: account.email.clone(),
-            entered_by: None,
-        };
+        let user = AuthUser { user_id: Uuid::new_v4().to_string(), name: account.email.clone(), entered_by: None };
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
-        let inserted = transaction
-            .execute(
-                "INSERT OR IGNORE INTO app_users (id, email, password_hash, created_at, state)
+        let inserted = transaction.execute(
+            "INSERT OR IGNORE INTO app_users (id, email, password_hash, created_at, state)
              VALUES (?1, ?2, ?3, ?4, 'active')",
-                params![user.user_id, account.email, account.password_hash, now_seconds()],
-            )?;
+            params![user.user_id, account.email, account.password_hash, now_seconds()],
+        )?;
         if inserted == 0 {
             admit(&transaction, None)?;
             return Err(AuthError::EmailTaken);
@@ -363,22 +351,25 @@ impl AuthService {
         let email = normalize_email(email).map_err(|_| AuthError::InvalidCredentials)?;
         validate_password(password).map_err(|_| AuthError::InvalidCredentials)?;
         let connection = self.connection()?;
-        let record = connection.query_row(
-            "SELECT id, password_hash FROM app_users WHERE email = ?1 COLLATE NOCASE",
-            [&email],
-            |row| Ok(StoredLogin { user_id: row.get(0)?, password_hash: row.get(1)? }),
-        ).optional()?;
+        let record = connection
+            .query_row("SELECT id, password_hash FROM app_users WHERE email = ?1 COLLATE NOCASE", [&email], |row| {
+                Ok(StoredLogin { user_id: row.get(0)?, password_hash: row.get(1)? })
+            })
+            .optional()?;
         Ok(record)
     }
 
     pub(super) fn start_password_session(&self, verified: VerifiedPassword) -> Result<AuthSession, AuthError> {
         let StoredLogin { user_id, password_hash } = verified.0;
         self.transaction(|tx| {
-            let (name, state) = tx.query_row(
-                "SELECT email, state FROM app_users WHERE id=?1 AND email IS NOT NULL AND password_hash=?2",
-                params![user_id, password_hash],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            ).optional()?.ok_or(AuthError::InvalidCredentials)?;
+            let (name, state) = tx
+                .query_row(
+                    "SELECT email, state FROM app_users WHERE id=?1 AND email IS NOT NULL AND password_hash=?2",
+                    params![user_id, password_hash],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()?
+                .ok_or(AuthError::InvalidCredentials)?;
             require_active(&state)?;
             issue_session(tx, AuthUser { user_id, name, entered_by: None })
         })
@@ -386,24 +377,30 @@ impl AuthService {
 
     pub(super) fn redeem_entry(&self, token: &str) -> Result<AuthSession, AuthError> {
         self.transaction(|tx| {
-            let Some((user_id, entered_by, expires_at)) = tx.query_row(
-                "DELETE FROM entry_links WHERE token_hash=?1 RETURNING user_id, entered_by, expires_at",
-                [hash_token(token)],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)),
-            ).optional()? else {
+            let Some((user_id, entered_by, expires_at)) = tx
+                .query_row(
+                    "DELETE FROM entry_links WHERE token_hash=?1 RETURNING user_id, entered_by, expires_at",
+                    [hash_token(token)],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)),
+                )
+                .optional()?
+            else {
                 return Ok(Err(AuthError::InvalidChallenge));
             };
             if expires_at <= now_seconds() {
                 return Ok(Err(AuthError::InvalidChallenge));
             }
-            let Some((name, state)) = tx.query_row(
-                "SELECT email, state FROM app_users WHERE id=?1 AND email IS NOT NULL",
-                [&user_id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            ).optional()? else {
+            let Some((name, state)) = tx
+                .query_row("SELECT email, state FROM app_users WHERE id=?1 AND email IS NOT NULL", [&user_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .optional()?
+            else {
                 return Ok(Err(AuthError::InvalidChallenge));
             };
-            if let Err(refusal) = require_active(&state) { return Ok(Err(refusal)); }
+            if let Err(refusal) = require_active(&state) {
+                return Ok(Err(refusal));
+            }
             issue_session(tx, AuthUser { user_id, name, entered_by: Some(entered_by) }).map(Ok)
         })?
     }
@@ -426,7 +423,10 @@ impl AuthService {
                         row.get::<_, String>(1)?,
                         row.get::<_, i64>(2)?,
                         row.get::<_, Option<String>>(3)?,
-)) }).optional()?;
+                    ))
+                },
+            )
+            .optional()?;
         let Some((user_id, email, expires_at, entered_by)) = record else {
             return Ok(None);
         };
@@ -434,11 +434,7 @@ impl AuthService {
             connection.execute("DELETE FROM app_sessions WHERE token_hash = ?1", [&token_hash])?;
             return Ok(None);
         }
-        Ok(Some(AuthUser {
-            user_id,
-            name: email,
-            entered_by,
-        }))
+        Ok(Some(AuthUser { user_id, name: email, entered_by }))
     }
 
     pub fn logout(&self, token: Option<&str>) -> Result<(), AuthError> {
@@ -528,28 +524,45 @@ impl AuthService {
         use anyhow::ensure;
         ensure!(self.scope.starts_with("deployment:"), "Choose an app account.");
         self.change(|db| {
-            let (state, verified, approved, unset): (String, bool, bool, bool) = db.query_row(
-                "SELECT state, verified_at IS NOT NULL, owner_verified_at IS NOT NULL, password_hash = ?3
+            let (state, verified, approved, unset): (String, bool, bool, bool) = db
+                .query_row(
+                    "SELECT state, verified_at IS NOT NULL, owner_verified_at IS NOT NULL, password_hash = ?3
                  FROM app_users WHERE id = ?1 AND email = ?2",
-                params![user_id, email, NO_PASSWORD],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            ).optional()?.ok_or_else(|| anyhow::anyhow!("Check the account ID and email in this app."))?;
+                    params![user_id, email, NO_PASSWORD],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?
+                .ok_or_else(|| anyhow::anyhow!("Check the account ID and email in this app."))?;
             ensure!(state != "suspended", AuthError::AccountSuspended);
             ensure!(!verified, "This email is already verified.");
+            if state == "pending" || (replace_link && unset) {
+                ensure!(
+                    !db.prepare("SELECT 1 FROM passkeys WHERE user_id=?1")?.exists([user_id])?,
+                    "This account had a passkey. Send email verification instead."
+                );
+            }
             if replace_link {
-                ensure!(approved && unset && state == "active", "Only an approved account without a password needs a setup link.");
+                ensure!(
+                    approved && unset && state == "active",
+                    "Only an approved account without a password needs a setup link."
+                );
             } else {
                 ensure!(!approved, "The owner already verified this account.");
                 let pending = state == "pending";
                 if pending {
                     let invited: bool = db.query_row(
                         "SELECT EXISTS(SELECT 1 FROM app_invitations WHERE email=?1 AND state='pending')",
-                        [email], |row| row.get(0),
+                        [email],
+                        |row| row.get(0),
                     )?;
-                    ensure!(policy.allows(email) || (invited && policy.allows_invitation(email)), AuthError::SignupClosed);
+                    ensure!(
+                        policy.allows(email) || (invited && policy.allows_invitation(email)),
+                        AuthError::SignupClosed
+                    );
                     db.execute(
                         "UPDATE app_invitations SET state='revoked', revoked_at=?2, token_hash=NULL
-                         WHERE email=?1 AND state='pending'", params![email, now_seconds()],
+                         WHERE email=?1 AND state='pending'",
+                        params![email, now_seconds()],
                     )?;
                     delete_user_sessions(db, user_id)?;
                 }
@@ -563,8 +576,14 @@ impl AuthService {
                     return Ok(None);
                 }
             }
-            Ok(Some(Self::issue_in(db, user_id, email, Purpose::Verification,
-                &format!("setup:{}", self.scope), RECOVERY_TTL_SECONDS)?))
+            Ok(Some(Self::issue_in(
+                db,
+                user_id,
+                email,
+                Purpose::Verification,
+                &format!("setup:{}", self.scope),
+                RECOVERY_TTL_SECONDS,
+            )?))
         })
     }
 
@@ -572,14 +591,18 @@ impl AuthService {
         let hash = hash_token(token);
         let now = now_seconds();
         self.transaction(|tx| {
-            let (id, email): (String, String) = tx.query_row(
-                "SELECT u.id, u.email FROM account_challenges c JOIN app_users u ON u.id=c.user_id
+            let (id, email): (String, String) = tx
+                .query_row(
+                    "SELECT u.id, u.email FROM account_challenges c JOIN app_users u ON u.id=c.user_id
                  WHERE c.token_hash=?1 AND c.scope=?2 AND c.purpose='verification'
                    AND c.consumed_at IS NULL AND c.expires_at>?3 AND u.email=c.email
-                   AND u.state='active' AND u.owner_verified_at IS NOT NULL AND u.password_hash=?4",
-                params![hash, format!("setup:{}", self.scope), now, NO_PASSWORD],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            ).optional()?.ok_or(AuthError::InvalidChallenge)?;
+                   AND u.state='active' AND u.owner_verified_at IS NOT NULL AND u.password_hash=?4
+                   AND NOT EXISTS(SELECT 1 FROM passkeys k WHERE k.user_id=u.id)",
+                    params![hash, format!("setup:{}", self.scope), now, NO_PASSWORD],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?
+                .ok_or(AuthError::InvalidChallenge)?;
             consume_challenge(tx, &hash, now)?;
             tx.execute("UPDATE app_users SET password_hash=?2 WHERE id=?1", params![id, password.hash])?;
             issue_session_after_challenge(tx, id, email)
@@ -595,15 +618,19 @@ impl AuthService {
     ) -> Result<IssuedChallenge, AuthError> {
         let mut connection = self.connection_with(outbox)?;
         let tx = immediate(&mut connection)?;
-        let state: Option<String> = tx.query_row(
-            "SELECT state FROM app_users WHERE id = ?1 AND email = ?2 AND verified_at IS NULL",
-            params![user_id, email], |row| row.get(0),
-        ).optional()?;
+        let state: Option<String> = tx
+            .query_row(
+                "SELECT state FROM app_users WHERE id = ?1 AND email = ?2 AND verified_at IS NULL",
+                params![user_id, email],
+                |row| row.get(0),
+            )
+            .optional()?;
         let purpose = match state.as_deref() {
             Some("pending") => {
                 let invited: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM app_invitations WHERE email = ?1 AND state = 'pending')",
-                    [email], |row| row.get(0),
+                    [email],
+                    |row| row.get(0),
                 )?;
                 if invited {
                     return Err(AuthError::AdmissionRefused("Resend the pending invitation to verify this address."));
@@ -677,13 +704,12 @@ impl AuthService {
             consume_challenge(transaction, &token_hash, now)?;
             on_consumed(transaction, &user_id, &token_hash)?;
             retire_unverified_keys(transaction, &user_id)?;
-            transaction
-                .execute(
-                    "UPDATE app_users SET password_hash = ?1, state = 'active',
+            transaction.execute(
+                "UPDATE app_users SET password_hash = ?1, state = 'active',
                        verified_at = COALESCE(verified_at, ?2)
                      WHERE id = ?3",
-                    params![password.hash, now, user_id],
-                )?;
+                params![password.hash, now, user_id],
+            )?;
             issue_session_after_challenge(transaction, user_id, email)
         })
     }
@@ -695,11 +721,9 @@ impl AuthService {
 
     pub fn is_active_in(connection: &Connection, user_id: &str) -> Result<bool, AuthError> {
         connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM app_users WHERE id = ?1 AND state = 'active')",
-                [user_id],
-                |row| row.get(0),
-            )
+            .query_row("SELECT EXISTS(SELECT 1 FROM app_users WHERE id = ?1 AND state = 'active')", [user_id], |row| {
+                row.get(0)
+            })
             .map_err(AuthError::Storage)
     }
 
@@ -707,15 +731,17 @@ impl AuthService {
         self.suspend_with(email, |_, _| Ok(()))
     }
 
-    pub fn suspend_with(&self, email: &str, record: impl FnOnce(&rusqlite::Transaction<'_>, &str) -> rusqlite::Result<()>) -> Result<String, AuthError> {
+    pub fn suspend_with(
+        &self,
+        email: &str,
+        record: impl FnOnce(&rusqlite::Transaction<'_>, &str) -> rusqlite::Result<()>,
+    ) -> Result<String, AuthError> {
         let email = normalize_email(email)?;
         self.transaction(|transaction| {
             let user_id: String = transaction
-                .query_row(
-                    "SELECT id FROM app_users WHERE email = ?1 COLLATE NOCASE",
-                    [&email],
-                    |row| row.get(0),
-).optional()?.ok_or(AuthError::InvalidCredentials)?;
+                .query_row("SELECT id FROM app_users WHERE email = ?1 COLLATE NOCASE", [&email], |row| row.get(0))
+                .optional()?
+                .ok_or(AuthError::InvalidCredentials)?;
             transaction.execute("UPDATE app_users SET state = 'suspended' WHERE id = ?1", [&user_id])?;
             delete_user_sessions(transaction, &user_id)?;
             delete_pending_challenges(transaction, &user_id)?;
@@ -733,14 +759,23 @@ impl AuthService {
                     [&email],
                     |row| row.get(0),
 ).optional()?.ok_or(AuthError::InvalidCredentials)?;
-            let approved = self.scope.starts_with("deployment:") && transaction.query_row(
+            let app = self.scope.starts_with("deployment:");
+            let approved = app && transaction.query_row(
                 "SELECT owner_verified_at IS NOT NULL FROM app_users WHERE id=?1", [&user_id], |r| r.get::<_, bool>(0),
+            )?;
+            let waiting_for_passkey = app && transaction.query_row(
+                "SELECT password_hash=?2
+                    AND EXISTS(SELECT 1 FROM passkey_audit WHERE user_id=?1 AND operation IN ('enroll','restart','reset'))
+                    AND NOT EXISTS(SELECT 1 FROM passkeys WHERE user_id=?1 AND revoked IS NULL)
+                 FROM app_users WHERE id=?1",
+                params![user_id, NO_PASSWORD], |r| r.get::<_, bool>(0),
             )?;
             transaction.execute(
                     "UPDATE app_users SET state = CASE
+                       WHEN ?5 THEN 'pending'
                        WHEN verified_at IS NOT NULL OR ?4 OR (?2 AND password_hash <> ?3) THEN 'active' ELSE 'pending' END
                      WHERE id = ?1",
-                    params![user_id, self.verification == Verification::Local, NO_PASSWORD, approved],
+                    params![user_id, self.verification == Verification::Local, NO_PASSWORD, approved, waiting_for_passkey],
                 )?;
             let state: String = transaction
                 .query_row("SELECT state FROM app_users WHERE id = ?1", [&user_id], |row| row.get(0))?;
@@ -777,14 +812,13 @@ impl AuthService {
                     consume_challenge(transaction, token_hash, now)?;
                     on_invitation(transaction, &user_id, token_hash)?;
                     retire_unverified_keys(transaction, &user_id)?;
-                    transaction
-                        .execute(
-                            "UPDATE app_users SET password_hash = CASE
+                    transaction.execute(
+                        "UPDATE app_users SET password_hash = CASE
                                WHEN verified_at IS NULL OR password_hash = ?1 THEN ?2 ELSE password_hash END,
                                state = 'active', verified_at = COALESCE(verified_at, ?3)
                              WHERE id = ?4",
-                            params![NO_PASSWORD, unusable_password_hash()?, now, user_id],
-                        )?;
+                        params![NO_PASSWORD, unusable_password_hash()?, now, user_id],
+                    )?;
                     let session = issue_session_after_challenge(transaction, user_id, invited)?;
                     IdentitySignIn { session, outcome: IdentityOutcome::Created }
                 }
@@ -794,7 +828,8 @@ impl AuthService {
                             "SELECT id, email, state, verified_at FROM app_users WHERE email = ?1 COLLATE NOCASE",
                             [&email],
                             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-).optional()?;
+                        )
+                        .optional()?;
                     match existing {
                         Some((user_id, account_email, state, verified_at)) => {
                             match state.as_str() {
@@ -804,15 +839,17 @@ impl AuthService {
                             }
                             if verified_at.is_none() {
                                 retire_unverified_keys(transaction, &user_id)?;
-                                transaction
-                                    .execute(
-                                        "UPDATE app_users SET password_hash = ?1, verified_at = ?2 WHERE id = ?3",
-                                        params![unusable_password_hash()?, now, user_id],
-                                    )?;
+                                transaction.execute(
+                                    "UPDATE app_users SET password_hash = ?1, verified_at = ?2 WHERE id = ?3",
+                                    params![unusable_password_hash()?, now, user_id],
+                                )?;
                                 delete_user_sessions(transaction, &user_id)?;
                                 delete_pending_challenges(transaction, &user_id)?;
                             }
-                            let session = issue_session(transaction, AuthUser { user_id, name: account_email, entered_by: None })?;
+                            let session = issue_session(
+                                transaction,
+                                AuthUser { user_id, name: account_email, entered_by: None },
+                            )?;
                             IdentitySignIn { session, outcome: IdentityOutcome::SignedIn }
                         }
                         None => {
@@ -820,13 +857,15 @@ impl AuthService {
                                 return Err(AuthError::SignupClosed);
                             }
                             let user_id = Uuid::new_v4().to_string();
-                            transaction
-                                .execute(
-                                    "INSERT INTO app_users (id, email, password_hash, created_at, state, verified_at)
+                            transaction.execute(
+                                "INSERT INTO app_users (id, email, password_hash, created_at, state, verified_at)
                                      VALUES (?1, ?2, ?3, ?4, 'active', ?4)",
-                                    params![user_id, email, unusable_password_hash()?, now],
-                                )?;
-                            let session = issue_session(transaction, AuthUser { user_id, name: email.clone(), entered_by: None })?;
+                                params![user_id, email, unusable_password_hash()?, now],
+                            )?;
+                            let session = issue_session(
+                                transaction,
+                                AuthUser { user_id, name: email.clone(), entered_by: None },
+                            )?;
                             IdentitySignIn { session, outcome: IdentityOutcome::Created }
                         }
                     }
@@ -889,20 +928,18 @@ impl AuthService {
         ttl: i64,
     ) -> Result<IssuedChallenge, AuthError> {
         let now = now_seconds();
-        transaction
-            .execute(
-                "DELETE FROM account_challenges
+        transaction.execute(
+            "DELETE FROM account_challenges
                  WHERE expires_at <= ?1 OR (user_id = ?2 AND purpose = ?3 AND consumed_at IS NULL)",
-                params![now, user_id, purpose.as_str()],
-            )?;
+            params![now, user_id, purpose.as_str()],
+        )?;
         let token = random_token()?;
         let expires_at = now + ttl;
-        transaction
-            .execute(
-                "INSERT INTO account_challenges (token_hash, user_id, email, purpose, scope, created_at, expires_at)
+        transaction.execute(
+            "INSERT INTO account_challenges (token_hash, user_id, email, purpose, scope, created_at, expires_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![hash_token(&token), user_id, email, purpose.as_str(), scope, now, expires_at],
-            )?;
+            params![hash_token(&token), user_id, email, purpose.as_str(), scope, now, expires_at],
+        )?;
         Ok(IssuedChallenge {
             user_id: user_id.to_owned(),
             token,
@@ -913,13 +950,24 @@ impl AuthService {
         })
     }
 
-    fn connection_with(&self, outbox: Option<&dyn ChallengeOutbox>) -> Result<crate::installation::database::ProtectedConnection, AuthError> {
+    fn connection_with(
+        &self,
+        outbox: Option<&dyn ChallengeOutbox>,
+    ) -> Result<crate::installation::database::ProtectedConnection, AuthError> {
         let mut connection = self.connection()?;
-        if let Some(outbox) = outbox.filter(|outbox| outbox.database() != self.path &&
-            !std::fs::canonicalize(outbox.database()).ok().zip(std::fs::canonicalize(&self.path).ok()).is_some_and(|(left, right)| left == right)) {
-            connection.attach_protected(outbox.database(), "outbox")
-                .map_err(|error| AuthError::Storage(rusqlite::Error::SqliteFailure(
-                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR), Some(format!("{error:#}")))))?;
+        if let Some(outbox) = outbox.filter(|outbox| {
+            outbox.database() != self.path
+                && std::fs::canonicalize(outbox.database())
+                    .ok()
+                    .zip(std::fs::canonicalize(&self.path).ok())
+                    .is_none_or(|(left, right)| left != right)
+        }) {
+            connection.attach_protected(outbox.database(), "outbox").map_err(|error| {
+                AuthError::Storage(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR),
+                    Some(format!("{error:#}")),
+                ))
+            })?;
         }
         Ok(connection)
     }
@@ -1009,7 +1057,7 @@ pub(super) fn accept_without_password(db: &Connection, user: &str, token_hash: &
     retire_unverified_keys(db, user)?;
     db.execute(
         "UPDATE app_users SET password_hash = ?1, state = 'active', verified_at = COALESCE(verified_at, ?2) WHERE id = ?3",
-        params![unusable_password_hash()?, now, user],
+        params![NO_PASSWORD, now, user],
     )?;
     delete_pending_challenges(db, user)?;
     delete_user_sessions(db, user)?;
@@ -1031,9 +1079,13 @@ fn retire_unverified_keys(db: &Connection, user: &str) -> rusqlite::Result<()> {
     if db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='passkeys')
          AND EXISTS(SELECT 1 FROM app_users WHERE id=?1 AND email IS NOT NULL AND verified_at IS NULL)",
-        [user], |r| r.get::<_,bool>(0),
+        [user],
+        |r| r.get::<_, bool>(0),
     )? {
-        db.execute("UPDATE passkeys SET revoked=?2 WHERE user_id=?1 AND revoked IS NULL", params![user,now_seconds()])?;
+        db.execute(
+            "UPDATE passkeys SET revoked=?2 WHERE user_id=?1 AND revoked IS NULL",
+            params![user, now_seconds()],
+        )?;
         super::passkeys::invalidate(db, user)?;
     }
     Ok(())
@@ -1046,10 +1098,10 @@ fn issue_session_after_challenge(db: &Connection, user_id: String, email: String
 }
 
 pub fn issue_verified_session(connection: &Connection, user_id: String) -> Result<AuthSession, AuthError> {
-    let name = connection.query_row(
-        "SELECT email FROM app_users WHERE id=?1 AND state='active'",
-        [&user_id], |row| row.get(0),
-    ).optional()?.ok_or(AuthError::InvalidCredentials)?;
+    let name = connection
+        .query_row("SELECT email FROM app_users WHERE id=?1 AND state='active'", [&user_id], |row| row.get(0))
+        .optional()?
+        .ok_or(AuthError::InvalidCredentials)?;
     issue_session(connection, AuthUser { user_id, name, entered_by: None })
 }
 
@@ -1057,29 +1109,27 @@ fn issue_session(connection: &Connection, user: AuthUser) -> Result<AuthSession,
     issue_session_at(connection, user, None)
 }
 
-pub(super) fn issue_session_at(connection: &Connection, user: AuthUser, origin: Option<&str>) -> Result<AuthSession, AuthError> {
+pub(super) fn issue_session_at(
+    connection: &Connection,
+    user: AuthUser,
+    origin: Option<&str>,
+) -> Result<AuthSession, AuthError> {
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let token = if origin.is_some() { format!("pk_{token}") } else { token };
     let scoped = origin.map(|address| super::passkeys::session_key(address, &token));
     let now = now_seconds();
     connection.execute("DELETE FROM app_sessions WHERE expires_at <= ?1", [now])?;
     let expires_at = now + SESSION_TTL_SECONDS;
-    connection
-        .execute(
-            "INSERT INTO app_sessions (token_hash, user_id, expires_at, entered_by) VALUES (?1, ?2, ?3, ?4)",
-            params![hash_token(scoped.as_ref().unwrap_or(&token)), user.user_id, expires_at, user.entered_by],
-        )?;
-    connection
-        .execute(
-            "DELETE FROM app_sessions WHERE user_id = ?1 AND rowid NOT IN
+    connection.execute(
+        "INSERT INTO app_sessions (token_hash, user_id, expires_at, entered_by) VALUES (?1, ?2, ?3, ?4)",
+        params![hash_token(scoped.as_ref().unwrap_or(&token)), user.user_id, expires_at, user.entered_by],
+    )?;
+    connection.execute(
+        "DELETE FROM app_sessions WHERE user_id = ?1 AND rowid NOT IN
                (SELECT rowid FROM app_sessions WHERE user_id = ?1 ORDER BY expires_at DESC, rowid DESC LIMIT ?2)",
-            params![user.user_id, MAX_SESSIONS_PER_ACCOUNT],
-        )?;
-    Ok(AuthSession {
-        token,
-        user,
-        expires_at,
-    })
+        params![user.user_id, MAX_SESSIONS_PER_ACCOUNT],
+    )?;
+    Ok(AuthSession { token, user, expires_at })
 }
 
 fn migrate(connection: &mut Connection, verification: Option<Verification>, app: bool) -> Result<(), AuthError> {
@@ -1102,23 +1152,31 @@ fn migrate(connection: &mut Connection, verification: Option<Verification>, app:
     if current {
         return Ok(());
     }
-    if app { connection.execute_batch("PRAGMA foreign_keys=OFF")?; }
+    if app {
+        connection.execute_batch("PRAGMA foreign_keys=OFF")?;
+    }
     let transaction = immediate(connection)?;
     crate::ensure_table_columns(&transaction, "app_sessions", &[("entered_by", "TEXT")])?;
-    crate::ensure_table_columns(&transaction, "app_users", &[
-        ("state", "TEXT NOT NULL DEFAULT 'active'
-                 CHECK (state IN ('pending', 'active', 'suspended'))"),
-        ("verified_at", "INTEGER"),
-        ("display_name", "TEXT"),
-    ])?;
+    crate::ensure_table_columns(
+        &transaction,
+        "app_users",
+        &[
+            (
+                "state",
+                "TEXT NOT NULL DEFAULT 'active'
+                 CHECK (state IN ('pending', 'active', 'suspended'))",
+            ),
+            ("verified_at", "INTEGER"),
+            ("display_name", "TEXT"),
+        ],
+    )?;
     if app {
         crate::ensure_table_columns(&transaction, "app_sessions", &[("confirmed_at", "INTEGER")])?;
         super::passkeys::migrate(&transaction)?;
         crate::ensure_table_columns(&transaction, "app_users", &[("owner_verified_at", "INTEGER")])?;
     }
-    transaction
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS account_challenges (
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS account_challenges (
                token_hash TEXT PRIMARY KEY,
                user_id TEXT REFERENCES app_users(id) ON DELETE CASCADE,
                email TEXT NOT NULL COLLATE NOCASE,
@@ -1130,12 +1188,13 @@ fn migrate(connection: &mut Connection, verification: Option<Verification>, app:
              CREATE INDEX IF NOT EXISTS account_challenges_user ON account_challenges(user_id, purpose);
              CREATE INDEX IF NOT EXISTS account_challenges_expiry ON account_challenges(expires_at);
              CREATE TABLE IF NOT EXISTS account_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
-        )?;
+    )?;
     let Some(verification) = verification else {
         return transaction.commit().map_err(AuthError::Storage);
     };
     let recorded: Option<String> = transaction
-.query_row("SELECT value FROM account_meta WHERE key = 'verification'", [], |row| row.get(0)).optional()?;
+        .query_row("SELECT value FROM account_meta WHERE key = 'verification'", [], |row| row.get(0))
+        .optional()?;
     if recorded.as_deref() != Some(verification.as_str()) {
         if verification == Verification::Required {
             transaction.execute(if app {
@@ -1143,15 +1202,16 @@ fn migrate(connection: &mut Connection, verification: Option<Verification>, app:
             } else {
                 "UPDATE app_users SET state='pending' WHERE state='active' AND verified_at IS NULL AND email IS NOT NULL"
             }, [])?;
-            transaction
-.execute("DELETE FROM app_sessions WHERE user_id IN (SELECT id FROM app_users WHERE state <> 'active')", [])?;
-        }
-        transaction
-            .execute(
-                "INSERT INTO account_meta (key, value) VALUES ('verification', ?1)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                [verification.as_str()],
+            transaction.execute(
+                "DELETE FROM app_sessions WHERE user_id IN (SELECT id FROM app_users WHERE state <> 'active')",
+                [],
             )?;
+        }
+        transaction.execute(
+            "INSERT INTO account_meta (key, value) VALUES ('verification', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [verification.as_str()],
+        )?;
     }
     transaction.commit().map_err(AuthError::Storage)
 }
@@ -1185,22 +1245,26 @@ pub(crate) fn runtime_session(
     if let Ok(Some(session)) = current_session(path, verification, token) {
         return Ok(session);
     }
-    Ok(AuthService::open_in(path, scope, verification)?.authenticate(Some(token))?
+    Ok(AuthService::open_in(path, scope, verification)?
+        .authenticate(Some(token))?
         .map(|user| LiveSession { user, renewal_due: false }))
 }
 
 pub(crate) fn active_user(path: &Path, user_id: &str) -> Result<Option<AuthUser>, AuthError> {
     let connection = crate::app_db::identity_reader(path)?;
-    let sql = if connection.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('app_users') WHERE name='display_name')", [], |row| row.get::<_, bool>(0))? {
+    let sql = if connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('app_users') WHERE name='display_name')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
         "SELECT id, coalesce(email,display_name) FROM app_users WHERE id = ?1 AND state = 'active'"
     } else {
         "SELECT id, email FROM app_users WHERE id = ?1 AND state = 'active'"
     };
-    connection.query_row(
-        sql,
-        [user_id],
-        |row| Ok(AuthUser { user_id: row.get(0)?, name: row.get(1)?, entered_by: None }),
-    ).optional().map_err(AuthError::Storage)
+    connection
+        .query_row(sql, [user_id], |row| Ok(AuthUser { user_id: row.get(0)?, name: row.get(1)?, entered_by: None }))
+        .optional()
+        .map_err(AuthError::Storage)
 }
 
 fn current_session(
@@ -1216,23 +1280,25 @@ fn current_session(
                LEFT JOIN app_users u ON u.id = s.user_id AND u.state = 'active'
               WHERE m.key = 'verification' AND m.value = ?2",
         )?;
-        query.query_row(params![hash_token(token), verification.as_str()], |row| {
-            let Some(user_id) = row.get::<_, Option<String>>(0)? else { return Ok(None); };
-            let expires_at = row.get::<_, i64>(3)?;
-            if expires_at <= now_seconds() {
-                return Ok(None);
-            }
-            let user = AuthUser { user_id, name: row.get(1)?, entered_by: row.get(2)? };
-            let renewal_due = renewal_due(expires_at, user.entered_by.as_deref());
-            Ok(Some(LiveSession { user, renewal_due }))
-        }).optional()
+        query
+            .query_row(params![hash_token(token), verification.as_str()], |row| {
+                let Some(user_id) = row.get::<_, Option<String>>(0)? else {
+                    return Ok(None);
+                };
+                let expires_at = row.get::<_, i64>(3)?;
+                if expires_at <= now_seconds() {
+                    return Ok(None);
+                }
+                let user = AuthUser { user_id, name: row.get(1)?, entered_by: row.get(2)? };
+                let renewal_due = renewal_due(expires_at, user.entered_by.as_deref());
+                Ok(Some(LiveSession { user, renewal_due }))
+            })
+            .optional()
     })
 }
 
 fn immediate(connection: &mut Connection) -> Result<rusqlite::Transaction<'_>, AuthError> {
-    connection
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(AuthError::Storage)
+    connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(AuthError::Storage)
 }
 
 fn random_token() -> Result<String, AuthError> {
@@ -1275,8 +1341,18 @@ mod tests {
     #[test]
     fn an_email_with_address_syntax_is_refused() {
         assert_eq!(normalize_email(" Ana.B+club@Example.COM ").unwrap(), "ana.b+club@example.com");
-        for email in ["x<victim@example.com>", "victim@example.com>", "(c)victim@example.com", "victim@example.com,b",
-            "\"a b\"@example.com", "a;b@example.com", "a:b@example.com", "a\\b@example.com", "[a]@example.com", "a\u{7}@example.com"] {
+        for email in [
+            "x<victim@example.com>",
+            "victim@example.com>",
+            "(c)victim@example.com",
+            "victim@example.com,b",
+            "\"a b\"@example.com",
+            "a;b@example.com",
+            "a:b@example.com",
+            "a\\b@example.com",
+            "[a]@example.com",
+            "a\u{7}@example.com",
+        ] {
             assert!(matches!(normalize_email(email), Err(AuthError::InvalidEmail)), "{email}");
         }
     }
@@ -1314,8 +1390,10 @@ mod tests {
         assert!(service.authenticate(Some(&first.token)).unwrap().is_none(), "the oldest session ended");
         assert!(service.authenticate(Some(&sessions[1])).unwrap().is_some());
         assert!(service.authenticate(Some(&other.token)).unwrap().is_some(), "another account keeps its session");
-        let count: i64 = Connection::open(&app.0).unwrap()
-            .query_row("SELECT COUNT(*) FROM app_sessions WHERE user_id = ?1", [&first.user.user_id], |row| row.get(0)).unwrap();
+        let count: i64 = Connection::open(&app.0)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM app_sessions WHERE user_id = ?1", [&first.user.user_id], |row| row.get(0))
+            .unwrap();
         assert_eq!(count, MAX_SESSIONS_PER_ACCOUNT);
     }
 
@@ -1353,11 +1431,16 @@ mod tests {
         let auth = app.scoped(&scope, Verification::Local);
         let session = auth.signup("used@example.test", PASSWORD).unwrap();
         let read = || runtime_session(&app.0, &scope, Verification::Local, &session.token).unwrap();
-        let age = |days: i64, entered_by: Option<&str>| auth.transaction(|db| {
-            db.execute("UPDATE app_sessions SET expires_at=?1, entered_by=?2",
-                params![now_seconds() + SESSION_TTL_SECONDS - days * 24 * 60 * 60, entered_by])?;
-            Ok(())
-        }).unwrap();
+        let age = |days: i64, entered_by: Option<&str>| {
+            auth.transaction(|db| {
+                db.execute(
+                    "UPDATE app_sessions SET expires_at=?1, entered_by=?2",
+                    params![now_seconds() + SESSION_TTL_SECONDS - days * 24 * 60 * 60, entered_by],
+                )?;
+                Ok(())
+            })
+            .unwrap()
+        };
         let renew = || auth.transaction(|db| Ok(renew_session(db, &session.token)?)).unwrap();
         assert!(!read().unwrap().renewal_due, "a new session needs no write");
         age(6, None);
@@ -1404,7 +1487,8 @@ mod tests {
         let session = auth.signup("person@example.test", "correct horse battery").unwrap();
         let connection = Connection::open(&app.0).unwrap();
         let stored: String = connection
-.query_row("SELECT password_hash FROM app_users WHERE id = ?1", [&session.user.user_id], |row| row.get(0)).unwrap();
+            .query_row("SELECT password_hash FROM app_users WHERE id = ?1", [&session.user.user_id], |row| row.get(0))
+            .unwrap();
         assert!(stored.starts_with("pbkdf2-sha256$600000$"));
         assert!(!stored.contains("correct horse battery"));
         assert!(matches!(auth.signup("PERSON@example.test", "another correct password"), Err(AuthError::EmailTaken)));
@@ -1480,11 +1564,9 @@ mod tests {
     fn state_of(db: &TempDb, email: &str) -> (String, String, Option<i64>) {
         Connection::open(&db.0)
             .unwrap()
-            .query_row(
-                "SELECT id, state, verified_at FROM app_users WHERE email = ?1",
-                [email],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
+            .query_row("SELECT id, state, verified_at FROM app_users WHERE email = ?1", [email], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
             .unwrap()
     }
 
@@ -1498,22 +1580,28 @@ mod tests {
         let auth = app.required();
         assert!(matches!(
             auth.create_account(NewAccount::prepare("new@example.test", PASSWORD).unwrap()),
-            Err(AuthError::VerificationRequired)));
+            Err(AuthError::VerificationRequired)
+        ));
         let challenge = auth.request_signup("New@Example.test").unwrap().unwrap();
         assert_eq!(challenge.purpose, Purpose::Verification);
         assert_eq!(challenge.email, "new@example.test");
         assert_eq!(state_of(&app, "new@example.test").1, "pending");
         // No password was stored at signup, so none signs in.
         assert!(matches!(sign_in(&auth, "new@example.test", PASSWORD), Err(AuthError::InvalidCredentials)));
-        let session = auth.complete_challenge(Purpose::Verification, &challenge.token, password(PASSWORD), |_| true).unwrap();
+        let session =
+            auth.complete_challenge(Purpose::Verification, &challenge.token, password(PASSWORD), |_| true).unwrap();
         assert_eq!(auth.authenticate(Some(&session.token)).unwrap().unwrap().user_id, session.user.user_id);
         let (_, state, verified_at) = state_of(&app, "new@example.test");
         assert_eq!(state, "active");
         assert!(verified_at.is_some());
         assert!(sign_in(&auth, "new@example.test", PASSWORD).is_ok());
         // The database keeps only the token's hash.
-        let stored: i64 = Connection::open(&app.0).unwrap()
-.query_row("SELECT COUNT(*) FROM account_challenges WHERE token_hash = ?1", [&challenge.token], |row| row.get(0)).unwrap();
+        let stored: i64 = Connection::open(&app.0)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM account_challenges WHERE token_hash = ?1", [&challenge.token], |row| {
+                row.get(0)
+            })
+            .unwrap();
         assert_eq!(stored, 0);
     }
 
@@ -1525,9 +1613,13 @@ mod tests {
         let id = state_of(&app, "person@example.test").0;
         let second = auth.request_signup("person@example.test").unwrap().unwrap();
         assert_eq!(state_of(&app, "person@example.test").0, id, "a repeated signup keeps the account ID");
-        assert!(matches!(
-            auth.complete_challenge(Purpose::Verification, &first.token, password(PASSWORD), |_| true),
-            Err(AuthError::InvalidChallenge)), "a new link replaces the earlier one");
+        assert!(
+            matches!(
+                auth.complete_challenge(Purpose::Verification, &first.token, password(PASSWORD), |_| true),
+                Err(AuthError::InvalidChallenge)
+            ),
+            "a new link replaces the earlier one"
+        );
         auth.complete_challenge(Purpose::Verification, &second.token, password(PASSWORD), |_| true).unwrap();
         assert!(auth.request_signup("person@example.test").unwrap().is_none());
         auth.suspend("person@example.test").unwrap();
@@ -1544,7 +1636,9 @@ mod tests {
         let refused = |service: &AuthService, purpose: Purpose| {
             matches!(
                 service.complete_challenge(purpose, &challenge.token, password(PASSWORD), |_| true),
-                Err(AuthError::InvalidChallenge)) };
+                Err(AuthError::InvalidChallenge)
+            )
+        };
         assert!(refused(&app.scoped(&deployment_scope("app-two"), Verification::Required), Purpose::Verification));
         assert!(refused(&app.scoped("installation", Verification::Required), Purpose::Verification));
         assert!(refused(&AuthService::open(&app.0).unwrap(), Purpose::Verification));
@@ -1553,15 +1647,20 @@ mod tests {
         assert!(refused(&auth, Purpose::Invitation));
         assert!(matches!(
             auth.complete_challenge(Purpose::Verification, &challenge.token, password(PASSWORD), |_| false),
-            Err(AuthError::SignupClosed)));
+            Err(AuthError::SignupClosed)
+        ));
         auth.complete_challenge(Purpose::Verification, &challenge.token, password(PASSWORD), |_| true).unwrap();
         assert!(refused(&auth, Purpose::Verification), "a challenge is single use");
 
         let late = auth.request_recovery("person@example.test").unwrap().unwrap();
-        Connection::open(&app.0).unwrap().execute("UPDATE account_challenges SET expires_at = ?1", [now_seconds() - 1]).unwrap();
+        Connection::open(&app.0)
+            .unwrap()
+            .execute("UPDATE account_challenges SET expires_at = ?1", [now_seconds() - 1])
+            .unwrap();
         assert!(matches!(
             auth.complete_challenge(Purpose::Recovery, &late.token, password("a new password"), |_| true),
-            Err(AuthError::InvalidChallenge)));
+            Err(AuthError::InvalidChallenge)
+        ));
         assert!(sign_in(&auth, "person@example.test", PASSWORD).is_ok());
     }
 
@@ -1591,9 +1690,13 @@ mod tests {
         let challenge = auth.request_recovery("victim@example.test").unwrap().unwrap();
         assert_eq!(challenge.purpose, Purpose::Verification);
         let session = auth
-.complete_challenge(Purpose::Verification, &challenge.token, password("the real password"), |_| true).unwrap();
+            .complete_challenge(Purpose::Verification, &challenge.token, password("the real password"), |_| true)
+            .unwrap();
         assert_eq!(session.user.user_id, id);
-        assert!(matches!(sign_in(&auth, "victim@example.test", "squatter password"), Err(AuthError::InvalidCredentials)));
+        assert!(matches!(
+            sign_in(&auth, "victim@example.test", "squatter password"),
+            Err(AuthError::InvalidCredentials)
+        ));
         assert!(sign_in(&auth, "victim@example.test", "the real password").is_ok());
 
         let fresh = TempDb::new();
@@ -1613,15 +1716,21 @@ mod tests {
             .map(|index| {
                 let (path, token, barrier) = (app.0.clone(), challenge.token.clone(), barrier.clone());
                 std::thread::spawn(move || {
-                    let auth = AuthService::open_in(&path, &deployment_scope("app-one"), Verification::Required).unwrap();
+                    let auth =
+                        AuthService::open_in(&path, &deployment_scope("app-one"), Verification::Required).unwrap();
                     let chosen = password(&format!("password number {index}"));
                     barrier.wait();
-                    auth.complete_challenge(Purpose::Verification, &token, chosen, |_| true) }) }).collect();
+                    auth.complete_challenge(Purpose::Verification, &token, chosen, |_| true)
+                })
+            })
+            .collect();
         let results: Vec<_> = handles.into_iter().map(|handle| handle.join().unwrap()).collect();
         assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
         assert!(results.iter().all(|result| matches!(result, Ok(_) | Err(AuthError::InvalidChallenge))));
-        let sessions: i64 = Connection::open(&app.0).unwrap()
-.query_row("SELECT COUNT(*) FROM app_sessions", [], |row| row.get(0)).unwrap();
+        let sessions: i64 = Connection::open(&app.0)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM app_sessions", [], |row| row.get(0))
+            .unwrap();
         assert_eq!(sessions, 1);
     }
 
@@ -1630,15 +1739,21 @@ mod tests {
         let app = TempDb::new();
         let auth = app.required();
         let verification = auth.request_signup("person@example.test").unwrap().unwrap();
-        let first = auth.complete_challenge(Purpose::Verification, &verification.token, password(PASSWORD), |_| true).unwrap();
+        let first =
+            auth.complete_challenge(Purpose::Verification, &verification.token, password(PASSWORD), |_| true).unwrap();
         let second = sign_in(&auth, "person@example.test", PASSWORD).unwrap();
         assert!(auth.request_recovery("nobody@example.test").unwrap().is_none());
         assert!(auth.request_recovery("not an email").unwrap().is_none());
         let recovery = auth.request_recovery("person@example.test").unwrap().unwrap();
-        assert!(matches!(
-            auth.complete_challenge(Purpose::Verification, &recovery.token, password("a new password"), |_| true),
-            Err(AuthError::InvalidChallenge)), "a recovery token does not verify");
-        let fresh = auth.complete_challenge(Purpose::Recovery, &recovery.token, password("a new password"), |_| false).unwrap();
+        assert!(
+            matches!(
+                auth.complete_challenge(Purpose::Verification, &recovery.token, password("a new password"), |_| true),
+                Err(AuthError::InvalidChallenge)
+            ),
+            "a recovery token does not verify"
+        );
+        let fresh =
+            auth.complete_challenge(Purpose::Recovery, &recovery.token, password("a new password"), |_| false).unwrap();
         assert!(auth.authenticate(Some(&first.token)).unwrap().is_none());
         assert!(auth.authenticate(Some(&second.token)).unwrap().is_none());
         assert!(auth.authenticate(Some(&fresh.token)).unwrap().is_some());
@@ -1655,16 +1770,34 @@ mod tests {
         let app = TempDb::new();
         let auth = app.required();
         let signed = auth
-.sign_in_with_identity(&google("Person@Example.test"), &IdentityIntent::SignIn, |_| true, |_| true, |_, _, _| Ok(())).unwrap();
+            .sign_in_with_identity(
+                &google("Person@Example.test"),
+                &IdentityIntent::SignIn,
+                |_| true,
+                |_| true,
+                |_, _, _| Ok(()),
+            )
+            .unwrap();
         assert_eq!(signed.outcome, IdentityOutcome::Created);
         let user = signed.session.user;
         assert_eq!(user.name, "person@example.test");
-        assert!(matches!(sign_in(&auth, "person@example.test", "any password at all"), Err(AuthError::InvalidCredentials)));
+        assert!(matches!(
+            sign_in(&auth, "person@example.test", "any password at all"),
+            Err(AuthError::InvalidCredentials)
+        ));
         assert!(app.required().is_active(&user.user_id).unwrap());
         let recovery = auth.request_recovery("person@example.test").unwrap().unwrap();
         auth.complete_challenge(Purpose::Recovery, &recovery.token, password(PASSWORD), |_| true).unwrap();
         assert!(sign_in(&auth, "person@example.test", PASSWORD).is_ok());
-        let again = auth.sign_in_with_identity(&google("person@example.test"), &IdentityIntent::SignIn, |_| false, |_| false, |_, _, _| Ok(())).unwrap();
+        let again = auth
+            .sign_in_with_identity(
+                &google("person@example.test"),
+                &IdentityIntent::SignIn,
+                |_| false,
+                |_| false,
+                |_, _, _| Ok(()),
+            )
+            .unwrap();
         assert_eq!(again.session.user.user_id, user.user_id);
     }
 
@@ -1673,19 +1806,49 @@ mod tests {
         let app = TempDb::new();
         let auth = app.required();
         let verification = auth.request_signup("person@example.test").unwrap().unwrap();
-        let session = auth.complete_challenge(Purpose::Verification, &verification.token, password(PASSWORD), |_| true).unwrap();
-        let signed = auth.sign_in_with_identity(&google("PERSON@example.test"), &IdentityIntent::SignIn, |_| false, |_| false, |_, _, _| Ok(())).unwrap();
-        assert_eq!((signed.outcome, signed.session.user.user_id.as_str()), (IdentityOutcome::SignedIn, session.user.user_id.as_str()));
+        let session =
+            auth.complete_challenge(Purpose::Verification, &verification.token, password(PASSWORD), |_| true).unwrap();
+        let signed = auth
+            .sign_in_with_identity(
+                &google("PERSON@example.test"),
+                &IdentityIntent::SignIn,
+                |_| false,
+                |_| false,
+                |_, _, _| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(
+            (signed.outcome, signed.session.user.user_id.as_str()),
+            (IdentityOutcome::SignedIn, session.user.user_id.as_str())
+        );
         assert!(sign_in(&auth, "person@example.test", PASSWORD).is_ok(), "the password keeps working");
         assert!(auth.authenticate(Some(&session.token)).unwrap().is_some());
-        let closed = auth.sign_in_with_identity(&google("stranger@example.test"), &IdentityIntent::SignIn, |_| false, |_| true, |_, _, _| Ok(()));
+        let closed = auth.sign_in_with_identity(
+            &google("stranger@example.test"),
+            &IdentityIntent::SignIn,
+            |_| false,
+            |_| true,
+            |_, _, _| Ok(()),
+        );
         assert!(matches!(closed, Err(AuthError::SignupClosed)));
         assert!(auth.find_login("stranger@example.test", PASSWORD).unwrap().is_none());
         auth.request_signup("waiting@example.test").unwrap().unwrap();
-        let pending = auth.sign_in_with_identity(&google("waiting@example.test"), &IdentityIntent::SignIn, |_| true, |_| true, |_, _, _| Ok(()));
+        let pending = auth.sign_in_with_identity(
+            &google("waiting@example.test"),
+            &IdentityIntent::SignIn,
+            |_| true,
+            |_| true,
+            |_, _, _| Ok(()),
+        );
         assert!(matches!(pending, Err(AuthError::AccountPending)));
         auth.suspend("person@example.test").unwrap();
-        let suspended = auth.sign_in_with_identity(&google("person@example.test"), &IdentityIntent::SignIn, |_| true, |_| true, |_, _, _| Ok(()));
+        let suspended = auth.sign_in_with_identity(
+            &google("person@example.test"),
+            &IdentityIntent::SignIn,
+            |_| true,
+            |_| true,
+            |_, _, _| Ok(()),
+        );
         assert!(matches!(suspended, Err(AuthError::AccountSuspended)));
     }
 
@@ -1694,12 +1857,31 @@ mod tests {
         let app = TempDb::new();
         let auth = app.scoped(&deployment_scope("app-one"), Verification::Local);
         let squatter = auth.create_account(NewAccount::prepare("victim@gmail.com", PASSWORD).unwrap()).unwrap();
-        let signed = auth.sign_in_with_identity(&google("victim@gmail.com"), &IdentityIntent::SignIn, |_| false, |_| false, |_, _, _| Ok(())).unwrap();
+        let signed = auth
+            .sign_in_with_identity(
+                &google("victim@gmail.com"),
+                &IdentityIntent::SignIn,
+                |_| false,
+                |_| false,
+                |_, _, _| Ok(()),
+            )
+            .unwrap();
         assert_eq!(signed.session.user.user_id, squatter.user.user_id, "the address keeps its account");
         assert!(auth.authenticate(Some(&squatter.token)).unwrap().is_none(), "the typist's session ends");
-        assert!(matches!(sign_in(&auth, "victim@gmail.com", PASSWORD), Err(AuthError::InvalidCredentials)), "and the typist's password");
+        assert!(
+            matches!(sign_in(&auth, "victim@gmail.com", PASSWORD), Err(AuthError::InvalidCredentials)),
+            "and the typist's password"
+        );
         assert!(auth.authenticate(Some(&signed.session.token)).unwrap().is_some());
-        let again = auth.sign_in_with_identity(&google("victim@gmail.com"), &IdentityIntent::SignIn, |_| false, |_| false, |_, _, _| Ok(())).unwrap();
+        let again = auth
+            .sign_in_with_identity(
+                &google("victim@gmail.com"),
+                &IdentityIntent::SignIn,
+                |_| false,
+                |_| false,
+                |_, _, _| Ok(()),
+            )
+            .unwrap();
         assert!(auth.authenticate(Some(&signed.session.token)).unwrap().is_some());
         assert_eq!(again.outcome, IdentityOutcome::SignedIn);
     }
@@ -1709,7 +1891,8 @@ mod tests {
         let app = TempDb::new();
         let auth = app.required();
         let verification = auth.request_signup("person@example.test").unwrap().unwrap();
-        let session = auth.complete_challenge(Purpose::Verification, &verification.token, password(PASSWORD), |_| true).unwrap();
+        let session =
+            auth.complete_challenge(Purpose::Verification, &verification.token, password(PASSWORD), |_| true).unwrap();
         let recovery = auth.request_recovery("person@example.test").unwrap().unwrap();
         let id = auth.suspend("person@example.test").unwrap();
         assert_eq!(id, session.user.user_id);
@@ -1717,11 +1900,16 @@ mod tests {
         assert!(matches!(sign_in(&auth, "person@example.test", PASSWORD), Err(AuthError::AccountSuspended)));
         assert!(matches!(
             auth.complete_challenge(Purpose::Recovery, &recovery.token, password("a new password"), |_| true),
-            Err(AuthError::InvalidChallenge)));
+            Err(AuthError::InvalidChallenge)
+        ));
         assert!(auth.request_recovery("person@example.test").unwrap().is_none());
-        Connection::open(&app.0).unwrap()
-            .execute("INSERT INTO app_sessions (token_hash, user_id, expires_at) VALUES (?1, ?2, ?3)",
-                params![hash_token("leftover"), id, now_seconds() + 60]).unwrap();
+        Connection::open(&app.0)
+            .unwrap()
+            .execute(
+                "INSERT INTO app_sessions (token_hash, user_id, expires_at) VALUES (?1, ?2, ?3)",
+                params![hash_token("leftover"), id, now_seconds() + 60],
+            )
+            .unwrap();
         assert!(auth.authenticate(Some("leftover")).unwrap().is_none());
         assert_eq!(auth.resume("person@example.test").unwrap(), (id.clone(), "active".to_owned()));
         assert!(sign_in(&auth, "person@example.test", PASSWORD).is_ok());
@@ -1730,7 +1918,11 @@ mod tests {
         assert_eq!(auth.resume("unverified@example.test").unwrap().1, "pending");
         let local = app.scoped(&deployment_scope("app-one"), Verification::Local);
         local.suspend("unverified@example.test").unwrap();
-        assert_eq!(local.resume("unverified@example.test").unwrap().1, "pending", "an invited person without a password has not joined");
+        assert_eq!(
+            local.resume("unverified@example.test").unwrap().1,
+            "pending",
+            "an invited person without a password has not joined"
+        );
     }
 
     #[test]
@@ -1780,13 +1972,15 @@ mod tests {
     fn an_identity_database_from_before_states_migrates_in_place() {
         let app = TempDb::new();
         let connection = Connection::open(&app.0).unwrap();
-        connection.execute_batch(
-            "CREATE TABLE app_users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        connection
+            .execute_batch(
+                "CREATE TABLE app_users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE,
                password_hash TEXT NOT NULL,
                created_at INTEGER NOT NULL);
              CREATE TABLE app_sessions (token_hash TEXT PRIMARY KEY,
                user_id TEXT NOT NULL REFERENCES app_users(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL);",
-        ).unwrap();
+            )
+            .unwrap();
         connection.execute(
             "INSERT INTO app_users (id, email, password_hash, created_at) VALUES ('legacy-id', 'legacy@example.test', ?1, 1)",
             [hash_password(PASSWORD).unwrap()],
@@ -1798,7 +1992,10 @@ mod tests {
 
     #[test]
     fn dummy_hash_runs_the_full_kdf() {
-        assert!(matches!(verify_password("correct horse battery", DUMMY_PASSWORD_HASH), Err(AuthError::InvalidCredentials)));
+        assert!(matches!(
+            verify_password("correct horse battery", DUMMY_PASSWORD_HASH),
+            Err(AuthError::InvalidCredentials)
+        ));
     }
 
     #[test]
@@ -1822,13 +2019,11 @@ mod tests {
 
     #[test]
     fn a_malformed_stored_hash_answers_like_an_unknown_email() {
-        for encoded in [
-            "",
-            "unrecognized",
-            "pbkdf2-sha256$600000$00$00",
-            &format!("{}$extra", DUMMY_PASSWORD_HASH),
-        ] { assert!(matches!(verify_password("correct horse battery", encoded), Err(AuthError::InvalidCredentials)),
-                "{encoded}");
+        for encoded in ["", "unrecognized", "pbkdf2-sha256$600000$00$00", &format!("{}$extra", DUMMY_PASSWORD_HASH)] {
+            assert!(
+                matches!(verify_password("correct horse battery", encoded), Err(AuthError::InvalidCredentials)),
+                "{encoded}"
+            );
         }
         assert!(parse_password_hash(&format!("pbkdf2-sha256$600000${}$00", "00".repeat(1_000_000))).is_none());
     }

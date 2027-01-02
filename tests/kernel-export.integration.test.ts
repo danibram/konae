@@ -59,20 +59,34 @@ async function exportFolder(kernel: Kernel, deploymentId: string): Promise<Folde
   }
 }
 
-test("an exported app runs on the Kernel and keeps offline operator changes after restart", async () => {
-  const port = Number(process.env.KONAE_KERNEL_EXPORT_TEST_PORT) || 19700 + Math.floor(Math.random() * 90);
-  konae = await startKernel({ port, data: path.join(root, "konae"), setupKey: "kernel-export-setup-secret", ownerEmail: "owner@carried.test" });
+test("an exported app keeps private notes, query checks and offline operator changes after restart", async () => {
+  const originPort = Number(process.env.KONAE_KERNEL_EXPORT_TEST_PORT) || 19700 + Math.floor(Math.random() * 90);
+  konae = await startKernel({ port: originPort, data: path.join(root, "konae"), setupKey: "kernel-export-setup-secret", ownerEmail: "owner@carried.test" });
   const id = "carried_app";
   await konae.owner.call("project_create", { projectId: id, name: "Carried" });
   const { receipt } = await release(konae.owner, payload(id), id);
   const moduleState = await konae.owner.call<{ modules: Record<string, { state: { on: boolean } }> }>("modules_read", { projectId: id });
   await konae.owner.call("module_set", { projectId: id, module: "files", on: true, expected: moduleState.modules.files.state });
-  const ana = await account(konae, receipt.hostname, "signup", "ana@carried.test");
-  expect(await runtime(konae, receipt.hostname, ana).call("actions_invoke", { name: "notes.add", input: { body: "written on Konae" } })).toMatchObject({ changes: 1 });
+  const ana = { email: "ana@carried.test", body: "written on Konae" };
+  const cai = { email: "cai@carried.test", body: "Cai's private note" };
+  const writers = [ana, cai];
+  for (const { email, body } of writers) {
+    const session = await account(konae, receipt.hostname, "signup", email);
+    expect(await runtime(konae, receipt.hostname, session).call("actions_invoke", { name: "notes.add", input: { body } })).toMatchObject({ changes: 1 });
+  }
   const entries = await exportFolder(konae, receipt.id);
   await konae.stop();
   konae = undefined;
 
+  const originRequests: string[] = [];
+  using origin = Bun.serve({
+    hostname: "127.0.0.1", port: originPort,
+    fetch(request) {
+      originRequests.push(request.url);
+      return new Response(null, { status: 503 });
+    },
+  });
+  const port = origin.port + 1;
   const data = path.join(root, "kernel");
   const folder = path.join(data, "apps", id);
   for (const entry of entries) {
@@ -89,7 +103,8 @@ test("an exported app runs on the Kernel and keeps offline operator changes afte
     KONAE_HOST_SUFFIX: "localhost", KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development" };
   let log = "";
   const start = async () => {
-    const child = Bun.spawn([kernelBinary], { env, stdout: "pipe", stderr: "inherit" });
+    const child = Bun.spawn([kernelBinary], { env, stdout: "pipe", stderr: "pipe" });
+    const errors = new Response(child.stderr).text();
     alone = child;
     const reader = child.stdout.getReader();
     const decoder = new TextDecoder();
@@ -105,18 +120,31 @@ test("an exported app runs on the Kernel and keeps offline operator changes afte
         if (output.includes("listening")) ready.resolve(output);
       }
     })();
-    return Promise.race([ready.promise, child.exited.then(() => { throw Error(`The kernel binary stopped during startup:\n${log}`); })]);
+    const output = await Promise.race([ready.promise, child.exited.then(async () => { throw Error(`The kernel binary stopped during startup:\n${log}${await errors}`); })]);
+    return { output, errors };
   };
   const stop = async () => { const child = alone; alone = undefined; if (child) { child.kill(); await child.exited; } };
   const startup = await start();
-  expect(startup).toContain(`Serving Carried at http://carried.localhost:${port}`);
+  expect(startup.output).toContain(`Serving Carried at http://carried.localhost:${port}`);
   expect((await stat(path.join(data, "mail-key"))).mode & 0o777).toBe(0o600);
   const hostname = "carried.localhost";
   const app = { url, data } as Kernel;
 
-  const session = await account(app, hostname, "login", "ana@carried.test");
-  const ana2 = runtime(app, hostname, session);
-  expect(await ana2.call("actions_invoke", { name: "notes.mine", input: {} })).toEqual([{ body: "written on Konae" }]);
+  const readNote = async ({ email, body }: typeof ana) => {
+    const session = await account(app, hostname, "login", email);
+    const client = runtime(app, hostname, session);
+    expect(await client.call("actions_invoke", { name: "notes.mine", input: {} })).toEqual([{ body }]);
+    return client;
+  };
+  await readNote(ana);
+  await stop();
+  await start();
+  const page = await appFetch(app, hostname, "/");
+  expect(page.status).toBe(200);
+  expect(await page.text()).toContain("<main>Carried</main>");
+  const ana2 = await readNote(ana);
+  await readNote(cai);
+  expect(originRequests).toEqual([]);
   expect(await ana2.call("actions_invoke", { name: "notes.add", input: { body: "written alone" } })).toMatchObject({ changes: 1 });
 
   const runOperator = async (...args: string[]) => {
@@ -210,7 +238,19 @@ test("an exported app runs on the Kernel and keeps offline operator changes afte
   const imported = await command("import", incoming);
   expect(imported.error).toBe("");
   expect(JSON.parse(imported.output)).toMatchObject({ imported: true, replace: "data", backup: { holds: ["data"] } });
-  expect(JSON.parse((await command("sql", "SELECT body FROM notes ORDER BY id LIMIT 5")).output)).toMatchObject({ rows: [{ body: "written on Konae" }] });
+  expect(JSON.parse((await command("sql", "SELECT body FROM notes ORDER BY id LIMIT 5")).output).rows).toEqual(writers.map(({ body }) => ({ body })));
+
+  const actionsPath = path.join(folder, "app/actions.json");
+  const changed = JSON.parse(await readFile(actionsPath, "utf8"));
+  const mine = changed.actions["notes.mine"];
+  mine.statement = mine.statement.replace(" LIMIT 50", "");
+  await writeFile(actionsPath, JSON.stringify(changed));
+  await writeFile(path.join(folder, "dist/index.html"), "<main>Rebuilt Carried</main>");
+  const refusedApp = await start();
+  await stop();
+  expect(await refusedApp.errors).toContain("Action notes.mine reads rows and has no LIMIT. Add a LIMIT.");
+  expect(refusedApp.output).not.toContain("Serving Carried");
+  expect(originRequests).toEqual([]);
 }, 120_000);
 
 test("a legacy export starts on a fresh Kernel without its record, and distinguishes the first rebuilt artifact", async () => {

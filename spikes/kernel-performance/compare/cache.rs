@@ -13,10 +13,7 @@ fn profile_mixed_programs() {
         "frequent" => (5, 4),
         _ => panic!("unknown cache case"),
     };
-    let ids = (0..1000)
-        .map(|id| id.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
+    let ids = (0..1000).map(|id| id.to_string()).collect::<Vec<_>>().join(",");
     let program = |count: usize| {
         let mut actions = serde_json::Map::new();
         for index in 0..count {
@@ -36,17 +33,7 @@ fn profile_mixed_programs() {
     let small = program(4);
     assert!((65537..=262144).contains(&big.len()) && small.len() < 65536);
     let apps = (0..large + 12)
-        .map(|i| {
-            deployment(
-                &format!("app{i}"),
-                "r1",
-                if i < large {
-                    big.clone()
-                } else {
-                    small.clone()
-                },
-            )
-        })
+        .map(|i| deployment(&format!("app{i}"), "r1", if i < large { big.clone() } else { small.clone() }))
         .collect::<Vec<_>>();
     let mut order = Vec::new();
     if scenario == "interleaved" {
@@ -73,10 +60,7 @@ fn profile_mixed_programs() {
             let one = Instant::now();
             let current = get(Path::new("/mixed"), &apps[i]).unwrap();
             let elapsed = one.elapsed().as_nanos();
-            assert_eq!(
-                current.program.actions.len(),
-                if i < large { 62 } else { 4 }
-            );
+            assert_eq!(current.program.actions.len(), if i < large { 62 } else { 4 });
             let reference = Arc::downgrade(&current);
             if i >= large {
                 observations.push(elapsed);

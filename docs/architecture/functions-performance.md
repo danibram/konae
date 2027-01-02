@@ -10,6 +10,8 @@ The [comparison with 0.13.0](functions-release-comparison.md) repeats the refere
 
 A warm StarlingMonkey request for a Kaminando read took 35 to 50 ms, against 11 to 29 ms on deno_core. Almost all of it was Hono rebuilding its router in every request. Building the router at the top level of the module removes that work. Each request still starts in a fresh instance and keeps durable state in SQLite.
 
+To compare two local Kernel images, use the [warm Functions benchmark](../../spikes/functions-performance/k6/README.md). It checks anonymous and authenticated GET and POST requests with and without a SQLite Action. The smoke run verifies replies and stored rows. Use the timed profile on an idle host for throughput. k6 shares the CPUs with the Kernel, so this test cannot attribute CPU time or memory to either process.
+
 ## Run the paired HTTP benchmark
 
 The benchmark needs a checkout with Git history, Python 3 and Docker Buildx. Run each profile from the repository root.

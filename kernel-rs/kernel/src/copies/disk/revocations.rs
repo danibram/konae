@@ -45,12 +45,7 @@ pub(super) async fn flush_revocations(root: &Path, c: &Config, id: &str) -> Resu
         return Ok(());
     }
     let source = c.source(id)?;
-    let Source::S3 {
-        client,
-        bucket,
-        prefix,
-    } = &source
-    else {
+    let Source::S3 { client, bucket, prefix } = &source else {
         bail!("Expected S3.");
     };
     loop {
@@ -69,10 +64,7 @@ pub(super) async fn flush_revocations(root: &Path, c: &Config, id: &str) -> Resu
         let mut db = authority::database(root)?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut current = authority::head(&tx, c)?;
-        ensure!(
-            current.owner == id && current.sent == h.sent,
-            "Revocation writer changed."
-        );
+        ensure!(current.owner == id && current.sent == h.sent, "Revocation writer changed.");
         current.sent = seq;
         authority::save(&tx, c, &current)?;
         tx.commit()?;

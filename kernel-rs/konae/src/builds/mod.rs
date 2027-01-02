@@ -46,7 +46,9 @@ pub(crate) fn forget_project(root: &Path, owner: &str, project: &str) -> Result<
         artifacts::forget_project(&tx, owner, project)?;
         jobs::forget_project(&tx, owner, project)?;
         let assets = assets::directory(root, project)?;
-        if assets.try_exists()? { std::fs::remove_dir_all(assets)?; }
+        if assets.try_exists()? {
+            std::fs::remove_dir_all(assets)?;
+        }
         tx.commit()?;
     }
     Ok(())
@@ -55,9 +57,11 @@ pub(crate) fn forget_project(root: &Path, owner: &str, project: &str) -> Result<
 pub(crate) fn initialize(db: &Connection) -> Result<()> {
     jobs::initialize(db)?;
     artifacts::initialize(db)?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS build_worker_profile(
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS build_worker_profile(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), profile TEXT NOT NULL, observed INTEGER NOT NULL
-    )")?;
+    )",
+    )?;
     Ok(())
 }
 
@@ -78,11 +82,11 @@ pub(crate) fn clear_profile(db: &Connection) -> Result<()> {
 
 fn profile(state: &Konae, require_live: bool) -> Result<Value> {
     let (serialized, observed): (String, u64) = open(&state.data_root)?
-        .query_row(
-            "SELECT profile,observed FROM build_worker_profile WHERE singleton=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-).optional()?.context("Build worker unavailable.")?;
+        .query_row("SELECT profile,observed FROM build_worker_profile WHERE singleton=1", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .optional()?
+        .context("Build worker unavailable.")?;
     let now = now_ms();
     ensure!(!require_live || (observed <= now && now - observed < 30_000), "Build worker unavailable.");
     Ok(serde_json::from_str(&serialized)?)
@@ -101,7 +105,8 @@ pub(crate) fn job_profile(cli_profile: &Value, operation: &Value) -> Value {
     let mut profile = cli_profile.clone();
     if operation["kind"] == "dependencies" {
         profile["mode"] = json!("dependencies");
-        profile["dependencyEdit"] = json!({"root":operation["root"],"package":operation["package"],"version":operation["version"]});
+        profile["dependencyEdit"] =
+            json!({"root":operation["root"],"package":operation["package"],"version":operation["version"]});
     } else {
         profile["mode"] = json!("production");
     }
@@ -117,7 +122,8 @@ pub(crate) fn check_current_profile(
     let profile = job_profile(&profile(state, false)?, &json!({"kind":"build"}));
     ensure!(
         build_identity::input_digest(candidate_digest, project, &profile)? == input_digest,
-        "Build policy changed. Build and review the current candidate.");
+        "Build policy changed. Build and review the current candidate."
+    );
     Ok(())
 }
 
@@ -128,12 +134,7 @@ pub(crate) async fn modules(state: &Konae, project: &str) -> Result<Value> {
     };
     let description = kernel::modules::read(state, &deployment);
     let modules = description["modules"].as_object().context("Module state is unavailable.")?;
-    Ok(Value::Object(
-        modules
-            .iter()
-            .map(|(name, module)| (name.clone(), module["state"].clone()))
-            .collect(),
-    ))
+    Ok(Value::Object(modules.iter().map(|(name, module)| (name.clone(), module["state"].clone())).collect()))
 }
 
 #[cfg(test)]

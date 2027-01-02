@@ -22,47 +22,22 @@ pub(crate) fn link(linker: &mut Linker<Bridge>) -> Result<()> {
     // Synchronous crypto can borrow the guest's bytes until the import returns.
     // Key import still owns and zeroizes its copy of the key material.
     host.func_wrap("digest", |store, (name, data): (String, WasmList<u8>)| {
-        request(store, |ctx| {
-            webcrypto::digest(&name, data.as_le_slice(ctx.as_context()))
-        })
+        request(store, |ctx| webcrypto::digest(&name, data.as_le_slice(ctx.as_context())))
     })?;
-    host.func_wrap("random-bytes", |store, (length,): (u32,)| {
-        request(store, |_| webcrypto::random_bytes(length))
+    host.func_wrap("random-bytes", |store, (length,): (u32,)| request(store, |_| webcrypto::random_bytes(length)))?;
+    host.func_wrap("import-key", |store, (options, bytes): (String, Vec<u8>)| {
+        request(store, |ctx| ctx.data_mut().crypto.import(&options, bytes))
     })?;
-    host.func_wrap(
-        "import-key",
-        |store, (options, bytes): (String, Vec<u8>)| {
-            request(store, |ctx| ctx.data_mut().crypto.import(&options, bytes))
-        },
-    )?;
     host.func_wrap("export-key", |store, (id, format): (u32, String)| {
         request(store, |ctx| ctx.data().crypto.export(id, &format))
     })?;
-    host.func_wrap(
-        "sign",
-        |store, (id, algorithm, hash, salt, data): (u32, String, String, u32, WasmList<u8>)| {
-            request(store, |ctx| {
-                ctx.data().crypto.sign(
-                    id,
-                    &algorithm,
-                    &hash,
-                    salt,
-                    data.as_le_slice(ctx.as_context()),
-                )
-            })
-        },
-    )?;
+    host.func_wrap("sign", |store, (id, algorithm, hash, salt, data): (u32, String, String, u32, WasmList<u8>)| {
+        request(store, |ctx| ctx.data().crypto.sign(id, &algorithm, &hash, salt, data.as_le_slice(ctx.as_context())))
+    })?;
     host.func_wrap(
         "verify",
         |store,
-         (id, algorithm, hash, salt, data, signature): (
-            u32,
-            String,
-            String,
-            u32,
-            WasmList<u8>,
-            WasmList<u8>,
-        )| {
+         (id, algorithm, hash, salt, data, signature): (u32, String, String, u32, WasmList<u8>, WasmList<u8>)| {
             request(store, |ctx| {
                 ctx.data().crypto.verify(
                     id,

@@ -51,7 +51,7 @@ def measure(command, meter):
     rss = int(re.search(r"(\d+)\s+maximum resident set size", out.stderr)[1])
     metrics = dict(json.loads(lines[0]), peakRssBytes=rss)
     if meter:
-        metrics["s3ServerDeltas"] = json.loads(lines[1])["s3ServerDeltas"]
+        metrics["s3ProxyCounters"] = json.loads(lines[1])["s3ProxyCounters"]
         metrics["seconds"] = json.loads(lines[1])["seconds"]
     else:
         metrics["seconds"] = round(time.monotonic() - started, 4)
@@ -93,7 +93,7 @@ def run(args, root, pages, backend):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--driver", required=True, type=Path)
-    parser.add_argument("--meter", type=Path, help="minio-measure inside with-minio")
+    parser.add_argument("--meter", type=Path, help="tests/smoke/s3-measure.py inside with-rustfs.py")
     parser.add_argument("--require-s3", action="store_true")
     parser.add_argument("--pages", nargs="+", default=[4, 16, 64], type=int)
     args = parser.parse_args()
@@ -101,7 +101,7 @@ def main():
     if args.meter and "KONAE_TEST_S3_ENDPOINT" in os.environ:
         backends.append("s3")
     else:
-        print("SKIP S3 destination (run with-minio and supply --meter)", flush=True)
+        print("SKIP S3 destination (run with-rustfs.py and supply --meter)", flush=True)
         if args.require_s3:
             parser.error("S3 destination required")
     for pages in args.pages:

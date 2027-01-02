@@ -108,7 +108,9 @@ deno_core::extension!(
         op_crypto_export_key,
         op_crypto_sign,
         op_crypto_verify,
-        op_crypto_clear ]);
+        op_crypto_clear
+    ]
+);
 
 fn main() {
     println!("cargo:rerun-if-changed=../functions-runner-wasm/guest/starling-crypto.js");
@@ -116,12 +118,7 @@ fn main() {
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set");
     let extensions = vec![
         deno_webidl::deno_webidl::init(),
-        deno_web::deno_web::init(
-            std::sync::Arc::new(deno_web::BlobStore::default()),
-            None,
-            false,
-            Default::default(),
-        ),
+        deno_web::deno_web::init(std::sync::Arc::new(deno_web::BlobStore::default()), None, false, Default::default()),
         deno_net::deno_net::init(None, None),
         deno_fetch::deno_fetch::init(Default::default()),
         functions_bridge::init(),

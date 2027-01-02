@@ -1,4 +1,3 @@
-
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -7,21 +6,22 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::layout;
-use crate::refusal::{refuse, Refusal};
+use crate::refusal::{Refusal, refuse};
 
 mod encodings;
 #[cfg(test)]
 mod tests;
 
-pub use encodings::{Files, SourceEncoding, SourceEncodings, decode, decode_document};
 pub(crate) use encodings::{EncodingError, decode_files, document_encodings, encode_file};
+pub use encodings::{Files, SourceEncoding, SourceEncodings, decode, decode_document};
 
 type ManifestPin = (&'static str, fn(&mut Value, Option<&str>) -> Result<()>);
-pub(crate) const SEARCH: ManifestPin = (crate::app_data::search::FILE, |manifest, source|
-    pin_json(manifest, crate::app_data::search::MANIFEST, source));
-pub(crate) const FILE_INTAKE: ManifestPin = (crate::file_intake::DECLARATION_FILE, |manifest, source|
-    pin_json(manifest, "fileIntake", source));
-pub(crate) const FTPS_DESTINATIONS: ManifestPin = (crate::ftps_declaration::DECLARATION_FILE, crate::ftps_declaration::pin_declaration);
+pub(crate) const SEARCH: ManifestPin =
+    (crate::app_data::search::FILE, |manifest, source| pin_json(manifest, crate::app_data::search::MANIFEST, source));
+pub(crate) const FILE_INTAKE: ManifestPin =
+    (crate::file_intake::DECLARATION_FILE, |manifest, source| pin_json(manifest, "fileIntake", source));
+pub(crate) const FTPS_DESTINATIONS: ManifestPin =
+    (crate::ftps_declaration::DECLARATION_FILE, crate::ftps_declaration::pin_declaration);
 
 fn pin_json(manifest: &mut Value, key: &str, source: Option<&str>) -> Result<()> {
     if let Some(source) = source {
@@ -53,16 +53,30 @@ pub fn check<'a>(files: impl IntoIterator<Item = (&'a str, usize)>) -> Result<()
     let mut files: Vec<(&str, usize)> = files.into_iter().collect();
     files.sort_by(|a, b| a.0.cmp(b.0));
     if files.len() > MAX_FILES {
-        return Err(refuse("sources.file-count", format!("app/ holds {} files. A project's sources hold at most {MAX_FILES} files.", files.len())));
+        return Err(refuse(
+            "sources.file-count",
+            format!("app/ holds {} files. A project's sources hold at most {MAX_FILES} files.", files.len()),
+        ));
     }
     if let Some((path, _)) = files.iter().find(|(path, _)| !holds(path)) {
-        return Err(refuse("sources.path-invalid", format!(
-            "The sources cannot hold the path {}. A path inside app/ is at most {MAX_PATH_BYTES} bytes, with no control character, no space at either end, no backslash, no empty part, and no part that starts with a dot or is node_modules.",
-            serde_json::to_string(path).unwrap_or_default())));
+        return Err(refuse(
+            "sources.path-invalid",
+            format!(
+                "The sources cannot hold the path {}. A path inside app/ is at most {MAX_PATH_BYTES} bytes, with no control character, no space at either end, no backslash, no empty part, and no part that starts with a dot or is node_modules.",
+                serde_json::to_string(path).unwrap_or_default()
+            ),
+        ));
     }
     let total: usize = files.iter().map(|(_, bytes)| bytes).sum();
     if total > MAX_BYTES {
-        return Err(refuse("sources.size", format!("app/ holds {}. A project's sources hold at most 20 MiB. {}", crate::size::bytes_rounded_up(total as u64), crate::size::describe_three_largest_files(files))));
+        return Err(refuse(
+            "sources.size",
+            format!(
+                "app/ holds {}. A project's sources hold at most 20 MiB. {}",
+                crate::size::bytes_rounded_up(total as u64),
+                crate::size::describe_three_largest_files(files)
+            ),
+        ));
     }
     Ok(())
 }
@@ -76,16 +90,26 @@ pub fn normalize_document(source: &Value) -> Result<Value> {
     let manifest = normalized["manifest"].as_object_mut().context("The sources' manifest must be an object.")?;
     manifest.remove("runtime");
     manifest.remove("fileAccess");
-    let directories = normalized["directories"].as_array().context("Invalid project directories. Send each app/ directory path once.")?;
-    let directory_names = directories.iter().map(|value| value.as_str().context("Invalid project directories. Send each app/ directory path once.")).collect::<Result<Vec<_>>>()?;
+    let directories = normalized["directories"]
+        .as_array()
+        .context("Invalid project directories. Send each app/ directory path once.")?;
+    let directory_names = directories
+        .iter()
+        .map(|value| value.as_str().context("Invalid project directories. Send each app/ directory path once."))
+        .collect::<Result<Vec<_>>>()?;
     normalized["directories"] = json!(canonical_directories(directory_names)?);
-    if normalized["encodings"].as_object().is_some_and(Map::is_empty) { normalized.as_object_mut().unwrap().remove("encodings"); }
+    if normalized["encodings"].as_object().is_some_and(Map::is_empty) {
+        normalized.as_object_mut().unwrap().remove("encodings");
+    }
     Ok(normalized)
 }
 
 pub fn manifest_without_runtime(manifest: &Value) -> Value {
     let mut normalized = manifest.clone();
-    if let Some(object) = normalized.as_object_mut() { object.remove("runtime"); object.remove("fileAccess"); }
+    if let Some(object) = normalized.as_object_mut() {
+        object.remove("runtime");
+        object.remove("fileAccess");
+    }
     normalized
 }
 
@@ -106,9 +130,15 @@ impl PendingWrite {
 
     async fn rollback(self) -> Result<()> {
         let mut failures = Vec::new();
-        if let Err(error) = crate::write_optional(&self.settings_path, Some(&self.settings_before)).await { failures.push(format!("konae.json: {error:#}")); }
-        if let Err(error) = crate::write_optional(&self.record_path, self.record_before.as_deref()).await { failures.push(format!(".konae/deployment.json: {error:#}")); }
-        if let Err(error) = self.installed.restore_previous().await { failures.push(format!("app/: {error:#}")); }
+        if let Err(error) = crate::write_optional(&self.settings_path, Some(&self.settings_before)).await {
+            failures.push(format!("konae.json: {error:#}"));
+        }
+        if let Err(error) = crate::write_optional(&self.record_path, self.record_before.as_deref()).await {
+            failures.push(format!(".konae/deployment.json: {error:#}"));
+        }
+        if let Err(error) = self.installed.restore_previous().await {
+            failures.push(format!("app/: {error:#}"));
+        }
         if failures.is_empty() { self.operation.finish() } else { anyhow::bail!("{}", failures.join("; ")) }
     }
 
@@ -117,8 +147,7 @@ impl PendingWrite {
             Ok(()) => self.commit().await,
             Err(error) => {
                 if let Err(restore) = self.rollback().await {
-                    anyhow::bail!(
-                        "Saving sources failed: {error}. Restoring the saved sources failed: {restore:#}");
+                    anyhow::bail!("Saving sources failed: {error}. Restoring the saved sources failed: {restore:#}");
                 }
                 Err(error)
             }
@@ -144,8 +173,10 @@ pub async fn write_with_confirmation(
     let record_path = layout::record(root, id);
     let record_before = crate::optional_file(tokio::fs::read(&record_path).await)?;
     let mut record = match record_before.as_deref() {
-        Some(bytes) => Some(crate::Installed::deserialize(&mut serde_json::Deserializer::from_slice(bytes))
-            .context("The installed Deployment record is malformed.")?),
+        Some(bytes) => Some(
+            crate::Installed::deserialize(&mut serde_json::Deserializer::from_slice(bytes))
+                .context("The installed Deployment record is malformed.")?,
+        ),
         None => None,
     };
     if let Some(record) = record.as_mut() {
@@ -167,21 +198,34 @@ pub async fn write_with_confirmation(
             return Err(error);
         }
     };
-    let installed = staged.swap().await?;
+    let installed = match staged.swap().await {
+        Ok(installed) => installed,
+        Err(error) => {
+            if layout::sources(root, id).exists() {
+                operation.finish()?;
+            }
+            return Err(error);
+        }
+    };
     let pending = PendingWrite { operation, installed, settings_path, settings_before, record_path, record_before };
     settings.name = name;
     settings.slug = slug;
     settings.updated_at = source["updatedAt"].as_u64().unwrap_or(settings.updated_at);
     settings.directories = directories;
     let mut manifest = source["manifest"].clone();
-    if let Some(object) = manifest.as_object_mut() { object.remove("visibility"); object.remove("runtime"); }
+    if let Some(object) = manifest.as_object_mut() {
+        object.remove("visibility");
+        object.remove("runtime");
+    }
     settings.manifest = manifest;
     let result = async {
         if let Some(record) = record {
             crate::write_atomic(&pending.record_path, &record).await?;
         }
         settings.write(root).await?;
-        confirm.await }.await;
+        confirm.await
+    }
+    .await;
     pending.confirm(result).await
 }
 
@@ -206,7 +250,10 @@ pub async fn materialize_version(
         for directory in &directories {
             anyhow::ensure!(holds(directory), "Invalid source directory.");
         }
-        Some(stage_release(root, id, &files, directories.iter().map(String::as_str)).await?) } else { None };
+        Some(stage_release(root, id, &files, directories.iter().map(String::as_str)).await?)
+    } else {
+        None
+    };
     tokio::fs::create_dir_all(layout::private(root, id)).await?;
     if let Some(staged) = staged {
         staged.swap().await?.finish().await;
@@ -232,12 +279,17 @@ fn canonical_directories<'a>(directories: impl IntoIterator<Item = &'a str>) -> 
 
 pub(crate) fn database_schema(root: &Path, id: &str) -> Result<String> {
     let path = layout::database(root, id);
-    if !path.is_file() { return Ok(String::new()); }
+    if !path.is_file() {
+        return Ok(String::new());
+    }
     let connection = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut statement = connection.prepare(&format!("SELECT type, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND lower(name) NOT IN ({}) AND lower(name) NOT GLOB '__konae_fts_*' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 WHEN 'trigger' THEN 3 ELSE 4 END, name", crate::modules::reserved_sql_names()))?;
-    let statements = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?.into_iter()
-        .map(|(kind, sql)| idempotent_schema_statement(&kind, &sql)).collect::<Result<Vec<_>>>()?;
+    let mut statement = connection.prepare(&format!("SELECT type, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' AND lower(name) NOT IN ({}) AND lower(name) NOT GLOB '__konae_fts_*' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 WHEN 'trigger' THEN 3 ELSE 4 END, name", crate::modules::reserved_sql_names()))?;
+    let statements = statement
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|(kind, sql)| idempotent_schema_statement(&kind, &sql))
+        .collect::<Result<Vec<_>>>()?;
     Ok(if statements.is_empty() { String::new() } else { format!("{};\n", statements.join(";\n")) })
 }
 
@@ -246,47 +298,97 @@ fn idempotent_schema_statement(kind: &str, sql: &str) -> Result<String> {
     let mut tokens = Vec::new();
     let mut start = 0;
     while start < bytes.len() {
-        if !bytes[start].is_ascii_alphanumeric() && bytes[start] != b'_' { start += 1; continue; }
+        if !bytes[start].is_ascii_alphanumeric() && bytes[start] != b'_' {
+            start += 1;
+            continue;
+        }
         let mut end = start + 1;
-        while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') { end += 1; }
+        while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+            end += 1;
+        }
         tokens.push((start, end, sql[start..end].to_ascii_uppercase()));
         start = end;
     }
-    anyhow::ensure!(tokens.first().is_some_and(|(_, _, word)| word == "CREATE"), "The installed database contains an unsupported {kind} declaration.");
+    anyhow::ensure!(
+        tokens.first().is_some_and(|(_, _, word)| word == "CREATE"),
+        "The installed database contains an unsupported {kind} declaration."
+    );
     let mut index = 1;
-    if tokens.get(index).is_some_and(|(_, _, word)| word == "TEMP" || word == "TEMPORARY") { index += 1; }
-    if kind == "table" && tokens.get(index).is_some_and(|(_, _, word)| word == "VIRTUAL") { index += 1; }
-    if kind == "index" && tokens.get(index).is_some_and(|(_, _, word)| word == "UNIQUE") { index += 1; }
-    let expected = match kind { "table" => "TABLE", "index" => "INDEX", "view" => "VIEW", "trigger" => "TRIGGER", _ => anyhow::bail!("The installed database contains an unsupported {kind} declaration.") };
-    let (_, end, actual) = tokens.get(index).context("The installed database contains an incomplete schema declaration.")?;
+    if tokens.get(index).is_some_and(|(_, _, word)| word == "TEMP" || word == "TEMPORARY") {
+        index += 1;
+    }
+    if kind == "table" && tokens.get(index).is_some_and(|(_, _, word)| word == "VIRTUAL") {
+        index += 1;
+    }
+    if kind == "index" && tokens.get(index).is_some_and(|(_, _, word)| word == "UNIQUE") {
+        index += 1;
+    }
+    let expected = match kind {
+        "table" => "TABLE",
+        "index" => "INDEX",
+        "view" => "VIEW",
+        "trigger" => "TRIGGER",
+        _ => anyhow::bail!("The installed database contains an unsupported {kind} declaration."),
+    };
+    let (_, end, actual) =
+        tokens.get(index).context("The installed database contains an incomplete schema declaration.")?;
     anyhow::ensure!(actual == expected, "The installed database contains an unsupported {kind} declaration.");
     let suffix = sql.get(*end..).context("The installed database schema is not UTF-8.")?;
-    anyhow::ensure!(!suffix.trim_start().to_ascii_uppercase().starts_with("IF NOT EXISTS"), "The installed database schema unexpectedly retains IF NOT EXISTS.");
+    anyhow::ensure!(
+        !suffix.trim_start().to_ascii_uppercase().starts_with("IF NOT EXISTS"),
+        "The installed database schema unexpectedly retains IF NOT EXISTS."
+    );
     Ok(format!("{} IF NOT EXISTS{}", &sql[..*end], suffix))
 }
 
-pub(crate) fn capture_released_state(root: &Path, id: &str, settings: &crate::Settings, installed: &crate::Installed) -> Result<crate::ReleasedSettings> {
+pub(crate) fn capture_released_state(
+    root: &Path,
+    id: &str,
+    settings: &crate::Settings,
+    installed: &crate::Installed,
+) -> Result<crate::ReleasedSettings> {
     let mut snapshot = installed.released.clone().or_else(|| settings.released.clone()).unwrap_or_else(|| {
         let mut manifest = settings.manifest.clone();
-        if let Some(object) = manifest.as_object_mut() { object.remove("runtime"); }
+        if let Some(object) = manifest.as_object_mut() {
+            object.remove("runtime");
+        }
         crate::ReleasedSettings {
-            name: settings.name.clone(), slug: settings.slug.clone(), visibility: settings.visibility.clone(),
-            signup_policy: settings.signup_policy.clone(), sign_in_methods: settings.sign_in_methods.clone(),
-            contact_email: settings.contact_email.clone(), manifest, actions: installed.actions.clone(), schema_sql: String::new(),
-            schema_transforms: None, server: None,
-            source_digest: installed.source_digest.clone(), artifact_digest: None, released_at: installed.released_at,
+            name: settings.name.clone(),
+            slug: settings.slug.clone(),
+            visibility: settings.visibility.clone(),
+            signup_policy: settings.signup_policy.clone(),
+            sign_in_methods: settings.sign_in_methods.clone(),
+            contact_email: settings.contact_email.clone(),
+            manifest,
+            actions: installed.actions.clone(),
+            schema_sql: String::new(),
+            schema_transforms: None,
+            server: None,
+            source_digest: installed.source_digest.clone(),
+            artifact_digest: None,
+            released_at: installed.released_at,
         }
     });
-    if snapshot.actions.is_empty() { snapshot.actions = installed.actions.clone(); }
+    if snapshot.actions.is_empty() {
+        snapshot.actions = installed.actions.clone();
+    }
     if snapshot.schema_sql.trim().is_empty() {
         let actual = database_schema(root, id)?;
-        if !actual.trim().is_empty() { snapshot.schema_sql = actual; }
+        if !actual.trim().is_empty() {
+            snapshot.schema_sql = actual;
+        }
     }
-    if snapshot.source_digest.is_none() { snapshot.source_digest = installed.source_digest.clone(); }
-    if snapshot.released_at.is_none() { snapshot.released_at = installed.released_at; }
+    if snapshot.source_digest.is_none() {
+        snapshot.source_digest = installed.source_digest.clone();
+    }
+    if snapshot.released_at.is_none() {
+        snapshot.released_at = installed.released_at;
+    }
     if snapshot.artifact_digest.is_none() {
         let dist = layout::dist(root, id);
-        if dist.is_dir() { snapshot.artifact_digest = Some(crate::folder::version_of(&crate::folder::read_dist(&dist)?)); }
+        if dist.is_dir() {
+            snapshot.artifact_digest = Some(crate::folder::version_of(&crate::folder::read_dist(&dist)?));
+        }
     }
     snapshot.manifest = manifest_without_runtime(&snapshot.manifest);
     Ok(snapshot)
@@ -315,7 +417,7 @@ pub(crate) async fn stage_release<'a>(
     let staged = private.join(format!("app-{}", Uuid::new_v4().simple()));
     if let Err(error_value) = stage(&staged, files, directories).await {
         let _ = tokio::fs::remove_dir_all(&staged).await;
-        return Err(error_value.into());
+        return Err(error_value);
     }
     let nonce = Uuid::new_v4().simple().to_string();
     let retired = private.join(format!("app-retired-{nonce}"));
@@ -333,8 +435,9 @@ impl StagedRelease {
         };
         if let Err(error) = tokio::fs::rename(&self.staged, &self.app).await {
             if had_sources {
-                tokio::fs::rename(&self.retired, &self.app).await
-                    .with_context(|| format!("Installing sources failed: {error}. Could not put back {}", self.app.display()))?;
+                tokio::fs::rename(&self.retired, &self.app).await.with_context(|| {
+                    format!("Installing sources failed: {error}. Could not put back {}", self.app.display())
+                })?;
             }
             self.discard().await;
             return Err(error.into());
@@ -345,7 +448,9 @@ impl StagedRelease {
             Ok(()) => installed.legacy_backup = Some(backup),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                installed.restore_previous().await
+                installed
+                    .restore_previous()
+                    .await
                     .with_context(|| format!("Retiring legacy source metadata failed: {error}"))?;
                 return Err(error.into());
             }
@@ -359,22 +464,26 @@ impl StagedRelease {
 }
 
 impl InstalledSources {
-    pub(crate) async fn put_back(self) {
-        if let Err(error) = self.restore_previous().await {
-            eprintln!("Could not restore the sources after a failed release: {error:#}");
-        }
+    pub(crate) async fn put_back(self) -> bool {
+        self.restore_previous()
+            .await
+            .inspect_err(|error| eprintln!("Could not restore the sources after a failed release: {error:#}"))
+            .is_ok()
     }
 
     async fn restore_previous(self) -> Result<()> {
         let paths = self.paths;
-        tokio::fs::rename(&paths.app, &paths.staged).await
+        tokio::fs::rename(&paths.app, &paths.staged)
+            .await
             .with_context(|| format!("Could not move the failed sources out of {}", paths.app.display()))?;
         if self.had_sources {
-            tokio::fs::rename(&paths.retired, &paths.app).await
+            tokio::fs::rename(&paths.retired, &paths.app)
+                .await
                 .with_context(|| format!("Could not put back {}", paths.app.display()))?;
         }
         if let Some(backup) = self.legacy_backup {
-            tokio::fs::rename(backup, &paths.legacy_metadata).await
+            tokio::fs::rename(backup, &paths.legacy_metadata)
+                .await
                 .context("Could not put back legacy source metadata.")?;
         }
         paths.discard().await;
@@ -433,7 +542,9 @@ async fn walk(app: &Path) -> Result<SourceInventory> {
     let mut inventory = SourceInventory::default();
     let mut pending = vec![app.to_path_buf()];
     while let Some(directory) = pending.pop() {
-        let mut entries = tokio::fs::read_dir(&directory).await.with_context(|| format!("{} is not readable.", directory.display()))?;
+        let mut entries = tokio::fs::read_dir(&directory)
+            .await
+            .with_context(|| format!("{} is not readable.", directory.display()))?;
         let mut empty = true;
         while let Some(entry) = entries.next_entry().await? {
             empty = false;
@@ -445,7 +556,12 @@ async fn walk(app: &Path) -> Result<SourceInventory> {
             if kind.is_dir() {
                 pending.push(path);
             } else if kind.is_file() {
-                let relative = path.strip_prefix(app)?.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+                let relative = path
+                    .strip_prefix(app)?
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/");
                 inventory.files.push((relative, path));
             }
         }
@@ -466,7 +582,9 @@ pub async fn digest_folder(app: &Path) -> Result<String> {
 
 pub async fn read(root: &Path, id: &str) -> Result<Option<Value>> {
     let app = layout::sources(root, id);
-    if !tokio::fs::try_exists(&app).await? { return Ok(None); }
+    if !tokio::fs::try_exists(&app).await? {
+        return Ok(None);
+    }
     let settings = crate::Settings::read(root, id)?;
     let legacy = read_legacy_metadata(root, id).await?;
     let mut files = Map::new();
@@ -496,16 +614,26 @@ const PURPOSE_READ_BYTES: u64 = 64 * 1024;
 
 async fn read_encoded_purpose(root: &Path, id: &str) -> String {
     use tokio::io::AsyncReadExt;
-    let Ok(file) = tokio::fs::File::open(layout::sources(root, id).join("index.html")).await else { return String::new() };
+    let Ok(file) = tokio::fs::File::open(layout::sources(root, id).join("index.html")).await else {
+        return String::new();
+    };
     let mut head = Vec::new();
-    if file.take(PURPOSE_READ_BYTES).read_to_end(&mut head).await.is_err() { return String::new(); }
+    if file.take(PURPOSE_READ_BYTES).read_to_end(&mut head).await.is_err() {
+        return String::new();
+    }
     let text = String::from_utf8_lossy(&head);
     const MARK: &str = "data-purpose=\"";
-    text.find(MARK).map(|at| &text[at + MARK.len()..]).and_then(|rest| rest.split('"').next()).unwrap_or_default().to_owned()
+    text.find(MARK)
+        .map(|at| &text[at + MARK.len()..])
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_default()
+        .to_owned()
 }
 
 pub async fn read_metadata(root: &Path, id: &str) -> Result<Option<Value>> {
-    if !tokio::fs::try_exists(layout::sources(root, id)).await? { return Ok(None); }
+    if !tokio::fs::try_exists(layout::sources(root, id)).await? {
+        return Ok(None);
+    }
     let settings = crate::Settings::read(root, id)?;
     let legacy = read_legacy_metadata(root, id).await?;
     let mut metadata = serde_json::to_value(source_metadata(id, &settings, legacy.as_ref())?)?;
@@ -540,9 +668,12 @@ fn source_metadata<'a>(
     legacy: Option<&'a Value>,
 ) -> Result<SourceMetadata<'a>> {
     let mut manifest = settings.manifest.clone();
-    if let Some(object) = manifest.as_object_mut() { object.insert("visibility".into(), Value::String(settings.visibility.clone())); }
+    if let Some(object) = manifest.as_object_mut() {
+        object.insert("visibility".into(), Value::String(settings.visibility.clone()));
+    }
     let mut directory_names = settings.directories.iter().map(String::as_str).collect::<Vec<_>>();
-    directory_names.extend(legacy.and_then(|m| m["directories"].as_array()).into_iter().flatten().filter_map(Value::as_str));
+    directory_names
+        .extend(legacy.and_then(|m| m["directories"].as_array()).into_iter().flatten().filter_map(Value::as_str));
     let directories = canonical_directories(directory_names)?;
     Ok(SourceMetadata {
         id,
@@ -560,7 +691,10 @@ pub async fn settings_for_export(root: &Path, id: &str) -> Result<crate::Setting
     Ok(settings)
 }
 
-pub(crate) async fn settings_and_record_for_export(root: &Path, id: &str) -> Result<(crate::Settings, Option<crate::Installed>)> {
+pub(crate) async fn settings_and_record_for_export(
+    root: &Path,
+    id: &str,
+) -> Result<(crate::Settings, Option<crate::Installed>)> {
     let mut settings = crate::Settings::read(root, id)?;
     if !settings.source_encodings.is_empty() {
         let app = layout::sources(root, id);
@@ -575,20 +709,38 @@ pub(crate) async fn settings_and_record_for_export(root: &Path, id: &str) -> Res
         settings.source_encodings = present;
     }
     let installed = crate::optional_file(tokio::fs::read(layout::record(root, id)).await)?
-.map(|bytes| serde_json::from_slice(&bytes).context("The installed Deployment record is malformed.")).transpose()?;
+        .map(|bytes| serde_json::from_slice(&bytes).context("The installed Deployment record is malformed."))
+        .transpose()?;
     if let Some(record) = &installed {
         settings.released = Some(capture_released_state(root, id, &settings, record)?);
     }
     if let Some(legacy) = read_legacy_metadata(root, id).await? {
-        if let Some(name) = legacy["name"].as_str() { settings.name = name.to_owned(); }
-        if let Some(slug) = legacy["slug"].as_str() { settings.slug = slug.to_owned(); }
-        if let Some(updated_at) = legacy["updatedAt"].as_u64() { settings.updated_at = updated_at; }
+        if let Some(name) = legacy["name"].as_str() {
+            settings.name = name.to_owned();
+        }
+        if let Some(slug) = legacy["slug"].as_str() {
+            settings.slug = slug.to_owned();
+        }
+        if let Some(updated_at) = legacy["updatedAt"].as_u64() {
+            settings.updated_at = updated_at;
+        }
         let manifest = legacy.get("manifest").cloned().unwrap_or_else(|| settings.manifest.clone());
-        if let Some(visibility) = manifest["visibility"].as_str() { settings.visibility = visibility.to_owned(); }
+        if let Some(visibility) = manifest["visibility"].as_str() {
+            settings.visibility = visibility.to_owned();
+        }
         settings.manifest = manifest_without_runtime(&manifest);
-        if let Some(object) = settings.manifest.as_object_mut() { object.remove("visibility"); }
+        if let Some(object) = settings.manifest.as_object_mut() {
+            object.remove("visibility");
+        }
         if let Some(directories) = legacy["directories"].as_array() {
-            settings.directories = canonical_directories(directories.iter().map(|value| value.as_str().context("Invalid project directories. Send each app/ directory path once.")).collect::<Result<Vec<_>>>()?)?;
+            settings.directories = canonical_directories(
+                directories
+                    .iter()
+                    .map(|value| {
+                        value.as_str().context("Invalid project directories. Send each app/ directory path once.")
+                    })
+                    .collect::<Result<Vec<_>>>()?,
+            )?;
         }
     }
     settings.manifest = manifest_without_runtime(&settings.manifest);

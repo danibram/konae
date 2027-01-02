@@ -1,4 +1,4 @@
-"""Interrupt only a disposable MinIO store and check private access after recovery."""
+"""Interrupt only a disposable RustFS store and check private access after recovery."""
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path

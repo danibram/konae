@@ -1,7 +1,6 @@
-
 use axum::{http::Method, middleware::Next};
 
-use crate::{*, own_page::escape};
+use crate::{own_page::escape, *};
 
 pub const MARKER_FILE: &str = "maintenance.json";
 
@@ -85,7 +84,11 @@ pub async fn set_for_app(state: &AppState, id: &str, on: bool) -> Result<Value> 
     if let Err(error) = state.app_recovery.publish_app_cut(state, id).await {
         match previous {
             Some(bytes) => crate::write_atomic(&path, &bytes).await?,
-            None => if path.try_exists()? { std::fs::remove_file(path)?; },
+            None => {
+                if path.try_exists()? {
+                    std::fs::remove_file(path)?;
+                }
+            }
         }
         return Err(error);
     }
@@ -104,7 +107,9 @@ pub fn pause_for_test(data_root: &Path, id: &str, paused: bool) {
 }
 
 pub fn pause(data_root: &Path, id: &str) -> Option<String> {
-    if let Some(message) = crate::recovery::hold(data_root) { return Some(message); }
+    if let Some(message) = crate::recovery::hold(data_root) {
+        return Some(message);
+    }
     marker(data_root, id)
         .map(|marker| marker.message().to_owned())
         .or_else(|| crate::import::local_import_in_progress(data_root, id).then(|| MESSAGE.to_owned()))
@@ -112,9 +117,9 @@ pub fn pause(data_root: &Path, id: &str) -> Option<String> {
 
 pub fn holds_mail(data_root: &Path, scope: &str) -> bool {
     crate::recovery::hold(data_root).is_some()
-        || scope.strip_prefix("deployment:").is_some_and(|id| {
-            marker(data_root, id).is_some() || crate::import::local_import_in_progress(data_root, id)
-        })
+        || scope
+            .strip_prefix("deployment:")
+            .is_some_and(|id| marker(data_root, id).is_some() || crate::import::local_import_in_progress(data_root, id))
 }
 
 fn maintenance_page(name: &str, message: &str) -> Response {
@@ -136,19 +141,22 @@ fn maintenance_page(name: &str, message: &str) -> Response {
 }
 
 pub(crate) fn refusal(message: &str) -> Response {
-    let mut response = (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": message, "maintenance": true}))).into_response();
+    let mut response =
+        (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": message, "maintenance": true}))).into_response();
     response = crate::security::no_store(response);
     response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("300"));
     response
 }
 
-pub async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
+pub async fn guard(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
     if path == "/_konae/health" {
         return next.run(request).await;
     }
     let Some(deployment) = crate::routing::shared_deployment_for(&state, request.headers()).await else {
-        if let Some(message) = crate::recovery::hold(&state.data_root) { return refusal(&message); }
+        if let Some(message) = crate::recovery::hold(&state.data_root) {
+            return refusal(&message);
+        }
         return next.run(request).await;
     };
     let Some(message) = pause(&state.data_root, &deployment.id) else {
@@ -156,9 +164,14 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
     };
     let wants_page = request
         .headers()
-.get(header::ACCEPT).and_then(|value| value.to_str().ok()).is_some_and(|accept| accept.contains("text/html"));
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|accept| accept.contains("text/html"));
     if matches!(*request.method(), Method::GET | Method::HEAD) && (!path.starts_with("/_konae/") || wants_page) {
-        maintenance_page(&deployment.project_name, if message == MESSAGE { "It will be back soon. Try again in a few minutes." } else { &message })
+        maintenance_page(
+            &deployment.project_name,
+            if message == MESSAGE { "It will be back soon. Try again in a few minutes." } else { &message },
+        )
     } else {
         refusal(&message)
     }

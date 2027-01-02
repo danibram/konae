@@ -1,6 +1,5 @@
-
-use crate::*;
 use super::identity::writable_identity_deployment;
+use crate::*;
 use accounts::app_store;
 use auth::{AuthSession, IssuedChallenge, NewPassword, Purpose};
 use rusqlite::params;
@@ -59,15 +58,28 @@ pub fn forget_tokens(connection: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+pub(super) fn cancel_pending(db: &Connection, user: &str, now: i64) -> Result<()> {
+    if crate::table_exists(db, "app_invitations")? {
+        db.execute(
+            "UPDATE app_invitations SET state='revoked', revoked_at=?2, token_hash=NULL
+             WHERE user_id=?1 AND state='pending'",
+            params![user, now],
+        )?;
+    }
+    db.execute("DELETE FROM account_challenges WHERE user_id=?1 AND consumed_at IS NULL", [user])?;
+    Ok(())
+}
+
 pub fn store(state: &AppState, deployment: &Deployment) -> Result<AuthService, AuthError> {
     let auth = app_store(state, deployment)?;
     auth.read(|connection| install(connection).map_err(AuthError::Storage))?;
     Ok(auth)
 }
 
-
 pub async fn inspect(state: &AppState, deployment: &Deployment, token: &str) -> Result<Value, AuthError> {
-    state.app_recovery.allow_store_change(&deployment.id, "read app invitation challenges")
+    state
+        .app_recovery
+        .allow_store_change(&deployment.id, "read app invitation challenges")
         .map_err(|_| AuthError::InvalidChallenge)?;
     let auth = store(state, deployment)?;
     let token_hash = auth::hash_token(token);
@@ -83,7 +95,12 @@ pub async fn inspect(state: &AppState, deployment: &Deployment, token: &str) -> 
                        AND c.consumed_at IS NULL AND c.expires_at > ?3",
                     params![token_hash, scope, auth::now_seconds()],
                     |row| Ok((row.get(0)?, row.get(1)?)),
-).optional().map_err(Into::into) }) }).await?;
+                )
+                .optional()
+                .map_err(Into::into)
+        })
+    })
+    .await?;
     let Some((email, account)) = found else {
         return Err(AuthError::InvalidChallenge);
     };
@@ -102,7 +119,9 @@ pub async fn accept(
     token: &str,
     password: &str,
 ) -> Result<AuthSession, AuthError> {
-    state.app_recovery.allow_store_change(&deployment.id, "accept an app invitation")
+    state
+        .app_recovery
+        .allow_store_change(&deployment.id, "accept an app invitation")
         .map_err(|_| AuthError::InvalidChallenge)?;
     let password = password.to_owned();
     let chosen = blocking(move || NewPassword::prepare(&password)).await?;
@@ -111,12 +130,14 @@ pub async fn accept(
     let deployments = state.deployments.clone();
     let id = deployment.id.clone();
     let token = token.to_owned();
-    let session = blocking(move || accept_in(&auth, &token, chosen, |email| {
-        deployments
-            .blocking_read()
-            .by_id(&id)
-            .is_some_and(|current| !super::policy::passkeys_only(current) && current.signup_policy.allows_invitation(email))
-    })).await?;
+    let session = blocking(move || {
+        accept_in(&auth, &token, chosen, |email| {
+            deployments.blocking_read().by_id(&id).is_some_and(|current| {
+                !super::policy::passkeys_only(current) && current.signup_policy.allows_invitation(email)
+            })
+        })
+    })
+    .await?;
     crate::usage::count(&state.data_root, &deployment.id, crate::usage::Operation::Signup);
     Ok(session)
 }
@@ -131,12 +152,11 @@ fn accept_in(
 }
 
 pub fn mark_accepted(transaction: &Connection, user_id: &str, token_hash: &str) -> Result<(), AuthError> {
-    let marked = transaction
-        .execute(
-            "UPDATE app_invitations SET state = 'accepted', accepted_at = ?1, user_id = ?2, token_hash = NULL
+    let marked = transaction.execute(
+        "UPDATE app_invitations SET state = 'accepted', accepted_at = ?1, user_id = ?2, token_hash = NULL
              WHERE token_hash = ?3 AND state = 'pending'",
-            params![auth::now_seconds(), user_id, token_hash],
-        )?;
+        params![auth::now_seconds(), user_id, token_hash],
+    )?;
     if marked == 1 { Ok(()) } else { Err(AuthError::InvalidChallenge) }
 }
 
@@ -147,24 +167,35 @@ struct TokenInput {
 
 async fn inspect_route(State(state): State<AppState>, request: Request) -> Result<Response, Response> {
     let deployment = writable_identity_deployment(
-        &state, request.headers(), "Deployment not found.", "read app invitation challenges",
-    ).await?;
-    let (input, _): (TokenInput, _) = accounts::read_body(&state, request, &deployment.id, |_| "account-link".into()).await?;
-    inspect(&state, &deployment, &input.token).await
-        .map(|value| crate::security::no_store(Json(json!({"result": value})))).map_err(auth_error)
+        &state,
+        request.headers(),
+        "Deployment not found.",
+        "read app invitation challenges",
+    )
+    .await?;
+    let (input, _): (TokenInput, _) =
+        accounts::read_body(&state, request, &deployment.id, |_| "account-link".into()).await?;
+    inspect(&state, &deployment, &input.token)
+        .await
+        .map(|value| crate::security::no_store(Json(json!({"result": value}))))
+        .map_err(auth_error)
 }
 
 async fn accept_route(State(state): State<AppState>, request: Request) -> Response {
     accounts::password_challenge(&state, request, "accept an app invitation", async |state, deployment, answer| {
         accept(state, deployment, &answer.token, &answer.password).await
-    }).await.into_response()
+    })
+    .await
+    .into_response()
 }
 
 async fn invitation_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(deployment) = deployment_for(&state, &headers).await else {
         return error(StatusCode::NOT_FOUND, "Konae deployment not found.");
     };
-    if let Some(own) = super::screens::replaced(&state, &deployment, super::screens::INVITATION, "").await { return own; }
+    if let Some(own) = super::screens::replaced(&state, &deployment, super::screens::INVITATION, "").await {
+        return own;
+    }
     let password = !super::policy::passkeys_only(&deployment);
     let passkey = super::passkeys::selected_origin(&state, &deployment, &headers).is_some();
     let methods = [
@@ -174,12 +205,18 @@ async fn invitation_page(State(state): State<AppState>, headers: HeaderMap) -> R
     ].concat();
     let note = match (password, passkey) {
         (true, false) => "Choose the password for your account. Accepting activates it and signs you in.",
-        (true, true) => "Choose a password, or accept with a passkey and use your fingerprint, face or device PIN instead. Accepting activates your account and signs you in.",
+        (true, true) => {
+            "Choose a password, or accept with a passkey and use your fingerprint, face or device PIN instead. Accepting activates your account and signs you in."
+        }
         (false, false) => "This address of the app cannot create passkeys. Ask whoever invited you for a new link.",
-        (false, true) => "Confirm with your fingerprint, face or device PIN. That creates the passkey you sign in with.",
+        (false, true) => {
+            "Confirm with your fingerprint, face or device PIN. That creates the passkey you sign in with."
+        }
     };
     let script = if passkey { concat!("<script>", include_str!("passkeys.js"), "</script>") } else { "" };
-    accounts::account_link_page(INVITATION_PAGE.replace("{{methods}}", &methods).replace("{{note}}", note).replace("{{passkeys}}", script))
+    accounts::account_link_page(
+        INVITATION_PAGE.replace("{{methods}}", &methods).replace("{{note}}", note).replace("{{passkeys}}", script),
+    )
 }
 
 const PASSWORD_ACCEPT: &str = r#"<label>Choose a password, at least 8 characters <input name="password" type="password" minlength="8" required autocomplete="new-password"></label><button>Accept and enter</button>"#;
@@ -198,7 +235,6 @@ $('#google')?.addEventListener('click',async()=>{try{const r=await post(prefix+'
 $('#accept').addEventListener('submit',async e=>{e.preventDefault();try{await post(prefix+'/_konae/auth/accept',{token,password:new FormData(e.currentTarget).get('password')});location.replace(prefix+'/');}catch(x){$('#error').textContent=x.message}});
 </script></html>"#
 );
-
 
 pub struct Inviter {
     pub id: String,
@@ -229,7 +265,9 @@ fn write<T>(auth: &AuthService, work: impl FnOnce(&rusqlite::Transaction<'_>) ->
         Err(Refusal::Auth(error_value)) => Err(error_value),
         Err(Refusal::Said(message)) => {
             refused = Some(message);
-            Err(AuthError::InvalidChallenge) } });
+            Err(AuthError::InvalidChallenge)
+        }
+    });
     match (result, refused) {
         (_, Some(message)) => anyhow::bail!(message),
         (result, None) => Ok(result?),
@@ -237,23 +275,33 @@ fn write<T>(auth: &AuthService, work: impl FnOnce(&rusqlite::Transaction<'_>) ->
 }
 
 async fn off<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| anyhow::anyhow!("The request did not complete."))?
+    tokio::task::spawn_blocking(work).await.map_err(|_| anyhow::anyhow!("The request did not complete."))?
 }
 
-pub(crate) async fn emails(state: &AppState, deployment: &Deployment, ids: std::collections::BTreeSet<String>) -> Result<std::collections::HashMap<String, String>> {
-    if ids.is_empty() || crate::modules::require_on(&deployment.modules, "auth").is_err() { return Ok(Default::default()); }
+pub(crate) async fn emails(
+    state: &AppState,
+    deployment: &Deployment,
+    ids: std::collections::BTreeSet<String>,
+) -> Result<std::collections::HashMap<String, String>> {
+    if ids.is_empty() || crate::modules::require_on(&deployment.modules, "auth").is_err() {
+        return Ok(Default::default());
+    }
     let _identity_guard = database_lock(state, &format!("identity:{}", deployment.id)).await;
     let auth = store(state, deployment)?;
-    off(move || Ok(auth.read(|db| {
-        let mut query = db.prepare("SELECT email FROM app_users WHERE id=?1 AND email IS NOT NULL")?;
-        let found = ids.into_iter().filter_map(|id| match query.query_row([&id], |row| row.get(0)).optional() {
-            Ok(email) => email.map(|email| Ok((id, email))),
-            Err(cause) => Some(Err(cause)),
-        }).collect::<rusqlite::Result<_>>()?;
-        Ok(found)
-    })?)).await
+    off(move || {
+        Ok(auth.read(|db| {
+            let mut query = db.prepare("SELECT email FROM app_users WHERE id=?1 AND email IS NOT NULL")?;
+            let found = ids
+                .into_iter()
+                .filter_map(|id| match query.query_row([&id], |row| row.get(0)).optional() {
+                    Ok(email) => email.map(|email| Ok((id, email))),
+                    Err(cause) => Some(Err(cause)),
+                })
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(found)
+        })?)
+    })
+    .await
 }
 
 pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, name: &str, a: &Value) -> Result<Value> {
@@ -272,11 +320,19 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
         "app_users_list" => {
             let account = a["userId"].as_str().map(str::to_owned);
             let filter = a["state"].as_str().map(str::to_owned);
-            off(move || Ok(auth.read(|db| list_users(db, account.as_deref(), filter.as_deref(), cursor.as_deref(), limit))?)).await
+            off(move || {
+                Ok(auth.read(|db| {
+                    list_users(db, &target, account.as_deref(), filter.as_deref(), cursor.as_deref(), limit)
+                })?)
+            })
+            .await
         }
-        "app_invitations_list" => off(move || Ok(auth.read(|db| list_invitations(db, cursor.as_deref(), limit))?)).await,
+        "app_invitations_list" => {
+            off(move || Ok(auth.read(|db| list_invitations(db, cursor.as_deref(), limit))?)).await
+        }
         "app_user_verify" => {
-            let current = crate::deployment_by_id(state, &deployment.id).await
+            let current = crate::deployment_by_id(state, &deployment.id)
+                .await
                 .ok_or_else(|| anyhow::anyhow!("Deployment not found."))?;
             crate::modules::require_on(&current.modules, "auth")?;
             anyhow::ensure!(!super::policy::passkeys_only(&current), "This app uses passkeys only.");
@@ -293,7 +349,8 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
                     result["expiresAt"] = json!(link.expires_at);
                 }
                 Ok(result)
-            }).await
+            })
+            .await
         }
         "app_user_send_verification" => {
             accounts::send_verification(state, deployment, auth, text("userId"), text("email")).await
@@ -315,12 +372,15 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
             let entry = crate::recovery::Entry::new("invitation", Some(&deployment.id), &invitation, "revoked");
             let root = state.data_root.clone();
             let intent = entry.clone();
-            let result = off(move || write(&auth, |tx| {
-                let value = revoke(tx, &invitation)?;
-                crate::copies::disk::queue_revocation(&root, &intent)
-                    .map_err(|_| Refusal::Said("Could not record invitation revocation."))?;
-                Ok(value)
-            })).await?;
+            let result = off(move || {
+                write(&auth, |tx| {
+                    let value = revoke(tx, &invitation)?;
+                    crate::copies::disk::queue_revocation(&root, &intent)
+                        .map_err(|_| Refusal::Said("Could not record invitation revocation."))?;
+                    Ok(value)
+                })
+            })
+            .await?;
             crate::recovery::record_targets(state, entry).await?;
             Ok(result)
         }
@@ -331,19 +391,30 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
                 let emails: Vec<String> = serde_json::from_value(a["emails"].clone())?;
                 anyhow::ensure!(emails.len() <= MAX_BATCH, "Invite at most {MAX_BATCH} people per call.");
                 let display = text("displayName").trim().to_owned();
-                anyhow::ensure!(display.is_empty() || (emails.len() == 1 && display.len() <= 100 && !display.chars().any(char::is_control)),
-                    "Give a single account a display name of up to 100 bytes.");
+                anyhow::ensure!(
+                    display.is_empty()
+                        || (emails.len() == 1 && display.len() <= 100 && !display.chars().any(char::is_control)),
+                    "Give a single account a display name of up to 100 bytes."
+                );
                 let (auth, inviter, key) = (auth.clone(), inviter.clone(), key.clone());
                 off(move || write(&auth, |tx| create(tx, &auth, &target, &inviter, &key, &emails, &display))).await?
             } else {
                 let invitation = text("invitationId");
                 let (auth, inviter, key) = (auth.clone(), inviter.clone(), key.clone());
-                off(move || write(&auth, |tx| resend(tx, &auth, &target, &inviter, &key, &invitation))).await? };
+                off(move || write(&auth, |tx| resend(tx, &auth, &target, &inviter, &key, &invitation))).await?
+            };
             let Prepared { mut response, issued, request } = prepared;
             if issued.is_empty() {
                 return Ok(response);
             }
-            let page = format!("{}/_konae/invitation", if super::policy::passkeys(deployment) { crate::domain::passkey_url(state, deployment) } else { crate::domain::app_url(state, deployment) });
+            let page = format!(
+                "{}/_konae/invitation",
+                if super::policy::passkeys(deployment) {
+                    crate::domain::passkey_url(state, deployment)
+                } else {
+                    crate::domain::app_url(state, deployment)
+                }
+            );
             let invited_by = sender.email.clone();
             let local_mailbox = state.accounts.queue.as_ref().is_some_and(|queue| queue.local_mailbox().is_some());
             let mut outcomes: HashMap<String, &'static str> = HashMap::new();
@@ -351,7 +422,16 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
             for (invitation, challenge) in issued {
                 let scope = challenge.scope.clone();
                 let link = format!("{page}#{}={}", challenge.purpose.as_str(), challenge.token);
-                let delivery = match accounts::deliver_issued(state, deployment, challenge, page.clone(), None, invited_by.clone()).await {
+                let delivery = match accounts::deliver_issued(
+                    state,
+                    deployment,
+                    challenge,
+                    page.clone(),
+                    None,
+                    invited_by.clone(),
+                )
+                .await
+                {
                     Ok(()) => {
                         if local_mailbox {
                             links.insert(invitation.clone(), link);
@@ -360,7 +440,9 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
                     }
                     Err(error_value) => {
                         eprintln!("Invitation email for {scope} failed: {error_value}");
-                        "failed" } };
+                        "failed"
+                    }
+                };
                 outcomes.insert(invitation, delivery);
             }
             let mark = |entry: &mut Value| {
@@ -377,7 +459,11 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
                 if let Some(url) = entry["invitationId"].as_str().and_then(|id| links.get(id)) {
                     entry["delivery"] = json!("local-mailbox");
                     entry["acceptUrl"] = json!(url);
-                    entry["note"] = json!(if state.execution_mode.is_test() { TEST_MAILBOX_INVITATION } else { LOCAL_MAILBOX_INVITATION });
+                    entry["note"] = json!(if state.execution_mode.is_test() {
+                        TEST_MAILBOX_INVITATION
+                    } else {
+                        LOCAL_MAILBOX_INVITATION
+                    });
                 }
             };
             match response.get_mut("results").and_then(Value::as_array_mut) {
@@ -392,7 +478,8 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
                             params![delivery, invitation],
                         )?;
                     }
-                    remember(tx, &inviter, &key, &request, &stored).map_err(Into::into) })?;
+                    remember(tx, &inviter, &key, &request, &stored).map_err(Into::into)
+                })?;
                 Ok(response)
             })
             .await
@@ -417,10 +504,13 @@ fn replay(tx: &Connection, inviter: &str, key: &str, request: &str) -> Result<Op
             "SELECT request, response FROM app_invitation_requests WHERE inviter = ?1 AND key = ?2",
             params![inviter, key],
             |row| Ok((row.get(0)?, row.get(1)?)),
-).optional()?;
+        )
+        .optional()?;
     match stored {
         None => Ok(None),
-        Some((previous, response)) if previous == request => Ok(Some(serde_json::from_str(&response).unwrap_or(Value::Null))),
+        Some((previous, response)) if previous == request => {
+            Ok(Some(serde_json::from_str(&response).unwrap_or(Value::Null)))
+        }
         Some(_) => Err(Refusal::Said("This idempotencyKey was already used for a different request. Use a new key.")),
     }
 }
@@ -453,7 +543,9 @@ fn create(
     display: &str,
 ) -> Result<Prepared, Refusal> {
     let mut request = format!("create:{}", serde_json::to_string(emails).unwrap_or_default());
-    if !display.is_empty() { request.push_str(display); }
+    if !display.is_empty() {
+        request.push_str(display);
+    }
     if let Some(response) = replay(tx, inviter, key, &request)? {
         return Ok(Prepared { response, issued: Vec::new(), request });
     }
@@ -471,10 +563,14 @@ fn create(
         }
         let acceptable = deployment.signup_policy.allows_invitation(&email);
         let pending: Option<String> = tx
-            .query_row("SELECT id FROM app_invitations WHERE email = ?1 AND state = 'pending'", [&email], |row| row.get(0))
+            .query_row("SELECT id FROM app_invitations WHERE email = ?1 AND state = 'pending'", [&email], |row| {
+                row.get(0)
+            })
             .optional()?;
         if let Some(id) = pending {
-            results.push(json!({"email": email, "status": "already-invited", "invitationId": id, "acceptable": acceptable}));
+            results.push(
+                json!({"email": email, "status": "already-invited", "invitationId": id, "acceptable": acceptable}),
+            );
             continue;
         }
         let (user_id, created_user) = match pending_account(tx, &email)? {
@@ -485,7 +581,7 @@ fn create(
             }
         };
         if created_user && !display.is_empty() {
-            tx.execute("INSERT INTO app_account_names(user_id,name) VALUES(?1,?2)", params![user_id,display])?;
+            tx.execute("INSERT INTO app_account_names(user_id,name) VALUES(?1,?2)", params![user_id, display])?;
         }
         let challenge = auth.issue_challenge(tx, &user_id, &email, Purpose::Invitation)?;
         let invitation = Uuid::new_v4().to_string();
@@ -515,11 +611,10 @@ fn resend(
         return Ok(Prepared { response, issued: Vec::new(), request });
     }
     let row: Option<(String, String, Option<String>)> = tx
-        .query_row(
-            "SELECT email, state, token_hash FROM app_invitations WHERE id = ?1",
-            [invitation],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-).optional()?;
+        .query_row("SELECT email, state, token_hash FROM app_invitations WHERE id = ?1", [invitation], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?;
     let Some((email, state, old_hash)) = row else {
         return Err(Refusal::Said("No invitation with that ID on this deployment."));
     };
@@ -528,7 +623,9 @@ fn resend(
     }
     let (user_id, created_user) = match pending_account(tx, &email)? {
         Ok(account) => account,
-        Err("already-member") => return Err(Refusal::Said("This email already has an active account. Ask the person to sign in.")),
+        Err("already-member") => {
+            return Err(Refusal::Said("This email already has an active account. Ask the person to sign in."));
+        }
         Err(_) => return Err(Refusal::Said("This account is suspended. Resume it before inviting it again.")),
     };
     if let Some(old_hash) = old_hash {
@@ -538,7 +635,14 @@ fn resend(
     tx.execute(
         "UPDATE app_invitations SET token_hash = ?1, expires_at = ?2, deployment = ?3, user_id = ?4,
            created_user = MAX(created_user, ?5), delivery = 'not-sent' WHERE id = ?6",
-        params![auth::hash_token(&challenge.token), challenge.expires_at, deployment.id, user_id, created_user, invitation],
+        params![
+            auth::hash_token(&challenge.token),
+            challenge.expires_at,
+            deployment.id,
+            user_id,
+            created_user,
+            invitation
+        ],
     )?;
     let response = json!({"invitationId": invitation, "email": email, "status": "invited", "expiresAt": challenge.expires_at, "delivery": "not-sent"});
     remember(tx, inviter, key, &request, &response)?;
@@ -546,24 +650,31 @@ fn resend(
 }
 
 pub(crate) fn revoked(db: &Connection, invitation: &str) -> Result<bool> {
-    Ok(!crate::table_exists(db,"app_invitations")? || !db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM app_invitations WHERE id=?1 AND state='pending')",
-        [invitation], |row| row.get::<_,bool>(0))?)
+    Ok(!crate::table_exists(db, "app_invitations")?
+        || !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM app_invitations WHERE id=?1 AND state='pending')",
+            [invitation],
+            |row| row.get::<_, bool>(0),
+        )?)
 }
 
 pub(crate) fn restore_revocation(db: &Connection, invitation: &str) -> Result<usize> {
-    if revoked(db, invitation)? { return Ok(0); }
+    if revoked(db, invitation)? {
+        return Ok(0);
+    }
     revoke(db, invitation).map_err(|_| anyhow::anyhow!("Could not restore invitation revocation."))?;
     Ok(1)
 }
 
 fn revoke(tx: &Connection, invitation: &str) -> Result<Value, Refusal> {
-    let row: Option<(String, String, Option<String>, Option<String>, bool)> = tx
+    type InvitationRow = (String, String, Option<String>, Option<String>, bool);
+    let row: Option<InvitationRow> = tx
         .query_row(
             "SELECT email, state, token_hash, user_id, created_user FROM app_invitations WHERE id = ?1",
             [invitation],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-).optional()?;
+        )
+        .optional()?;
     let Some((email, state, token_hash, user_id, created_user)) = row else {
         return Err(Refusal::Said("No invitation with that ID on this deployment."));
     };
@@ -598,13 +709,9 @@ fn set_suspended(
     app: &str,
 ) -> Result<(Value, Option<crate::copies::Pending>)> {
     let email: Option<Option<String>> = auth.read(|db| {
-        db.query_row(
-            "SELECT email FROM app_users WHERE id = ?1",
-            [user_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(Into::into)
+        db.query_row("SELECT email FROM app_users WHERE id = ?1", [user_id], |row| row.get(0))
+            .optional()
+            .map_err(Into::into)
     })?;
     let Some(email) = email else {
         anyhow::bail!("No account with that ID on this deployment.");
@@ -616,16 +723,16 @@ fn set_suspended(
             &format!("{app}/{user_id}"),
             "suspending the app account and recording its revocation",
         )?);
-        crate::copies::disk::queue_revocation(root, &crate::recovery::Entry::new("app-user", Some(app), user_id, "suspended"))?;
+        crate::copies::disk::queue_revocation(
+            root,
+            &crate::recovery::Entry::new("app-user", Some(app), user_id, "suspended"),
+        )?;
         crate::server::app_oauth::revoke_user_tokens_at(root, app, user_id)?;
         if let Some(address) = &email {
             auth.suspend_with(address, |db, id| super::passkeys::invalidate(db, id))?;
         } else {
             auth.transaction(|db| {
-                db.execute(
-                    "UPDATE app_users SET state='suspended' WHERE id=?1",
-                    [user_id],
-                )?;
+                db.execute("UPDATE app_users SET state='suspended' WHERE id=?1", [user_id])?;
                 super::passkeys::invalidate(db, user_id)?;
                 Ok(())
             })?;
@@ -644,14 +751,12 @@ fn set_suspended(
             Ok(db.query_row("SELECT state FROM app_users WHERE id=?1",[user_id],|r|r.get(0))?)
         })?
     };
-    Ok((
-        json!({"userId": user_id, "email": email, "state": state}),
-        pending,
-    ))
+    Ok((json!({"userId": user_id, "email": email, "state": state}), pending))
 }
 
 fn list_users(
     db: &Connection,
+    app: &Deployment,
     account: Option<&str>,
     state: Option<&str>,
     cursor: Option<&str>,
@@ -693,7 +798,7 @@ fn list_users(
             "verifiedAt": verified_at.or(owner_verified_at),
             "emailVerified": verified_at.is_some(),
             "ownerVerifiedAt": owner_verified_at,
-            "needsPassword": owner_verified_at.is_some() && row.get::<_, bool>(11)?,
+            "needsPassword": row.get::<_, bool>(11)?,
             "setupId": row.get::<_, Option<String>>(12)?.as_deref().map(accounts::verification_reference),
             "verificationId": row.get::<_, Option<String>>(8)?.as_deref().map(accounts::verification_reference),
             "pendingInvitationId": row.get::<_, Option<String>>(9)?,
@@ -702,9 +807,7 @@ fn list_users(
     })?;
     let next = if users.len() > limit {
         users.truncate(limit);
-        users.last().map(|user| {
-            if user["email"].is_null() { user["userId"].clone() } else { user["email"].clone() }
-        })
+        users.last().map(|user| if user["email"].is_null() { user["userId"].clone() } else { user["email"].clone() })
     } else {
         None
     };
@@ -713,6 +816,18 @@ fn list_users(
     for (user, link) in users.iter_mut().zip(links) {
         let id = user["userId"].as_str().unwrap_or_default();
         let credentials = keys.remove(id).unwrap_or_default();
+        let account = super::passkeys::Account {
+            state: user["state"].as_str().unwrap_or_default(),
+            email: user["email"].as_str(),
+            email_verified: user["emailVerified"] == true,
+            approved: !user["ownerVerifiedAt"].is_null(),
+            password_unset: user["needsPassword"] == true,
+        };
+        let access = account.access(app, &credentials);
+        user["canEnrollPasskey"] = json!(access.enroll);
+        user["canResetPasskeys"] = json!(access.reset);
+        user["canAddPasskey"] = json!(access.add);
+        user["needsPassword"] = json!(access.needs_password);
         let (enrollment, expires) = match link {
             Some((at, hash)) if at > auth::now_seconds() => (Some(auth::hash_token(&hash?)), Some(at)),
             _ => (None, None),
@@ -720,8 +835,13 @@ fn list_users(
         user["enrollmentId"] = enrollment.into();
         user["enrollmentExpiresAt"] = expires.into();
         user["name"] = user["displayName"].as_str().map_or_else(|| user["email"].clone(), |name| json!(name));
-        user["passkeys"] = Value::Array(credentials.iter().filter(|k| k["revoked"].is_null())
-            .map(|k| json!({"id":k["id"], "rp":k["rp"], "createdAt":k["created"]})).collect());
+        user["passkeys"] = Value::Array(
+            credentials
+                .iter()
+                .filter(|k| k["revoked"].is_null())
+                .map(|k| json!({"id":k["id"], "rp":k["rp"], "createdAt":k["created"]}))
+                .collect(),
+        );
         user["credentials"] = Value::Array(credentials);
     }
     let mut page = json!({"users": null, "nextCursor": next});
@@ -730,9 +850,14 @@ fn list_users(
 }
 
 fn list_invitations(db: &Connection, cursor: Option<&str>, limit: usize) -> Result<Value, AuthError> {
-    let (before_at, before_id) = cursor
-        .and_then(|value| value.split_once(':'))
-.and_then(|(at, id)| at.parse::<i64>().ok().map(|at| (at, id.to_owned()))).unwrap_or((i64::MAX, String::new()));
+    let (before_at, before_id) = match cursor {
+        None => (i64::MAX, ""),
+        Some(cursor) => cursor
+            .split_once(':')
+            .and_then(|(at, id)| Some((at.parse::<i64>().ok()?, id)))
+            .filter(|(_, id)| !id.is_empty())
+            .ok_or(AuthError::InvalidCursor)?,
+    };
     let now = auth::now_seconds();
     let sql = "SELECT i.id, i.email, i.state, i.inviter, i.created_at, i.expires_at, i.accepted_at, i.revoked_at,
                     i.delivery, i.sends, c.token_hash IS NOT NULL, c.expires_at, u.state = 'active'
@@ -770,10 +895,12 @@ fn list_invitations(db: &Connection, cursor: Option<&str>, limit: usize) -> Resu
                 "delivery": row.get::<_, String>(8)?,
                 "sends": row.get::<_, i64>(9)?,
             }),
-)) })?;
+        ))
+    })?;
     let next = (rows.len() > limit).then(|| {
         rows.truncate(limit);
-        rows.last().map(|(cursor, _)| cursor.clone()) });
+        rows.last().map(|(cursor, _)| cursor.clone())
+    });
     Ok(json!({"invitations": rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>(), "nextCursor": next.flatten()}))
 }
 #[cfg(test)]
@@ -808,10 +935,11 @@ mod tests {
                 ('one','a@example.org','unset',1),('two','b@example.org','unset',2);
              INSERT INTO passkey_links VALUES('link','two','origin','bad');",
         )?;
-        let first = list_users(&db, None, None, None, 1)?;
+        let app = accounts::tests::deployment(APP_HOST);
+        let first = list_users(&db, &app, None, None, None, 1)?;
         assert_eq!(first["users"][0]["userId"], "one");
         assert_eq!(first["nextCursor"], "a@example.org");
-        assert!(list_users(&db, None, None, first["nextCursor"].as_str(), 1).is_err());
+        assert!(list_users(&db, &app, None, None, first["nextCursor"].as_str(), 1).is_err());
         Ok(())
     }
 
@@ -831,21 +959,28 @@ mod tests {
         let expires = auth::now_seconds() + 3600;
         db.execute("INSERT INTO passkey_links VALUES('live','b','origin',?1)", [expires])?;
 
-        let page = list_users(&db, None, None, None, 2)?;
+        let app = accounts::tests::deployment(APP_HOST);
+        let page = list_users(&db, &app, None, None, None, 2)?;
         assert_eq!(page["nextCursor"], "b");
         assert_eq!(page["users"].as_array().unwrap().len(), 2);
         let one = &page["users"][0];
         assert_eq!(one["userId"], "one");
         assert_eq!(one["enrollmentId"], Value::Null);
         assert_eq!(one["enrollmentExpiresAt"], Value::Null);
-        assert_eq!(one["credentials"], json!([
-            {"id":"z","rp":"rp","created":1,"used":null,"revoked":null},
-            {"id":"a","rp":"rp","created":2,"used":3,"revoked":4},
-            {"id":"c","rp":"rp","created":2,"used":null,"revoked":null}
-        ]));
-        assert_eq!(one["passkeys"], json!([
-            {"id":"z","rp":"rp","createdAt":1}, {"id":"c","rp":"rp","createdAt":2}
-        ]));
+        assert_eq!(
+            one["credentials"],
+            json!([
+                {"id":"z","rp":"rp","created":1,"used":null,"revoked":null},
+                {"id":"a","rp":"rp","created":2,"used":3,"revoked":4},
+                {"id":"c","rp":"rp","created":2,"used":null,"revoked":null}
+            ])
+        );
+        assert_eq!(
+            one["passkeys"],
+            json!([
+                {"id":"z","rp":"rp","createdAt":1}, {"id":"c","rp":"rp","createdAt":2}
+            ])
+        );
         let bea = &page["users"][1];
         assert_eq!(bea["name"], "Bea");
         assert_eq!(bea["enrollmentId"], auth::hash_token("live"));
@@ -853,13 +988,13 @@ mod tests {
         assert_eq!(bea["credentials"], json!([]));
         assert_eq!(bea["passkeys"], json!([]));
 
-        let last = list_users(&db, None, None, page["nextCursor"].as_str(), 2)?;
+        let last = list_users(&db, &app, None, None, page["nextCursor"].as_str(), 2)?;
         assert_eq!(last["nextCursor"], Value::Null);
         assert_eq!(last["users"].as_array().unwrap().len(), 1);
         assert_eq!(last["users"][0]["userId"], "three");
         assert_eq!(last["users"][0]["credentials"][0]["id"], "other");
         assert_eq!(last["users"][0]["enrollmentId"], Value::Null);
-        let filtered = list_users(&db, Some("one"), Some("pending"), None, 2)?;
+        let filtered = list_users(&db, &app, Some("one"), Some("pending"), None, 2)?;
         assert_eq!(filtered, json!({"users":[], "nextCursor":null}));
         Ok(())
     }
@@ -878,7 +1013,8 @@ mod tests {
                 )?;
                 db.execute("INSERT INTO passkeys VALUES(?1,?1,'rp','{}',1,NULL,NULL)", [&id])?;
             }
-            let read = || list_users(&db, None, None, None, 50).unwrap();
+            let app = accounts::tests::deployment(APP_HOST);
+            let read = || list_users(&db, &app, None, None, None, 50).unwrap();
             assert_eq!(read()["users"].as_array().unwrap().len(), count);
             for _ in 0..50 {
                 std::hint::black_box(read());
@@ -930,7 +1066,8 @@ mod tests {
                 sign_in_methods: default_sign_in_methods(),
                 contact_email: None,
                 modules: crate::modules::auth_enabled_defaults(),
-                released_schema: String::new(), server: None,
+                released_schema: String::new(),
+                server: None,
             };
             std::fs::create_dir_all(crate::layout::data(&root, &item.id)).unwrap();
             deployments.insert(host.to_owned(), item);
@@ -944,7 +1081,8 @@ mod tests {
                 queue: None,
                 google: Arc::new(crate::google::Google::real()),
             },
-..AppState::for_test(&root) };
+            ..AppState::for_test(&root)
+        };
         Fixture { state, mailbox, root, inviter_email: None }
     }
 
@@ -955,13 +1093,17 @@ mod tests {
 
         async fn call(&self, name: &str, arguments: Value) -> Result<Value> {
             let app = self.app(APP_HOST).await;
-            run(&self.state, &app, &Inviter { id: OWNER.into(), email: self.inviter_email.clone() }, name, &arguments).await
+            run(&self.state, &app, &Inviter { id: OWNER.into(), email: self.inviter_email.clone() }, name, &arguments)
+                .await
         }
 
         async fn invite(&self, emails: &[&str], key: &str) -> Value {
-            self.call("app_invitations_create", json!({"deploymentId": "unused", "emails": emails, "idempotencyKey": key}))
-                .await
-                .unwrap()
+            self.call(
+                "app_invitations_create",
+                json!({"deploymentId": "unused", "emails": emails, "idempotencyKey": key}),
+            )
+            .await
+            .unwrap()
         }
 
         fn sent(&self) -> usize {
@@ -1000,7 +1142,10 @@ mod tests {
             let request = Request::builder()
                 .method("POST")
                 .uri("/_konae/auth/accept")
-.header(header::HOST, host).header(header::CONTENT_TYPE, "application/json").body(Body::from(body)).unwrap();
+                .header(header::HOST, host)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap();
             accept_route(State(self.state.clone()), request).await
         }
 
@@ -1009,7 +1154,10 @@ mod tests {
             let request = Request::builder()
                 .method("POST")
                 .uri("/_konae/auth/login")
-.header(header::HOST, APP_HOST).header(header::CONTENT_TYPE, "application/json").body(Body::from(body)).unwrap();
+                .header(header::HOST, APP_HOST)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap();
             let mut headers = HeaderMap::new();
             headers.insert(header::HOST, HeaderValue::from_static(APP_HOST));
             crate::login(State(self.state.clone()), headers, request).await.status()
@@ -1020,11 +1168,182 @@ mod tests {
             let request = Request::builder()
                 .method("POST")
                 .uri("/_konae/auth/signup")
-.header(header::HOST, APP_HOST).header(header::CONTENT_TYPE, "application/json").body(Body::from(body)).unwrap();
+                .header(header::HOST, APP_HOST)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap();
             let mut headers = HeaderMap::new();
             headers.insert(header::HOST, HeaderValue::from_static(APP_HOST));
             crate::signup(State(self.state.clone()), headers, request).await.status()
         }
+    }
+
+    #[tokio::test]
+    async fn owner_enrolls_an_email_account_without_mail() -> Result<()> {
+        let mut f = fixture(SignupMode::Invitation);
+        f.state.accounts.mail = None;
+        for app in f.state.deployments.write().await.values_mut() {
+            app.sign_in_methods = vec![crate::SignInMethod::Passkey];
+        }
+        let app = f.app(APP_HOST).await;
+        let enroll =
+            async |email: &str| crate::passkeys::manage(&f.state, &app, OWNER, "enroll", "Dani", "", Some(email)).await;
+        let email = "dani@example.test";
+        f.set_policy(SignupMode::Allowlist, &["else@example.test"]).await;
+        assert!(enroll(email).await.is_err());
+        f.set_policy(SignupMode::Invitation, &[]).await;
+        let link = enroll("Dani@example.test").await?;
+        assert!(enroll(email).await.is_err());
+        let all = f.call("app_users_list", json!({})).await?;
+        let row = &all["users"][0];
+        assert_eq!(row["userId"], link["userId"]);
+        assert_eq!(row["email"], email);
+        assert_eq!(row["name"], "Dani");
+        assert_eq!(row["state"], "pending");
+        assert_eq!(row["canEnrollPasskey"], true);
+        assert_eq!(row["emailVerified"], false);
+        assert_eq!(row["enrollmentId"], link["enrollmentId"]);
+        let token = link["url"].as_str().unwrap().split_once("#enroll=").unwrap().1;
+        let register = async || {
+            let body = json!({"purpose":"register", "token":token});
+            let req = accounts::tests::request("POST", APP_HOST, "/_konae/passkeys", body);
+            let mut headers = accounts::tests::host_headers(APP_HOST);
+            headers.insert(header::ORIGIN, HeaderValue::from_str(&app.url).unwrap());
+            crate::passkeys::request(State(f.state.clone()), headers, req).await.status()
+        };
+        assert_eq!(register().await, StatusCode::OK);
+        f.set_policy(SignupMode::Allowlist, &["else@example.test"]).await;
+        assert_eq!(register().await, StatusCode::FORBIDDEN);
+        f.set_policy(SignupMode::Invitation, &[]).await;
+        let id = row["userId"].as_str().unwrap();
+        let enrollment = row["enrollmentId"].as_str().unwrap();
+        crate::passkeys::manage(&f.state, &app, OWNER, "cancel", id, enrollment, None).await?;
+        assert_eq!(register().await, StatusCode::FORBIDDEN);
+        let target = json!({"userId": id});
+        f.call("app_user_suspend", target.clone()).await?;
+        assert!(crate::passkeys::manage(&f.state, &app, OWNER, "restart", id, "", None).await.is_err());
+        f.call("app_user_resume", target.clone()).await?;
+        let accounts = f.call("app_users_list", target).await?;
+        assert_eq!(accounts["users"][0]["state"], "pending");
+        assert_eq!(accounts["users"][0]["canEnrollPasskey"], true);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn owner_can_approve_a_local_password_account_after_verification_becomes_required() -> Result<()> {
+        let mut f = fixture(SignupMode::Open);
+        f.state.accounts.mail = None;
+        f.state.accounts.verification = Verification::Local;
+        let app = f.app(APP_HOST).await;
+        let email = "local@example.test";
+        let id = store(&f.state, &app)?.signup(email, PASSWORD)?.user.user_id;
+        f.state.accounts.verification = Verification::Required;
+        let target = json!({"userId":id,"email":email});
+        let approved = f.call("app_user_verify", target).await?;
+        let token = approved["setupUrl"].as_str().unwrap().split_once("#setup=").unwrap().1;
+        let auth = store(&f.state, &app)?;
+        assert!(auth.login(email, PASSWORD).is_err());
+        let session = auth.set_initial_password(token, NewPassword::prepare("a different password")?)?;
+        assert_eq!(session.user.user_id, id);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn legacy_invitee_stays_pending_during_passkey_recovery() -> Result<()> {
+        let f = fixture(SignupMode::Invitation);
+        for app in f.state.deployments.write().await.values_mut() {
+            app.sign_in_methods = vec![crate::SignInMethod::Passkey];
+        }
+        let app = f.app(APP_HOST).await;
+        let db = f.db().await;
+        db.execute_batch(
+            "INSERT INTO app_users(id,email,password_hash,state,created_at,verified_at)
+             VALUES('legacy','legacy@example.test','legacy-random-hash','active',1,1);
+             INSERT INTO passkeys VALUES('lost','legacy','invite-test.localhost','{}',1,NULL,NULL);",
+        )?;
+        crate::passkeys::manage(&f.state, &app, OWNER, "reset", "legacy", "", None).await?;
+        let target = json!({"userId":"legacy"});
+        f.call("app_user_suspend", target.clone()).await?;
+        let resumed = f.call("app_user_resume", target.clone()).await?;
+        assert_eq!(resumed["state"], "pending");
+        for app in f.state.deployments.write().await.values_mut() {
+            app.sign_in_methods.insert(0, crate::SignInMethod::Password);
+        }
+        let accounts = f.call("app_users_list", target).await?;
+        assert_eq!(accounts["users"][0]["canResetPasskeys"], true);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn without_mail_removing_the_last_key_requires_the_password() -> Result<()> {
+        let mut f = fixture(SignupMode::Open);
+        f.state.accounts.mail = None;
+        f.state.accounts.verification = Verification::Local;
+        for app in f.state.deployments.write().await.values_mut() {
+            app.sign_in_methods.push(crate::SignInMethod::Passkey);
+        }
+        let app = f.app(APP_HOST).await;
+        let session = store(&f.state, &app)?.signup("mixed@example.test", PASSWORD)?;
+        let db = f.db().await;
+        let id = session.user.user_id;
+        db.execute("UPDATE app_users SET verified_at=1 WHERE id=?1", [&id])?;
+        db.execute("INSERT INTO passkeys VALUES('key',?1,?2,'{}',1,NULL,NULL)", params![id, APP_HOST])?;
+        crate::passkeys::confirm(&db, &session.token)?;
+        let remove = async |password: &str| {
+            let body = json!({"purpose":"remove","key":"key","password":password});
+            let req = accounts::tests::request("POST", APP_HOST, "/_konae/passkeys", body);
+            let mut headers = accounts::tests::host_headers(APP_HOST);
+            headers.insert(header::ORIGIN, HeaderValue::from_str(&app.url).unwrap());
+            headers.insert(header::AUTHORIZATION, format!("Bearer {}", session.token).parse().unwrap());
+            crate::passkeys::request(State(f.state.clone()), headers, req).await.status()
+        };
+        assert_eq!(remove("").await, StatusCode::FORBIDDEN);
+        assert_eq!(remove(PASSWORD).await, StatusCode::OK);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn first_passkey_replaces_a_password_setup_on_the_same_account() -> Result<()> {
+        let f = fixture(SignupMode::Invitation);
+        for app in f.state.deployments.write().await.values_mut() {
+            app.sign_in_methods.push(crate::SignInMethod::Passkey);
+        }
+        let app = f.app(APP_HOST).await;
+        let email = "approved@example.test";
+        f.invite(&[email], "invite-approved").await;
+        let all = f.call("app_users_list", json!({})).await?;
+        let id = all["users"][0]["userId"].as_str().unwrap();
+        let target = json!({"userId":id,"email":email});
+        let setup = f.call("app_user_verify", target.clone()).await?;
+        let token = setup["setupUrl"].as_str().unwrap().split_once("#setup=").unwrap().1;
+        let manage = async |action: &str| crate::passkeys::manage(&f.state, &app, OWNER, action, id, "", None).await;
+        let first = manage("restart").await?;
+        assert_eq!(first["userId"], id);
+        assert!(first["url"].as_str().unwrap().contains("#enroll="));
+        let accounts = f.call("app_users_list", target.clone()).await?;
+        let row = &accounts["users"][0];
+        assert_eq!(row["state"], "pending");
+        assert_eq!(row["emailVerified"], false);
+        assert_eq!(row["canEnrollPasskey"], true);
+        assert_eq!(row["canResetPasskeys"], false);
+        assert_eq!(row["needsPassword"], false);
+        assert_eq!(row["setupId"], Value::Null);
+        assert!(manage("add").await.is_err());
+        assert!(manage("reset").await.is_err());
+        let auth = store(&f.state, &app)?;
+        assert!(matches!(
+            auth.set_initial_password(token, NewPassword::prepare(PASSWORD)?),
+            Err(AuthError::InvalidChallenge)
+        ));
+        let db = f.db().await;
+        db.execute("INSERT INTO passkeys VALUES('lost',?1,'rp','{}',1,NULL,2)", [id])?;
+        db.execute("UPDATE app_users SET state='active' WHERE id=?1", [id])?;
+        assert!(manage("restart").await.is_err());
+        assert!(manage("add").await.is_err());
+        assert!(auth.verify_by_owner(id, email, &app.signup_policy, true).is_err());
+        let accounts = f.call("app_users_list", target).await?;
+        assert_eq!(accounts["users"][0]["canResetPasskeys"], true);
+        Ok(())
     }
 
     #[tokio::test]
@@ -1054,8 +1373,10 @@ mod tests {
         assert!(f.call("app_user_verify", target.clone()).await.is_err());
         f.call("app_user_resume", target).await.unwrap();
         let auth = store(&f.state, &f.app(APP_HOST).await).unwrap();
-        assert!(matches!(auth.set_initial_password(token, NewPassword::prepare(PASSWORD).unwrap()),
-            Err(AuthError::InvalidChallenge)));
+        assert!(matches!(
+            auth.set_initial_password(token, NewPassword::prepare(PASSWORD).unwrap()),
+            Err(AuthError::InvalidChallenge)
+        ));
     }
 
     #[tokio::test]
@@ -1100,11 +1421,17 @@ mod tests {
         fn name(&self) -> &'static str {
             "recorded"
         }
-        fn send<'a>(&'a self, email: &'a mail::OutgoingEmail) -> std::pin::Pin<Box<dyn std::future::Future<Output = mail::SendOutcome> + Send + 'a>> {
+        fn send<'a>(
+            &'a self,
+            email: &'a mail::OutgoingEmail,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = mail::SendOutcome> + Send + 'a>> {
             self.0.lock().unwrap().push(email.clone());
             Box::pin(async { mail::SendOutcome::Accepted { provider_id: None, delivered: false } })
         }
-        fn preflight<'a>(&'a self, _sender: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output = mail::PreflightResult> + Send + 'a>> {
+        fn preflight<'a>(
+            &'a self,
+            _sender: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = mail::PreflightResult> + Send + 'a>> {
             Box::pin(async { mail::PreflightResult::Ready })
         }
     }
@@ -1114,29 +1441,55 @@ mod tests {
         let mut fixture = fixture(SignupMode::Invitation);
         let transport = Arc::new(Recorded::default());
         let queue = Arc::new(
-            mail::MailQueue::open(&fixture.root, transport.clone(), "Konae <no-reply@mail.example.test>",
-                "a mail secret that is long enough for tests", mail::Limits::default(), std::time::Duration::from_millis(50))
+            mail::MailQueue::open(
+                &fixture.root,
+                transport.clone(),
+                "Konae <no-reply@mail.example.test>",
+                "a mail secret that is long enough for tests",
+                mail::Limits::default(),
+                std::time::Duration::from_millis(50),
+            )
             .unwrap(),
         );
         queue.run_preflight().await;
-        fixture.state.accounts = AccountSettings { verification: Verification::Required, mail: None, queue: Some(queue.clone()), google: Arc::new(crate::google::Google::real()) };
+        fixture.state.accounts = AccountSettings {
+            verification: Verification::Required,
+            mail: None,
+            queue: Some(queue.clone()),
+            google: Arc::new(crate::google::Google::real()),
+        };
         fixture.inviter_email = Some("o'neil&co@example.test".into());
 
         let answer = fixture.invite(&["ana@example.test"], "inviter-key-1").await;
         assert_eq!(answer["results"][0]["delivery"], "queued");
         let stored: Option<String> = Connection::open(fixture.root.join(mail::MAIL_DATABASE))
-.unwrap().query_row("SELECT inviter FROM jobs", [], |row| row.get(0)).unwrap();
+            .unwrap()
+            .query_row("SELECT inviter FROM jobs", [], |row| row.get(0))
+            .unwrap();
         assert_eq!(stored.as_deref(), Some("o'neil&co@example.test"), "the job carries the inviter");
         assert_eq!(queue.run_once().await.unwrap(), 1);
         let sent = transport.0.lock().unwrap().clone();
         assert_eq!(sent[0].subject, "o'neil&co@example.test invited you to Invitation test");
-        assert!(sent[0].text.starts_with("o'neil&co@example.test invited you to join Invitation test with this email address."));
-        assert!(sent[0].html.contains("<p>o&#39;neil&amp;co@example.test invited you to join Invitation test with this email address.</p>"));
+        assert!(
+            sent[0]
+                .text
+                .starts_with("o'neil&co@example.test invited you to join Invitation test with this email address.")
+        );
+        assert!(sent[0].html.contains(
+            "<p>o&#39;neil&amp;co@example.test invited you to join Invitation test with this email address.</p>"
+        ));
 
         // An inviter with no email, as a Clerk owner, is not named.
         let app = fixture.app(APP_HOST).await;
-        run(&fixture.state, &app, &Inviter { id: "clerk-owner".into(), email: None }, "app_invitations_create",
-            &json!({"emails": ["ben@example.test"], "idempotencyKey": "inviter-key-2"})).await.unwrap();
+        run(
+            &fixture.state,
+            &app,
+            &Inviter { id: "clerk-owner".into(), email: None },
+            "app_invitations_create",
+            &json!({"emails": ["ben@example.test"], "idempotencyKey": "inviter-key-2"}),
+        )
+        .await
+        .unwrap();
         assert_eq!(queue.run_once().await.unwrap(), 1);
         assert_eq!(transport.0.lock().unwrap()[1].subject, "You are invited to Invitation test");
     }
@@ -1148,10 +1501,16 @@ mod tests {
         fn name(&self) -> &'static str {
             "development"
         }
-        fn send<'a>(&'a self, _email: &'a mail::OutgoingEmail) -> std::pin::Pin<Box<dyn std::future::Future<Output = mail::SendOutcome> + Send + 'a>> {
+        fn send<'a>(
+            &'a self,
+            _email: &'a mail::OutgoingEmail,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = mail::SendOutcome> + Send + 'a>> {
             Box::pin(async { mail::SendOutcome::Accepted { provider_id: None, delivered: true } })
         }
-        fn preflight<'a>(&'a self, _sender: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output = mail::PreflightResult> + Send + 'a>> {
+        fn preflight<'a>(
+            &'a self,
+            _sender: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = mail::PreflightResult> + Send + 'a>> {
             Box::pin(async { mail::PreflightResult::Ready })
         }
     }
@@ -1160,12 +1519,23 @@ mod tests {
     async fn the_development_transport_hands_the_link_to_the_inviter() {
         let mut fixture = fixture(SignupMode::Invitation);
         let queue = Arc::new(
-            mail::MailQueue::open(&fixture.root, Arc::new(Development), "Konae <konae@localhost>",
-                "a mail secret that is long enough for tests", mail::Limits::default(), std::time::Duration::from_millis(50))
+            mail::MailQueue::open(
+                &fixture.root,
+                Arc::new(Development),
+                "Konae <konae@localhost>",
+                "a mail secret that is long enough for tests",
+                mail::Limits::default(),
+                std::time::Duration::from_millis(50),
+            )
             .unwrap(),
         );
         queue.run_preflight().await;
-        fixture.state.accounts = AccountSettings { verification: Verification::Required, mail: None, queue: Some(queue), google: Arc::new(crate::google::Google::real()) };
+        fixture.state.accounts = AccountSettings {
+            verification: Verification::Required,
+            mail: None,
+            queue: Some(queue),
+            google: Arc::new(crate::google::Google::real()),
+        };
 
         let answer = fixture.invite(&["ana@example.test"], "local-key").await;
         let result = &answer["results"][0];
@@ -1201,7 +1571,9 @@ mod tests {
         let page = invitation_page(State(fixture.state.clone()), {
             let mut headers = HeaderMap::new();
             headers.insert(header::HOST, HeaderValue::from_static(APP_HOST));
-            headers }).await;
+            headers
+        })
+        .await;
         assert_eq!(page.status(), StatusCode::OK);
         let token = fixture.last_token();
         let app = fixture.app(APP_HOST).await;
@@ -1214,7 +1586,11 @@ mod tests {
         assert!(has_cookie(&accepted));
         assert_eq!(fixture.accounts_named("ana@example.test").await[0].1, "active");
         assert_eq!(fixture.login("ana@example.test", PASSWORD).await, StatusCode::OK);
-        assert_eq!(fixture.answer(APP_HOST, &token, "another password").await.status(), StatusCode::GONE, "a link works once");
+        assert_eq!(
+            fixture.answer(APP_HOST, &token, "another password").await.status(),
+            StatusCode::GONE,
+            "a link works once"
+        );
 
         let listed = fixture.call("app_invitations_list", json!({})).await.unwrap();
         assert_eq!(listed["invitations"][0]["status"], "accepted");
@@ -1234,7 +1610,11 @@ mod tests {
         assert!(!has_cookie(&refused));
         assert_eq!(fixture.accounts_named("ana@example.test").await[0].1, "pending");
         fixture.set_policy(SignupMode::Allowlist, &["@example.test"]).await;
-        assert_eq!(fixture.answer(APP_HOST, &token, PASSWORD).await.status(), StatusCode::OK, "the refused link still works");
+        assert_eq!(
+            fixture.answer(APP_HOST, &token, PASSWORD).await.status(),
+            StatusCode::OK,
+            "the refused link still works"
+        );
     }
 
     #[tokio::test]
@@ -1256,7 +1636,11 @@ mod tests {
         assert!(has_cookie(&accepted));
         assert_eq!(fixture.accounts_named("ana@example.test").await[0].1, "active");
         assert_eq!(fixture.login("ana@example.test", PASSWORD).await, StatusCode::OK);
-        assert_eq!(fixture.signup("another@example.test").await, StatusCode::FORBIDDEN, "Invitation only still refuses everyone else");
+        assert_eq!(
+            fixture.signup("another@example.test").await,
+            StatusCode::FORBIDDEN,
+            "Invitation only still refuses everyone else"
+        );
     }
 
     #[tokio::test]
@@ -1282,7 +1666,11 @@ mod tests {
 
         fixture.invite(&["race@example.test"], "race-batch").await;
         let token = fixture.last_token();
-        fixture.db().await.execute("UPDATE app_users SET state = 'suspended' WHERE email = 'race@example.test'", []).unwrap();
+        fixture
+            .db()
+            .await
+            .execute("UPDATE app_users SET state = 'suspended' WHERE email = 'race@example.test'", [])
+            .unwrap();
         let refused = fixture.answer(APP_HOST, &token, PASSWORD).await;
         assert_eq!(refused.status(), StatusCode::FORBIDDEN);
         assert!(!has_cookie(&refused));
@@ -1294,7 +1682,10 @@ mod tests {
         let fixture = fixture(SignupMode::Invitation);
         fixture.invite(&["twice@example.test"], "twice-batch").await;
         let token = fixture.last_token();
-        let (first, second) = tokio::join!(fixture.answer(APP_HOST, &token, PASSWORD), fixture.answer(APP_HOST, &token, "other password"));
+        let (first, second) = tokio::join!(
+            fixture.answer(APP_HOST, &token, PASSWORD),
+            fixture.answer(APP_HOST, &token, "other password")
+        );
         let mut statuses = [first.status(), second.status()];
         statuses.sort();
         assert_eq!(statuses, [StatusCode::OK, StatusCode::GONE]);
@@ -1310,12 +1701,21 @@ mod tests {
                 std::thread::spawn(move || {
                     let chosen = NewPassword::prepare(PASSWORD).unwrap();
                     barrier.wait();
-                    accept_in(&auth, &token, chosen, |_| true).is_ok() }) }).collect();
+                    accept_in(&auth, &token, chosen, |_| true).is_ok()
+                })
+            })
+            .collect();
         let accepted = handles.into_iter().map(|handle| handle.join().unwrap()).filter(|ok| *ok).count();
         assert_eq!(accepted, 1);
         assert_eq!(fixture.accounts_named("threads@example.test").await.len(), 1);
-        let consumed: i64 = fixture.db().await
-            .query_row("SELECT COUNT(*) FROM account_challenges WHERE purpose = 'invitation' AND consumed_at IS NOT NULL", [], |row| row.get(0))
+        let consumed: i64 = fixture
+            .db()
+            .await
+            .query_row(
+                "SELECT COUNT(*) FROM account_challenges WHERE purpose = 'invitation' AND consumed_at IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(consumed, 2, "one consumption per invitation");
     }
@@ -1329,36 +1729,62 @@ mod tests {
 
         let listed = fixture.call("app_invitations_list", json!({})).await.unwrap();
         let invitation = listed["invitations"][0]["invitationId"].as_str().unwrap().to_owned();
-        let resent = fixture.call("app_invitation_resend", json!({"invitationId": invitation, "idempotencyKey": "resend-one"})).await.unwrap();
+        let resent = fixture
+            .call("app_invitation_resend", json!({"invitationId": invitation, "idempotencyKey": "resend-one"}))
+            .await
+            .unwrap();
         assert_eq!(resent["delivery"], "queued");
         let second = fixture.last_token();
         assert_ne!(first, second);
-        assert_eq!(fixture.answer(APP_HOST, &first, PASSWORD).await.status(), StatusCode::GONE, "resend invalidates the earlier link");
+        assert_eq!(
+            fixture.answer(APP_HOST, &first, PASSWORD).await.status(),
+            StatusCode::GONE,
+            "resend invalidates the earlier link"
+        );
 
-        fixture.db().await.execute("UPDATE account_challenges SET expires_at = 1 WHERE purpose = 'invitation'", []).unwrap();
+        fixture
+            .db()
+            .await
+            .execute("UPDATE account_challenges SET expires_at = 1 WHERE purpose = 'invitation'", [])
+            .unwrap();
         assert_eq!(fixture.answer(APP_HOST, &second, PASSWORD).await.status(), StatusCode::GONE, "expired");
         let listed = fixture.call("app_invitations_list", json!({})).await.unwrap();
         assert_eq!(listed["invitations"][0]["status"], "expired");
 
-        fixture.call("app_invitation_resend", json!({"invitationId": invitation, "idempotencyKey": "resend-two"})).await.unwrap();
+        fixture
+            .call("app_invitation_resend", json!({"invitationId": invitation, "idempotencyKey": "resend-two"}))
+            .await
+            .unwrap();
         assert_eq!(fixture.answer(APP_HOST, &fixture.last_token(), PASSWORD).await.status(), StatusCode::OK);
-        assert!(fixture.call("app_invitation_resend", json!({"invitationId": invitation, "idempotencyKey": "resend-three"})).await.is_err());
+        assert!(
+            fixture
+                .call("app_invitation_resend", json!({"invitationId": invitation, "idempotencyKey": "resend-three"}))
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
     async fn a_retried_create_with_the_same_key_produces_one_invitation_and_one_email() {
         let fixture = fixture(SignupMode::Invitation);
-        let first = fixture.invite(&["ana@example.test", "ANA@example.test", "not an email", "bo@example.test"], "retry-key-1").await;
-        let statuses: Vec<_> = first["results"].as_array().unwrap().iter().map(|r| r["status"].as_str().unwrap().to_owned()).collect();
+        let first = fixture
+            .invite(&["ana@example.test", "ANA@example.test", "not an email", "bo@example.test"], "retry-key-1")
+            .await;
+        let statuses: Vec<_> =
+            first["results"].as_array().unwrap().iter().map(|r| r["status"].as_str().unwrap().to_owned()).collect();
         assert_eq!(statuses, ["invited", "invalid-email", "invited"]);
         assert_eq!(fixture.sent(), 2);
-        let retried = fixture.invite(&["ana@example.test", "ANA@example.test", "not an email", "bo@example.test"], "retry-key-1").await;
+        let retried = fixture
+            .invite(&["ana@example.test", "ANA@example.test", "not an email", "bo@example.test"], "retry-key-1")
+            .await;
         assert_eq!(retried, first, "the retry returns the first answer");
         assert_eq!(fixture.sent(), 2, "and sends nothing");
-        let rows: i64 = fixture.db().await.query_row("SELECT COUNT(*) FROM app_invitations", [], |row| row.get(0)).unwrap();
+        let rows: i64 =
+            fixture.db().await.query_row("SELECT COUNT(*) FROM app_invitations", [], |row| row.get(0)).unwrap();
         assert_eq!(rows, 2);
         let reused = fixture
-.call("app_invitations_create", json!({"emails": ["cy@example.test"], "idempotencyKey": "retry-key-1"})).await;
+            .call("app_invitations_create", json!({"emails": ["cy@example.test"], "idempotencyKey": "retry-key-1"}))
+            .await;
         assert!(reused.unwrap_err().to_string().contains("different request"));
         let again = fixture.invite(&["ana@example.test"], "retry-key-2").await;
         assert_eq!(again["results"][0]["status"], "already-invited");
@@ -1375,16 +1801,27 @@ mod tests {
 
         fixture.invite(&["bo@example.test"], "bo-batch").await;
         let token = fixture.last_token();
-        fixture.db().await.execute("UPDATE app_users SET state = 'active' WHERE email = 'bo@example.test'", []).unwrap();
+        fixture
+            .db()
+            .await
+            .execute("UPDATE app_users SET state = 'active' WHERE email = 'bo@example.test'", [])
+            .unwrap();
         let app = fixture.app(APP_HOST).await;
         assert_eq!(inspect(&fixture.state, &app, &token).await.unwrap()["status"], "existing-account");
         assert_eq!(fixture.answer(APP_HOST, &token, PASSWORD).await.status(), StatusCode::CONFLICT);
         let listed = fixture.call("app_invitations_list", json!({})).await.unwrap();
-        let invitation = listed["invitations"].as_array().unwrap().iter()
-.find(|invitation| invitation["email"] == "bo@example.test").expect("The list contains Bo's invitation.");
+        let invitation = listed["invitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|invitation| invitation["email"] == "bo@example.test")
+            .expect("The list contains Bo's invitation.");
         assert_eq!(invitation["status"], "already-member");
-        let hash: String = fixture.db().await
-.query_row("SELECT password_hash FROM app_users WHERE email = 'bo@example.test'", [], |row| row.get(0)).unwrap();
+        let hash: String = fixture
+            .db()
+            .await
+            .query_row("SELECT password_hash FROM app_users WHERE email = 'bo@example.test'", [], |row| row.get(0))
+            .unwrap();
         assert_eq!(hash, auth::NO_PASSWORD, "the invitation did not set a password");
     }
 
@@ -1398,7 +1835,12 @@ mod tests {
         assert_eq!(revoked["status"], "revoked");
         assert_eq!(fixture.answer(APP_HOST, &token, PASSWORD).await.status(), StatusCode::GONE);
         assert!(fixture.accounts_named("ana@example.test").await.is_empty());
-        assert!(fixture.call("app_invitation_resend", json!({"invitationId": invitation, "idempotencyKey": "after-revoke"})).await.is_err());
+        assert!(
+            fixture
+                .call("app_invitation_resend", json!({"invitationId": invitation, "idempotencyKey": "after-revoke"}))
+                .await
+                .is_err()
+        );
         assert_eq!(fixture.invite(&["ana@example.test"], "revoke-again").await["results"][0]["status"], "invited");
     }
 
@@ -1406,12 +1848,15 @@ mod tests {
     async fn without_mail_nothing_is_created() {
         let mut fixture = fixture(SignupMode::Invitation);
         fixture.state.accounts.mail = None;
-        let refused = fixture.call("app_invitations_create", json!({"emails": ["ana@example.test"], "idempotencyKey": "no-mail-1"})).await;
+        let refused = fixture
+            .call("app_invitations_create", json!({"emails": ["ana@example.test"], "idempotencyKey": "no-mail-1"}))
+            .await;
         assert!(refused.unwrap_err().to_string().contains("Email is not configured"));
         assert!(fixture.accounts_named("ana@example.test").await.is_empty());
         let too_many: Vec<String> = (0..=MAX_BATCH).map(|n| format!("p{n}@example.test")).collect();
         fixture.state.accounts.mail = Some(fixture.mailbox.clone() as Arc<dyn AccountMail>);
-        let refused = fixture.call("app_invitations_create", json!({"emails": too_many, "idempotencyKey": "too-many-1"})).await;
+        let refused =
+            fixture.call("app_invitations_create", json!({"emails": too_many, "idempotencyKey": "too-many-1"})).await;
         assert!(refused.is_err());
         assert_eq!(fixture.sent(), 0);
     }
@@ -1431,7 +1876,11 @@ mod tests {
         let copy = Connection::open(&carried).unwrap();
         let count = |sql: &str| copy.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
         assert_eq!(count("SELECT COUNT(*) FROM app_invitations"), 2, "the history travels");
-        assert_eq!(count("SELECT COUNT(*) FROM app_invitations WHERE token_hash IS NOT NULL"), 0, "no token hash travels");
+        assert_eq!(
+            count("SELECT COUNT(*) FROM app_invitations WHERE token_hash IS NOT NULL"),
+            0,
+            "no token hash travels"
+        );
         assert_eq!(count("SELECT COUNT(*) FROM account_challenges"), 0);
         assert_eq!(count("SELECT COUNT(*) FROM app_invitation_requests"), 0);
         drop(copy);
@@ -1440,27 +1889,87 @@ mod tests {
         let directory = crate::layout::data(&fixture.root, &imported_id);
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::copy(&carried, crate::layout::identity(&fixture.root, &imported_id)).unwrap();
-        let imported = Deployment { id: imported_id, hostname: "invite-imported.localhost".into(), url: "http://invite-imported.localhost".into(), ..app.clone() };
+        let imported = Deployment {
+            id: imported_id,
+            hostname: "invite-imported.localhost".into(),
+            url: "http://invite-imported.localhost".into(),
+            ..app.clone()
+        };
         fixture.state.deployments.write().await.insert(imported.hostname.clone(), imported.clone());
         let answer = |token: String| {
             let state = fixture.state.clone();
             let imported = imported.clone();
             async move { accept(&state, &imported, &token, PASSWORD).await }
         };
-        assert!(matches!(answer(pending.clone()).await, Err(AuthError::InvalidChallenge)), "the old link fails at the destination");
-        let listed = run(&fixture.state, &imported, &Inviter { id: OWNER.into(), email: None }, "app_invitations_list", &json!({"limit": 1})).await.unwrap();
-        let rest = run(&fixture.state, &imported, &Inviter { id: OWNER.into(), email: None }, "app_invitations_list", &json!({"cursor": listed["nextCursor"]})).await.unwrap();
+        assert!(
+            matches!(answer(pending.clone()).await, Err(AuthError::InvalidChallenge)),
+            "the old link fails at the destination"
+        );
+        let listed = run(
+            &fixture.state,
+            &imported,
+            &Inviter { id: OWNER.into(), email: None },
+            "app_invitations_list",
+            &json!({"limit": 1}),
+        )
+        .await
+        .unwrap();
+        let rest = run(
+            &fixture.state,
+            &imported,
+            &Inviter { id: OWNER.into(), email: None },
+            "app_invitations_list",
+            &json!({"cursor": listed["nextCursor"]}),
+        )
+        .await
+        .unwrap();
+        for damaged in ["x", "1700000000", "1700000000:", "later:id"] {
+            let refused = run(
+                &fixture.state,
+                &imported,
+                &Inviter { id: OWNER.into(), email: None },
+                "app_invitations_list",
+                &json!({"cursor": damaged}),
+            )
+            .await
+            .unwrap_err();
+            assert!(refused.to_string().contains("Invalid cursor."), "{damaged}: {refused}");
+        }
         let mut statuses: Vec<(String, String)> = [&listed, &rest]
             .iter()
             .flat_map(|page| page["invitations"].as_array().unwrap().clone())
-.map(|row| (row["email"].as_str().unwrap().to_owned(), row["status"].as_str().unwrap().to_owned())).collect();
+            .map(|row| (row["email"].as_str().unwrap().to_owned(), row["status"].as_str().unwrap().to_owned()))
+            .collect();
         statuses.sort();
-        assert_eq!(statuses, [("ana@example.test".into(), "accepted".into()), ("bo@example.test".into(), "needs-resend".into())]);
-        assert_eq!(fixture.login("ana@example.test", PASSWORD).await, StatusCode::OK, "the accepted account keeps its password at the origin");
+        assert_eq!(
+            statuses,
+            [("ana@example.test".into(), "accepted".into()), ("bo@example.test".into(), "needs-resend".into())]
+        );
+        assert_eq!(
+            fixture.login("ana@example.test", PASSWORD).await,
+            StatusCode::OK,
+            "the accepted account keeps its password at the origin"
+        );
 
-        let bo = rest["invitations"].as_array().unwrap().iter().chain(listed["invitations"].as_array().unwrap())
-            .find(|row| row["email"] == "bo@example.test").unwrap()["invitationId"].as_str().unwrap().to_owned();
-        let resent = run(&fixture.state, &imported, &Inviter { id: OWNER.into(), email: None }, "app_invitation_resend", &json!({"invitationId": bo, "idempotencyKey": "copy-resend"})).await.unwrap();
+        let bo = rest["invitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(listed["invitations"].as_array().unwrap())
+            .find(|row| row["email"] == "bo@example.test")
+            .unwrap()["invitationId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let resent = run(
+            &fixture.state,
+            &imported,
+            &Inviter { id: OWNER.into(), email: None },
+            "app_invitation_resend",
+            &json!({"invitationId": bo, "idempotencyKey": "copy-resend"}),
+        )
+        .await
+        .unwrap();
         assert_eq!(resent["delivery"], "queued");
         let link = fixture.mailbox.0.lock().unwrap().last().unwrap().link.clone();
         assert!(link.starts_with("http://invite-imported.localhost/_konae/invitation#invitation="));
@@ -1480,7 +1989,11 @@ mod tests {
         assert_eq!(pending["users"].as_array().unwrap().len(), 3);
         let user = first["users"][0]["userId"].as_str().unwrap().to_owned();
         assert_eq!(fixture.call("app_user_suspend", json!({"userId": user})).await.unwrap()["state"], "suspended");
-        assert_eq!(fixture.call("app_user_resume", json!({"userId": user})).await.unwrap()["state"], "pending", "never verified");
+        assert_eq!(
+            fixture.call("app_user_resume", json!({"userId": user})).await.unwrap()["state"],
+            "pending",
+            "never verified"
+        );
         assert!(fixture.call("app_user_resume", json!({"userId": user})).await.is_err());
         assert!(fixture.call("app_user_suspend", json!({"userId": "nobody"})).await.is_err());
     }

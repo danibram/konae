@@ -3,10 +3,10 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createServer, type ViteDevServer } from "vite";
+import { buildKernel, kernelBinary } from "../tests/kernel-harness";
 import { devOwnerPlugin } from "./dev-owner";
 
-const binary = process.env.KONAE_KERNEL_BIN;
-const integrationTest = binary ? test : test.skip;
+const binary = process.env.KONAE_OWNER_BIN ?? kernelBinary;
 let root: string;
 let kernelUrl: string;
 let kernel: ReturnType<typeof Bun.spawn>;
@@ -20,7 +20,7 @@ function freePort() {
 }
 
 beforeAll(async () => {
-  if (!binary) return;
+  if (binary === kernelBinary) await buildKernel();
   root = await mkdtemp(path.join(tmpdir(), "konae-dev-owner-"));
   kernelUrl = `http://127.0.0.1:${freePort()}`;
   kernel = Bun.spawn([path.resolve(binary)], {
@@ -35,7 +35,7 @@ beforeAll(async () => {
     await Bun.sleep(25);
   }
   throw new Error("The test Kernel did not start.");
-});
+}, 180_000);
 
 afterAll(async () => {
   await Promise.all(editors.map((editor) => editor.close()));
@@ -53,7 +53,7 @@ async function editor(autoLogin = true, target = kernelUrl, host = "127.0.0.1") 
   return { server, url: `http://127.0.0.1:${server.config.server.port}` };
 }
 
-integrationTest("development sign-in sets a normal owner cookie and persists the owner across restarts", async () => {
+test("development sign-in sets a normal owner cookie and persists the owner across restarts", async () => {
   const first = await editor();
   const response = await fetch(`${first.url}/_konae/owner/session`);
   expect(response.status).toBe(200);
@@ -76,7 +76,7 @@ integrationTest("development sign-in sets a normal owner cookie and persists the
   expect(await (await fetch(`${restarted.url}/_konae/owner/session`)).json()).toEqual(session);
 });
 
-integrationTest("development credentials cannot be downloaded through Vite", async () => {
+test("development credentials cannot be downloaded through Vite", async () => {
   const { url } = await editor();
   await fetch(`${url}/_konae/owner/session`);
   for (const route of ["/.env.dev-owner", `/@fs${root}/.env.dev-owner`]) {
@@ -84,7 +84,7 @@ integrationTest("development credentials cannot be downloaded through Vite", asy
   }
 });
 
-integrationTest("development sign-in keeps another owner's session", async () => {
+test("development sign-in keeps another owner's session", async () => {
   const signup = await fetch(`${kernelUrl}/_konae/owner/signup`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ email: "other@example.test", password: "Other-test-password", setupKey: "local-development-key" }) });
@@ -95,7 +95,7 @@ integrationTest("development sign-in keeps another owner's session", async () =>
   expect(response.headers.get("set-cookie")).toBeNull();
 });
 
-integrationTest("app hosts and foreign origins cannot start a development owner session", async () => {
+test("app hosts and foreign origins cannot start a development owner session", async () => {
   const { url } = await editor();
   for (const headers of [{ host: `app.localhost:${new URL(url).port}` }, { origin: "https://example.test" }, { "sec-fetch-site": "cross-site" }]) {
     const response = await fetch(`${url}/_konae/owner/session`, { headers });
@@ -104,14 +104,14 @@ integrationTest("app hosts and foreign origins cannot start a development owner 
   }
 });
 
-integrationTest("manual sign-in remains available without the development option", async () => {
+test("manual sign-in remains available without the development option", async () => {
   const { url } = await editor(false);
   const response = await fetch(`${url}/_konae/owner/session`);
   expect(await response.json()).toEqual({ signedIn: false });
   expect(response.headers.get("set-cookie")).toBeNull();
 });
 
-integrationTest("development sign-in refuses a remote Kernel or a public editor bind", async () => {
+test("development sign-in refuses a remote Kernel or a public editor bind", async () => {
   await expect(editor(true, "https://example.test")).rejects.toThrow("requires a Kernel on localhost");
   await expect(editor(true, kernelUrl, "0.0.0.0")).rejects.toThrow("bind to 127.0.0.1");
 });

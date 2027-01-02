@@ -46,7 +46,7 @@
     },
     "tasks.escalated": {
       "kind": "mutation",
-      "access": "authenticated",
+      "access": "anonymous",
       "notify": { "to": "owner", "subject": "Task {input.id} answered {input.status}", "body": "The desk returned {input.status}." },
       "statement": "UPDATE tasks SET escalation_status = ?2, escalation_note = ?3 WHERE id = ?1",
       "bindings": [
@@ -66,7 +66,7 @@
     },
     "desk.counted": {
       "kind": "mutation",
-      "access": "authenticated",
+      "access": "anonymous",
       "notify": { "to": "actor", "subject": "Desk count", "body": "The desk answered." },
       "statement": "INSERT INTO desk_counts (open, status, at) VALUES (?1, ?2, ?3)",
       "bindings": [

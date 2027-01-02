@@ -11,8 +11,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path};
 
 #[cfg(test)]
-static INTERRUPT_BEFORE_INSTALLATION_POINT: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static INTERRUPT_BEFORE_INSTALLATION_POINT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(test)]
 pub(super) fn interrupt_before_installation_point_once() {
@@ -44,21 +43,18 @@ pub(super) fn source_references_for_app(root: &Path, app: &str) -> Result<Option
     if !path.is_file() {
         return Ok(None);
     }
-    let database = crate::installation::database::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
+    let database = crate::installation::database::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let references = if crate::table_exists(&database, "source_versions")? {
-        let draft: Option<String> = database.query_row(
-            "SELECT reference FROM source_versions WHERE project=?1 AND kind='draft'",
-            [app],
-            |row| row.get(0),
-        ).optional()?;
-        let released: Option<String> = database.query_row(
-            "SELECT reference FROM source_versions WHERE project=?1 AND kind='released'",
-            [app],
-            |row| row.get(0),
-        ).optional()?;
+        let draft: Option<String> = database
+            .query_row("SELECT reference FROM source_versions WHERE project=?1 AND kind='draft'", [app], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let released: Option<String> = database
+            .query_row("SELECT reference FROM source_versions WHERE project=?1 AND kind='released'", [app], |row| {
+                row.get(0)
+            })
+            .optional()?;
         if let (Some(draft), Some(released)) = (draft, released) {
             ensure!(
                 crate::is_lower_sha256(&draft) && crate::is_lower_sha256(&released),
@@ -130,9 +126,7 @@ impl PathScope for AppScope<'_> {
             return false;
         };
         if relative == "konae.json"
-            || ["app/", "assets/", "dist/", "server/", ".konae/"]
-                .iter()
-                .any(|prefix| relative.starts_with(prefix))
+            || ["app/", "assets/", "dist/", "server/", ".konae/"].iter().any(|prefix| relative.starts_with(prefix))
             || self.is_database(path)
         {
             return true;
@@ -154,11 +148,7 @@ impl PathScope for AppScope<'_> {
 pub(super) fn child_source(source: &Source, namespace: &str) -> Source {
     match source {
         Source::Directory(root) => Source::Directory(root.join(namespace)),
-        Source::S3 {
-            client,
-            bucket,
-            prefix,
-        } => Source::S3 {
+        Source::S3 { client, bucket, prefix } => Source::S3 {
             client: client.clone(),
             bucket: bucket.clone(),
             prefix: format!("{}/{}/", prefix.trim_end_matches('/'), namespace),
@@ -178,14 +168,8 @@ fn scoped_manifest(manifest: &Manifest, files: Vec<ManifestFile>) -> Manifest {
 }
 
 fn same_files(left: &[ManifestFile], right: &[ManifestFile]) -> bool {
-    let mut left = left
-        .iter()
-        .map(|file| (&file.path, file.size, &file.sha256))
-        .collect::<Vec<_>>();
-    let mut right = right
-        .iter()
-        .map(|file| (&file.path, file.size, &file.sha256))
-        .collect::<Vec<_>>();
+    let mut left = left.iter().map(|file| (&file.path, file.size, &file.sha256)).collect::<Vec<_>>();
+    let mut right = right.iter().map(|file| (&file.path, file.size, &file.sha256)).collect::<Vec<_>>();
     left.sort();
     right.sort();
     left == right
@@ -209,8 +193,7 @@ async fn publish_child<'a>(
     {
         let point = repository.open(&previous, scope).await?;
         if same_files(&point.inventory().files, &manifest.files) {
-            let verification =
-                staging.with_file_name(format!(".copy-reuse-check-{}", uuid::Uuid::new_v4()));
+            let verification = staging.with_file_name(format!(".copy-reuse-check-{}", uuid::Uuid::new_v4()));
             let _scratch = super::Staging(verification.clone());
             let result = repository.restore(&point, &verification).await;
             if let Err(error) = result {
@@ -221,15 +204,7 @@ async fn publish_child<'a>(
         }
         point.close().await?;
     }
-    repository
-        .publish(
-            staging,
-            manifest,
-            scope,
-            DEFAULT_PAGES,
-            &std::collections::HashMap::new(),
-        )
-        .await?;
+    repository.publish(staging, manifest, scope, DEFAULT_PAGES, &std::collections::HashMap::new()).await?;
     let point = repository.open(&manifest.copy_id, scope).await?;
     ensure!(
         same_files(&point.inventory().files, &manifest.files),
@@ -243,19 +218,12 @@ fn app_id_from_path(path: &str) -> Option<&str> {
     Some(path.strip_prefix("apps/")?.split_once('/')?.0)
 }
 
-fn split_manifest(
-    manifest: &Manifest,
-    installation: &Installation,
-) -> Result<(Manifest, Vec<(String, Manifest)>)> {
+fn split_manifest(manifest: &Manifest, installation: &Installation) -> Result<(Manifest, Vec<(String, Manifest)>)> {
     let mut installation_files = Vec::new();
     let mut apps: BTreeMap<String, Vec<ManifestFile>> = BTreeMap::new();
     for file in &manifest.files {
         if let Some(app) = app_id_from_path(&file.path) {
-            ensure!(
-                crate::runtime::valid_app_id(app),
-                "Invalid app ID in staged copy path {}.",
-                file.path
-            );
+            ensure!(crate::runtime::valid_app_id(app), "Invalid app ID in staged copy path {}.", file.path);
             apps.entry(app.to_owned()).or_default().push(file.clone());
         } else {
             ensure!(
@@ -268,9 +236,7 @@ fn split_manifest(
     }
     Ok((
         scoped_manifest(manifest, installation_files),
-        apps.into_iter()
-            .map(|(app, files)| (app, scoped_manifest(manifest, files)))
-            .collect(),
+        apps.into_iter().map(|(app, files)| (app, scoped_manifest(manifest, files))).collect(),
     ))
 }
 
@@ -300,23 +266,22 @@ async fn publish_split(
     installation: &Installation,
 ) -> Result<()> {
     let (mut installation_manifest, apps) = split_manifest(manifest, installation)?;
-    ensure!(
-        !installation_manifest.files.is_empty(),
-        "The split copy is missing its installation catalog."
-    );
-    let apps = apps.into_iter().map(|(app, manifest)| {
-        let source = child_source(source, &format!("apps/{app}"));
-        (app, manifest, source)
-    }).collect::<Vec<_>>();
-    let jobs = apps.iter().map(|(app, manifest, source)| async move {
-        let outcome =
-            publish_child(source, identity, key, staging, manifest, &AppScope(app), true).await;
-        (app, outcome)
-    }).collect::<Vec<_>>();
-    let app_jobs = stream::iter(jobs)
-        .buffer_unordered(4)
-        .collect::<Vec<_>>()
-        .await;
+    ensure!(!installation_manifest.files.is_empty(), "The split copy is missing its installation catalog.");
+    let apps = apps
+        .into_iter()
+        .map(|(app, manifest)| {
+            let source = child_source(source, &format!("apps/{app}"));
+            (app, manifest, source)
+        })
+        .collect::<Vec<_>>();
+    let jobs = apps
+        .iter()
+        .map(|(app, manifest, source)| async move {
+            let outcome = publish_child(source, identity, key, staging, manifest, &AppScope(app), true).await;
+            (app, outcome)
+        })
+        .collect::<Vec<_>>();
+    let app_jobs = stream::iter(jobs).buffer_unordered(4).collect::<Vec<_>>().await;
 
     let mut failures = Vec::new();
     let mut app_points = Vec::new();
@@ -335,23 +300,19 @@ async fn publish_split(
         let points = AppPoints {
             version: 1,
             installation_copy: manifest.copy_id.clone(),
-            apps: app_points.iter().map(|(app, point)| {
-                (app.to_string(), point.inventory().copy_id)
-            }).collect(),
-            sources: source_references(
-                staging,
-                &apps.iter().map(|(app, _, _)| app.clone()).collect::<Vec<_>>(),
-            )?,
+            apps: app_points.iter().map(|(app, point)| (app.to_string(), point.inventory().copy_id)).collect(),
+            sources: source_references(staging, &apps.iter().map(|(app, _, _)| app.clone()).collect::<Vec<_>>())?,
         };
         for (app, point) in &points.apps {
-            ensure!(point <= &points.installation_copy, "App point {point} for {app} is newer than installation point {}.", points.installation_copy);
+            ensure!(
+                point <= &points.installation_copy,
+                "App point {point} for {app} is newer than installation point {}.",
+                points.installation_copy
+            );
         }
         let bytes = serde_json::to_vec(&points)?;
         let path = staging.join(APP_POINTS_FILE);
-        fs::create_dir_all(
-            path.parent()
-                .context("App point manifest has no parent directory.")?,
-        )?;
+        fs::create_dir_all(path.parent().context("App point manifest has no parent directory.")?)?;
         fs::write(&path, &bytes)?;
         installation_manifest.files.push(ManifestFile {
             path: APP_POINTS_FILE.to_owned(),
@@ -374,17 +335,18 @@ async fn publish_split(
             &installation_manifest,
             &InstallationScope(installation),
             false,
-        ).await?.close().await?;
+        )
+        .await?
+        .close()
+        .await?;
         Ok(())
-    }.await;
+    }
+    .await;
     let mut releases = Vec::with_capacity(app_points.len());
     for (_, point) in app_points {
         releases.push(point.close());
     }
-    let releases = stream::iter(releases)
-        .buffer_unordered(4)
-        .collect::<Vec<_>>()
-        .await;
+    let releases = stream::iter(releases).buffer_unordered(4).collect::<Vec<_>>().await;
     publication?;
     for release in releases {
         release?;
@@ -401,18 +363,14 @@ fn source_references(staging: &Path, apps: &[String]) -> Result<BTreeMap<String,
     let mut references = BTreeMap::new();
     for app in apps {
         let draft: Option<String> = db
-            .query_row(
-                "SELECT reference FROM source_versions WHERE project=?1 AND kind='draft'",
-                [app],
-                |row| row.get(0),
-            )
+            .query_row("SELECT reference FROM source_versions WHERE project=?1 AND kind='draft'", [app], |row| {
+                row.get(0)
+            })
             .optional()?;
         let released: Option<String> = db
-            .query_row(
-                "SELECT reference FROM source_versions WHERE project=?1 AND kind='released'",
-                [app],
-                |row| row.get(0),
-            )
+            .query_row("SELECT reference FROM source_versions WHERE project=?1 AND kind='released'", [app], |row| {
+                row.get(0)
+            })
             .optional()?;
         if let (Some(draft), Some(released)) = (draft, released) {
             ensure!(
@@ -437,49 +395,28 @@ async fn retained_app_points(
     let (active, previous) = key.block_keys();
     let repository = Repository::new(&install_source, identity, active)?.with_previous(previous);
     let points = repository.points().await?;
-    let mut retained = RetainedAppPoints {
-        installation_points: points,
-        protected: BTreeMap::new(),
-        current: BTreeMap::new(),
-    };
+    let mut retained =
+        RetainedAppPoints { installation_points: points, protected: BTreeMap::new(), current: BTreeMap::new() };
     for install_id in &retained.installation_points {
-        let point = repository
-            .open(&install_id, &InstallationScope(installation))
-            .await?;
-        if point
-            .inventory()
-            .files
-            .iter()
-            .any(|file| file.path == APP_POINTS_FILE)
-        {
-            let restored_to =
-                staging.with_file_name(format!(".copy-parent-points-{}", uuid::Uuid::new_v4()));
+        let point = repository.open(install_id, &InstallationScope(installation)).await?;
+        if point.inventory().files.iter().any(|file| file.path == APP_POINTS_FILE) {
+            let restored_to = staging.with_file_name(format!(".copy-parent-points-{}", uuid::Uuid::new_v4()));
             let _scratch = super::Staging(restored_to.clone());
             let restored = repository.restore(&point, &restored_to).await;
             point.close().await?;
             restored.with_context(|| {
-                format!(
-                    "Could not read app references from retained installation point {install_id}."
-                )
+                format!("Could not read app references from retained installation point {install_id}.")
             })?;
-            let points: AppPoints =
-                serde_json::from_slice(&fs::read(restored_to.join(APP_POINTS_FILE))?)
-                    .with_context(|| {
-                        format!(
-                            "Invalid app references in retained installation point {install_id}."
-                        )
-                    })?;
-            let install_at = konae_backup::parse_copy_id(&install_id)
-                .context("Invalid retained installation point ID.")?;
+            let points: AppPoints = serde_json::from_slice(&fs::read(restored_to.join(APP_POINTS_FILE))?)
+                .with_context(|| format!("Invalid app references in retained installation point {install_id}."))?;
+            let install_at =
+                konae_backup::parse_copy_id(install_id).context("Invalid retained installation point ID.")?;
             ensure!(
                 points.version == 1 && points.installation_copy == *install_id,
                 "App references do not match retained installation point {install_id}."
             );
             for (app, app_id) in points.apps {
-                ensure!(
-                    crate::runtime::valid_app_id(&app),
-                    "Invalid app ID in retained point references."
-                );
+                ensure!(crate::runtime::valid_app_id(&app), "Invalid app ID in retained point references.");
                 ensure!(
                     konae_backup::parse_copy_id(&app_id).is_some_and(|at| at <= install_at),
                     "Retained app point {app_id} is newer than installation point {install_id}."
@@ -527,12 +464,8 @@ pub(super) fn targets(data: &Path, s3: bool, keyed: bool) -> Result<Vec<Target>>
     let remote = crate::file_store::env_var("KONAE_COPY_V3_S3");
     if let Some(directory) = directory {
         let path = std::path::absolute(directory)?;
-        let id = identity(&path)
-            .context("KONAE_COPY_V3_DIR must end in copies-v3/<32 lowercase hex digits>.")?;
-        ensure!(
-            Some(id) != remote.as_deref(),
-            "Give each v3 repository its own ID."
-        );
+        let id = identity(&path).context("KONAE_COPY_V3_DIR must end in copies-v3/<32 lowercase hex digits>.")?;
+        ensure!(Some(id) != remote.as_deref(), "Give each v3 repository its own ID.");
         let data = resolve_existing_ancestors(data)?;
         let actual = resolve_existing_ancestors(&path)?;
         for component in actual.components() {
@@ -543,16 +476,11 @@ pub(super) fn targets(data: &Path, s3: bool, keyed: bool) -> Result<Vec<Target>>
                 );
             }
         }
-        ensure!(
-            identity(&actual) == Some(id),
-            "The resolved v3 directory must retain its repository ID."
-        );
+        ensure!(identity(&actual) == Some(id), "The resolved v3 directory must retain its repository ID.");
         ensure!(
             !actual.starts_with(&data)
                 && !data.starts_with(&actual)
-                && !path
-                    .components()
-                    .any(|part| part == std::path::Component::ParentDir),
+                && !path.components().any(|part| part == std::path::Component::ParentDir),
             "Choose a v3 repository outside the data directory."
         );
         targets.push(Target::BlocksDirectory(actual));
@@ -562,22 +490,13 @@ pub(super) fn targets(data: &Path, s3: bool, keyed: bool) -> Result<Vec<Target>>
             s3 && valid_repository(&id),
             "KONAE_COPY_V3_S3 requires a configured copy bucket and a 32-digit lowercase hex repository ID."
         );
-        targets.push(Target::BlocksS3 {
-            prefix: format!("copies-v3/{id}/"),
-        });
+        targets.push(Target::BlocksS3 { prefix: format!("copies-v3/{id}/") });
     }
-    ensure!(
-        targets.is_empty() || keyed,
-        "Set KONAE_COPY_SECRET for v3 copies."
-    );
+    ensure!(targets.is_empty() || keyed, "Set KONAE_COPY_SECRET for v3 copies.");
     Ok(targets)
 }
 
-pub(crate) fn source(
-    target: &Target,
-    client: Option<&aws_sdk_s3::Client>,
-    bucket: &str,
-) -> Result<Source> {
+pub(crate) fn source(target: &Target, client: Option<&aws_sdk_s3::Client>, bucket: &str) -> Result<Source> {
     Ok(match target {
         Target::BlocksDirectory(path) => Source::Directory(path.clone()),
         Target::BlocksS3 { prefix } => Source::S3 {
@@ -590,24 +509,15 @@ pub(crate) fn source(
 }
 
 fn repository<'a>(state: &AppState, source: &'a Source) -> Result<Repository<'a>> {
-    let key = state
-        .copies
-        .key()
-        .context("Set KONAE_COPY_SECRET for v3 copies.")?;
+    let key = state.copies.key().context("Set KONAE_COPY_SECRET for v3 copies.")?;
     let (active, previous) = key.block_keys();
-    Ok(Repository::new(
-        source,
-        source_identity(source).context("Invalid v3 repository path.")?,
-        active,
-    )?
-    .with_previous(previous))
+    Ok(Repository::new(source, source_identity(source).context("Invalid v3 repository path.")?, active)?
+        .with_previous(previous))
 }
 
 pub(super) async fn prune(state: &AppState, target: &Target, current: &str) -> Result<usize> {
     let source = source(target, state.copy_client(), state.copy_bucket())?;
-    let mut pruned = repository(state, &source)?
-        .prune(state.installation.as_ref(), crate::now_ms(), current)
-        .await?;
+    let mut pruned = repository(state, &source)?.prune(state.installation.as_ref(), crate::now_ms(), current).await?;
     let identity = source_identity(&source).context("Invalid v3 repository path.")?;
     let key = state.copies.key().context("Set KONAE_COPY_SECRET for v3 copies.")?;
     let (active, previous) = key.block_keys();
@@ -616,9 +526,7 @@ pub(super) async fn prune(state: &AppState, target: &Target, current: &str) -> R
     let scope = InstallationScope(state.installation.as_ref());
     pruned += repository.prune(&scope, crate::now_ms(), current).await?;
     let staging = state.data_root.join(".copy-staging").join(current);
-    let Some(retained) =
-        retained_app_points(&source, identity, key, &staging, scope.0, current).await?
-    else {
+    let Some(retained) = retained_app_points(&source, identity, key, &staging, scope.0, current).await? else {
         return Ok(pruned);
     };
     let mut failures = Vec::new();
@@ -639,40 +547,21 @@ pub(super) async fn prune(state: &AppState, target: &Target, current: &str) -> R
             }
         }
     }
-    ensure!(failures.is_empty(), "Could not prune copy points for {} apps. See the Kernel log for details.", failures.len());
+    ensure!(
+        failures.is_empty(),
+        "Could not prune copy points for {} apps. See the Kernel log for details.",
+        failures.len()
+    );
     Ok(pruned)
 }
 
-pub(super) async fn publish(
-    state: &AppState,
-    target: &Target,
-    staging: &Path,
-    cut: &StagedCopy,
-) -> Result<()> {
+pub(super) async fn publish(state: &AppState, target: &Target, staging: &Path, cut: &StagedCopy) -> Result<()> {
     let source = source(target, state.copy_client(), state.copy_bucket())?;
     let repo = repository(state, &source)?;
-    repo.publish(
-        staging,
-        &cut.manifest,
-        state.installation.as_ref(),
-        DEFAULT_PAGES,
-        &cut.legacy_blobs,
-    )
-    .await?;
+    repo.publish(staging, &cut.manifest, state.installation.as_ref(), DEFAULT_PAGES, &cut.legacy_blobs).await?;
     let identity = source_identity(&source).context("Invalid v3 repository path.")?;
-    let key = state
-        .copies
-        .key()
-        .context("Set KONAE_COPY_SECRET for v3 copies.")?;
-    publish_split(
-        &source,
-        identity,
-        key,
-        staging,
-        &cut.manifest,
-        state.installation.as_ref(),
-    )
-    .await?;
+    let key = state.copies.key().context("Set KONAE_COPY_SECRET for v3 copies.")?;
+    publish_split(&source, identity, key, staging, &cut.manifest, state.installation.as_ref()).await?;
     Ok(())
 }
 
@@ -684,9 +573,7 @@ pub(super) async fn restore(
     installation: &Installation,
     staging: &Path,
 ) -> Result<Manifest> {
-    let (active, previous) = key
-        .context("Set KONAE_COPY_SECRET to open a v3 point.")?
-        .block_keys();
+    let (active, previous) = key.context("Set KONAE_COPY_SECRET to open a v3 point.")?.block_keys();
     let repo = Repository::new(source, identity, active)?.with_previous(previous);
     let combined = repo.points().await?;
     let has_combined_point = match selected {
@@ -726,8 +613,7 @@ async fn restore_split(
         .context("Split v3 restore needs the durable installation catalog.")?;
     let install_source = child_source(source, "installation");
     let (active, previous) = key.block_keys();
-    let install_repository =
-        Repository::new(&install_source, identity, active)?.with_previous(previous);
+    let install_repository = Repository::new(&install_source, identity, active)?.with_previous(previous);
     let install_point = install_repository
         .open_selected(selected, &InstallationScope(installation))
         .await
@@ -737,8 +623,7 @@ async fn restore_split(
     let restore_installation = install_repository.restore(&install_point, staging).await;
     restore_installation?;
 
-    let install_at =
-        konae_backup::parse_copy_id(&install_id).context("Invalid split installation point ID.")?;
+    let install_at = konae_backup::parse_copy_id(&install_id).context("Invalid split installation point ID.")?;
     let point_file = staging.join(APP_POINTS_FILE);
     let app_points = if point_file.is_file() {
         let points: AppPoints = serde_json::from_slice(&fs::read(&point_file)?)
@@ -748,19 +633,14 @@ async fn restore_split(
             "Split installation app point references do not match installation point {install_id}."
         );
         for (app, point) in &points.apps {
-            ensure!(
-                crate::runtime::valid_app_id(app),
-                "Invalid app ID in split point references."
-            );
+            ensure!(crate::runtime::valid_app_id(app), "Invalid app ID in split point references.");
             ensure!(
                 konae_backup::parse_copy_id(point).is_some_and(|at| at <= install_at),
                 "App point {point} for {app} is newer than installation point {install_id}."
             );
         }
         fs::remove_file(point_file)?;
-        install_inventory
-            .files
-            .retain(|file| file.path != APP_POINTS_FILE);
+        install_inventory.files.retain(|file| file.path != APP_POINTS_FILE);
         Some(points.apps)
     } else {
         None
@@ -771,40 +651,36 @@ async fn restore_split(
     // interrupted; never combine it with an older installation catalog.
     let mut files = install_inventory.files;
     if let Some(points) = &app_points {
-        let required = required_apps
-            .iter()
-            .collect::<std::collections::BTreeSet<_>>();
+        let required = required_apps.iter().collect::<std::collections::BTreeSet<_>>();
         let recorded = points.keys().collect::<std::collections::BTreeSet<_>>();
-        ensure!(
-            required == recorded,
-            "Split installation point {install_id} app references do not match its catalog."
-        );
+        ensure!(required == recorded, "Split installation point {install_id} app references do not match its catalog.");
     }
     for app in required_apps {
         let app_source = child_source(source, &format!("apps/{app}"));
         let repository = Repository::new(&app_source, identity, active)?.with_previous(previous);
         let app_id = if let Some(points) = &app_points {
-            points.get(&app).cloned().with_context(|| {
-                format!("Required app {app} has no exact point in installation point {install_id}.")
-            })?
+            points
+                .get(&app)
+                .cloned()
+                .with_context(|| format!("Required app {app} has no exact point in installation point {install_id}."))?
         } else {
-            repository.points().await?.into_iter()
-            .filter(|id| konae_backup::parse_copy_id(id).is_some_and(|at| at <= install_at))
-            .max()
-            .with_context(|| format!("Required app {app} has no complete copy at or before installation point {install_id}."))?
+            repository
+                .points()
+                .await?
+                .into_iter()
+                .filter(|id| konae_backup::parse_copy_id(id).is_some_and(|at| at <= install_at))
+                .max()
+                .with_context(|| {
+                    format!("Required app {app} has no complete copy at or before installation point {install_id}.")
+                })?
         };
         let app_stage = staging.with_file_name(format!(".app-restore-{}", uuid::Uuid::new_v4()));
         let _scratch = super::Staging(app_stage.clone());
         let inventory = restore_app_point(&app_source, identity, key, &app, &app_id, &app_stage)
             .await
-            .with_context(|| {
-                format!("Could not restore required app {app} from copy {app_id}.")
-            })?;
+            .with_context(|| format!("Could not restore required app {app} from copy {app_id}."))?;
         let source_folder = app_stage.join("apps").join(&app);
-        ensure!(
-            source_folder.is_dir(),
-            "App copy {app_id} has no folder for {app}."
-        );
+        ensure!(source_folder.is_dir(), "App copy {app_id} has no folder for {app}.");
         let target_folder = staging.join("apps").join(&app);
         if let Some(parent) = target_folder.parent() {
             fs::create_dir_all(parent)?;
@@ -814,19 +690,9 @@ async fn restore_split(
         files.extend(inventory.files);
     }
     let mut paths = std::collections::HashSet::new();
-    ensure!(
-        files.iter().all(|file| paths.insert(file.path.as_str())),
-        "Split copy streams contain a duplicate path."
-    );
+    ensure!(files.iter().all(|file| paths.insert(file.path.as_str())), "Split copy streams contain a duplicate path.");
     install_point.close().await?;
-    Ok(Manifest {
-        version: 3,
-        copy_id: install_id,
-        created_at: install_at,
-        files,
-        encryption: None,
-        mac: None,
-    })
+    Ok(Manifest { version: 3, copy_id: install_id, created_at: install_at, files, encryption: None, mac: None })
 }
 
 pub(super) async fn restore_app_point(
@@ -841,9 +707,10 @@ pub(super) async fn restore_app_point(
     let (active, previous) = key.block_keys();
     let repository = Repository::new(source, identity, active)?.with_previous(previous);
     let scope = AppScope(app);
-    let point = repository.open(point_id, &scope).await.with_context(|| {
-        format!("App {app} copy point {point_id} is unavailable.")
-    })?;
+    let point = repository
+        .open(point_id, &scope)
+        .await
+        .with_context(|| format!("App {app} copy point {point_id} is unavailable."))?;
     let inventory = point.inventory();
     ensure!(
         inventory.files.iter().all(|file| scope.allows(&file.path)),
@@ -852,10 +719,7 @@ pub(super) async fn restore_app_point(
     let restored = repository.restore(&point, staging).await;
     point.close().await?;
     restored.with_context(|| format!("Could not restore app {app} from copy point {point_id}."))?;
-    ensure!(
-        staging.join("apps").join(app).is_dir(),
-        "App copy {point_id} has no folder for {app}."
-    );
+    ensure!(staging.join("apps").join(app).is_dir(), "App copy {point_id} has no folder for {app}.");
     Ok(inventory)
 }
 
@@ -879,20 +743,14 @@ pub(super) async fn app_point_for_installation(
         point.inventory().files.iter().any(|file| file.path == APP_POINTS_FILE),
         "Installation point {installation_id} has no exact app point references."
     );
-    let staging = std::env::temp_dir().join(format!(
-        ".konae-app-point-{}",
-        uuid::Uuid::new_v4()
-    ));
+    let staging = std::env::temp_dir().join(format!(".konae-app-point-{}", uuid::Uuid::new_v4()));
     let _scratch = super::Staging(staging.clone());
     let restored = repository.restore(&point, &staging).await;
     point.close().await?;
-    restored.with_context(|| {
-        format!("Could not verify app references in installation point {installation_id}.")
-    })?;
+    restored.with_context(|| format!("Could not verify app references in installation point {installation_id}."))?;
     let points: AppPoints = serde_json::from_slice(&fs::read(staging.join(APP_POINTS_FILE))?)
         .context("Split installation app point references are invalid.")?;
-    let install_at = konae_backup::parse_copy_id(installation_id)
-        .context("Invalid installation point ID.")?;
+    let install_at = konae_backup::parse_copy_id(installation_id).context("Invalid installation point ID.")?;
     ensure!(
         points.version == 1 && points.installation_copy == installation_id,
         "App point references do not match installation point {installation_id}."
@@ -906,10 +764,9 @@ pub(super) async fn app_point_for_installation(
         konae_backup::parse_copy_id(&app_point).is_some_and(|at| at <= install_at),
         "App point {app_point} for {app} is newer than installation point {installation_id}."
     );
-    let sources = points
-        .sources
-        .get(app)
-        .with_context(|| format!("Installation point {installation_id} has no exact source references for app {app}."))?;
+    let sources = points.sources.get(app).with_context(|| {
+        format!("Installation point {installation_id} has no exact source references for app {app}.")
+    })?;
     ensure!(
         crate::is_lower_sha256(&sources.draft) && crate::is_lower_sha256(&sources.released),
         "Installation point {installation_id} has invalid source references for app {app}."
@@ -922,10 +779,7 @@ pub(super) async fn app_point_for_installation(
 }
 
 fn required_apps(database: std::path::PathBuf) -> Result<Vec<String>> {
-    ensure!(
-        database.is_file(),
-        "Split installation point has no konae.sqlite catalog."
-    );
+    ensure!(database.is_file(), "Split installation point has no konae.sqlite catalog.");
     let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let has_table = |name: &str| -> Result<bool> {
         Ok(db.query_row(
@@ -934,31 +788,21 @@ fn required_apps(database: std::path::PathBuf) -> Result<Vec<String>> {
             |row| row.get(0),
         )?)
     };
-    ensure!(
-        has_table("installation_storage_apps")?,
-        "Split installation catalog has no app inventory."
-    );
+    ensure!(has_table("installation_storage_apps")?, "Split installation catalog has no app inventory.");
     ensure!(
         has_table("installation_storage_pending_apps")?,
         "Split installation catalog has no pending-app inventory."
     );
     let pending: Option<String> = db
-        .query_row(
-            "SELECT app_id FROM installation_storage_pending_apps ORDER BY app_id LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
+        .query_row("SELECT app_id FROM installation_storage_pending_apps ORDER BY app_id LIMIT 1", [], |row| row.get(0))
         .optional()?;
     ensure!(
         pending.is_none(),
         "Split restore refuses while app {app} has unfinished enrollment.",
         app = pending.unwrap_or_default()
     );
-    let mut statement =
-        db.prepare("SELECT app_id FROM installation_storage_apps ORDER BY app_id")?;
-    let apps = statement
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut statement = db.prepare("SELECT app_id FROM installation_storage_apps ORDER BY app_id")?;
+    let apps = statement.query_map([], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
     ensure!(
         apps.iter().all(|app| crate::runtime::valid_app_id(app)),
         "Split installation catalog contains an invalid app ID."

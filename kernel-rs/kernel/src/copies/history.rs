@@ -1,5 +1,9 @@
 use super::{CopyKey, ManifestFile, Source, check_sealed, parse_copy_id, read_manifest, source_for, verified_bytes};
-use crate::{DatabaseBackup, import::{HOLDS_DATA, HOLDS_SOURCES}, safe_relative_path};
+use crate::{
+    DatabaseBackup,
+    import::{HOLDS_DATA, HOLDS_SOURCES},
+    safe_relative_path,
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{collections::HashMap, fs, io::ErrorKind, path::Path};
@@ -7,12 +11,17 @@ use std::{collections::HashMap, fs, io::ErrorKind, path::Path};
 const EMPTY_DATA_PAYLOAD: &str = ".empty-data";
 
 fn check_id(id: &str) -> Result<()> {
-    ensure!(safe_relative_path(id) && !id.contains('/') && !id.contains("..") && !id.chars().any(char::is_control), "Invalid backup ID.");
+    ensure!(
+        safe_relative_path(id) && !id.contains('/') && !id.contains("..") && !id.chars().any(char::is_control),
+        "Invalid backup ID."
+    );
     Ok(())
 }
 
 fn scope(record: &DatabaseBackup) -> String {
-    if record.holds.is_empty() { return "database".into(); }
+    if record.holds.is_empty() {
+        return "database".into();
+    }
     if record.holds.iter().all(|s| matches!(s.as_str(), HOLDS_DATA | HOLDS_SOURCES)) {
         return record.holds.join("+");
     }
@@ -35,22 +44,35 @@ fn paths(record: &DatabaseBackup, id: &str) -> Result<Vec<(String, bool)>> {
                     files.push((format!("{id}/{name}"), false));
                 }
             }
-            HOLDS_SOURCES => { files.push((format!("{id}/sources.json"), true)); files.push((format!("{id}/release.json"), false)); files.push((format!("{id}/assets.bin"), false)); },
+            HOLDS_SOURCES => {
+                files.push((format!("{id}/sources.json"), true));
+                files.push((format!("{id}/release.json"), false));
+                files.push((format!("{id}/assets.bin"), false));
+            }
             _ => bail!("Unknown internal backup scope."),
         }
     }
-    ensure!(record.holds.len() == record.holds.iter().collect::<std::collections::HashSet<_>>().len(), "Duplicate internal backup scope.");
+    ensure!(
+        record.holds.len() == record.holds.iter().collect::<std::collections::HashSet<_>>().len(),
+        "Duplicate internal backup scope."
+    );
     Ok(files)
 }
 
 #[derive(Debug)]
 struct Missing(String);
 impl std::fmt::Display for Missing {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 impl std::error::Error for Missing {}
 
-fn recorded_payload(record: &DatabaseBackup, id: &str, size: impl Fn(&str) -> Result<Option<u64>>) -> Result<Vec<String>> {
+fn recorded_payload(
+    record: &DatabaseBackup,
+    id: &str,
+    size: impl Fn(&str) -> Result<Option<u64>>,
+) -> Result<Vec<String>> {
     let mut files = Vec::new();
     let mut total = 0u64;
     for (path, required) in paths(record, id)? {
@@ -64,7 +86,8 @@ fn recorded_payload(record: &DatabaseBackup, id: &str, size: impl Fn(&str) -> Re
             None => {}
         }
     }
-    if total < record.size_bytes && record.holds.as_slice() == [HOLDS_SOURCES]
+    if total < record.size_bytes
+        && record.holds.as_slice() == [HOLDS_SOURCES]
         && files.iter().any(|path| path == &format!("{id}/release.json"))
     {
         let rollback_database = format!("{id}/database.sqlite");
@@ -105,7 +128,8 @@ fn disk_record(dir: &Path, id: &str) -> Result<(DatabaseBackup, Vec<String>, Vec
             ensure!(metadata.is_dir(), "Expected a backup payload directory.");
         }
         recorded_payload(&record, id, |path| regular_size(&dir.join(path)))
-    })().with_context(|| format!("Backup {id} ({})", scope(&record)))?;
+    })()
+    .with_context(|| format!("Backup {id} ({})", scope(&record)))?;
     Ok((record, files, bytes))
 }
 
@@ -142,9 +166,13 @@ pub(super) fn stage_records_excluding(
     fs::create_dir_all(target)?;
     for entry in fs::read_dir(source)? {
         let name = entry?.file_name();
-        if Path::new(&name).extension().is_none_or(|ext| ext != "json") { continue; }
+        if Path::new(&name).extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
         let id = name.to_str().context("Backup record filename must be UTF-8.")?.strip_suffix(".json").unwrap();
-        if excluded.contains(id) { continue; }
+        if excluded.contains(id) {
+            continue;
+        }
         let (backup, files, _) = disk_record(source, id).with_context(|| format!("Internal backup {id}"))?;
         if files.is_empty() {
             fs::create_dir(target.join(id))?;
@@ -164,16 +192,24 @@ pub(super) fn stage_records_excluding(
 
 pub(super) fn warn_incomplete(root: &Path, copy: &str) -> Result<()> {
     let apps = crate::layout::apps(root);
-    if !apps.exists() { return Ok(()); }
+    if !apps.exists() {
+        return Ok(());
+    }
     for app in fs::read_dir(apps)? {
         let app = app?;
         let dir = app.path().join(".konae/backups");
-        if !dir.is_dir() { continue; }
+        if !dir.is_dir() {
+            continue;
+        }
         for entry in fs::read_dir(&dir)? {
             let name = entry?.file_name();
             if let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json"))
-                && let Err(e) = disk_record(&dir, id) {
-                eprintln!("Copy {copy}, app {}, internal history {id}: {e:#}. Restore continues with the current app.", app.file_name().to_string_lossy());
+                && let Err(e) = disk_record(&dir, id)
+            {
+                eprintln!(
+                    "Copy {copy}, app {}, internal history {id}: {e:#}. Restore continues with the current app.",
+                    app.file_name().to_string_lossy()
+                );
             }
         }
     }
@@ -184,14 +220,20 @@ fn missing(error: &anyhow::Error) -> bool {
     use aws_sdk_s3::{error::SdkError, operation::get_object::GetObjectError};
     error.is::<Missing>()
         || error.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == ErrorKind::NotFound)
-        || error.downcast_ref::<SdkError<GetObjectError>>().and_then(|e| e.as_service_error()).is_some_and(|e| e.is_no_such_key())
+        || error
+            .downcast_ref::<SdkError<GetObjectError>>()
+            .and_then(|e| e.as_service_error())
+            .is_some_and(|e| e.is_no_such_key())
 }
 
 pub(super) async fn audit(source: &Source, copy: &str, key: Option<&CopyKey>) -> Result<(Value, bool)> {
     ensure!(parse_copy_id(copy).is_some(), "Invalid copy ID.");
     let manifest = read_manifest(source, copy).await?.map_err(anyhow::Error::msg)?;
     ensure!(manifest.copy_id == copy, "Manifest belongs to another copy.");
-    ensure!(!(matches!(source, Source::S3 { .. }) && key.is_some() && manifest.encryption.is_none()), "Expected a signed and encrypted S3 copy.");
+    ensure!(
+        !(matches!(source, Source::S3 { .. }) && key.is_some() && manifest.encryption.is_none()),
+        "Expected a signed and encrypted S3 copy."
+    );
     let key = key.map(CopyKey::files);
     check_sealed(copy, &manifest, key)?;
     let mut index = HashMap::new();
@@ -216,13 +258,17 @@ pub(super) async fn audit(source: &Source, copy: &str, key: Option<&CopyKey>) ->
             let dir = format!("apps/{app}/.konae/backups/");
             let lookup = |p: &str| -> Option<&ManifestFile> { index.get(format!("{dir}{p}").as_str()).copied() };
             let mut files = recorded_payload(&record, id, |p| Ok(lookup(p).map(|f| f.size)))?;
-            if files.is_empty() { files.push(format!("{id}/{EMPTY_DATA_PAYLOAD}")); }
+            if files.is_empty() {
+                files.push(format!("{id}/{EMPTY_DATA_PAYLOAD}"));
+            }
             for path in files {
                 let component = lookup(&path).ok_or_else(|| Missing(format!("Missing {path}.")))?;
                 let bytes = verified_bytes(source, copy, &manifest, component, key).await?;
                 ensure!(!path.ends_with(EMPTY_DATA_PAYLOAD) || bytes.is_empty(), "Invalid empty data marker.");
             }
-            Ok(()) }.await;
+            Ok(())
+        }
+        .await;
         let status = match &result {
             Ok(()) => "recovered",
             Err(e) if missing(e) => "missing",
@@ -230,7 +276,9 @@ pub(super) async fn audit(source: &Source, copy: &str, key: Option<&CopyKey>) ->
         };
         complete &= result.is_ok();
         let mut row = json!({"app":app, "backup":id, "scope":held, "status":status});
-        if let Err(e) = result { row["reason"] = json!(e.to_string()); }
+        if let Err(e) = result {
+            row["reason"] = json!(e.to_string());
+        }
         rows.push(row);
     }
     Ok((json!({"copy":copy, "currentApp":"unchecked", "internalBackups":rows}), complete))
@@ -238,7 +286,9 @@ pub(super) async fn audit(source: &Source, copy: &str, key: Option<&CopyKey>) ->
 
 pub(crate) async fn operator_command() -> Result<bool> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) != Some("verify-history") { return Ok(false); }
+    if args.first().map(String::as_str) != Some("verify-history") {
+        return Ok(false);
+    }
     let usage = "verify-history --from <directory or s3://bucket/prefix> [--copy <copy ID>]";
     let (from, selected) = match &args[1..] {
         [flag, from] if flag == "--from" => (from, None),
@@ -256,7 +306,9 @@ pub(crate) async fn operator_command() -> Result<bool> {
     for copy in copies {
         let (report, ok) = match audit(&source, &copy, key.as_ref()).await {
             Ok(result) => result,
-            Err(e) => (json!({"copy":copy, "status":"unchecked", "currentApp":"unchecked", "error":e.to_string()}), false),
+            Err(e) => {
+                (json!({"copy":copy, "status":"unchecked", "currentApp":"unchecked", "error":e.to_string()}), false)
+            }
         };
         println!("{report}");
         complete &= ok;
@@ -278,8 +330,7 @@ mod tests {
         fs::write(source.join("partial.json"), b"invalid record").unwrap();
         let excluded = std::collections::HashSet::from(["partial".to_owned()]);
 
-        stage_records_excluding(&source, &target, &excluded, |from, to| {
-            Ok(fs::copy(from, to)?) }).unwrap();
+        stage_records_excluding(&source, &target, &excluded, |from, to| Ok(fs::copy(from, to)?)).unwrap();
 
         assert!(!target.join("partial.json").exists());
         let _ = fs::remove_dir_all(root);

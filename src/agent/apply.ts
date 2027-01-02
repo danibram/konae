@@ -1,5 +1,5 @@
 import { directoriesForFiles } from "../lib/project-files";
-import { keptEncodings, textFiles, type SourceFiles } from "../lib/source-files";
+import { changedSourcePaths, keptEncodings, textFiles, type SourceFiles } from "../lib/source-files";
 import type { MiniAppProject, ProjectFile } from "../lib/types";
 import type { AgentProposal, CapsuleFiles } from "./contracts";
 
@@ -12,19 +12,10 @@ export function mergeProposal(current: SourceFiles, proposal: AgentProposal): Pr
   if (proposal.changedFiles.length === 0) return { ok: false, reason: "empty" };
 
   const changed = new Set<ProjectFile>(proposal.changedFiles);
-  const allFiles = new Set([...Object.keys(current.files), ...Object.keys(proposal.files)]);
-  const drifted = [...allFiles].some(
-    (file) => !changed.has(file) && (
-      current.files[file] !== proposal.files[file] ||
-      (proposal.encodings !== undefined && current.encodings?.[file] !== proposal.encodings[file])));
-  if (drifted) return { ok: false, reason: "drifted" };
+  const base = proposal.encodings === undefined ? { files: textFiles(current) } : current;
+  if (changedSourcePaths(base, proposal).some(path => !changed.has(path))) return { ok: false, reason: "drifted" };
 
-  const files = { ...current.files };
-  for (const file of changed) {
-    if (Object.hasOwn(proposal.files, file)) files[file] = proposal.files[file];
-    else delete files[file];
-  }
-  return { ok: true, files, changedFiles: [...changed] };
+  return { ok: true, files: { ...proposal.files }, changedFiles: [...changed] };
 }
 
 export function materializeScratch(base: SourceFiles, scratch: SourceFiles, changedFiles: readonly ProjectFile[] = []): Required<SourceFiles> {
@@ -42,15 +33,15 @@ export function materializeScratchProject(project: MiniAppProject, scratch: Sour
   const sources = materializeScratch(project, scratch, changedFiles);
   return {
     ...project,
-...sources, directories: [...new Set([...project.directories,...directoriesForFiles(sources.files)])].sort() };
+    ...sources,
+    directories: [...new Set([...project.directories, ...directoriesForFiles(sources.files)])].sort(),
+  };
 }
 
 export function applyProposal(project: MiniAppProject, proposal: AgentProposal, now = Date.now()): { project: MiniAppProject; changedFiles: ProjectFile[] } | null {
-  const fullSnapshot = proposal.encodings !== undefined;
-  const current = fullSnapshot ? project : { files: textFiles(project) };
-  const merge = mergeProposal(current, proposal);
+  const merge = mergeProposal(project, proposal);
   if (!merge.ok) return null;
-  const candidate = materializeScratchProject(project, proposal, merge.changedFiles);
+  const candidate = materializeScratchProject(project, { files: merge.files, encodings: proposal.encodings }, merge.changedFiles);
   return {
     project: { ...candidate, encodings: Object.keys(candidate.encodings).length ? candidate.encodings : undefined, updatedAt: now },
     changedFiles: merge.changedFiles };

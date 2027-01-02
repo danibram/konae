@@ -26,7 +26,7 @@ compose() {
   (cd "$scratch/exported" && KONAE_PORT="$port" docker compose "$@")
 }
 request() {
-  if [ "$runner_kind" = deno ]; then
+  if [ "$response_dir" = /proof ]; then
     compose exec -T kernel curl "$@"
   else
     curl "$@"
@@ -53,6 +53,74 @@ check_portability() {
   test "$restored" = '{"n":1}'
   printf 'cold_installation_readback=%s\n' "$restored"
 }
+check_action_allowlist() {
+  cat > "$scratch/exported/compose.trace.yaml" <<'EOF'
+services:
+  kernel:
+    environment:
+      KONAE_BIND: "127.0.0.1"
+      KONAE_EXECUTION_MODE: test
+EOF
+  export COMPOSE_FILE=compose.yaml:compose.override.yaml:compose.trace.yaml
+  request_url="http://127.0.0.1:8787"
+  response_dir=/proof
+  start_export 300
+  for route in counter0 restricted; do
+    status=$(request --silent --show-error -o "$response_dir/$route.body" -w '%{http_code}' \
+      -H "Host: $host" -H "Origin: http://$host" -H "Cookie: $restored_cookie" \
+      -H "Idempotency-Key: from-file-$route" -d "$file_id" "$request_url/api/$route/from-file")
+    body=$(cat "$scratch/$route.body")
+    printf 'from_file_%s=HTTP_%s %s\n' "$route" "$status" "$body"
+    if [ "$route" = counter0 ]; then
+      test "$status" = 200 && test "$body" = '{"n":2}' || exit 1
+    else
+      test "$status" = 403 || exit 1
+      printf '%s' "$body" | bun -e 'if ((await Bun.stdin.json()).code !== "function.action-not-allowed") process.exit(1)'
+    fi
+  done
+  after=$(request --silent --show-error --fail -H "Host: $host" -H "Cookie: $restored_cookie" "$request_url/api/counter0")
+  test "$after" = '{"n":2}' || { echo "Expected the counter to stay at 2 after refusal, got $after" >&2; exit 1; }
+  host_calls=$(bun -e '
+    import assert from "node:assert/strict";
+    import { existsSync, readFileSync } from "node:fs";
+    const path = process.argv[1];
+    let traces = [];
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const text = existsSync(path) ? readFileSync(path, "utf8") : "";
+      traces = text.split("\n").slice(0, -1).map(line => JSON.parse(line));
+      if (traces.length >= 3) break;
+      await Bun.sleep(50);
+    }
+    assert.equal(traces.length, 3);
+    const calls = {};
+    for (const trace of traces) {
+      assert.equal(trace.runnerKind, process.argv[2]);
+      assert.equal(trace.truncated, false);
+      const operations = [];
+      let writes = 0;
+      for (const span of trace.spans) {
+        if (span.name === "konae.function.files_open") operations.push("files.open");
+        if (span.name.startsWith("konae.function.files_save")) operations.push(span.name);
+        if (span.name === "konae.action") {
+          operations.push(span.errorCode ?? span.action);
+          writes += span.rowsWritten ?? 0;
+          assert.equal(span.sequence, operations.length);
+        }
+      }
+      const name = trace.status === 403 ? "denied" : operations.includes("files.open") ? "allowed" : "readback";
+      if (name === "denied") assert(!trace.spans.some(span => span.name === "konae.sqlite"));
+      assert.equal(writes, name === "allowed" ? 1 : 0);
+      calls[name] = operations;
+    }
+    assert.deepEqual(calls, {
+      allowed: ["files.open", "count.increment", "count.read"],
+      denied: ["files.open", "function.action-not-allowed"],
+      readback: ["count.read"],
+    });
+    console.log(JSON.stringify(calls));
+  ' "$scratch/exported/.konae/function-traces.jsonl" "$runner_kind")
+  printf 'host_calls=%s\n' "$host_calls"
+}
 write_report() {
   report=${KONAE_FUNCTIONS_PARITY_REPORT:-}
   [ -n "$report" ] || return 0
@@ -66,7 +134,7 @@ write_report() {
     "/usr/local/lib/konae/functions-runner-$runner_kind")
   mkdir -p "$(dirname "$report")"
   bun -e '
-    const [report, engine, architecture, image, contract, hashes] = process.argv.slice(1);
+    const [report, engine, architecture, image, contract, hashes, calls] = process.argv.slice(1);
     const { kernel, functionsIpc } = JSON.parse(contract);
     if (!kernel || !functionsIpc) throw Error("Kernel did not report its Functions IPC ABI");
     const binaries = Object.fromEntries(hashes.trim().split("\n").map(line => {
@@ -76,10 +144,10 @@ write_report() {
     const cases = [
       "authenticated_get", "authenticated_post", "actor_row_isolation", "streamed_response",
       "idempotent_mutation_receipt", "response_header_refusal", "deadline_rollback",
-      "worker_reuse", "sqlite_readback", "imported_account_and_rows_on_cold_installation",
+      "files_action_allowlist", "worker_reuse", "sqlite_readback", "imported_account_and_rows_on_cold_installation",
     ].map(name => ({ name, status: "passed" }));
-    await Bun.write(report, JSON.stringify({ engine, architecture, image, kernel, functionsIpc, binaries, cases }, null, 2) + "\n");
-  ' "$report" "$engine" "$arch" "$image_id" "$capabilities" "$hashes"
+    await Bun.write(report, JSON.stringify({ engine, architecture, image, kernel, functionsIpc, binaries, cases, hostCalls: JSON.parse(calls) }, null, 2) + "\n");
+  ' "$report" "$engine" "$arch" "$image_id" "$capabilities" "$hashes" "$host_calls"
 }
 cleanup() {
   if [ "${KONAE_KEEP_EXPORT_CHECK:-0}" = 1 ]; then
@@ -107,7 +175,7 @@ fi
 
 mkdir "$scratch/source" "$scratch/exported"
 bun "$root/scripts/konae.ts" init --dir "$scratch/source" --name "Export function check"
-bun -e 'const fs = require("node:fs"); const p = process.argv[1]; const s = JSON.parse(fs.readFileSync(p, "utf8")); s.slug = "export-functions-check"; s.visibility = "private"; s.signupPolicy = { mode: "open", allowlist: [] }; s.modules = { ...(s.modules || {}), auth: { ...(s.modules?.auth || {}), on: true, signupPolicy: { mode: "open", allowlist: [] } }, actions: { on: true }, functions: { on: true } }; fs.writeFileSync(p, JSON.stringify(s, null, 2) + "\n");' "$scratch/source/konae.json"
+bun -e 'const fs = require("node:fs"); const p = process.argv[1]; const s = JSON.parse(fs.readFileSync(p, "utf8")); s.slug = "export-functions-check"; s.visibility = "private"; s.signupPolicy = { mode: "open", allowlist: [] }; s.modules = { ...(s.modules || {}), auth: { ...(s.modules?.auth || {}), on: true, signupPolicy: { mode: "open", allowlist: [] } }, actions: { on: true }, files: { on: true, fileAccess: null }, functions: { on: true } }; fs.writeFileSync(p, JSON.stringify(s, null, 2) + "\n");' "$scratch/source/konae.json"
 mkdir -p "$scratch/source/app/functions"
 cat > "$scratch/source/app/schema.sql" <<'EOF'
 CREATE TABLE IF NOT EXISTS count_state (user_id TEXT PRIMARY KEY NOT NULL, n INTEGER NOT NULL);
@@ -124,7 +192,16 @@ cat > "$scratch/source/app/functions.json" <<'EOF'
       "mount": "/api/counter0",
       "methods": ["GET", "POST"],
       "access": "authenticated",
-      "actions": ["count.read", "count.increment"]
+      "actions": ["count.read", "count.increment"],
+      "operations": ["files.open", "files.save"]
+    },
+    "restricted": {
+      "entry": "functions/counter.js",
+      "mount": "/api/restricted",
+      "methods": ["POST"],
+      "access": "authenticated",
+      "actions": ["count.read"],
+      "operations": ["files.open"]
     },
     "stall": {
       "entry": "functions/stall.js",
@@ -152,7 +229,15 @@ export async function handle(request, context) {
     }));
   }
   if (request.method === "POST") {
-    await request.text();
+    const input = await request.text();
+    if (path.endsWith("/save")) {
+      const file = await context.files.save("counter.txt", input, { type: "text/plain", idempotencyKey: "seed" });
+      return new Response(file.id);
+    }
+    if (path.endsWith("/from-file")) {
+      const file = await context.files.open(input);
+      if (!file || await new Response(file.body).text() !== "increment") return new Response(null, { status: 400 });
+    }
     await context.actions.call("count.increment", {});
   }
   const rows = await context.actions.call("count.read", {});
@@ -265,6 +350,9 @@ test "$replay_status" = 409
 bun -e 'if ((await Bun.file(process.argv[1]).json()).code !== "idempotency_replay") process.exit(1);' "$scratch/replay.body"
 stream=$(request --silent --show-error --fail -H "Host: $host" -H "Cookie: $cookie" "$request_url/api/counter0/stream")
 test "$stream" = 'Aé'
+file_id=$(request --silent --show-error --fail -H "Host: $host" -H "Origin: http://$host" \
+  -H "Cookie: $cookie" -H "Idempotency-Key: export-file" -d increment "$request_url/api/counter0/save")
+test -n "$file_id"
 second_status=$(request --silent --show-error --dump-header "$response_dir/second.headers" -o "$response_dir/second.body" -w '%{http_code}' -H "Host: $host" -H "Origin: http://$host" -H 'Content-Type: application/json' -d '{"email":"other@example.test","password":"correct horse battery"}' "$request_url/_konae/auth/signup")
 test "$second_status" = 200
 second_cookie=$(awk '/^[Ss]et-[Cc]ookie:/ {sub(/^[^:]*:[[:space:]]*/, ""); sub(/;.*/, ""); print; exit}' "$scratch/second.headers")
@@ -301,6 +389,7 @@ printf 'slot_reuse=HTTP_%s %s\n' "$reuse_status" "$(cat "$scratch/reuse.body")"
 if [ "$runner_kind" = deno ]; then
   check_sqlite
   check_portability
+  check_action_allowlist
   write_report
   exit 0
 fi
@@ -352,6 +441,7 @@ printf 'worker_security=\n%s\nhost_kernel=%s\nhost_uname=%s\nimage_digest=%s\nke
 
 check_sqlite
 check_portability
+check_action_allowlist
 write_report
 if [ "$(uname -s)" = Linux ]; then
   awk -v seconds="$get_seconds" 'BEGIN { if (seconds >= 0.250) exit 1 }' || {

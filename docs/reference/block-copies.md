@@ -92,7 +92,7 @@ The collector authenticates every listed root before deleting expired manifests.
 
 ### Repeat the lab
 
-Run these commands from the checkout root on macOS. Set `LAB` to the directory holding the disposable MinIO helpers. Set `BASELINE` to the directory holding the released af1a897 binaries.
+Run these commands from the checkout root on macOS. Put [RustFS and `mc`](../../README.md#tests) on PATH. Set `LAB` to the directory containing the `slow-s3` proxy. Set `BASELINE` to the directory holding the released af1a897 binaries.
 
 The format trial uses macOS `time -lp` for peak RSS, Darwin's per-process disk counters, Python 3.11 or later with SQLite, and two local executables built with Rust 1.91.0. Cargo needs its locked dependencies available offline. The installation and compatibility trials also need the two operator binaries and the `catalog` example.
 
@@ -101,22 +101,22 @@ export RUSTUP_TOOLCHAIN=1.91.0 CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=2 TOKIO_WORK
 export CARGO_TARGET_DIR="$PWD/kernel-rs/target"
 cargo build --manifest-path kernel-rs/Cargo.toml --offline --locked --bins --examples
 cargo test --manifest-path kernel-rs/Cargo.toml --offline --locked -p konae-backup --features s3
-"$LAB/with-minio" cargo test --manifest-path kernel-rs/Cargo.toml --offline --locked -p kernel --lib copies::
-"$LAB/with-minio" cargo test --manifest-path kernel-rs/Cargo.toml --offline --locked -p kernel --lib recovery::
-"$LAB/with-minio" python3 kernel-rs/backup/compatibility.py --bin-dir "$CARGO_TARGET_DIR/debug" --baseline-bin-dir "$BASELINE" --mc "$LAB/bin/mc" --require-s3
+python3 tests/smoke/with-rustfs.py cargo test --manifest-path kernel-rs/Cargo.toml --offline --locked -p kernel --lib copies::
+python3 tests/smoke/with-rustfs.py cargo test --manifest-path kernel-rs/Cargo.toml --offline --locked -p kernel --lib recovery::
+python3 tests/smoke/with-rustfs.py python3 kernel-rs/backup/compatibility.py --bin-dir "$CARGO_TARGET_DIR/debug" --baseline-bin-dir "$BASELINE" --mc "$(command -v mc)" --require-s3
 marker_dir=$(mktemp -d)
-"$LAB/with-minio" "$LAB/slow-s3" --kib-per-second 128 --marker "$marker_dir/transfer" python3 tests/smoke/block-copies.py --binary "$CARGO_TARGET_DIR/debug/konae" --mc "$LAB/bin/mc" --marker "$marker_dir/transfer" --require-s3
+python3 tests/smoke/with-rustfs.py "$LAB/slow-s3" --kib-per-second 128 --marker "$marker_dir/transfer" python3 tests/smoke/block-copies.py --binary "$CARGO_TARGET_DIR/debug/konae" --mc "$(command -v mc)" --marker "$marker_dir/transfer" --require-s3
 unlink "$marker_dir/transfer" && rmdir "$marker_dir"
-"$LAB/with-minio" python3 kernel-rs/backup/block-measure.py --driver "$CARGO_TARGET_DIR/debug/examples/block-format" --meter "$LAB/minio-measure" --require-s3
+python3 tests/smoke/with-rustfs.py python3 kernel-rs/backup/block-measure.py --driver "$CARGO_TARGET_DIR/debug/examples/block-format" --meter tests/smoke/s3-measure.py --require-s3
 ```
 
-The MinIO wrapper starts a loopback server, creates fresh credentials and an empty `konae-test` bucket, and configures the `lab` alias for `mc`. It passes `KONAE_TEST_S3_ENDPOINT`, `KONAE_TEST_S3_BUCKET`, `KONAE_TEST_S3_ACCESS_KEY` and `KONAE_TEST_S3_SECRET_KEY` to its child.
+The RustFS wrapper starts a loopback server, creates fresh credentials and an empty `konae-test` bucket, and configures the `lab` alias for `mc`. It passes `KONAE_TEST_S3_ENDPOINT`, `KONAE_TEST_S3_BUCKET`, `KONAE_TEST_S3_ACCESS_KEY` and `KONAE_TEST_S3_SECRET_KEY` to its child.
 
 The slow proxy forwards traffic to that server and creates its marker after 64 KiB on a connection. The test kills the writer at that marker. It checks the destination for zero published points, then starts the installation again.
 
 Running either trial without S3 prints `SKIP S3 destination`. The `--require-s3` flag makes an omission fail the run.
 
-The meter wraps one command at a time. It samples the server's S3 API counters before and after the command, preserves the child's output and appends one JSON line with `processExit`, elapsed `seconds` and `s3ServerDeltas`. Missing counters in the delta represent zero. It counts requests by type and reports `traffic_received_bytes` and `traffic_sent_bytes` at the server. Run against an otherwise idle bucket and server.
+The meter routes one command through a loopback proxy. It preserves the command's output and appends one JSON line with `processExit`, elapsed `seconds` and `s3ProxyCounters`. The counters include requests by HTTP method, request body bytes in `receivedBytes` and response body bytes in `sentBytes`. They exclude headers and traffic from other processes.
 
 The measurement script fixes the random seed and runs seven SQLite states at 4, 16 and 64 pages per object. It deletes the source before restoring each point into a fresh directory. It compares the whole-file hash with a digest taken before publication, runs SQLite integrity checking and counts the rows.
 

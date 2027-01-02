@@ -1,4 +1,3 @@
-
 use super::*;
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::params;
@@ -16,8 +15,7 @@ pub(crate) const CODE_REFUSED: &str =
     "This invitation code is not valid. It may be mistyped, expired, revoked or already used.";
 pub(crate) const CODE_REQUIRED: &str =
     "An invitation code is required to create an owner account. Ask the operator of this installation for one.";
-const KEY_REFUSED: &str =
-    "A valid installation setup key is required to create the first owner.";
+const KEY_REFUSED: &str = "A valid installation setup key is required to create the first owner.";
 
 #[derive(Clone)]
 pub(crate) enum Admission {
@@ -95,7 +93,8 @@ pub(crate) fn read(state: &Konae, body: &Value) -> std::result::Result<Admission
     let code = body["code"].as_str().unwrap_or("");
     if !code.trim().is_empty() {
         return normalize_code(code)
-.map(|code| Admission::Code(hash_code(&code))).ok_or(AuthError::AdmissionRefused(CODE_REFUSED));
+            .map(|code| Admission::Code(hash_code(&code)))
+            .ok_or(AuthError::AdmissionRefused(CODE_REFUSED));
     }
     let key = body["setupKey"].as_str().unwrap_or("");
     if !key.is_empty() && crate::digest(key.as_bytes()) == crate::digest(state.setup_key.as_bytes()) {
@@ -125,7 +124,8 @@ pub(crate) fn admit(
                 }
             }
             Admission::SetupKey { development } => {
-                let codes: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM creator_codes)", [], |row| row.get(0))?;
+                let codes: bool =
+                    connection.query_row("SELECT EXISTS(SELECT 1 FROM creator_codes)", [], |row| row.get(0))?;
                 if codes {
                     return Err(AuthError::AdmissionRefused(CODE_REQUIRED));
                 }
@@ -163,14 +163,16 @@ fn store_counts(root: &Path) -> Result<(i64, i64)> {
     if !path.try_exists()? {
         return Ok((0, 0));
     }
-    let connection = kernel::installation::database::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let connection =
+        kernel::installation::database::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let snapshot = connection.unchecked_transaction()?;
     let count = |table: &str| -> rusqlite::Result<i64> {
         let exists: bool = kernel::exact_table_exists(&snapshot, table)?;
         if !exists {
             return Ok(0);
         }
-        snapshot.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0)) };
+        snapshot.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+    };
     Ok((count("creator_codes")?, count("app_users")?))
 }
 
@@ -211,7 +213,8 @@ pub fn operator_command() -> Result<bool> {
     Ok(true)
 }
 
-const USAGE: &str = "Usage: konae owner-code-create [--expires-in 14d] [--note TEXT] | owner-code-list | owner-code-revoke <id>";
+const USAGE: &str =
+    "Usage: konae owner-code-create [--expires-in 14d] [--note TEXT] | owner-code-list | owner-code-revoke <id>";
 
 fn run(root: &Path, args: &[String], now: i64) -> Result<String> {
     match args.first().map(String::as_str) {
@@ -229,19 +232,24 @@ fn run(root: &Path, args: &[String], now: i64) -> Result<String> {
             }
             anyhow::ensure!(
                 note.chars().count() <= MAX_NOTE_CHARS && !note.chars().any(char::is_control),
-                "A note holds up to {MAX_NOTE_CHARS} characters on one line.");
+                "A note holds up to {MAX_NOTE_CHARS} characters on one line."
+            );
             let (id, code, expires_at) = create(root, &note, ttl, now)?;
             Ok(format!(
                 "Invitation code, shown once: {code}\nID: {id}\nExpires: {}\nIt creates one owner account. The setup key no longer creates accounts on this installation.",
-                timestamp(expires_at))) } Some("owner-code-list") => { anyhow::ensure!(args.len() == 1, "{USAGE}");
+                timestamp(expires_at)
+            ))
+        }
+        Some("owner-code-list") => {
+            anyhow::ensure!(args.len() == 1, "{USAGE}");
             let rows = list(root, now)?;
             if rows.is_empty() {
                 return Ok("No invitation codes have been issued.".into());
             }
             let mut out = String::from("ID\tSTATE\tCREATED\tEXPIRES\tOWNER\tNOTE");
             for row in rows {
-                let creator = row
-.creator.map(|(email, state)| format!("{email} ({state})")).unwrap_or_else(|| "-".into());
+                let creator =
+                    row.creator.map(|(email, state)| format!("{email} ({state})")).unwrap_or_else(|| "-".into());
                 out.push_str(&format!(
                     "\n{}\t{}\t{}\t{}\t{}\t{}",
                     row.id,
@@ -249,9 +257,13 @@ fn run(root: &Path, args: &[String], now: i64) -> Result<String> {
                     timestamp(row.created_at),
                     timestamp(row.expires_at),
                     creator,
-                    row.note));
+                    row.note
+                ));
             }
-            Ok(out) } Some("owner-code-revoke") => { anyhow::ensure!(args.len() == 2, "{USAGE}");
+            Ok(out)
+        }
+        Some("owner-code-revoke") => {
+            anyhow::ensure!(args.len() == 2, "{USAGE}");
             revoke(root, &args[1], now)
         }
         _ => anyhow::bail!("{USAGE}"),
@@ -280,11 +292,13 @@ fn create(root: &Path, note: &str, ttl: i64, now: i64) -> Result<(String, String
 
 fn list(root: &Path, now: i64) -> Result<Vec<CodeRow>> {
     let connection = open_store(root)?;
-    Ok(kernel::query_rows(&connection,
+    Ok(kernel::query_rows(
+        &connection,
         "SELECT c.id, c.note, c.created_at, c.expires_at, c.revoked_at, c.used_at, u.email, u.state
          FROM creator_codes c LEFT JOIN app_users u ON u.id = c.creator_id
          ORDER BY c.created_at, c.id",
-        [], |row| {
+        [],
+        |row| {
             let revoked: Option<i64> = row.get(4)?;
             let used: Option<i64> = row.get(5)?;
             let expires_at: i64 = row.get(3)?;
@@ -306,7 +320,8 @@ fn list(root: &Path, now: i64) -> Result<Vec<CodeRow>> {
                 },
                 creator: email.zip(account_state),
             })
-        })?)
+        },
+    )?)
 }
 
 fn revoke(root: &Path, id: &str, now: i64) -> Result<String> {
@@ -317,7 +332,8 @@ fn revoke(root: &Path, id: &str, now: i64) -> Result<String> {
              LEFT JOIN app_users u ON u.id = c.creator_id WHERE c.id = ?1",
             [id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-).optional()?;
+        )
+        .optional()?;
     match record {
         None => anyhow::bail!("No invitation code has the ID {id}."),
         Some((_, Some(_), Some(email))) => anyhow::bail!(
@@ -337,8 +353,11 @@ fn revoke(root: &Path, id: &str, now: i64) -> Result<String> {
 
 fn parse_duration(value: &str) -> Result<i64> {
     let invalid = || anyhow::anyhow!("--expires-in takes hours or days, such as 36h or 14d, from 1h to 90d.");
-    let (number, unit_seconds) = value.strip_suffix('h').map(|number| (number, 3600))
-.or_else(|| value.strip_suffix('d').map(|number| (number, 86400))).ok_or_else(invalid)?;
+    let (number, unit_seconds) = value
+        .strip_suffix('h')
+        .map(|number| (number, 3600))
+        .or_else(|| value.strip_suffix('d').map(|number| (number, 86400)))
+        .ok_or_else(invalid)?;
     let amount: i64 = number.parse().map_err(|_| invalid())?;
     let seconds = amount.checked_mul(unit_seconds).ok_or_else(invalid)?;
     anyhow::ensure!((MIN_TTL_SECONDS..=MAX_TTL_SECONDS).contains(&seconds), invalid());
@@ -402,7 +421,10 @@ mod tests {
             let request = Request::builder()
                 .method("POST")
                 .uri("/_konae/owner/signup")
-.header(header::HOST, "localhost").header(header::CONTENT_TYPE, "application/json").body(Body::from(body.to_string())).unwrap();
+                .header(header::HOST, "localhost")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
             let mut state = self.state.clone();
             state.kernel.guards = Arc::new(Guards::new(Vec::new()));
             mcp::owner_signup(State(state), request).await
@@ -466,15 +488,24 @@ mod tests {
     #[tokio::test]
     async fn a_code_issued_with_the_original_hash_admits_an_owner() {
         let fixture = fixture(Verification::Local, KEY);
-        open_store(&fixture.root).unwrap().execute(
-            "INSERT INTO creator_codes(id,code_hash,created_at,expires_at) VALUES('legacy',?1,?2,?3)",
-            params!["4872ddca9f00ed0cdf8ecef941a5c2e99ff72ef14f5c4176331ad7f12dd2ce2a", now_seconds(), now_seconds() + 3600],
-        ).unwrap();
-        let response = fixture.signup(json!({
-            "email": "legacy-owner@example.test",
-            "password": PASSWORD,
-            "code": "01234-56789-abcde-fghjk-mnpqr",
-        })).await;
+        open_store(&fixture.root)
+            .unwrap()
+            .execute(
+                "INSERT INTO creator_codes(id,code_hash,created_at,expires_at) VALUES('legacy',?1,?2,?3)",
+                params![
+                    "4872ddca9f00ed0cdf8ecef941a5c2e99ff72ef14f5c4176331ad7f12dd2ce2a",
+                    now_seconds(),
+                    now_seconds() + 3600
+                ],
+            )
+            .unwrap();
+        let response = fixture
+            .signup(json!({
+                "email": "legacy-owner@example.test",
+                "password": PASSWORD,
+                "code": "01234-56789-abcde-fghjk-mnpqr",
+            }))
+            .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(list(&fixture.root, now_seconds()).unwrap()[0].state, "used");
     }
@@ -491,7 +522,10 @@ mod tests {
         let row = listed.lines().nth(1).unwrap();
         assert!(row.starts_with(&format!("{id}\topen\t")), "{row}");
         assert!(row.ends_with("\t-\tFor Ada"), "{row}");
-        assert!(!listed.contains(created.lines().next().unwrap().rsplit(' ').next().unwrap()), "the list never shows the code");
+        assert!(
+            !listed.contains(created.lines().next().unwrap().rsplit(' ').next().unwrap()),
+            "the list never shows the code"
+        );
 
         assert!(fixture.cli(&["owner-code-revoke", &id]).unwrap().starts_with("Revoked code"));
         assert!(fixture.cli(&["owner-code-revoke", &id]).unwrap().contains("already revoked"));
@@ -513,7 +547,9 @@ mod tests {
         fixture.cli(&["owner-code-create"]).unwrap();
         fixture.cli(&["owner-code-list"]).unwrap();
         let recorded: String = Connection::open(owners_path(&fixture.root))
-.unwrap().query_row("SELECT value FROM account_meta WHERE key = 'verification'", [], |row| row.get(0)).unwrap();
+            .unwrap()
+            .query_row("SELECT value FROM account_meta WHERE key = 'verification'", [], |row| row.get(0))
+            .unwrap();
         assert_eq!(recorded, "required");
     }
 
@@ -521,15 +557,24 @@ mod tests {
     async fn the_installation_key_creates_only_the_first_creator() {
         let fixture = fixture(Verification::Local, KEY);
         assert_eq!(mode(&fixture.state), Mode::SetupKey);
-        let (status, text) = message(fixture.signup(json!({"email": "first@example.test", "password": PASSWORD, "setupKey": "wrong"})).await).await;
+        let (status, text) = message(
+            fixture.signup(json!({"email": "first@example.test", "password": PASSWORD, "setupKey": "wrong"})).await,
+        )
+        .await;
         assert_eq!((status, text.as_str()), (StatusCode::FORBIDDEN, KEY_REFUSED));
         let first = fixture.signup(json!({"email": "first@example.test", "password": PASSWORD, "setupKey": KEY})).await;
         assert_eq!(first.status(), StatusCode::OK);
         assert_eq!(mode(&fixture.state), Mode::Code);
 
-        let (status, text) = message(fixture.signup(json!({"email": "second@example.test", "password": PASSWORD, "setupKey": KEY})).await).await;
+        let (status, text) = message(
+            fixture.signup(json!({"email": "second@example.test", "password": PASSWORD, "setupKey": KEY})).await,
+        )
+        .await;
         assert_eq!((status, text.as_str()), (StatusCode::FORBIDDEN, CODE_REQUIRED));
-        let (_, text) = message(fixture.signup(json!({"email": "second@example.test", "password": PASSWORD, "setupKey": "wrong"})).await).await;
+        let (_, text) = message(
+            fixture.signup(json!({"email": "second@example.test", "password": PASSWORD, "setupKey": "wrong"})).await,
+        )
+        .await;
         assert_eq!(text, CODE_REQUIRED);
         assert_eq!(fixture.accounts(), 1, "a refused key created no account");
     }
@@ -539,12 +584,16 @@ mod tests {
         let fixture = fixture(Verification::Required, KEY);
         let (id, _) = fixture.code(DEFAULT_TTL_SECONDS);
         assert_eq!(mode(&fixture.state), Mode::Code);
-        let (status, text) = message(fixture.signup(json!({"email": "first@example.test", "setupKey": KEY})).await).await;
+        let (status, text) =
+            message(fixture.signup(json!({"email": "first@example.test", "setupKey": KEY})).await).await;
         assert_eq!((status, text.as_str()), (StatusCode::FORBIDDEN, CODE_REQUIRED));
         assert!(!text.to_lowercase().contains("key"));
         assert_eq!((fixture.accounts(), fixture.sent()), (0, 0));
         fixture.cli(&["owner-code-revoke", &id]).unwrap();
-        assert_eq!(fixture.signup(json!({"email": "first@example.test", "setupKey": KEY})).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            fixture.signup(json!({"email": "first@example.test", "setupKey": KEY})).await.status(),
+            StatusCode::FORBIDDEN
+        );
     }
 
     #[tokio::test]
@@ -570,7 +619,10 @@ mod tests {
         let lost = fixture.last_link();
         assert_eq!(fixture.signup(body).await.status(), StatusCode::ACCEPTED);
         assert_eq!((fixture.accounts(), fixture.sent()), (1, 2));
-        assert!(matches!(fixture.verify(&lost), Err(AuthError::InvalidChallenge)), "the newer link replaces the lost one");
+        assert!(
+            matches!(fixture.verify(&lost), Err(AuthError::InvalidChallenge)),
+            "the newer link replaces the lost one"
+        );
         fixture.verify(&fixture.last_link()).unwrap();
         let other = json!({"email": "second@example.test", "setupKey": KEY});
         assert_eq!(fixture.signup(other).await.status(), StatusCode::FORBIDDEN);
@@ -580,7 +632,10 @@ mod tests {
     async fn required_signup_discards_any_password_until_verification() {
         let fixture = fixture(Verification::Required, KEY);
         let supplied = "password that signup must discard";
-        assert_eq!(fixture.signup(json!({"email": "ada@example.test", "password": supplied, "setupKey": KEY})).await.status(), StatusCode::ACCEPTED);
+        assert_eq!(
+            fixture.signup(json!({"email": "ada@example.test", "password": supplied, "setupKey": KEY})).await.status(),
+            StatusCode::ACCEPTED
+        );
         let auth = super::creator_store(&fixture.state).unwrap();
         assert!(matches!(auth.login("ada@example.test", supplied), Err(AuthError::InvalidCredentials)));
 
@@ -626,7 +681,9 @@ mod tests {
         let next = fixture.signup(json!({"email": "bob@example.test", "password": PASSWORD, "code": other})).await;
         assert_eq!(next.status(), StatusCode::OK);
         for email in ["ada@example.test", "nobody@example.test"] {
-            let guessed = fixture.signup(json!({"email": email, "password": PASSWORD, "code": "00000-00000-00000-00000-00000"})).await;
+            let guessed = fixture
+                .signup(json!({"email": email, "password": PASSWORD, "code": "00000-00000-00000-00000-00000"}))
+                .await;
             assert_eq!(message(guessed).await, (StatusCode::FORBIDDEN, CODE_REFUSED.to_owned()), "{email}");
         }
     }
@@ -643,7 +700,8 @@ mod tests {
             assert_eq!(message(response).await, (StatusCode::FORBIDDEN, CODE_REFUSED.to_owned()), "{code}");
         }
         assert_eq!((fixture.accounts(), fixture.sent()), (0, 0));
-        let (_, text) = message(fixture.signup(json!({"email": "eve@example.test", "code": revoked, "setupKey": KEY})).await).await;
+        let (_, text) =
+            message(fixture.signup(json!({"email": "eve@example.test", "code": revoked, "setupKey": KEY})).await).await;
         assert_eq!(text, CODE_REFUSED);
     }
 
@@ -698,8 +756,18 @@ mod tests {
         );
         assert!(mcp::authenticate_owner(&fixture.state, &headers).unwrap().is_some());
 
-        for foreign in ["https://evil.example/oauth/authorize?x", "//evil.example/", "/projects", "/oauth/authorize?a#b", "/oauth/authorize?\nx"] {
-            assert_eq!(account_link_page("http://localhost", Some(foreign)), "http://localhost/_konae/owner/login", "{foreign}");
+        for foreign in [
+            "https://evil.example/oauth/authorize?x",
+            "//evil.example/",
+            "/projects",
+            "/oauth/authorize?a#b",
+            "/oauth/authorize?\nx",
+        ] {
+            assert_eq!(
+                account_link_page("http://localhost", Some(foreign)),
+                "http://localhost/_konae/owner/login",
+                "{foreign}"
+            );
         }
         let oversized = format!("/oauth/authorize?{}", "a".repeat(MAX_RETURN_BYTES));
         assert_eq!(account_link_page("http://localhost", Some(&oversized)), "http://localhost/_konae/owner/login");

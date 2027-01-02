@@ -3,15 +3,38 @@ use crate::files::{list_files, serve_file, upload_file};
 use rusqlite::types::Value as SqlValue;
 
 pub(crate) fn temp_path(prefix: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("{prefix}-{}", Uuid::new_v4())) } pub(crate) struct TempRoot(pub(crate) PathBuf);
-impl TempRoot {
-    pub(crate) fn new(prefix: &str) -> Self { Self(temp_path(prefix)) }
-    pub(crate) fn clone(&self) -> PathBuf { self.0.clone() }
+    std::env::temp_dir().join(format!("{prefix}-{}", Uuid::new_v4()))
 }
-impl std::ops::Deref for TempRoot { type Target = Path; fn deref(&self) -> &Path { &self.0 } }
-impl AsRef<Path> for TempRoot { fn as_ref(&self) -> &Path { &self.0 } }
-impl AsRef<std::ffi::OsStr> for TempRoot { fn as_ref(&self) -> &std::ffi::OsStr { self.0.as_os_str() } }
-impl Drop for TempRoot { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+pub(crate) struct TempRoot(pub(crate) PathBuf);
+impl TempRoot {
+    pub(crate) fn new(prefix: &str) -> Self {
+        Self(temp_path(prefix))
+    }
+    pub(crate) fn clone(&self) -> PathBuf {
+        self.0.clone()
+    }
+}
+impl std::ops::Deref for TempRoot {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+impl AsRef<Path> for TempRoot {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+impl AsRef<std::ffi::OsStr> for TempRoot {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.0.as_os_str()
+    }
+}
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 pub(crate) async fn body_text(response: Response) -> String {
     String::from_utf8(axum::body::to_bytes(response.into_body(), 1_000_000).await.unwrap().to_vec()).unwrap()
@@ -19,7 +42,6 @@ pub(crate) async fn body_text(response: Response) -> String {
 pub(crate) async fn body_json(response: Response) -> Value {
     serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 1_000_000).await.unwrap()).unwrap()
 }
-
 
 #[test]
 fn the_transformation_journal_is_hidden_and_owner_sql_cannot_rewrite_it() {
@@ -45,7 +67,8 @@ fn deploy_input_reads_the_initial_signup_policy() {
         "visibility": "public",
         "artifact": { "version": 1, "entrypoint": "index.html", "files": { "index.html": "<main></main>" } },
         "initialSignupPolicy": { "mode": "invitation", "allowlist": [] }
-    })).unwrap();
+    }))
+    .unwrap();
 
     assert_eq!(input.initial_signup_policy.unwrap().mode, SignupMode::Invitation);
 }
@@ -85,7 +108,12 @@ async fn a_stored_deployment_on_the_editor_host_does_not_capture_the_owner_door(
     let state = AppState {
         public_origin: "http://app.apps.example.com".into(),
         host_suffix: "apps.example.com".into(),
-        deployments: Arc::new(RwLock::new(crate::deployments::LiveDeployments::from([(deployment.hostname.clone(), deployment)]))),..state };
+        deployments: Arc::new(RwLock::new(crate::deployments::LiveDeployments::from([(
+            deployment.hostname.clone(),
+            deployment,
+        )]))),
+        ..state
+    };
     let mut headers = HeaderMap::new();
     headers.insert(header::HOST, HeaderValue::from_static("app.apps.example.com"));
     assert!(deployment_for_host(&state, &headers).await.is_none());
@@ -119,10 +147,19 @@ pub async fn login_test_state(root: &Path, visibility: &str) -> (AppState, Heade
             let mut modules = modules::auth_enabled_defaults();
             modules.get_mut("actions").unwrap()["on"] = json!(true);
             modules.get_mut("files").unwrap()["on"] = json!(true);
-            modules }, released_schema: String::new(), server: None, };
-    tokio::fs::create_dir_all(crate::layout::data(&root, &deployment.id)).await.unwrap();
+            modules
+        },
+        released_schema: String::new(),
+        server: None,
+    };
+    tokio::fs::create_dir_all(crate::layout::data(root, &deployment.id)).await.unwrap();
     let state = AppState {
-        deployments: Arc::new(RwLock::new(crate::deployments::LiveDeployments::from([(deployment.hostname.clone(), deployment)]))),..AppState::for_test(&root) };
+        deployments: Arc::new(RwLock::new(crate::deployments::LiveDeployments::from([(
+            deployment.hostname.clone(),
+            deployment,
+        )]))),
+        ..AppState::for_test(root)
+    };
     let mut headers = HeaderMap::new();
     headers.insert(header::HOST, HeaderValue::from_static("login-test.localhost"));
     (state, headers)
@@ -147,11 +184,7 @@ fn action(kind: &str, statement: &str, bindings: Vec<ActionBinding>) -> ActionDe
     }
 }
 
-fn apply_schema(
-    path: &Path,
-    schema: &str,
-    program: &ActionProgram,
-) -> Result<schema_change::Change> {
+fn apply_schema(path: &Path, schema: &str, program: &ActionProgram) -> Result<schema_change::Change> {
     schema_change::apply(path, schema, program, schema_change::Mode::Apply(None))
 }
 
@@ -168,17 +201,32 @@ fn action_program(actions: &[(&str, &str)]) -> ActionProgram {
 #[test]
 fn actions_accept_one_constrained_statement_and_reject_structural_sql() {
     assert!(validate_action("tasks.list", &action("query", "SELECT id FROM tasks LIMIT 10", vec![])).is_ok());
-    assert!(validate_action("tasks.create", &action("mutation", "INSERT INTO tasks(title) VALUES (?)", vec![])).is_ok());
+    assert!(
+        validate_action("tasks.create", &action("mutation", "INSERT INTO tasks(title) VALUES (?)", vec![])).is_ok()
+    );
     assert!(validate_action("tasks.drop", &action("mutation", "DROP TABLE tasks", vec![])).is_err());
     assert!(validate_action("tasks.read", &action("query", "SELECT 1; SELECT 2", vec![])).is_err());
     let mut granted = action("mutation", "DELETE FROM tasks", vec![]);
     granted.access = "granted".into();
     assert!(validate_action("tasks.delete", &granted).is_err());
-    assert!(validate_action("tasks.list", &action("query", "SELECT id FROM tasks", vec![]))
-.unwrap_err().message.contains("reads rows and has no LIMIT"));
-    assert!(validate_action("tasks.list", &action("query", "SELECT id FROM tasks WHERE title = 'LIMIT 5'", vec![])).is_err());
+    assert!(
+        validate_action("tasks.list", &action("query", "SELECT id FROM tasks", vec![]))
+            .unwrap_err()
+            .message
+            .contains("reads rows and has no LIMIT")
+    );
+    assert!(
+        validate_action("tasks.list", &action("query", "SELECT id FROM tasks WHERE title = 'LIMIT 5'", vec![]))
+            .is_err()
+    );
     assert!(validate_action("tasks.count", &action("query", "SELECT count(*) AS n FROM tasks", vec![])).is_ok());
-    assert!(validate_action("votes.results", &action("query", "SELECT choice, count(*) AS n FROM votes GROUP BY choice", vec![])).is_err());
+    assert!(
+        validate_action(
+            "votes.results",
+            &action("query", "SELECT choice, count(*) AS n FROM votes GROUP BY choice", vec![])
+        )
+        .is_err()
+    );
     assert!(validate_action("tasks.one", &action("query", "SELECT 1", vec![])).is_ok());
 }
 
@@ -197,13 +245,15 @@ fn action_inputs_are_named_typed_and_closed() {
             value: None,
         }],
     );
-    assert_eq!(resolve_bindings(&definition, &json!({"title": "Ship it"}), None).unwrap(), vec![SqlValue::Text("Ship it".into())]);
+    assert_eq!(
+        resolve_bindings(&definition, &json!({"title": "Ship it"}), None).unwrap(),
+        vec![SqlValue::Text("Ship it".into())]
+    );
     assert!(
-        resolve_bindings(
-            &definition,
-            &json!({"title": "Ship it", "sql": "DROP TABLE tasks"}),
-            None,
-).unwrap_err().contains("Unexpected"));
+        resolve_bindings(&definition, &json!({"title": "Ship it", "sql": "DROP TABLE tasks"}), None,)
+            .unwrap_err()
+            .contains("Unexpected")
+    );
     assert!(resolve_bindings(&definition, &json!({"title": 42}), None).unwrap_err().contains("non-empty string"));
 }
 
@@ -245,7 +295,9 @@ fn signup_policy_matches_exact_emails_and_whole_domains() {
     assert!(!invitation.allows("anyone@example.test"), "Invitation only refuses every plain signup");
     let list = SignupPolicy::from_input(
         SignupMode::Allowlist,
-        &[ " Carol@Example.TEST ".into(), "@Team.Example".into(), "carol@example.test".into(), ]).unwrap();
+        &[" Carol@Example.TEST ".into(), "@Team.Example".into(), "carol@example.test".into()],
+    )
+    .unwrap();
     assert_eq!(list.allowlist, vec!["carol@example.test", "@team.example"]);
     assert!(list.allows("CAROL@example.test"));
     assert!(list.allows("dana@TEAM.example"));
@@ -256,13 +308,8 @@ fn signup_policy_matches_exact_emails_and_whole_domains() {
     assert!(!list.allows("not-an-email"));
     let empty = SignupPolicy::from_input(SignupMode::Allowlist, &[]).unwrap();
     assert!(!empty.allows("carol@example.test"));
-    for invalid in [
-        "@",
-        "@nodot",
-        "two@@example.test",
-        "@bad domain.test",
-        "plain",
-    ] { assert!(SignupPolicy::from_input(SignupMode::Allowlist, &[invalid.into()]).is_err(), "entry={invalid}");
+    for invalid in ["@", "@nodot", "two@@example.test", "@bad domain.test", "plain"] {
+        assert!(SignupPolicy::from_input(SignupMode::Allowlist, &[invalid.into()]).is_err(), "entry={invalid}");
     }
     let too_many = (0..=MAX_ALLOWLIST_ENTRIES).map(|i| format!("user{i}@example.test")).collect::<Vec<_>>();
     assert!(SignupPolicy::from_input(SignupMode::Allowlist, &too_many).is_err());
@@ -303,7 +350,9 @@ async fn operator_policy_updates_keep_saved_source_settings_across_restart() {
     let draft = json!({"id":current.id,"name":"Unpublished draft name","slug":"app","files":{"index.html":"<main>app</main>","actions.json":"{\"version\":1,\"actions\":{}}","schema.sql":""},"directories":[],"manifest":{"version":1,"visibility":"private","fileAccess":"app-users"},"updatedAt":now_ms()});
     crate::sources::write(&root, &current.id, &draft).await.unwrap();
     tokio::fs::create_dir_all(crate::layout::dist(&root, &current.id)).await.unwrap();
-    tokio::fs::write(crate::layout::dist(&root, &current.id).join("index.html"), "<main>deployed</main>").await.unwrap();
+    tokio::fs::write(crate::layout::dist(&root, &current.id).join("index.html"), "<main>deployed</main>")
+        .await
+        .unwrap();
 
     set_signup_policy(&state, &current.id, SignupMode::Invitation, None, false).await.unwrap();
     let saved = crate::sources::read(&root, &current.id).await.unwrap().unwrap();
@@ -330,7 +379,9 @@ async fn login_page_hides_account_creation_when_signup_is_by_invitation() {
         async move {
             let response = login_page(State(state), axum::extract::Query(Default::default()), headers).await;
             let bytes = axum::body::to_bytes(response.into_body(), 16_384).await.unwrap();
-            String::from_utf8(bytes.to_vec()).unwrap() } };
+            String::from_utf8(bytes.to_vec()).unwrap()
+        }
+    };
     set_policy(&state, SignupMode::Allowlist, &["@example.test"]).await;
     let html = page(state.clone()).await;
     assert!(html.contains("/_konae/auth/signup"));
@@ -352,8 +403,8 @@ async fn private_apps_refuse_anonymous_actions_without_a_session() {
     }
     let call = |state: AppState| {
         let headers = headers.clone();
-        async move {
-            invoke_action(State(state), AxumPath("items.count".into()), headers, Json(json!({}))).await.status() } };
+        async move { invoke_action(State(state), AxumPath("items.count".into()), headers, Json(json!({}))).await.status() }
+    };
     assert_eq!(call(state.clone()).await, StatusCode::UNAUTHORIZED);
     for deployment in state.deployments.write().await.values_mut() {
         deployment.manifest = json!({"visibility": "public"});
@@ -382,21 +433,53 @@ async fn a_server_action_renders_a_pdf_and_the_named_rule_separates_accounts() {
     Connection::open(&database).unwrap().execute_batch("CREATE TABLE invoices(id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, total INTEGER NOT NULL, issued INTEGER NOT NULL DEFAULT 0); INSERT INTO invoices VALUES('invoice-17','account-a',1700,0);").unwrap();
     let (alice, alice_id) = signed_in(&state, &deployment.id, &headers, "alice@example.test");
     let (bob, _) = signed_in(&state, &deployment.id, &headers, "bob@example.test");
-    Connection::open(&database).unwrap().execute("UPDATE invoices SET owner_id=?1 WHERE id='invoice-17'", [&alice_id]).unwrap();
+    Connection::open(&database)
+        .unwrap()
+        .execute("UPDATE invoices SET owner_id=?1 WHERE id='invoice-17'", [&alice_id])
+        .unwrap();
     documents::spawn_worker(state.clone());
-    let issued = invoke_action(State(state.clone()), AxumPath("documents.issue".into()), alice.clone(), Json(json!({"id":"invoice-17"}))).await;
-    assert_eq!(issued.status(), StatusCode::OK, "{}", String::from_utf8_lossy(&axum::body::to_bytes(issued.into_body(), 100_000).await.unwrap()));
+    let issued = invoke_action(
+        State(state.clone()),
+        AxumPath("documents.issue".into()),
+        alice.clone(),
+        Json(json!({"id":"invoice-17"})),
+    )
+    .await;
+    assert_eq!(
+        issued.status(),
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&axum::body::to_bytes(issued.into_body(), 100_000).await.unwrap())
+    );
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
         loop {
-            let ready = Connection::open(&database).unwrap().query_row("SELECT EXISTS(SELECT 1 FROM __konae_documents WHERE issue_key='invoice-17' AND state='ready')", [], |row| row.get::<_,bool>(0)).unwrap_or(false);
-            if ready { break; }
+            let ready = Connection::open(&database)
+                .unwrap()
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM __konae_documents WHERE issue_key='invoice-17' AND state='ready')",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap_or(false);
+            if ready {
+                break;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-    }).await.expect("the local Typst worker renders the issue");
-    let rule_json: String = Connection::open(&database).unwrap().query_row("SELECT read_rule_json FROM __konae_documents WHERE issue_key='invoice-17'", [], |row| row.get(0)).unwrap();
+    })
+    .await
+    .expect("the local Typst worker renders the issue");
+    let rule_json: String = Connection::open(&database)
+        .unwrap()
+        .query_row("SELECT read_rule_json FROM __konae_documents WHERE issue_key='invoice-17'", [], |row| row.get(0))
+        .unwrap();
     let rule: ActionDefinition = serde_json::from_str(&rule_json).unwrap();
     let params = resolve_bindings(&rule, &json!({"issueKey":"invoice-17"}), Some(&alice_id)).unwrap();
-    assert_eq!(run_query(&database, &rule, params).unwrap().len(), 1, "the frozen read rule must find the issue for its owner");
+    assert_eq!(
+        run_query(&database, &rule, params).unwrap().len(),
+        1,
+        "the frozen read rule must find the issue for its owner"
+    );
     let app = documents::routes().with_state(state.clone());
     let host = deployment.hostname.clone();
     let state_for_get = state.clone();
@@ -411,8 +494,14 @@ async fn a_server_action_renders_a_pdf_and_the_named_rule_separates_accounts() {
                 request = request.header(header::COOKIE, cookie.clone());
             }
             let request = request.body(Body::empty()).unwrap();
-            assert!(crate::deployment_for(&state, request.headers()).await.is_some(), "request host: {:?}", request.headers().get(header::HOST));
-            app.oneshot(request).await.unwrap() } };
+            assert!(
+                crate::deployment_for(&state, request.headers()).await.is_some(),
+                "request host: {:?}",
+                request.headers().get(header::HOST)
+            );
+            app.oneshot(request).await.unwrap()
+        }
+    };
     let pdf = get(alice.clone()).await;
     let pdf_status = pdf.status();
     let pdf_headers = pdf.headers().clone();
@@ -431,10 +520,25 @@ async fn a_server_action_renders_a_pdf_and_the_named_rule_separates_accounts() {
     assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(axum::body::to_bytes(refused.into_body(), 1000).await.unwrap(), "Document access rule is unavailable.");
 
-    db.execute("UPDATE __konae_documents SET read_rule_json=?1, pdf_size=pdf_size+1 WHERE issue_key='invoice-17'", [rule_json]).unwrap();
-    let refused = get(alice).await;
+    db.execute(
+        "UPDATE __konae_documents SET read_rule_json=?1, pdf_size=pdf_size+1 WHERE issue_key='invoice-17'",
+        [rule_json],
+    )
+    .unwrap();
+    let refused = get(alice.clone()).await;
     assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(axum::body::to_bytes(refused.into_body(), 1000).await.unwrap(), "Stored document size does not match its record.");
+    assert_eq!(
+        axum::body::to_bytes(refused.into_body(), 1000).await.unwrap(),
+        "Stored document size does not match its record."
+    );
+
+    db.execute_batch("ALTER TABLE invoices RENAME TO moved_invoices").unwrap();
+    let unreadable = get(alice).await;
+    assert_eq!(unreadable.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        axum::body::to_bytes(unreadable.into_body(), 1000).await.unwrap(),
+        "The document could not be read. Try again."
+    );
 }
 
 #[tokio::test]
@@ -451,7 +555,8 @@ async fn runtime_mcp_and_http_action_return_the_same_named_operation_result() {
     }
     let mut headers = HeaderMap::new();
     headers.insert(header::HOST, deployment.hostname.parse().unwrap());
-    let response = invoke_action(State(state.clone()), AxumPath("items.count".into()), headers.clone(), Json(json!({}))).await;
+    let response =
+        invoke_action(State(state.clone()), AxumPath("items.count".into()), headers.clone(), Json(json!({}))).await;
     let direct: Value = body_json(response).await;
 
     let request = Request::builder()
@@ -479,7 +584,10 @@ async fn mcp_http_and_guard_refusal_use_transactional_notify_intents() {
         value.actions = program.to_string();
         value.modules.get_mut("http").unwrap()["on"] = json!(true);
         initialize_database(&database_path(&state, &value.id)).unwrap();
-        Connection::open(database_path(&state, &value.id)).unwrap().execute_batch("CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT);").unwrap();
+        Connection::open(database_path(&state, &value.id))
+            .unwrap()
+            .execute_batch("CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT);")
+            .unwrap();
     }
     let deployment = state.deployments.read().await.values().next().unwrap().clone();
     let request = Request::builder().method("POST").uri("/_konae/mcp")
@@ -487,19 +595,32 @@ async fn mcp_http_and_guard_refusal_use_transactional_notify_intents() {
         .body(Body::from(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"actions_invoke","arguments":{"name":"items.mcp","input":{}}}}).to_string())).unwrap();
     let response = runtime::runtime(State(state.clone()), request).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let route = integrations::http::call_route(&state, &deployment, "POST", "/api/notify", "", b"{}", &headers, "127.0.0.1".parse().unwrap()).await;
+    let route = integrations::http::call_route(
+        &state,
+        &deployment,
+        "POST",
+        "/api/notify",
+        "",
+        b"{}",
+        &headers,
+        "127.0.0.1".parse().unwrap(),
+    )
+    .await;
     let route_status = route.status();
     let route_body = axum::body::to_bytes(route.into_body(), 4096).await.unwrap();
     assert_eq!(route_status, StatusCode::OK, "{}", String::from_utf8_lossy(&route_body));
-    let before_guard: i64 = Connection::open(database_path(&state, &deployment.id)).unwrap().query_row(
-        "SELECT count(*) FROM __konae_notify_intents WHERE state='pending'", [], |row| row.get(0),
-    ).unwrap();
+    let before_guard: i64 = Connection::open(database_path(&state, &deployment.id))
+        .unwrap()
+        .query_row("SELECT count(*) FROM __konae_notify_intents WHERE state='pending'", [], |row| row.get(0))
+        .unwrap();
     assert_eq!(before_guard, 2);
-    let refused = invoke_action(State(state.clone()), AxumPath("items.guarded".into()), headers.clone(), Json(json!({}))).await;
+    let refused =
+        invoke_action(State(state.clone()), AxumPath("items.guarded".into()), headers.clone(), Json(json!({}))).await;
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-    let after_guard: i64 = Connection::open(database_path(&state, &deployment.id)).unwrap().query_row(
-        "SELECT count(*) FROM __konae_notify_intents WHERE state='pending'", [], |row| row.get(0),
-    ).unwrap();
+    let after_guard: i64 = Connection::open(database_path(&state, &deployment.id))
+        .unwrap()
+        .query_row("SELECT count(*) FROM __konae_notify_intents WHERE state='pending'", [], |row| row.get(0))
+        .unwrap();
     assert_eq!(after_guard, before_guard);
 }
 
@@ -519,17 +640,17 @@ async fn a_deployment_that_does_not_say_public_serves_no_asset_without_a_login()
             }
             let response = serve_key(state, headers, "report.txt".into()).await;
             let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
-            String::from_utf8_lossy(&bytes).into_owned() } };
+            String::from_utf8_lossy(&bytes).into_owned()
+        }
+    };
     assert_eq!(read(json!({"visibility": "public"})).await, "secret");
-    for manifest in [
-        json!({}),
-        json!({"visibility": null}),
-        json!({"visibility": "Public"}),
-        json!({"visibility": "open"}),
-    ] {
+    for manifest in
+        [json!({}), json!({"visibility": null}), json!({"visibility": "Public"}), json!({"visibility": "open"})]
+    {
         let deployment = Deployment {
             manifest: manifest.clone(),
-..state.deployments.read().await.values().next().unwrap().clone() };
+            ..state.deployments.read().await.values().next().unwrap().clone()
+        };
         assert!(is_private(&deployment), "{manifest}");
         let body = read(manifest.clone()).await;
         assert!(!body.contains("secret") && body.contains("<form"), "{manifest}");
@@ -569,22 +690,22 @@ fn redeploy_adds_tables_without_losing_rows_and_rejects_destructive_schema() {
     let extended = format!(
         "{initial} CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL); CREATE INDEX IF NOT EXISTS notes_body ON notes(body);"
     );
-    let extended_actions = action_program(&[
-        ("tasks.list", "SELECT id, title FROM tasks"),
-        ("notes.list", "SELECT id, body FROM notes"),
-    ]);
+    let extended_actions =
+        action_program(&[("tasks.list", "SELECT id, title FROM tasks"), ("notes.list", "SELECT id, body FROM notes")]);
     apply_schema(&path, &extended, &extended_actions).unwrap();
     apply_schema(&path, &extended, &extended_actions).unwrap();
 
     let connection = Connection::open(&path).unwrap();
     let title: String = connection.query_row("SELECT title FROM tasks", [], |row| row.get(0)).unwrap();
     assert_eq!(title, "Keep this row");
-    assert!(connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='notes')",
-            [],
-            |row| row.get::<_, bool>(0),
-).unwrap());
+    assert!(
+        connection
+            .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='notes')", [], |row| row
+                .get::<_, bool>(
+                0
+            ),)
+            .unwrap()
+    );
     drop(connection);
 
     assert!(apply_schema(&path, "DROP TABLE tasks;", &extended_actions).is_err());
@@ -618,9 +739,14 @@ fn schemas_may_call_safe_functions_but_not_dangerous_ones() {
 
     for function in DENIED_FUNCTIONS {
         let schema = format!(
-            "CREATE TABLE IF NOT EXISTS evil_{function} (id INTEGER PRIMARY KEY, path TEXT CHECK ({function}(path) IS NULL));");
+            "CREATE TABLE IF NOT EXISTS evil_{function} (id INTEGER PRIMARY KEY, path TEXT CHECK ({function}(path) IS NULL));"
+        );
         let error = apply_schema(&path, &schema, &actions).unwrap_err().to_string();
-        assert_eq!(error, format!("schema.sql may only create tables and indexes, but it contains {function}()."), "{function}");
+        assert_eq!(
+            error,
+            format!("schema.sql may only create tables and indexes, but it contains {function}()."),
+            "{function}"
+        );
     }
     let evil = format!("{schema} CREATE INDEX IF NOT EXISTS evil_index ON items(load_extension(name));");
     let error = apply_schema(&path, &evil, &actions).unwrap_err().to_string();
@@ -647,11 +773,11 @@ fn a_schema_value_and_an_action_pattern_are_bounded_and_no_trigger_or_view_gets_
     let db = Connection::open(&path).unwrap();
     restrict_database(&db).unwrap();
     let pattern = |length: usize| format!("SELECT 'x' LIKE '{}'", "%".repeat(length));
-    db.query_row(&pattern(MAX_LIKE_PATTERN_BYTES as usize), [], |row| {
-        row.get::<_, bool>(0) }).unwrap();
+    db.query_row(&pattern(MAX_LIKE_PATTERN_BYTES as usize), [], |row| row.get::<_, bool>(0)).unwrap();
     let long = db
-        .query_row(&pattern(MAX_LIKE_PATTERN_BYTES as usize + 1), [], |row| {
-            row.get::<_, bool>(0) }).unwrap_err().to_string();
+        .query_row(&pattern(MAX_LIKE_PATTERN_BYTES as usize + 1), [], |row| row.get::<_, bool>(0))
+        .unwrap_err()
+        .to_string();
     assert!(long.contains("pattern too complex"), "{long}");
     // Studio and the schema change open this connection too.
     for statement in [
@@ -659,10 +785,31 @@ fn a_schema_value_and_an_action_pattern_are_bounded_and_no_trigger_or_view_gets_
         "CREATE VIEW v AS SELECT 1",
         "CREATE TEMP TRIGGER t AFTER INSERT ON items BEGIN SELECT 1; END",
         "CREATE TEMP VIEW v AS SELECT 1",
-    ] { assert!(db.execute_batch(statement).unwrap_err().to_string().contains("not authorized"), "{statement}");
+    ] {
+        assert!(db.execute_batch(statement).unwrap_err().to_string().contains("not authorized"), "{statement}");
     }
     drop(db);
+}
 
+#[tokio::test]
+async fn only_a_write_in_line_counts_as_waiting() {
+    use futures_util::FutureExt;
+    let root = TempRoot::new("konae-write-waits");
+    let state = test_state(&root);
+    let waits = || crate::app_data::write_waits(&state, "app");
+    let held = database_lock(&state, "app").await;
+    assert!(!waits());
+    let mut read = Box::pin(named_lock(&state, "app", true));
+    assert!((&mut read).now_or_never().is_none());
+    assert!(!waits());
+    let mut write = Box::pin(database_lock(&state, "app"));
+    assert!((&mut write).now_or_never().is_none());
+    assert!(waits());
+    drop(write);
+    assert!(!waits());
+    drop(held);
+    drop(read.await);
+    assert!(state.db_locks.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -676,9 +823,14 @@ async fn named_locks_leave_no_entry_once_released() {
     assert_eq!(count(&state), 0);
 
     let first = database_lock(&state, "shared").await;
-    let waiter = { let state = state.clone(); tokio::spawn(async move { let _second = database_lock(&state, "shared").await; }) };
+    let waiter = {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let _second = database_lock(&state, "shared").await;
+        })
+    };
     tokio::task::yield_now().await;
-    assert_eq!(count(&state), 1);
+    assert_eq!(count(&state), 2, "the holder and the waiting write");
     drop(first);
     waiter.await.unwrap();
     assert_eq!(count(&state), 0, "the last holder removes the entry");
@@ -699,18 +851,22 @@ fn redeploy_rolls_back_schema_when_an_action_does_not_prepare() {
     let path = root.join("database.sqlite");
     initialize_database(&path).unwrap();
     let invalid_action = action_program(&[("tasks.list", "SELECT missing FROM tasks")]);
-    assert!(apply_schema(&path, "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY);", &invalid_action).is_err());
+    assert!(
+        apply_schema(&path, "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY);", &invalid_action).is_err()
+    );
     let connection = Connection::open(&path).unwrap();
-    assert!(!connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks')",
-            [],
-            |row| row.get::<_, bool>(0),
-).unwrap());
+    assert!(
+        !connection
+            .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks')", [], |row| row
+                .get::<_, bool>(
+                0
+            ),)
+            .unwrap()
+    );
 }
 
 fn test_state(root: &Path) -> AppState {
-    AppState::for_test(&root)
+    AppState::for_test(root)
 }
 
 fn input_binding(key: &str, value_type: &str, max_length: Option<usize>) -> ActionBinding {
@@ -736,7 +892,11 @@ fn nullable_inputs_preserve_types_and_required_inputs() {
             assert_eq!(resolve_bindings(&definition, &input, None).unwrap(), vec![SqlValue::Null]);
         }
         assert!(resolve_bindings(&definition, &json!({"other": null}), None).unwrap_err().contains("Unexpected"));
-        let wrong = match value_type { "string" => json!({"value": 5}), "number" => json!({"value": "5"}), _ => json!({"value": 0}), };
+        let wrong = match value_type {
+            "string" => json!({"value": 5}),
+            "number" => json!({"value": "5"}),
+            _ => json!({"value": 0}),
+        };
         assert!(resolve_bindings(&definition, &wrong, None).is_err());
         let required = action("query", "SELECT ?1", vec![input_binding("value", value_type, Some(4))]);
         assert!(resolve_bindings(&required, &json!({}), None).is_err());
@@ -747,7 +907,10 @@ fn nullable_inputs_preserve_types_and_required_inputs() {
     let definition = action("query", "SELECT ?1", vec![binding]);
     assert!(resolve_bindings(&definition, &json!({"value": ""}), None).is_err());
     assert!(resolve_bindings(&definition, &json!({"value": "longer"}), None).is_err());
-    assert_eq!(resolve_bindings(&definition, &json!({"value": "ship"}), None).unwrap(), vec![SqlValue::Text("ship".into())]);
+    assert_eq!(
+        resolve_bindings(&definition, &json!({"value": "ship"}), None).unwrap(),
+        vec![SqlValue::Text("ship".into())]
+    );
     for source in ["actor", "kernel", "literal"] {
         let mut binding = input_binding("value", "string", None);
         binding.source = source.into();
@@ -767,17 +930,26 @@ fn mutation_returning_fails_schema_validation_without_executing() {
         "INSERT INTO notes(body) VALUES ('note') RETURNING id",
         "UPDATE notes SET body='note' returning body",
         "DELETE FROM notes RETURNING *",
-    ] { let program = ActionProgram { version: 1, actions: HashMap::from([("notes.write".into(), action("mutation", sql, vec![]))]), };
+    ] {
+        let program = ActionProgram {
+            version: 1,
+            actions: HashMap::from([("notes.write".into(), action("mutation", sql, vec![]))]),
+        };
         assert!(apply_schema(&path, schema, &program).unwrap_err().to_string().contains("cannot use RETURNING"));
     }
     for sql in [
         "INSERT INTO notes(body) VALUES ('RETURNING')",
         "UPDATE notes SET body='note' /* RETURNING id */",
         "UPDATE notes SET \"RETURNING\"=1",
-    ] { let program = ActionProgram { version: 1, actions: HashMap::from([("notes.write".into(), action("mutation", sql, vec![]))]), };
+    ] {
+        let program = ActionProgram {
+            version: 1,
+            actions: HashMap::from([("notes.write".into(), action("mutation", sql, vec![]))]),
+        };
         apply_schema(&path, schema, &program).unwrap();
     }
-    let count: i64 = Connection::open(&path).unwrap().query_row("SELECT count(*) FROM notes", [], |row| row.get(0)).unwrap();
+    let count: i64 =
+        Connection::open(&path).unwrap().query_row("SELECT count(*) FROM notes", [], |row| row.get(0)).unwrap();
     assert_eq!(count, 0);
 }
 
@@ -825,11 +997,15 @@ fn artifact_content_types_follow_the_extension() {
 
 #[test]
 fn number_inputs_bind_integers_as_integer_and_fractions_as_real() {
-    let definition = action("mutation", "INSERT INTO items(label) VALUES (?)", vec![input_binding("value", "number", None)]);
+    let definition =
+        action("mutation", "INSERT INTO items(label) VALUES (?)", vec![input_binding("value", "number", None)]);
     assert_eq!(resolve_bindings(&definition, &json!({"value": 5}), None).unwrap(), vec![SqlValue::Integer(5)]);
     assert_eq!(resolve_bindings(&definition, &json!({"value": -3}), None).unwrap(), vec![SqlValue::Integer(-3)]);
     assert_eq!(resolve_bindings(&definition, &json!({"value": 5.5}), None).unwrap(), vec![SqlValue::Real(5.5)]);
-    assert_eq!(resolve_bindings(&definition, &json!({"value": u64::MAX}), None).unwrap(), vec![SqlValue::Real(u64::MAX as f64)]);
+    assert_eq!(
+        resolve_bindings(&definition, &json!({"value": u64::MAX}), None).unwrap(),
+        vec![SqlValue::Real(u64::MAX as f64)]
+    );
 
     let root = TempRoot::new("konae-number");
     std::fs::create_dir_all(&root).unwrap();
@@ -837,7 +1013,8 @@ fn number_inputs_bind_integers_as_integer_and_fractions_as_real() {
     Connection::open(&path).unwrap().execute("CREATE TABLE items(label TEXT)", []).unwrap();
     let params = resolve_bindings(&definition, &json!({"value": 5}), None).unwrap();
     run_mutation(&path, &definition, params, None).unwrap();
-    let stored: String = Connection::open(&path).unwrap().query_row("SELECT label FROM items", [], |row| row.get(0)).unwrap();
+    let stored: String =
+        Connection::open(&path).unwrap().query_row("SELECT label FROM items", [], |row| row.get(0)).unwrap();
     assert_eq!(stored, "5");
 }
 
@@ -851,7 +1028,8 @@ fn a_mutation_reads_back_its_changed_rows_for_the_notice_only() {
             "statement": "UPDATE tasks SET reminded_at = ?1 WHERE reminded_at IS NULL; -- hourly",
             "bindings": [{"source": "kernel", "field": "now"}],
             "notify": {"to": {"column": "assignee"}, "changes": ["title"], "subject": "Due", "body": "{changes}"}}
-    }})).unwrap();
+    }}))
+    .unwrap();
     let definition = &program.actions["tasks.remind"];
     let root = TempRoot::new("konae-returning-rows");
     std::fs::create_dir_all(&root).unwrap();
@@ -860,19 +1038,35 @@ fn a_mutation_reads_back_its_changed_rows_for_the_notice_only() {
         "CREATE TABLE tasks(id INTEGER PRIMARY KEY, title TEXT, assignee TEXT, reminded_at INTEGER);
              INSERT INTO tasks(title, assignee, reminded_at) VALUES ('a', 'ana', NULL), ('b', 'ben', NULL), ('c', 'ana', 5);",
     ).unwrap();
-    let ran = run_mutation(&path, definition, vec![SqlValue::Integer(9)], Some(notify::MutationContext {
-        app: "test-app".into(), release: "release-1".into(), action: "tasks.remind".into(), input: json!({"source":"test"}),
-        account: Some("account-1".into()), actor_id: Some("actor-1".into()), at: 9, documents_rule: None,
-    })).unwrap();
+    let ran = run_mutation(
+        &path,
+        definition,
+        vec![SqlValue::Integer(9)],
+        Some(notify::MutationContext {
+            app: "test-app".into(),
+            release: "release-1".into(),
+            action: "tasks.remind".into(),
+            input: json!({"source":"test"}),
+            account: Some("account-1".into()),
+            actor_id: Some("actor-1".into()),
+            at: 9,
+            documents_rule: None,
+        }),
+    )
+    .unwrap();
     assert_eq!(ran.answer, json!({"changes": 2, "lastInsertId": 0}));
     let mut rows: Vec<Value> = ran.rows.iter().cloned().map(Value::Object).collect();
     rows.sort_by_key(|row| row["title"].to_string());
-    assert_eq!(rows, vec![ json!({"title": "a", "assignee": "ana"}), json!({"title": "b", "assignee": "ben"}) ]);
+    assert_eq!(rows, vec![json!({"title": "a", "assignee": "ana"}), json!({"title": "b", "assignee": "ben"})]);
     assert!(ran.notify_intent.is_some());
-    let stored: String = Connection::open(&path).unwrap().query_row(
-        "SELECT payload_json FROM __konae_notify_intents WHERE id=?1 AND state='pending'",
-        [ran.notify_intent.as_deref().unwrap()], |row| row.get(0),
-    ).unwrap();
+    let stored: String = Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT payload_json FROM __konae_notify_intents WHERE id=?1 AND state='pending'",
+            [ran.notify_intent.as_deref().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
     let payload: Value = serde_json::from_str(&stored).unwrap();
     assert_eq!(payload["release"], "release-1");
     assert_eq!(payload["action"], "tasks.remind");
@@ -881,7 +1075,9 @@ fn a_mutation_reads_back_its_changed_rows_for_the_notice_only() {
     assert_eq!(payload["actor_id"], "actor-1");
     assert_eq!(payload["rows"].as_array().unwrap().len(), 2);
     let reminded: i64 = Connection::open(&path)
-.unwrap().query_row("SELECT count(*) FROM tasks WHERE reminded_at = 9", [], |row| row.get(0)).unwrap();
+        .unwrap()
+        .query_row("SELECT count(*) FROM tasks WHERE reminded_at = 9", [], |row| row.get(0))
+        .unwrap();
     assert_eq!(reminded, 2);
 }
 
@@ -890,26 +1086,45 @@ fn notify_intent_capture_failure_rolls_back_the_mutation_and_leaves_no_intent() 
     let root = TempRoot::new("konae-notify-capture-failure");
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("database.sqlite");
-    Connection::open(&path).unwrap().execute_batch(
-        "CREATE TABLE items(value TEXT);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE items(value TEXT);
          CREATE TABLE __konae_notify_intents(id TEXT);",
-    ).unwrap();
+        )
+        .unwrap();
     let action: ActionDefinition = serde_json::from_value(json!({
         "kind":"mutation","access":"anonymous","statement":"INSERT INTO items(value) VALUES ('must rollback')","bindings":[],
         "notify":{"to":"owner","subject":"Changed","body":"Stored"}
     })).unwrap();
-    let outcome = run_mutation(&path, &action, Vec::new(), Some(notify::MutationContext {
-        app:"capture-app".into(), release:"release-2".into(), action:"items.create".into(), input:json!({}),
-        account:None, actor_id:None, at:10, documents_rule: None,
-    }));
+    let outcome = run_mutation(
+        &path,
+        &action,
+        Vec::new(),
+        Some(notify::MutationContext {
+            app: "capture-app".into(),
+            release: "release-2".into(),
+            action: "items.create".into(),
+            input: json!({}),
+            account: None,
+            actor_id: None,
+            at: 10,
+            documents_rule: None,
+        }),
+    );
     assert!(outcome.is_err());
     let db = Connection::open(&path).unwrap();
     let item_count: i64 = db.query_row("SELECT count(*) FROM items", [], |row| row.get(0)).unwrap();
     assert_eq!(item_count, 0, "the SQL change rolls back when effect capture fails");
     let intent_count: i64 = db.query_row("SELECT count(*) FROM __konae_notify_intents", [], |row| row.get(0)).unwrap();
     assert_eq!(intent_count, 0);
-    assert!(app_db::open(&path).unwrap().query_row("SELECT payload_json FROM __konae_notify_intents", [], |row| row.get::<_, String>(0)).is_err(),
-        "app SQL cannot read the internal notify table");
+    assert!(
+        app_db::open(&path)
+            .unwrap()
+            .query_row("SELECT payload_json FROM __konae_notify_intents", [], |row| row.get::<_, String>(0))
+            .is_err(),
+        "app SQL cannot read the internal notify table"
+    );
 }
 
 #[test]
@@ -936,7 +1151,7 @@ async fn deploy_with_visibility(state: &AppState, files: Value, visibility: &str
         "visibility": visibility,
         "artifact": {"version": 1, "entrypoint": "index.html", "files": files}
     });
-    let response = deploy(&state, body.to_string().as_bytes()).await;
+    let response = deploy(state, body.to_string().as_bytes()).await;
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), 1_000_000).await.unwrap();
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
@@ -984,7 +1199,8 @@ async fn a_browser_navigation_to_a_page_counts_one_page_view_by_the_file_served(
         for (name, value) in extra {
             headers.insert(*name, HeaderValue::from_static(value));
         }
-        serve_key(state.clone(), headers, path.into()) };
+        serve_key(state.clone(), headers, path.into())
+    };
     let navigation = [("sec-fetch-dest", "document")];
     assert_eq!(get("index.html", &navigation).await.status(), StatusCode::OK);
     assert_eq!(get("about", &navigation).await.status(), StatusCode::OK);
@@ -993,18 +1209,20 @@ async fn a_browser_navigation_to_a_page_counts_one_page_view_by_the_file_served(
     get("index.html", &[]).await;
     get("index.html", &[("sec-fetch-dest", "script")]).await;
     get("app.js", &navigation).await;
-    get("index.html", &[ ("sec-fetch-dest", "document"), ("sec-purpose", "prefetch;prerender"), ]).await;
+    get("index.html", &[("sec-fetch-dest", "document"), ("sec-purpose", "prefetch;prerender")]).await;
     assert_eq!(get("missing", &navigation).await.status(), StatusCode::NOT_FOUND);
     usage::flush();
     let today = usage::day(now_ms());
     let usage = usage::read_usage(&crate::layout::usage(&root, &deployment.id), &today, &today).unwrap();
-    let views: Vec<_> = usage["totals"].as_array().unwrap().iter().filter(|row| row["kind"] == "page_view").cloned().collect();
+    let views: Vec<_> =
+        usage["totals"].as_array().unwrap().iter().filter(|row| row["kind"] == "page_view").cloned().collect();
     assert_eq!(
         views,
         vec![
             json!({"kind": "page_view", "name": "about.html", "count": 2}),
             json!({"kind": "page_view", "name": "index.html", "count": 1}),
-        ]);
+        ]
+    );
 
     for deployment in state.deployments.write().await.values_mut() {
         deployment.manifest["routing"] = json!("spa");
@@ -1014,7 +1232,11 @@ async fn a_browser_navigation_to_a_page_counts_one_page_view_by_the_file_served(
     usage::flush();
     let usage = usage::read_usage(&crate::layout::usage(&root, &deployment.id), &today, &today).unwrap();
     let index = usage["totals"]
-.as_array().unwrap().iter().find(|row| row["kind"] == "page_view" && row["name"] == "index.html").cloned();
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "page_view" && row["name"] == "index.html")
+        .cloned();
     assert_eq!(index, Some(json!({"kind": "page_view", "name": "index.html", "count": 2})));
 }
 
@@ -1036,7 +1258,8 @@ async fn seo_lists_only_titled_pages_and_revalidates_the_chosen_address() {
         let mut deployments = state.deployments.write().await;
         let (host, deployment) = deployments.iter_mut().next().unwrap();
         deployment.actions = r#"{"version":1,"actions":{"posts.by":{"kind":"query","access":"anonymous","statement":"SELECT title FROM posts WHERE slug = ?1 LIMIT 1","bindings":[{"source":"input","key":"slug","type":"string"}],"page":{"path":"/posts/:slug","file":"post.html","list":"posts.list"}},"posts.list":{"kind":"query","access":"anonymous","statement":"SELECT 'listed' AS slug, ?1 AS updated LIMIT 1","bindings":[{"source":"kernel","field":"now"}]}}}"#.into();
-        (host.clone(), deployment.clone()) };
+        (host.clone(), deployment.clone())
+    };
     if let Err(error_value) = action_shape::read(&deployment.actions) {
         panic!("{error_value}");
     }
@@ -1062,9 +1285,7 @@ async fn seo_lists_only_titled_pages_and_revalidates_the_chosen_address() {
     let about_html = String::from_utf8(about_body.to_vec()).unwrap();
     assert!(about_html.contains("<title>A \"small\" <app> &amp; more</title>"));
     assert!(about_html.contains("content=\"Owner title\""));
-    assert!(
-        about_html.contains("href=\"https://republish.localhost/about\""),
-        "{about_html}");
+    assert!(about_html.contains("href=\"https://republish.localhost/about\""), "{about_html}");
     let mut navigation_headers = headers.clone();
     navigation_headers.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&old_etag).unwrap());
     navigation_headers.insert("sec-fetch-dest", HeaderValue::from_static("document"));
@@ -1100,9 +1321,11 @@ async fn seo_lists_only_titled_pages_and_revalidates_the_chosen_address() {
     tokio::fs::create_dir_all(domain_file.parent().unwrap()).await.unwrap();
     tokio::fs::write(
         &domain_file,
-        serde_json::to_vec(
-            &json!({"hostname":"app.example.test","token":"test","verified":true,"createdAt":0}),
-).unwrap()).await.unwrap();
+        serde_json::to_vec(&json!({"hostname":"app.example.test","token":"test","verified":true,"createdAt":0}))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
     headers.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&old_etag).unwrap());
     let changed = serve_key(state.clone(), headers, "about.html".into()).await;
     assert_eq!(changed.status(), StatusCode::OK);
@@ -1113,17 +1336,15 @@ async fn seo_lists_only_titled_pages_and_revalidates_the_chosen_address() {
         state.clone(),
         HeaderMap::from_iter([(header::HOST, HeaderValue::from_str(&host).unwrap())]),
         "deep/page".into(),
-).await;
+    )
+    .await;
     assert_eq!(fallback.headers()["x-robots-tag"], "noindex");
 }
 
 async fn page_for_revalidation(root: &Path) -> (AppState, Deployment) {
     tokio::fs::create_dir_all(crate::layout::apps(root)).await.unwrap();
     let state = test_state(root);
-    let template = format!(
-        "<html><head><title>Template</title></head><body>{}</body></html>",
-        "x".repeat(64 * 1024)
-    );
+    let template = format!("<html><head><title>Template</title></head><body>{}</body></html>", "x".repeat(64 * 1024));
     deploy_files(&state, json!({"index.html":"<title>Home</title>", "post.html":template})).await;
     let mut app = state.deployments.read().await.iter().next().unwrap().1.clone();
     app.artifact_version.push_str("-page");
@@ -1133,11 +1354,15 @@ async fn page_for_revalidation(root: &Path) -> (AppState, Deployment) {
         "statement":"SELECT title, description, image FROM posts WHERE slug = ?1 LIMIT 1",
         "bindings":[{"source":"input","key":"slug","type":"string"}],
         "page":{"path":"/posts/:slug","file":"post.html"}
-    }}}).to_string();
-    Connection::open(crate::layout::database(root, &app.id)).unwrap().execute_batch(
-        "CREATE TABLE posts(slug TEXT PRIMARY KEY, title TEXT, description TEXT, image TEXT);
-         INSERT INTO posts VALUES('hello','First','Intro','card.png');"
-    ).unwrap();
+    }}})
+    .to_string();
+    Connection::open(crate::layout::database(root, &app.id))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE posts(slug TEXT PRIMARY KEY, title TEXT, description TEXT, image TEXT);
+         INSERT INTO posts VALUES('hello','First','Intro','card.png');",
+        )
+        .unwrap();
     (state, app)
 }
 
@@ -1168,9 +1393,7 @@ async fn page_revalidation_checks_the_session_row_and_template_and_counts_views(
     usage::flush();
     let today = usage::day(now_ms());
     let usage = usage::read_usage(&crate::layout::usage(&root, &app.id), &today, &today).unwrap();
-    assert!(usage["totals"].as_array().unwrap().contains(
-        &json!({"kind":"page_view","name":"post.html","count":2})
-    ));
+    assert!(usage["totals"].as_array().unwrap().contains(&json!({"kind":"page_view","name":"post.html","count":2})));
 
     headers.remove("sec-fetch-dest");
     let db = Connection::open(crate::layout::database(&root, &app.id)).unwrap();
@@ -1235,7 +1458,8 @@ async fn page_queries_wait_through_database_swap_and_keep_the_new_wal() {
         let (host, deployment) = deployments.iter_mut().next().unwrap();
         deployment.actions = r#"{"version":1,"actions":{"posts.head":{"kind":"query","access":"anonymous","statement":"SELECT title FROM posts WHERE slug = ?1 LIMIT 1","bindings":[{"source":"input","key":"slug","type":"string"}],"page":{"path":"/posts/:slug","file":"post.html"}}}}"#.into();
         deployment.artifact_version = format!("{}-page-swap", deployment.artifact_version);
-        (host.clone(), deployment.clone()) };
+        (host.clone(), deployment.clone())
+    };
     let routes = http::route_table(&deployment);
     assert!(routes.has_pages());
     let live = crate::layout::database(&root, &deployment.id);
@@ -1244,13 +1468,19 @@ async fn page_queries_wait_through_database_swap_and_keep_the_new_wal() {
     for path in [&live, &staged] {
         let connection = Connection::open(path).unwrap();
         connection.execute_batch("CREATE TABLE posts(slug TEXT PRIMARY KEY, title TEXT);").unwrap();
-        connection.execute("INSERT INTO posts VALUES('hello', ?1)", [if path == &live { "Old" } else { "New" }]).unwrap();
+        connection
+            .execute("INSERT INTO posts VALUES('hello', ?1)", [if path == &live { "Old" } else { "New" }])
+            .unwrap();
     }
     let lock = database_lock(&state, &deployment.id).await;
     let (at_gap_tx, at_gap_rx) = std::sync::mpsc::channel();
     let (continue_tx, continue_rx) = std::sync::mpsc::channel();
     let swap = tokio::task::spawn_blocking(move || {
-        swap_database_with(&live, &staged, &replaced, || { at_gap_tx.send(()).unwrap(); continue_rx.recv().unwrap(); }) });
+        swap_database_with(&live, &staged, &replaced, || {
+            at_gap_tx.send(()).unwrap();
+            continue_rx.recv().unwrap();
+        })
+    });
     tokio::task::spawn_blocking(move || at_gap_rx.recv().unwrap()).await.unwrap();
     let headers = HeaderMap::from_iter([(header::HOST, HeaderValue::from_str(&host).unwrap())]);
     let request = tokio::spawn(serve_key_with_routes(state.clone(), headers, "posts/hello".into(), true));
@@ -1258,18 +1488,22 @@ async fn page_queries_wait_through_database_swap_and_keep_the_new_wal() {
         while !request.is_finished() {
             tokio::task::yield_now().await;
         }
-    }).await.is_err();
+    })
+    .await
+    .is_err();
     continue_tx.send(()).unwrap();
     swap.await.unwrap().unwrap();
     assert!(blocked, "the page request completed inside the database swap");
-    let writer = Connection::open(&crate::layout::database(&root, &deployment.id)).unwrap();
+    let writer = Connection::open(crate::layout::database(&root, &deployment.id)).unwrap();
     writer.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
     writer.execute("INSERT INTO posts VALUES('later', 'WAL row')", []).unwrap();
     assert!(
-        crate::layout::database(&root, &deployment.id)
-.with_extension("sqlite-wal").exists() || { let mut sidecar = crate::layout::database(&root, &deployment.id).as_os_str().to_owned();
-                sidecar.push("-wal");
-                std::path::PathBuf::from(sidecar).exists() });
+        crate::layout::database(&root, &deployment.id).with_extension("sqlite-wal").exists() || {
+            let mut sidecar = crate::layout::database(&root, &deployment.id).as_os_str().to_owned();
+            sidecar.push("-wal");
+            std::path::PathBuf::from(sidecar).exists()
+        }
+    );
     drop(lock);
     let response = request.await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -1284,7 +1518,11 @@ async fn page_queries_wait_through_database_swap_and_keep_the_new_wal() {
     assert!(untitled.contains("&quot;slug&quot;:&quot;hello&quot;"));
     let reopened = Connection::open(crate::layout::database(&root, &deployment.id)).unwrap();
     assert_eq!(
-        reopened.query_row("SELECT title FROM posts WHERE slug='later'", [], |row| { row.get::<_, String>(0) }).unwrap(), "WAL row");
+        reopened
+            .query_row("SELECT title FROM posts WHERE slug='later'", [], |row| { row.get::<_, String>(0) })
+            .unwrap(),
+        "WAL row"
+    );
     drop(writer);
 }
 
@@ -1304,7 +1542,8 @@ async fn a_file_the_browser_holds_answers_304_until_the_next_publish() {
         for (name, value) in extra {
             headers.insert(name, HeaderValue::from_str(&value).unwrap());
         }
-        serve_key(state.clone(), headers, path.into()) };
+        serve_key(state.clone(), headers, path.into())
+    };
     let first = get("app.js", vec![]).await;
     assert_eq!(first.status(), StatusCode::OK);
     assert_eq!(first.headers()[header::CACHE_CONTROL], "public, no-cache");
@@ -1319,12 +1558,14 @@ async fn a_file_the_browser_holds_answers_304_until_the_next_publish() {
     assert_eq!(weak.status(), StatusCode::NOT_MODIFIED);
 
     // A navigation still resolves its file, so the page view counts.
-    let page = get("index.html", vec![ ("if-none-match", tag.clone()), ("sec-fetch-dest", "document".into()), ]).await;
+    let page = get("index.html", vec![("if-none-match", tag.clone()), ("sec-fetch-dest", "document".into())]).await;
     assert_eq!(page.status(), StatusCode::NOT_MODIFIED);
     usage::flush();
     let today = usage::day(now_ms());
     let usage = usage::read_usage(&crate::layout::usage(&root, &deployment.id), &today, &today).unwrap();
-    assert!(usage["totals"].as_array().unwrap().iter().any(|row| row["kind"] == "page_view" && row["name"] == "index.html"));
+    assert!(
+        usage["totals"].as_array().unwrap().iter().any(|row| row["kind"] == "page_view" && row["name"] == "index.html")
+    );
 
     // A publish changes the tag, so the old one gets the new bytes.
     deploy_files(&state, json!({"index.html": "<p>home</p>", "app.js": "2"})).await;
@@ -1339,27 +1580,29 @@ async fn a_file_the_browser_holds_answers_304_until_the_next_publish() {
 
 #[test]
 fn a_private_apps_files_stay_out_of_shared_caches() {
-    let deployment = Settings::new("app", "App", "app", &json!({"visibility": "private"}))
-        .deployment(
-            Installed {
-                hostname: "app.localhost".into(),
-                created_at: 1,
-                released_at: None,
-                source_digest: None,
-                actions: "{}".into(),
-                artifact_version: "v1".into(),
-                released: None,
-            },
-            "http://localhost",
-        );
+    let deployment = Settings::new("app", "App", "app", &json!({"visibility": "private"})).deployment(
+        Installed {
+            hostname: "app.localhost".into(),
+            created_at: 1,
+            released_at: None,
+            source_digest: None,
+            actions: "{}".into(),
+            artifact_version: "v1".into(),
+            released: None,
+        },
+        "http://localhost",
+    );
     assert_eq!(ArtifactCache::of(&deployment).control(), "private, no-cache");
 }
 
 #[test]
 fn a_record_without_a_release_time_reads_its_first_publish() {
-    let installed: Installed =
-        serde_json::from_value(json!({"hostname": "app.localhost", "createdAt": 7, "actions": "{}", "artifactVersion": "v1"})).unwrap();
-    let deployment = Settings::new("app", "App", "app", &json!({"visibility": "public"})).deployment(installed, "http://localhost");
+    let installed: Installed = serde_json::from_value(
+        json!({"hostname": "app.localhost", "createdAt": 7, "actions": "{}", "artifactVersion": "v1"}),
+    )
+    .unwrap();
+    let deployment =
+        Settings::new("app", "App", "app", &json!({"visibility": "public"})).deployment(installed, "http://localhost");
     assert_eq!(deployment.released_at, 7);
     assert_eq!(serde_json::to_value(&deployment).unwrap()["releasedAt"], json!(7));
 }
@@ -1426,7 +1669,7 @@ async fn a_release_names_the_digest_of_the_sources_it_carried() {
     tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
     let state = test_state(&root);
     let first = deploy_files(&state, json!({"index.html": "<p>one</p>"})).await;
-    let sources = [ ("actions.json", "{\"version\":1,\"actions\":{}}"), ("schema.sql", ""), ];
+    let sources = [("actions.json", "{\"version\":1,\"actions\":{}}"), ("schema.sql", "")];
     let expected = sources::digest(sources.iter().map(|(path, text)| (*path, text.as_bytes())));
     assert_eq!(first["sourceDigest"], json!(expected));
     let id = first["id"].as_str().unwrap();
@@ -1441,9 +1684,12 @@ async fn a_release_names_the_digest_of_the_sources_it_carried() {
 
 #[test]
 fn a_record_without_a_source_digest_names_none() {
-    let installed: Installed =
-        serde_json::from_value(json!({"hostname": "app.localhost", "createdAt": 7, "actions": "{}", "artifactVersion": "v1"})).unwrap();
-    let deployment = Settings::new("app", "App", "app", &json!({"visibility": "public"})).deployment(installed, "http://localhost");
+    let installed: Installed = serde_json::from_value(
+        json!({"hostname": "app.localhost", "createdAt": 7, "actions": "{}", "artifactVersion": "v1"}),
+    )
+    .unwrap();
+    let deployment =
+        Settings::new("app", "App", "app", &json!({"visibility": "public"})).deployment(installed, "http://localhost");
     assert_eq!(deployment.source_digest, None);
     assert!(serde_json::to_value(&deployment).unwrap().get("sourceDigest").is_none());
 }
@@ -1462,7 +1708,7 @@ async fn republish_stops_serving_files_missing_from_the_new_artifact() {
     let deployment = state.deployments.read().await.values().next().cloned().unwrap();
     assert_eq!(deployment.id, id);
     assert_eq!(read_artifact(&state, &deployment, "index.html").await.unwrap(), b"<p>two</p>");
-        assert_eq!(read_artifact(&state, &deployment, "new.js").await.unwrap(), b"2");
+    assert_eq!(read_artifact(&state, &deployment, "new.js").await.unwrap(), b"2");
     assert!(read_artifact(&state, &deployment, "old.js").await.is_err());
     assert!(read_artifact(&state, &deployment, "assets/old.css").await.is_err());
     assert!(staged_or_retired(&root, &id).is_empty(), "only dist/ holds files");
@@ -1470,10 +1716,7 @@ async fn republish_stops_serving_files_missing_from_the_new_artifact() {
 
 #[tokio::test]
 async fn new_deployments_start_with_invitations_and_redeploys_keep_it() {
-    for (visibility, expected) in [
-        ("public", SignupMode::Invitation),
-        ("private", SignupMode::Invitation),
-    ] {
+    for (visibility, expected) in [("public", SignupMode::Invitation), ("private", SignupMode::Invitation)] {
         let root = TempRoot::new("konae-policy");
         tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
         let state = test_state(&root);
@@ -1486,7 +1729,8 @@ async fn new_deployments_start_with_invitations_and_redeploys_keep_it() {
         let id = second["id"].as_str().unwrap();
         let stored = Settings::read(&root, id).unwrap();
         assert_eq!(stored.signup_policy.mode, SignupMode::Allowlist);
-        let mut legacy = state.deployments.read().await.values().find(|deployment| deployment.id == id).unwrap().clone();
+        let mut legacy =
+            state.deployments.read().await.values().find(|deployment| deployment.id == id).unwrap().clone();
         legacy.manifest["runtime"] = json!({"database":{"mode":"declared-actions"}});
         assert!(released_settings(&legacy).manifest.get("runtime").is_none());
     }
@@ -1522,7 +1766,8 @@ async fn an_operation_completes_a_legacy_applied_snapshot_from_live_files_and_da
     assert_eq!(migrated.signup_policy.mode, SignupMode::Invitation);
     assert!(migrated.schema_sql.contains("CREATE TABLE IF NOT EXISTS \"live notes\""));
     assert!(migrated.schema_sql.contains("CREATE INDEX IF NOT EXISTS \"live notes title\""));
-    let expected_digest = crate::folder::version_of(&HashMap::from([("index.html".to_owned(), b"old applied artifact".to_vec())]));
+    let expected_digest =
+        crate::folder::version_of(&HashMap::from([("index.html".to_owned(), b"old applied artifact".to_vec())]));
     assert_eq!(migrated.artifact_digest.as_deref(), Some(expected_digest.as_str()));
 }
 
@@ -1530,12 +1775,7 @@ async fn an_operation_completes_a_legacy_applied_snapshot_from_live_files_and_da
 async fn republishing_a_public_app_as_private_closes_an_open_signup() {
     // (first visibility, policy the owner set, second visibility, expected)
     let cases = [
-        (
-            "public",
-            Some((SignupMode::Open, "")),
-            "private",
-            json!({"mode": "invitation", "allowlist": []}),
-        ),
+        ("public", Some((SignupMode::Open, "")), "private", json!({"mode": "invitation", "allowlist": []})),
         (
             "public",
             Some((SignupMode::Allowlist, "@example.test")),
@@ -1543,13 +1783,9 @@ async fn republishing_a_public_app_as_private_closes_an_open_signup() {
             json!({"mode": "allowlist", "allowlist": ["@example.test"]}),
         ),
         // The owner opened a private app on purpose; a redeploy keeps that.
-        (
-            "private",
-            Some((SignupMode::Open, "")),
-            "private",
-            json!({"mode": "open", "allowlist": []}),
-        ),
-        ("private", None, "public", json!({"mode": "invitation", "allowlist": []})), ];
+        ("private", Some((SignupMode::Open, "")), "private", json!({"mode": "open", "allowlist": []})),
+        ("private", None, "public", json!({"mode": "invitation", "allowlist": []})),
+    ];
     for (first, chosen, second, expected) in cases {
         let root = TempRoot::new("konae-flip");
         tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
@@ -1586,7 +1822,9 @@ async fn signup_checks_input_first_and_gives_one_answer_for_closed_and_unlisted(
             let response = signup(State(state), headers, request).await;
             let status = response.status();
             let bytes = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
-            (status, serde_json::from_slice::<Value>(&bytes).unwrap()["error"].clone()) } };
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap()["error"].clone())
+        }
+    };
     set_policy(&state, SignupMode::Allowlist, &["listed@example.test"]).await;
     // A weak password gets the same answer whether or not the address is listed.
     let listed = attempt("listed@example.test", "x").await;
@@ -1635,13 +1873,7 @@ fn staged_or_retired(root: &Path, id: &str) -> Vec<String> {
         .collect()
 }
 
-fn release_body(
-    id: &str,
-    schema: &str,
-    actions: Value,
-    page: &str,
-    confirmation: Option<String>,
-) -> Value {
+pub(crate) fn release_body(id: &str, schema: &str, actions: Value, page: &str, confirmation: Option<String>) -> Value {
     json!({
         "project": {
             "id": id, "name": "Steps", "slug": "steps", "manifest": {},
@@ -1699,9 +1931,7 @@ async fn inferred_modules_survive_first_release_and_reload() {
         "<p>Notes</p>",
         None,
     );
-    body["project"]["files"]["ftp.json"] = json!(
-        r#"{"version":1,"destinations":{"documents":{"kind":"member"}}}"#
-    );
+    body["project"]["files"]["ftp.json"] = json!(r#"{"version":1,"destinations":{"documents":{"kind":"member"}}}"#);
     body["initialModules"] = json!({"actions": {"on": true}, "mcp": {"on": false}});
     let refused = deploy(&state, body.to_string().as_bytes()).await;
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
@@ -1749,10 +1979,9 @@ async fn a_first_release_refuses_unknown_module_options_from_an_import_package()
 async fn deployment_loading_skips_one_app_with_an_unknown_module_option() {
     let root = std::env::temp_dir().join(format!("konae-load-invalid-module-option-{}", Uuid::new_v4()));
     tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
-    for (id, hostname, invalid) in [
-        ("app_bad_option", "bad.localhost", true),
-        ("app_good_option", "good.localhost", false),
-    ] {
+    for (id, hostname, invalid) in
+        [("app_bad_option", "bad.localhost", true), ("app_good_option", "good.localhost", false)]
+    {
         tokio::fs::create_dir_all(crate::layout::private(&root, id)).await.unwrap();
         let mut settings = Settings::new(id, id, id, &json!({"visibility":"public"}));
         if invalid {
@@ -1838,7 +2067,8 @@ async fn a_static_whole_document_can_release_without_a_browser_sdk_module() {
     let root = TempRoot::new("konae-static-whole-document");
     tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
     let state = AppState::for_test(&root);
-    let mut body = release_body("app_static_whole_document", "", json!({}), "<!doctype html><title>Static</title>", None);
+    let mut body =
+        release_body("app_static_whole_document", "", json!({}), "<!doctype html><title>Static</title>", None);
     body["initialModules"] = json!({"actions":{"on":false},"auth":{"on":false},"files":{"on":false}});
     body["project"]["files"].as_object_mut().unwrap().remove("actions.json");
     body["project"]["files"].as_object_mut().unwrap().remove("schema.sql");
@@ -1873,7 +2103,8 @@ async fn release_swaps_fresh_baseline_and_existing_data_transformations() {
         let deployment = state.deployments.read().await.values().next().unwrap().clone();
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, deployment.hostname.parse().unwrap());
-        let response = invoke_action(State(state.clone()), AxumPath("notes.list".into()), headers, Json(json!({}))).await;
+        let response =
+            invoke_action(State(state.clone()), AxumPath("notes.list".into()), headers, Json(json!({}))).await;
         let status = response.status();
         let body = body_text(response).await;
         (status, body)
@@ -1934,7 +2165,8 @@ async fn a_pending_call_continuation_blocks_an_incompatible_release_until_finish
     crate::calls::install_outbox(&connection).unwrap();
     let continuation = json!({"action":"notes.finish", "definition":{
         "kind":"mutation", "access":"anonymous", "bindings":[],
-        "statement":"UPDATE notes SET legacy='finished' WHERE id=1" }}).to_string();
+        "statement":"UPDATE notes SET legacy='finished' WHERE id=1" }})
+    .to_string();
     connection.execute("INSERT INTO __konae_calls (id,deployment,action,continuation,input,state,next_attempt_at,created_at,updated_at) VALUES('job-a', ?1, 'remote', ?2, '{}', 'pending', 0, 1, 1)", rusqlite::params![id, continuation]).unwrap();
     drop(connection);
 
@@ -1943,10 +2175,16 @@ async fn a_pending_call_continuation_blocks_an_incompatible_release_until_finish
     let input: DeployInput = serde_json::from_value(candidate.clone()).unwrap();
     let refused = runtime::validate_release(&state, &input, None).await.unwrap_err();
     assert_eq!(crate::refusal::of(&refused).unwrap().code, "schema.pending-work");
-    assert_eq!(state.deployments.read().await.values().find(|item| item.id == id).unwrap().artifact_version, deployment_a.artifact_version);
+    assert_eq!(
+        state.deployments.read().await.values().find(|item| item.id == id).unwrap().artifact_version,
+        deployment_a.artifact_version
+    );
     assert!(std::fs::read_to_string(crate::layout::dist(&root, id).join("index.html")).unwrap().contains("A"));
 
-    Connection::open(&database).unwrap().execute("UPDATE __konae_calls SET state='delivered',then_state='done' WHERE id='job-a'", []).unwrap();
+    Connection::open(&database)
+        .unwrap()
+        .execute("UPDATE __konae_calls SET state='delivered',then_state='done' WHERE id='job-a'", [])
+        .unwrap();
     let confirmation = runtime::validate_release(&state, &input, None).await.unwrap().confirmation().unwrap();
     let mut candidate = candidate;
     candidate["schemaConfirmation"] = json!(confirmation);
@@ -1966,9 +2204,16 @@ async fn static_get_keeps_body_and_etag_together_across_rollback_and_paused_publ
         let response = crate::stack(state, axum::Router::new()).oneshot(request).await.unwrap();
         let status = response.status();
         let etag = response.headers().get(header::ETAG).and_then(|value| value.to_str().ok()).unwrap_or("").to_owned();
-        let csp = response.headers().get(header::CONTENT_SECURITY_POLICY).and_then(|value| value.to_str().ok()).unwrap_or("").to_owned();
+        let csp = response
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
         let body = body_text(response).await;
-        (status, body, etag, csp) } let root = TempRoot::new("konae-publish-get");
+        (status, body, etag, csp)
+    }
+    let root = TempRoot::new("konae-publish-get");
     tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
     let mut state = test_state(&root);
     state.execution_mode = execution::ExecutionMode::Live;
@@ -1980,7 +2225,8 @@ async fn static_get_keeps_body_and_etag_together_across_rollback_and_paused_publ
     let first_status = response.status();
     let first_body = body_text(response).await;
     assert_eq!(first_status, StatusCode::OK, "{first_body}");
-    let first_deployment = state.deployments.read().await.values().find(|item| item.id == "app_publish_get").unwrap().clone();
+    let first_deployment =
+        state.deployments.read().await.values().find(|item| item.id == "app_publish_get").unwrap().clone();
     let original = get(state.clone(), &first_deployment.hostname, None).await;
     assert_eq!(original.0, StatusCode::OK);
     assert!(original.1.contains("A"));
@@ -2000,21 +2246,31 @@ async fn static_get_keeps_body_and_etag_together_across_rollback_and_paused_publ
     second["project"]["manifest"] = json!({"connects":["https://new.example.test"]});
     let held = database_lock(&state, "app_publish_get").await;
     let publishing_state = state.clone();
-    let publishing = tokio::spawn(async move { deploy(&publishing_state, second.to_string().as_bytes()).await.status() });
+    let publishing =
+        tokio::spawn(async move { deploy(&publishing_state, second.to_string().as_bytes()).await.status() });
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            let serving_locked = state.db_locks.lock().unwrap()
-.get("serve:app_publish_get").is_some_and(|lock| lock.try_read().is_err());
-            if serving_locked { break; }
+            let serving_locked = state
+                .db_locks
+                .lock()
+                .unwrap()
+                .get("serve:app_publish_get")
+                .is_some_and(|lock| lock.try_read().is_err());
+            if serving_locked {
+                break;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-    }).await.expect("the publisher must hold the serving lock while waiting for the database");
+    })
+    .await
+    .expect("the publisher must hold the serving lock while waiting for the database");
     let blocked_get_state = state.clone();
     let hostname = first_deployment.hostname.clone();
     let pending_get = tokio::spawn(async move { get(blocked_get_state, &hostname, None).await });
     let other = release_body("app_publish_other", schema, actions, "<p>other app</p>", None);
     assert_eq!(deploy(&state, other.to_string().as_bytes()).await.status(), StatusCode::OK);
-    let other_host = state.deployments.read().await.values().find(|item| item.id == "app_publish_other").unwrap().hostname.clone();
+    let other_host =
+        state.deployments.read().await.values().find(|item| item.id == "app_publish_other").unwrap().hostname.clone();
     let other_response = get(state.clone(), &other_host, None).await;
     assert_eq!(other_response.0, StatusCode::OK);
     assert!(other_response.1.contains("other app"));
@@ -2036,7 +2292,9 @@ async fn static_get_does_not_wait_for_a_function_call_that_holds_the_app_while_a
         let request = Request::builder().uri("/").header(header::HOST, host).body(Body::empty()).unwrap();
         let response = crate::stack(state, axum::Router::new()).oneshot(request).await.unwrap();
         let status = response.status();
-        (status, body_text(response).await) } let root = TempRoot::new("konae-publish-stall");
+        (status, body_text(response).await)
+    }
+    let root = TempRoot::new("konae-publish-stall");
     tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
     let mut state = test_state(&root);
     state.execution_mode = execution::ExecutionMode::Live;
@@ -2044,18 +2302,21 @@ async fn static_get_does_not_wait_for_a_function_call_that_holds_the_app_while_a
     let actions = json!({"notes.list":{"kind":"query","access":"anonymous","statement":"SELECT id FROM notes LIMIT 10","bindings":[]}});
     let first = release_body("app_publish_stall", schema, actions.clone(), "<p>A</p>", None);
     assert_eq!(deploy(&state, first.to_string().as_bytes()).await.status(), StatusCode::OK);
-    let host = state.deployments.read().await.values().find(|item| item.id == "app_publish_stall").unwrap().hostname.clone();
+    let host =
+        state.deployments.read().await.values().find(|item| item.id == "app_publish_stall").unwrap().hostname.clone();
 
     // A function call or an MCP call holds the app shared for its whole run.
     let invocation = named_lock(&state, "publish:app_publish_stall", false).await;
     let second = release_body("app_publish_stall", schema, actions, "<p>B</p>", None);
     let publishing_state = state.clone();
-    let publishing = tokio::spawn(async move { deploy(&publishing_state, second.to_string().as_bytes()).await.status() });
+    let publishing =
+        tokio::spawn(async move { deploy(&publishing_state, second.to_string().as_bytes()).await.status() });
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert!(!publishing.is_finished(), "the publisher must wait for the running call");
 
     let served = tokio::time::timeout(std::time::Duration::from_secs(2), get(state.clone(), &host))
-.await.expect("a static page must not queue behind a publisher that waits for a call");
+        .await
+        .expect("a static page must not queue behind a publisher that waits for a call");
     assert_eq!(served.0, StatusCode::OK);
     assert!(served.1.contains("A") && !served.1.contains("B"), "{}", served.1);
 
@@ -2079,14 +2340,16 @@ async fn spa_cache_and_pages_404_keep_headers_through_the_kernel_stack() {
     body["artifact"]["files"]["404.html"] = json!("<p>Not found</p>");
     let response = deploy(&state, body.to_string().as_bytes()).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let deployment = state.deployments.read().await.values().find(|item| item.id == "app_stack_serving").unwrap().clone();
+    let deployment =
+        state.deployments.read().await.values().find(|item| item.id == "app_stack_serving").unwrap().clone();
 
     let request = |path: &str, etag: Option<&str>| {
         let mut request = Request::builder().uri(path).header(header::HOST, &deployment.hostname);
         if let Some(etag) = etag {
             request = request.header(header::IF_NONE_MATCH, etag);
         }
-        request.body(Body::empty()).unwrap() };
+        request.body(Body::empty()).unwrap()
+    };
     let stack = crate::stack(state.clone(), axum::Router::new());
     let fallback = stack.clone().oneshot(request("/deep/missing", None)).await.unwrap();
     assert_eq!(fallback.status(), StatusCode::OK);
@@ -2113,7 +2376,8 @@ async fn a_private_page_without_a_row_uses_no_store_through_the_kernel_stack() {
     deployment.actions = json!({"version":1,"actions":{"posts.head":{
         "kind":"query","access":"anonymous","statement":"SELECT title FROM posts LIMIT 1","bindings":[],
         "page":{"path":"/posts","file":"post.html"}
-    }}}).to_string();
+    }}})
+    .to_string();
     state.deployments.write().await.insert(deployment.hostname.clone(), deployment.clone());
     let dist = crate::layout::dist(&root, &deployment.id);
     tokio::fs::create_dir_all(&dist).await.unwrap();
@@ -2123,8 +2387,12 @@ async fn a_private_page_without_a_row_uses_no_store_through_the_kernel_stack() {
     database.execute_batch("CREATE TABLE posts(title TEXT);").unwrap();
     drop(database);
     let (headers, _) = signed_in(&state, &deployment.id, &headers, "reader@example.test");
-    let request = Request::builder().uri("/posts").header(header::HOST, headers[header::HOST].clone())
-        .header(header::COOKIE, headers[header::COOKIE].clone()).body(Body::empty()).unwrap();
+    let request = Request::builder()
+        .uri("/posts")
+        .header(header::HOST, headers[header::HOST].clone())
+        .header(header::COOKIE, headers[header::COOKIE].clone())
+        .body(Body::empty())
+        .unwrap();
     let response = crate::stack(state, axum::Router::new()).oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
@@ -2163,14 +2431,17 @@ async fn a_release_that_fails_at_any_step_leaves_the_old_actions_on_the_old_rows
         let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), 100_000).await.unwrap();
         assert_eq!(status, StatusCode::OK, "{step}: {}", String::from_utf8_lossy(&bytes));
-        Connection::open(database_path(&state, &id)).unwrap()
-            .execute_batch("INSERT INTO notes(body) VALUES ('kept note'); INSERT INTO tags(name) VALUES ('old tag');").unwrap();
+        Connection::open(database_path(&state, &id))
+            .unwrap()
+            .execute_batch("INSERT INTO notes(body) VALUES ('kept note'); INSERT INTO tags(name) VALUES ('old tag');")
+            .unwrap();
         let live = state.deployments.read().await.values().next().cloned().unwrap();
         let app = crate::layout::sources(&root, &id);
         let first_actions = std::fs::read(app.join("actions.json")).unwrap();
         assert!(!crate::layout::private(&root, &id).join("sources.json").exists());
 
-        let mut second = release_body(&id, notes_only, json!({"notes.list": list("notes", "body")}), "<p>two</p>", None);
+        let mut second =
+            release_body(&id, notes_only, json!({"notes.list": list("notes", "body")}), "<p>two</p>", None);
         functions::tests::add_function(&mut second, "export function handle() { return new Response('B'); }");
         second.as_object_mut().unwrap().remove("initialModules");
         let input: DeployInput = serde_json::from_value(second.clone()).unwrap();
@@ -2180,6 +2451,7 @@ async fn a_release_that_fails_at_any_step_leaves_the_old_actions_on_the_old_rows
         FAILING_RELEASE_STEPS.lock().unwrap().push((id.clone(), step));
         assert_ne!(deploy(&state, second.to_string().as_bytes()).await.status(), StatusCode::OK, "{step}");
         FAILING_RELEASE_STEPS.lock().unwrap().retain(|(app, _)| app != &id);
+        copies::operation::check(&root).unwrap_or_else(|error| panic!("{step}: {error:#}"));
 
         let call = |name: &'static str| {
             let state = state.clone();
@@ -2188,7 +2460,9 @@ async fn a_release_that_fails_at_any_step_leaves_the_old_actions_on_the_old_rows
             async move {
                 let response = invoke_action(State(state), AxumPath(name.into()), headers, Json(json!({}))).await;
                 let status = response.status();
-                (status, body_text(response).await) } };
+                (status, body_text(response).await)
+            }
+        };
         let (status, body) = call("tags.list").await;
         assert_eq!(status, StatusCode::OK, "{step}: {body}");
         assert!(body.contains("old tag"), "{step}: {body}");
@@ -2196,16 +2470,26 @@ async fn a_release_that_fails_at_any_step_leaves_the_old_actions_on_the_old_rows
         let serving = state.deployments.read().await.values().next().cloned().unwrap();
         assert_eq!(serving.artifact_version, live.artifact_version, "{step}");
         let record: Value = serde_json::from_slice(&std::fs::read(crate::layout::record(&root, &id)).unwrap()).unwrap();
-        assert_eq!(record["artifactVersion"], json!(live.artifact_version), "{step}: the record names the release memory serves");
+        assert_eq!(
+            record["artifactVersion"],
+            json!(live.artifact_version),
+            "{step}: the record names the release memory serves"
+        );
         assert_eq!(read_artifact(&state, &serving, "index.html").await.unwrap(), b"<p>one</p>", "{step}");
         assert_eq!(
             std::fs::read(crate::layout::dist(&root, &id).join("index.html")).unwrap(),
             b"<p>one</p>",
-            "{step}: dist/ is the first release's");
-        assert_eq!(std::fs::read(app.join("actions.json")).unwrap(), first_actions, "{step}: app/ is the first release's");
+            "{step}: dist/ is the first release's"
+        );
+        assert_eq!(
+            std::fs::read(app.join("actions.json")).unwrap(),
+            first_actions,
+            "{step}: app/ is the first release's"
+        );
         assert!(
-            !crate::layout::private(&root, &id)
-.join("sources.json").exists(), "{step}: the release does not write editor metadata outside app/");
+            !crate::layout::private(&root, &id).join("sources.json").exists(),
+            "{step}: the release does not write editor metadata outside app/"
+        );
         let restored = functions::read_artifact(&layout::server(&root, &id)).unwrap().unwrap();
         assert!(restored.bundles["orders"].contains("'A'"), "{step}");
         assert_eq!(serving.server, live.server, "{step}");
@@ -2215,15 +2499,25 @@ async fn a_release_that_fails_at_any_step_leaves_the_old_actions_on_the_old_rows
         assert_eq!(reopened.server, live.server, "{step}");
         assert!(staged_or_retired(&root, &id).is_empty(), "{step}: no staged files stay");
         let staged_sources: Vec<_> = std::fs::read_dir(crate::layout::private(&root, &id))
-.unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).filter(|name| name.starts_with("app-")).collect();
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("app-"))
+            .collect();
         assert!(staged_sources.is_empty(), "{step}: {staged_sources:?}");
         let leftovers: Vec<_> = std::fs::read_dir(crate::layout::private(&root, &id))
-.unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).filter(|name| name.starts_with("release-")).collect();
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("release-"))
+            .collect();
         assert!(leftovers.is_empty(), "{step}: {leftovers:?}");
 
         // The same release goes through once nothing fails.
         assert_eq!(deploy(&state, second.to_string().as_bytes()).await.status(), StatusCode::OK, "{step}");
-        assert_ne!(std::fs::read(app.join("actions.json")).unwrap(), first_actions, "{step}: app/ is the second release's");
+        assert_ne!(
+            std::fs::read(app.join("actions.json")).unwrap(),
+            first_actions,
+            "{step}: app/ is the second release's"
+        );
         assert_eq!(call("tags.list").await.0, StatusCode::NOT_FOUND, "{step}");
         assert!(call("notes.list").await.1.contains("kept note"), "{step}");
     }
@@ -2251,17 +2545,20 @@ async fn a_failed_record_write_removes_the_new_artifact_version() {
     assert!(staged_or_retired(&root, &id).is_empty(), "the staged files are gone");
     let deployment = state.deployments.read().await.values().next().cloned().unwrap();
     assert_eq!(read_artifact(&state, &deployment, "index.html").await.unwrap(), b"<p>one</p>");
-    }
+}
 
 #[tokio::test]
-    async fn restoring_a_backup_first_backs_up_the_live_database() {
-        let root = TempRoot::new("konae-restore");
-        let (state, _) = login_test_state(&root, "public").await;
+async fn restoring_a_backup_first_backs_up_the_live_database() {
+    let root = TempRoot::new("konae-restore");
+    let (state, _) = login_test_state(&root, "public").await;
     let deployment_id = state.deployments.read().await.values().next().unwrap().id.clone();
     let id = deployment_id.as_str();
     let path = database_path(&state, id);
     initialize_database(&path).unwrap();
-    Connection::open(&path).unwrap().execute_batch("CREATE TABLE notes(body TEXT); INSERT INTO notes VALUES ('old');").unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE notes(body TEXT); INSERT INTO notes VALUES ('old');")
+        .unwrap();
     let backup = create_backup(&state, id, "Manual backup").await.unwrap();
     Connection::open(&path).unwrap().execute("INSERT INTO notes VALUES ('newer')", []).unwrap();
     {
@@ -2274,20 +2571,20 @@ async fn a_failed_record_write_removes_the_new_artifact_version() {
     }
 
     let backups = list_backups(&state, id).await.unwrap();
-    let before = backups.iter().find(|item| item["label"] == "Before restore").expect("restore must keep a copy of the live database");
-    let snapshot = crate::layout::backups(&root, &id).join(format!("{}.sqlite", before["id"].as_str().unwrap()));
-    let rows: i64 = Connection::open(snapshot).unwrap().query_row("SELECT COUNT(*) FROM notes", [], |row| row.get(0)).unwrap();
+    let before = backups
+        .iter()
+        .find(|item| item["label"] == "Before restore")
+        .expect("restore must keep a copy of the live database");
+    let snapshot = crate::layout::backups(&root, id).join(format!("{}.sqlite", before["id"].as_str().unwrap()));
+    let rows: i64 =
+        Connection::open(snapshot).unwrap().query_row("SELECT COUNT(*) FROM notes", [], |row| row.get(0)).unwrap();
     assert_eq!(rows, 2);
-    let rows: i64 = Connection::open(&path).unwrap().query_row("SELECT COUNT(*) FROM notes", [], |row| row.get(0)).unwrap();
+    let rows: i64 =
+        Connection::open(&path).unwrap().query_row("SELECT COUNT(*) FROM notes", [], |row| row.get(0)).unwrap();
     assert_eq!(rows, 1);
 }
 
-pub fn signed_in(
-    state: &AppState,
-    deployment_id: &str,
-    headers: &HeaderMap,
-    email: &str,
-) -> (HeaderMap, String) {
+pub fn signed_in(state: &AppState, deployment_id: &str, headers: &HeaderMap, email: &str) -> (HeaderMap, String) {
     let auth = AuthService::open(crate::layout::identity(&state.data_root, deployment_id)).unwrap();
     let session = auth.signup(email, "correct horse battery").unwrap();
     let mut headers = headers.clone();
@@ -2325,7 +2622,9 @@ async fn upload_refuses_to_overwrite_an_unreadable_file_index() {
     assert_eq!(index[0]["visibility"], "private");
     assert_eq!(index[0]["sha256"], digest(b"hi"));
     let leftovers = std::fs::read_dir(&files)
-.unwrap().filter(|entry| { entry.as_ref().unwrap().file_name().to_string_lossy().contains(".tmp-") }).count();
+        .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().contains(".tmp-"))
+        .count();
     assert_eq!(leftovers, 0);
 }
 
@@ -2340,15 +2639,16 @@ async fn files_off_refuses_upload_listing_and_read_with_the_module_sentence() {
     let (headers, _) = signed_in(&state, &deployment.id, &headers, "owner@example.test");
     let expected = "Module files is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run.";
     let upload = Request::builder()
-.body(Body::from(json!({"name":"a.txt","type":"text/plain","dataUrl":"data:text/plain;base64,aGk="}).to_string())).unwrap();
+        .body(Body::from(
+            json!({"name":"a.txt","type":"text/plain","dataUrl":"data:text/plain;base64,aGk="}).to_string(),
+        ))
+        .unwrap();
     for response in [
         upload_file(State(state.clone()), headers.clone(), upload).await,
         list_files(State(state.clone()), headers.clone()).await,
-        serve_file(
-            State(state.clone()),
-            AxumPath("missing".into()),
-            headers.clone(),
-).await, ] { let body = response_json(response).await;
+        serve_file(State(state.clone()), AxumPath("missing".into()), headers.clone()).await,
+    ] {
+        let body = response_json(response).await;
         assert_eq!(body["error"], expected);
         assert_eq!(body["code"], "module.off");
     }
@@ -2384,7 +2684,8 @@ async fn files_are_private_to_the_uploader_unless_marked_public() {
         if let Some(visibility) = visibility {
             value["visibility"] = json!(visibility);
         }
-        Request::builder().body(Body::from(value.to_string())).unwrap() };
+        Request::builder().body(Body::from(value.to_string())).unwrap()
+    };
 
     let anonymous = upload_file(State(state.clone()), headers.clone(), body(None)).await;
     assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
@@ -2410,15 +2711,22 @@ async fn files_are_private_to_the_uploader_unless_marked_public() {
     assert_eq!(visitor_list["result"][0]["id"], public_id);
     assert!(visitor_list["result"][0].get("ownerId").is_none());
 
-    assert_eq!(serve_file(State(state.clone()), AxumPath(private_id.clone()), bob.clone()).await.status(), StatusCode::NOT_FOUND);
-    assert_eq!(serve_file(State(state.clone()), AxumPath(private_id.clone()), headers.clone()).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        serve_file(State(state.clone()), AxumPath(private_id.clone()), bob.clone()).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        serve_file(State(state.clone()), AxumPath(private_id.clone()), headers.clone()).await.status(),
+        StatusCode::NOT_FOUND
+    );
     assert_eq!(serve_file(State(state.clone()), AxumPath(private_id), alice.clone()).await.status(), StatusCode::OK);
     assert_eq!(serve_file(State(state.clone()), AxumPath(public_id.clone()), headers).await.status(), StatusCode::OK);
 
     let legacy_id = Uuid::new_v4().to_string();
     let directory = crate::layout::files(&root, &deployment.id);
     tokio::fs::write(directory.join(format!("{legacy_id}.blob")), b"hi").await.unwrap();
-    let mut index: Vec<Value> = serde_json::from_slice(&tokio::fs::read(directory.join("index.json")).await.unwrap()).unwrap();
+    let mut index: Vec<Value> =
+        serde_json::from_slice(&tokio::fs::read(directory.join("index.json")).await.unwrap()).unwrap();
     index.push(json!({"id": legacy_id, "name": "old.txt", "type": "text/plain", "size": 2, "createdAt": 1}));
     tokio::fs::write(directory.join("index.json"), serde_json::to_vec(&index).unwrap()).await.unwrap();
     let after_legacy = response_json(list_files(State(state.clone()), alice).await).await;
@@ -2427,16 +2735,19 @@ async fn files_are_private_to_the_uploader_unless_marked_public() {
 
     let (private_state, private_headers) = login_test_state(&root.join("private"), "private").await;
     let private_deployment = private_state.deployments.read().await.values().next().cloned().unwrap();
-    assert_eq!(list_files(State(private_state.clone()), private_headers.clone()).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        list_files(State(private_state.clone()), private_headers.clone()).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
     let (member, _) = signed_in(&private_state, &private_deployment.id, &private_headers, "member@example.test");
     assert_eq!(list_files(State(private_state), member).await.status(), StatusCode::OK);
-
 }
 
 fn query_definition(statement: &str) -> ActionDefinition {
     let program: ActionProgram = serde_json::from_value(json!({"version": 1, "actions": {
         "rows.read": {"kind": "query", "access": "anonymous", "statement": statement, "bindings": []}
-    }})).unwrap();
+    }}))
+    .unwrap();
     program.actions["rows.read"].clone()
 }
 
@@ -2464,9 +2775,10 @@ fn browse_refuses_an_oversized_row_before_converting_its_values() {
     let root = TempRoot::new("konae-browse-row-cap");
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("database.sqlite");
-    Connection::open(&path).unwrap().execute_batch(
-        "CREATE TABLE items(payload BLOB); INSERT INTO items VALUES (zeroblob(1100000));",
-    ).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE items(payload BLOB); INSERT INTO items VALUES (zeroblob(1100000));")
+        .unwrap();
     let (outcome, converted) = converted_after(|| browse_table(&path, &json!({"tableName": "items"})));
     assert_eq!(outcome.err().unwrap().to_string(), QUERY_RESULT_TOO_LARGE);
     assert_eq!(converted, 1, "the row id is accounted before the oversized payload is read");
@@ -2477,9 +2789,10 @@ fn browse_keeps_its_row_shape_for_ordinary_values() {
     let root = TempRoot::new("konae-browse-row");
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("database.sqlite");
-    Connection::open(&path).unwrap().execute_batch(
-        "CREATE TABLE items(name TEXT, done INTEGER); INSERT INTO items VALUES ('task', 1);",
-    ).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE items(name TEXT, done INTEGER); INSERT INTO items VALUES ('task', 1);")
+        .unwrap();
     let (outcome, _) = converted_after(|| browse_table(&path, &json!({"tableName": "items"})));
     let result = outcome.unwrap();
     assert_eq!(result["totalRows"], 1);
@@ -2493,7 +2806,9 @@ fn action_result_budget_counts_column_names_before_converting_values() {
     let path = root.join("database.sqlite");
     Connection::open(&path).unwrap();
     let alias = "a".repeat(16_000);
-    let statement = format!("WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM rows WHERE n < 140) SELECT NULL AS \"{alias}\" FROM rows");
+    let statement = format!(
+        "WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM rows WHERE n < 140) SELECT NULL AS \"{alias}\" FROM rows"
+    );
     let (outcome, converted) = converted_after(|| run_query(&path, &query_definition(&statement), Vec::new()));
     assert_eq!(outcome.err().unwrap().to_string(), QUERY_RESULT_TOO_LARGE);
     assert_eq!(converted, 130, "the oversized repeated column name is refused before value conversion");
@@ -2522,14 +2837,29 @@ fn notify_refuses_an_oversized_returning_row_and_rolls_back() {
         "statement": "INSERT INTO items(payload) VALUES (zeroblob(1100000))",
         "bindings": [],
         "notify": {"to": "owner", "changes": ["payload"], "subject": "Changed", "body": "{changes}"}
-    })).unwrap();
-    let (outcome, converted) = converted_after(|| run_mutation(&path, &definition, Vec::new(), Some(notify::MutationContext {
-        app: "test-app".into(), release: "release-1".into(), action: "items.insert".into(), input: json!({}),
-        account: None, actor_id: None, at: 1, documents_rule: None,
-    })));
+    }))
+    .unwrap();
+    let (outcome, converted) = converted_after(|| {
+        run_mutation(
+            &path,
+            &definition,
+            Vec::new(),
+            Some(notify::MutationContext {
+                app: "test-app".into(),
+                release: "release-1".into(),
+                action: "items.insert".into(),
+                input: json!({}),
+                account: None,
+                actor_id: None,
+                at: 1,
+                documents_rule: None,
+            }),
+        )
+    });
     assert_eq!(outcome.err().unwrap().to_string(), QUERY_RESULT_TOO_LARGE);
     assert_eq!(converted, 0, "the oversized returned payload is rejected before conversion");
-    let count: i64 = Connection::open(&path).unwrap().query_row("SELECT count(*) FROM items", [], |row| row.get(0)).unwrap();
+    let count: i64 =
+        Connection::open(&path).unwrap().query_row("SELECT count(*) FROM items", [], |row| row.get(0)).unwrap();
     assert_eq!(count, 0, "the mutation rolls back when its notice result exceeds the budget");
 }
 
@@ -2575,11 +2905,7 @@ async fn statement_cap_state(root: &Path) -> (AppState, HeaderMap, String) {
     (state, headers, id)
 }
 
-async fn hold_statements(
-    state: &AppState,
-    id: &str,
-    count: usize,
-) -> Vec<crate::limits::StatementPermit> {
+async fn hold_statements(state: &AppState, id: &str, count: usize) -> Vec<crate::limits::StatementPermit> {
     let mut held = Vec::new();
     for _ in 0..count {
         held.push(state.guards.statement_permit(id).await.unwrap());
@@ -2588,13 +2914,7 @@ async fn hold_statements(
 }
 
 async fn call_action(state: &AppState, headers: &HeaderMap, name: &str) -> Response {
-    invoke_action(
-        State(state.clone()),
-        AxumPath(name.into()),
-        headers.clone(),
-        Json(json!({})),
-    )
-    .await
+    invoke_action(State(state.clone()), AxumPath(name.into()), headers.clone(), Json(json!({}))).await
 }
 
 #[tokio::test]
@@ -2602,7 +2922,11 @@ async fn a_fifth_action_statement_on_one_deployment_is_refused_while_another_is_
     let root = TempRoot::new("konae-statement-cap");
     let (state, headers, id) = statement_cap_state(&root).await;
     let _elsewhere = hold_statements(&state, "another-deployment", 4).await;
-    assert_eq!(call_action(&state, &headers, "items.count").await.status(), StatusCode::OK, "another Deployment's slots do not count");
+    assert_eq!(
+        call_action(&state, &headers, "items.count").await.status(),
+        StatusCode::OK,
+        "another Deployment's slots do not count"
+    );
     let mut held = hold_statements(&state, &id, 4).await;
     let refused = call_action(&state, &headers, "items.count").await;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -2610,7 +2934,11 @@ async fn a_fifth_action_statement_on_one_deployment_is_refused_while_another_is_
     let body = axum::body::to_bytes(refused.into_body(), 4096).await.unwrap();
     assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["error"], "rate-limited");
     held.pop();
-    assert_eq!(call_action(&state, &headers, "items.count").await.status(), StatusCode::OK, "a freed slot lets the next call run");
+    assert_eq!(
+        call_action(&state, &headers, "items.count").await.status(),
+        StatusCode::OK,
+        "a freed slot lets the next call run"
+    );
 }
 
 #[tokio::test]
@@ -2638,7 +2966,8 @@ async fn the_runtime_endpoint_answers_a_refused_statement_with_the_rate_limited_
         .unwrap();
     let response = runtime::runtime(State(state.clone()), request).await;
     assert!(response.headers().contains_key(header::RETRY_AFTER));
-    let body: Value = serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 1 << 16).await.unwrap()).unwrap();
+    let body: Value =
+        serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 1 << 16).await.unwrap()).unwrap();
     assert_eq!(body["result"]["isError"], true);
     assert_eq!(body["result"]["content"][0]["text"], "rate-limited");
 }
@@ -2650,16 +2979,7 @@ async fn an_http_route_answers_a_refused_statement_with_the_rate_limited_respons
     let deployment = state.deployments.read().await.values().next().cloned().unwrap();
     let client: std::net::IpAddr = "192.0.2.1".parse().unwrap();
     let _held = hold_statements(&state, &id, 4).await;
-    let refused = http::call_route(
-        &state,
-        &deployment,
-        "GET",
-        "/api/count",
-        "",
-        b"",
-        &headers,
-        client,
-).await;
+    let refused = http::call_route(&state, &deployment, "GET", "/api/count", "", b"", &headers, client).await;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
     assert!(refused.headers().contains_key(header::RETRY_AFTER));
     let body = axum::body::to_bytes(refused.into_body(), 4096).await.unwrap();
@@ -2710,7 +3030,8 @@ async fn search_module_publishes_queries_and_rebuilds_exported_indexes() -> Resu
     let read = crate::action_shape::read(body["project"]["files"]["actions.json"].as_str().unwrap())?;
     let query = &read.actions["notes.find"];
     let find = |path: &Path, phrase: &str, actor: &str| {
-        actions::run_query(path, query, vec![SqlValue::Text(phrase.into()), SqlValue::Text(actor.into())]) };
+        actions::run_query(path, query, vec![SqlValue::Text(phrase.into()), SqlValue::Text(actor.into())])
+    };
     assert_eq!(find(&path, "cancion", "alice")?, vec![json!({"id":1})]);
     assert_eq!(find(&path, "cancion", "bob")?, vec![json!({"id":2})]);
     let denied = crate::modules::set_for_app(&state, id, "search", Some(false), None, None).await.unwrap_err();
@@ -2722,7 +3043,8 @@ async fn search_module_publishes_queries_and_rebuilds_exported_indexes() -> Resu
     let title_release = state.deployments.read().await.values().find(|app| app.id == id).unwrap().clone();
     let source_backup = {
         let locks = crate::import::ProjectImport::lock(&state, &title_release).await?;
-        crate::import::backup_sources(&locks).await? };
+        crate::import::backup_sources(&locks).await?
+    };
     let mut changed = indexes;
     changed["indexes"]["notes"]["columns"] = json!(["body"]);
     body["project"]["files"]["search.json"] = json!(changed.to_string());
@@ -2756,7 +3078,9 @@ async fn search_module_publishes_queries_and_rebuilds_exported_indexes() -> Resu
     let modules = deployment.modules;
     let copy_id = id.to_owned();
     crate::file_store::BlockingFiles::run(store, id, move |blobs| {
-        crate::package::snapshot(&from, &data, &blobs, &modules) }).await??;
+        crate::package::snapshot(&from, &data, &blobs, &modules)
+    })
+    .await??;
     let copied = layout::database(root, id);
     assert!(!app_data::search::has_indexes(&Connection::open(&copied)?)?);
     std::fs::copy(layout::settings(&source, id), layout::settings(root, id))?;

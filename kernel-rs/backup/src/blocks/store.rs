@@ -1,6 +1,7 @@
-use crate::TemporaryFile;
 use crate::Source;
-use anyhow::{ensure, Context, Result};
+use crate::TemporaryFile;
+use anyhow::{Context, Result, ensure};
+use futures_util::FutureExt;
 use std::{
     fs,
     io::{ErrorKind, Read, Write},
@@ -10,7 +11,7 @@ use std::{
 #[cfg(feature = "s3")]
 use {
     aws_sdk_s3::types::ChecksumMode,
-    base64::{engine::general_purpose::STANDARD, Engine},
+    base64::{Engine, engine::general_purpose::STANDARD},
     sha2::{Digest, Sha256},
 };
 
@@ -24,15 +25,12 @@ pub(super) async fn read(source: &Source, group: &str, id: &str, limit: usize) -
             Ok(bytes)
         }
         #[cfg(feature = "s3")]
-        Source::S3 {
-            client,
-            bucket,
-            prefix,
-        } => {
-            let object = client.get_object().bucket(bucket).key(format!("{prefix}{group}/{id}")).send().await?;
+        Source::S3 { client, bucket, prefix } => {
+            let object = client.get_object().bucket(bucket).key(format!("{prefix}{group}/{id}")).send().boxed().await?;
             crate::s3::read_bounded_s3_body(object.body, limit, || {
                 anyhow::anyhow!("Backup object exceeds {limit} bytes.")
-            }).await
+            })
+            .await
         }
     }
 }
@@ -71,17 +69,17 @@ pub(super) async fn put(source: &Source, group: &str, id: &str, bytes: &[u8]) ->
     match source {
         Source::Directory(root) => directory_put(root, group, id, bytes),
         #[cfg(feature = "s3")]
-        Source::S3 {
-            client,
-            bucket,
-            prefix,
-        } => {
+        Source::S3 { client, bucket, prefix } => {
             let result = client
                 .put_object()
                 .bucket(bucket)
                 .key(format!("{prefix}{group}/{id}"))
                 .if_none_match("*")
-.checksum_sha256(STANDARD.encode(Sha256::digest(bytes))).body(bytes.to_vec().into()).send().await;
+                .checksum_sha256(STANDARD.encode(Sha256::digest(bytes)))
+                .body(bytes.to_vec().into())
+                .send()
+                .boxed()
+                .await;
             match result {
                 Ok(_) => Ok(true),
                 Err(e) if crate::s3_status(&e) == Some(412) => Ok(false),
@@ -99,27 +97,24 @@ pub(super) async fn matches(source: &Source, id: &str, bytes: &[u8]) -> Result<b
             }
         }
         #[cfg(feature = "s3")]
-        Source::S3 {
-            client,
-            bucket,
-            prefix,
-        } => {
+        Source::S3 { client, bucket, prefix } => {
             let response = client
                 .head_object()
-.bucket(bucket).key(format!("{prefix}objects/{id}")).checksum_mode(ChecksumMode::Enabled).send().await;
+                .bucket(bucket)
+                .key(format!("{prefix}objects/{id}"))
+                .checksum_mode(ChecksumMode::Enabled)
+                .send()
+                .boxed()
+                .await;
             match response {
                 Ok(head) => {
                     ensure!(head.content_length() == Some(bytes.len() as i64), "Stored block length differs.");
                     if let Some(checksum) = head.checksum_sha256() {
-                        ensure!(
-                            checksum == STANDARD.encode(Sha256::digest(bytes)),
-                            "Stored block checksum differs.");
+                        ensure!(checksum == STANDARD.encode(Sha256::digest(bytes)), "Stored block checksum differs.");
                         return Ok(true);
                     }
                 }
-                Err(e) if crate::s3_status(&e) == Some(404) => {
-                    return Ok(false)
-                }
+                Err(e) if crate::s3_status(&e) == Some(404) => return Ok(false),
                 Err(e) => return Err(e.into()),
             }
         }
@@ -149,33 +144,30 @@ pub(super) async fn list(source: &Source, group: &str) -> Result<Vec<Stored>> {
                 let name = entry.file_name().into_string().ok().context("Invalid repository filename.")?;
                 let meta = match entry.path().symlink_metadata() {
                     Ok(meta) => meta,
-                    Err(e) if e.kind() == ErrorKind::NotFound && temporary(source, &name) => {
-                        continue } Err(e) => return Err(e.into()), };
+                    Err(e) if e.kind() == ErrorKind::NotFound && temporary(source, &name) => continue,
+                    Err(e) => return Err(e.into()),
+                };
                 ensure!(meta.is_file(), "Expected a regular file in {group}.");
                 stored.push(Stored {
                     name,
                     size: meta.len(),
-                    modified_ms: meta
-.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_millis().try_into()?, });
+                    modified_ms: meta.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_millis().try_into()?,
+                });
             }
         }
         #[cfg(feature = "s3")]
-        Source::S3 {
-            client,
-            bucket,
-            prefix,
-        } => {
+        Source::S3 { client, bucket, prefix } => {
             let base = format!("{prefix}{group}/");
             for object in crate::s3::list_s3_objects(client, bucket, &base).await? {
                 stored.push(Stored {
-                    name: object.key().context("Missing listed object key.")?[base.len()..]
-                        .to_owned(),
-                    size: object
-                        .size()
-                        .context("Missing listed object size.")?
-                        .try_into()?,
+                    name: object.key().context("Missing listed object key.")?[base.len()..].to_owned(),
+                    size: object.size().context("Missing listed object size.")?.try_into()?,
                     modified_ms: object
-.last_modified().context("Missing listed object timestamp.")?.to_millis()?.try_into()?, });
+                        .last_modified()
+                        .context("Missing listed object timestamp.")?
+                        .to_millis()?
+                        .try_into()?,
+                });
             }
         }
     }
@@ -184,9 +176,7 @@ pub(super) async fn list(source: &Source, group: &str) -> Result<Vec<Stored>> {
 
 pub(super) fn temporary(source: &Source, name: &str) -> bool {
     matches!(source, Source::Directory(_))
-        && name
-            .strip_prefix(".write-")
-            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+        && name.strip_prefix(".write-").is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
 }
 
 pub(super) struct Roots {
@@ -215,12 +205,8 @@ pub(super) async fn remove(source: &Source, group: &str, name: &str) -> Result<(
             fs::remove_file(crate::reader::directory_file(root, group, name)?)?;
         }
         #[cfg(feature = "s3")]
-        Source::S3 {
-            client,
-            bucket,
-            prefix,
-        } => {
-            client.delete_object().bucket(bucket).key(format!("{prefix}{group}/{name}")).send().await?;
+        Source::S3 { client, bucket, prefix } => {
+            client.delete_object().bucket(bucket).key(format!("{prefix}{group}/{name}")).send().boxed().await?;
         }
     }
     Ok(())

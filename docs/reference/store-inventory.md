@@ -176,7 +176,7 @@ python3 ops/tests/inventory-mail-key.py
 A separate trial on native MinIO on loopback recovered an S3-backed attachment from a directory copy onto an empty volume. The local file contained the original bytes. The smoke wrapper creates an empty bucket and supplies its endpoint and credentials to the file-byte test. The test only needs access to that bucket.
 
 ```sh
-python3 tests/smoke/with-minio.py \
+python3 tests/smoke/with-rustfs.py \
   cargo test --locked --offline --manifest-path kernel-rs/Cargo.toml -p kernel --lib a_copy_of_an_s3_installation_carries_the_file_bytes
 ```
 

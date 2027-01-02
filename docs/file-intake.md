@@ -2,9 +2,9 @@
 
 File intake stores each new version of a file that arrives from a declared source. A consumer can record the version with a mutation or process it with a TypeScript Function.
 
-Pick File intake when a source sends new versions of a path. Choose a direct Action for a SQL mutation that must commit exactly once per version and consumer. A Function gets one automatic attempt. If that attempt is interrupted after it starts, inspect its outcome before reprocessing. Retrying the same delivery recovers the version without enqueuing a second attempt. A person on the app's page uses Files, and a device that only speaks FTP uses an [FTP destination that allows unencrypted transfers](./ftps.md#declare-destinations). [What Konae offers](./what-konae-offers.md#get-files-into-the-app) compares the three.
+Pick File intake when a source sends new versions of a path. Choose a direct Action for a SQL mutation that must commit exactly once per version and consumer. A Function that can call Actions gets one automatic run. Inspect an interrupted run before reprocessing. A [retained Files computation](#publish-markdown-without-a-session) can retry because the Kernel controls publication. Retrying the same delivery recovers the version without enqueuing a second attempt. A person on the app's page uses Files, and a device that only speaks FTP uses an [FTP destination that allows unencrypted transfers](./ftps.md#declare-destinations). [What Konae offers](./what-konae-offers.md#get-files-into-the-app) compares the three.
 
-The Kernel stores each accepted version in the app's shared blob store. File intake works with the Files, Functions and Calls modules turned off. It adds no `miniapp.files` SDK method, and it defines no transport or network listener. This page describes version 1 of the declaration.
+The Kernel stores each accepted version in the app's shared blob store. A direct Action on a declared source works with Files, Functions and Calls turned off. [Retained destinations](#record-a-file-saved-by-a-signed-in-function) also require Files, Auth and Functions. It adds no `miniapp.files` SDK method, and it defines no transport or network listener. This page describes version 1 of the declaration.
 
 ## Declare a source and consumer
 
@@ -42,6 +42,61 @@ The Kernel stores each accepted version in the app's shared blob store. File int
 - The action cannot read the blob or the host filesystem. It can update app rows through its declared SQL statement.
 - Source and consumer IDs use ASCII letters, digits, `_` and `-`.
 - Source version 1 is the only supported declaration version. Each source supports the `delivery-key-or-current-path-sha256` replay rule.
+
+## Record a file saved by a signed-in Function
+
+A consumer can subscribe to a destination in `files.json` that sets `retain` to true. Enable Files, Auth, Actions, Functions and File intake. Use a scheduled SQL mutation for the consumer.
+
+```json
+{
+  "version": 1,
+  "sources": [],
+  "consumers": [
+    { "id": "inbox", "source": "files:nas", "action": "nas.record" }
+  ]
+}
+```
+
+The signed-in Function calls `ctx.files.save` with `to: "nas"`, the destination inputs and a stable save key. The upload query decides the folder. The action receives the Files ID as `versionId`, the logical folder and name as `path`, and the usual `sourceId`, `sha256` and `size` fields. Files and Intake reference the same object. The inventory counts its bytes once. Downloads still use the destination read query. A direct upload, a previous file or a change to the declaration alone creates no event.
+
+The index records a digest of the consumers and their SQL definitions. After publication the dispatcher checks for unregistered files and inserts versions and jobs together. Recovery uses the same ID after a restart. The digest travels with the app folder. Drain deliveries before changing consumers. If a digest differs before registration, republish the definitions that match every unregistered file. The Kernel checks each digest against the proposed release before allowing this recovery. Consumers already in SQLite keep their saved action definitions.
+
+This path records metadata. The scheduled action cannot download files or create derivatives. A client can finish the work through a signed-in Function after the action records the delivery.
+
+## Publish Markdown without a session
+
+A retained Files consumer can ask a scheduled Function to compute a Markdown file. The Kernel saves the result and runs the listed mutations. For example, an inbox can create a document, add a revision and close the pending entry.
+
+```json
+{
+  "version": 1,
+  "sources": [],
+  "consumers": [
+    {
+      "id": "transcribe",
+      "source": "files:nas",
+      "function": "extract",
+      "publish": ["nas.add", "nas.revision", "nas.finish"]
+    }
+  ]
+}
+```
+
+Declare the Function with scheduled access, an empty `actions` list and at most the `ocr.scan` operation. The request supplies the accepted bytes and version parameters. The actor has no user ID. OCR can read only this version. Return a successful JSON response with a nonempty `markdown` string of up to 200,000 UTF-8 bytes and a `fields` object. The whole response must fit in 512 KiB.
+
+```ts
+export async function handle(request, ctx) {
+  const id = new URL(request.url).searchParams.get("versionId");
+  const text = await ctx.ocr.scan(id, { language: "spa+eng" });
+  return Response.json({ markdown: "# Scan\n\n" + (text || ""), fields: { transcript: text || null } });
+}
+```
+
+List one to four distinct scheduled SQL mutations. Each receives only the fields it declares. The Kernel supplies `versionId`, `derivedId`, `ownerId`, `filename`, `sourceId`, `path`, `sha256` and `size`, overriding any matching response fields. The first statement must change exactly one row. Use a unique original ID or a conditional update to reject stale results. A failed statement rolls back every mutation, the effect record and the completion flag together.
+
+The Kernel checks the release, active account, source digest, read rule and upload folder before processing and again before confirmation. It saves `<versionId>.md` with the original destination inputs and owner. This write bypasses event creation. A job-specific save key reuses the same bytes across retries and rejects a different result. A file can exist before SQL commits. Make the read rule require a committed revision for other readers.
+
+A Files computation gets up to three attempts. Temporary failures such as HTTP 429 or 5xx schedule retries after 1.5 and 5 seconds. After a restart a leased computation with attempts left can run again. A release or access change blocks confirmation. For the uploader, `miniapp.files.list` includes `intakeStatus` on originals with Function jobs. It reports `processing`, `done`, `failed` or `blocked` and the highest attempt count. An exported package pauses unfinished Functions. Drain the queue before changing releases or moving a live installation.
 
 ## Process a version with a Function
 
@@ -113,11 +168,17 @@ Each version is a durable intake event. For a direct Action consumer, the dispat
 
 For a Function consumer, the Kernel saves the accepted release ID with the job. The dispatcher records the start, releases the app database lock and invokes the Function. The Kernel blocks the job if it cannot load that release as the active Deployment. The dispatcher records the outcome and HTTP status when it receives them.
 
-The dispatcher starts pending jobs after a restart. Each Function job gets one automatic attempt. If the Kernel stops after the start has been recorded, it records the outcome as uncertain on recovery. A timeout can also leave an uncertain outcome. Check the app rows and any external effects before sending another delivery. Reusing the same delivery key returns the original version and job.
+The dispatcher retries a failed Action job after 5 seconds and doubles the wait each time, up to one hour. Other jobs of the app run in the meantime.
+
+The dispatcher starts pending jobs after a restart. A [retained Files computation](#publish-markdown-without-a-session) can retry a temporary failure or an interrupted run for up to three attempts.
+
+For other Function jobs, the dispatcher runs the handler once automatically. If the Function could not start because its queue was full or the accepted file could not be opened, the job waits and tries again, up to 20 times. If the Kernel stops after the start has been recorded, it records the outcome as uncertain on recovery. A timeout can also leave an uncertain outcome. Check the app rows and any external effects before sending another delivery. Reusing the same delivery key returns the original version and job.
 
 ## Move and recover
 
-Package export includes Intake versions, private blobs, jobs and their recorded outcomes. If a consumer has an active lease, retry the export after the attempt finishes. The exported database pauses pending Function jobs because the destination may lack the accepted release ID. Completed jobs keep their results. Import restores the blob references and wakes pending direct Action jobs.
+Package export includes Intake versions, private blobs, jobs and their recorded outcomes. Export and import reject retained Files deliveries that lack a matching Intake version. Wait for registration on the source and retry the export. If a consumer has an active lease, retry the export after the attempt finishes. The exported database pauses pending Function jobs because the destination may lack the accepted release ID. Completed jobs keep their results. Import restores the blob references and wakes pending direct Action jobs.
+
+When you import a database without Files or restore a SQLite backup, Konae keeps the current Files index. The database must contain the Intake version for each retained delivery in that index. Otherwise, the dispatcher could run a completed Function again. Restore a package with the matching database and Files index together. If a delivery still awaits registration, Konae stops before creating the local backup for an import. Wait for registration and retry.
 
 ## FTPS and File intake
 
@@ -152,7 +213,7 @@ The receiver opens the folder read-only and fetches messages without changing fl
 
 The receiver downloads up to `maxMessageBytes` plus one byte per message to detect oversize messages. The limit defaults to 16 MiB and accepts values up to 64 MiB. A message may carry up to 64 attachments. Each attachment must fit the Kernel file-size limit, and the decoded attachments together must fit `maxMessageBytes`. File intake also applies the app quota. The Kernel logs the UID when it encounters a message or attachment it cannot accept and stops at that UID for the pass. Check that message and resolve the error before later messages can proceed.
 
-The Kernel saves the cursor in the app database after File intake confirms every attachment in the message. A message without attachments advances the cursor without creating a version. Keep messages in the mailbox until the app confirms receipt. If the Kernel stops halfway through a message, the next pass fetches that UID again. File intake returns the same version IDs for attachments it already accepted and queues consumers only for new versions. If the server changes UIDVALIDITY, the Kernel starts at the lowest UID in the new generation. Mail retained across a generation change may arrive as new versions. The app folder carries the cursor and deliveries. Set up the private mailbox binding separately on the destination installation.
+The Kernel saves the cursor in the app database after File intake confirms every attachment in the message. A message without attachments advances the cursor without creating a version. Keep messages in the mailbox until the app confirms receipt. If the Kernel stops halfway through a message, the next pass fetches that UID again. File intake returns the same version IDs for attachments it already accepted and queues consumers only for new versions. If the server changes UIDVALIDITY, the Kernel starts at the lowest UID in the new generation. Mail retained across a generation change may arrive as new versions. A message that exceeds a limit or has invalid MIME is refused. The Kernel logs the reason and advances the cursor, so the message is not fetched again. The app folder carries the cursor and deliveries. Set up the private mailbox binding separately on the destination installation.
 
 The loopback tests use a temporary TLS certificate and a MIME fixture. The Kernel test uses the same fixture and interrupts acceptance before all attachments and before the cursor commit.
 

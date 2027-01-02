@@ -27,22 +27,14 @@ fn main() -> Result<()> {
     let os = env::var("CARGO_CFG_TARGET_OS")?;
     let arch = env::var("CARGO_CFG_TARGET_ARCH")?;
     let (wizer_package, wizer_sha256) = match (os.as_str(), arch.as_str()) {
-        ("macos", "aarch64") => (
-            "wizer-darwin-arm64",
-            "22e35af0887a351ef8a702fd10630abf056ce8387d9580461ea30d72adf50ee7",
-        ),
-        ("macos", "x86_64") => (
-            "wizer-darwin-x64",
-            "d7c6868e7318df271cc53fe0fde5706b7e346b346be10be6e453d5890e941dab",
-        ),
-        ("linux", "aarch64") => (
-            "wizer-linux-arm64",
-            "c0b1f9acc56d8536259cfc5398416c3947ddb572b3535e3dcc8ccd6703694d18",
-        ),
-        ("linux", "x86_64") => (
-            "wizer-linux-x64",
-            "bd74fcd8677c5c511f8a7b053965d774bf0534109638a8e1b015d6190d26cb6e",
-        ),
+        ("macos", "aarch64") => {
+            ("wizer-darwin-arm64", "22e35af0887a351ef8a702fd10630abf056ce8387d9580461ea30d72adf50ee7")
+        }
+        ("macos", "x86_64") => ("wizer-darwin-x64", "d7c6868e7318df271cc53fe0fde5706b7e346b346be10be6e453d5890e941dab"),
+        ("linux", "aarch64") => {
+            ("wizer-linux-arm64", "c0b1f9acc56d8536259cfc5398416c3947ddb572b3535e3dcc8ccd6703694d18")
+        }
+        ("linux", "x86_64") => ("wizer-linux-x64", "bd74fcd8677c5c511f8a7b053965d774bf0534109638a8e1b015d6190d26cb6e"),
         _ => bail!("Unsupported Wizer target {target}"),
     };
     let wizer = tools.join(format!("node_modules/@bytecodealliance/{wizer_package}/wizer"));
@@ -61,7 +53,8 @@ fn main() -> Result<()> {
             "--external:konae:worker/host",
             "--external:konae:worker/crypto",
             &outfile,
-        ]).status()?;
+        ])
+        .status()?;
     if !status.success() {
         bail!("Could not bundle the pinned StarlingMonkey adapter");
     }
@@ -69,7 +62,8 @@ fn main() -> Result<()> {
     let mut adapter_js = fs::read_to_string(&adapter_bundle)?;
     anyhow::ensure!(
         adapter_js.contains("__KONAE_BUILD_TIMESTAMP__"),
-        "StarlingMonkey runtime adapter has no build clock");
+        "StarlingMonkey runtime adapter has no build clock"
+    );
     adapter_js = adapter_js.replace("__KONAE_BUILD_TIMESTAMP__", "0");
     let web_bundle = out.join("web.mjs");
     let web_outfile = format!("--outfile={}", web_bundle.display());
@@ -82,7 +76,8 @@ fn main() -> Result<()> {
             "--platform=neutral",
             "--main-fields=module,main",
             &web_outfile,
-        ]).status()?;
+        ])
+        .status()?;
     if !web_status.success() {
         bail!("Could not bundle the pinned Web API adapter");
     }
@@ -106,8 +101,10 @@ fn main() -> Result<()> {
     println!("cargo:rustc-env=KONAE_ENGINE_SHA256={}", digest(&engine)?);
     println!(
         "cargo:rustc-env=KONAE_BUILDER_FINGERPRINT={}",
-        fingerprint(&root, &guest, [&engine, &adapter_bundle, &web_bundle, &wizer, &adapter])?);
+        fingerprint(&root, &guest, [&engine, &adapter_bundle, &web_bundle, &wizer, &adapter])?
+    );
     println!("cargo:rerun-if-changed=src/main.rs");
+    println!("cargo:rerun-if-changed=src/exports.js");
     println!("cargo:rerun-if-changed=src/streaming.rs");
     println!("cargo:rerun-if-changed=src/snapshot.rs");
     println!("cargo:rerun-if-changed=vendor/spidermonkey-embedding-splicer/src");
@@ -141,11 +138,7 @@ fn check_package(path: &std::path::Path, version: &str) -> Result<()> {
     Ok(())
 }
 
-fn fingerprint(
-    root: &std::path::Path,
-    guest: &std::path::Path,
-    assets: [&std::path::Path; 5],
-) -> Result<String> {
+fn fingerprint(root: &std::path::Path, guest: &std::path::Path, assets: [&std::path::Path; 5]) -> Result<String> {
     let mut hash = Sha256::new();
     let sources = [
         guest.join("starling.wit"),
@@ -158,6 +151,7 @@ fn fingerprint(
         guest.join("text.js"),
         guest.join("abort.js"),
         root.join("src/main.rs"),
+        root.join("src/exports.js"),
         root.join("src/streaming.rs"),
         root.join("src/snapshot.rs"),
         root.join("build.rs"),
@@ -170,20 +164,11 @@ fn fingerprint(
         root.join("vendor/spidermonkey-embedding-splicer/src/wit.rs"),
         root.join("vendor/spidermonkey-embedding-splicer/src/lib.rs"),
     ];
-    for path in assets
-        .into_iter()
-        .chain(sources.iter().map(|path| path.as_path()))
-    {
+    for path in assets.into_iter().chain(sources.iter().map(|path| path.as_path())) {
         hash.update(path.file_name().unwrap().to_string_lossy().as_bytes());
         hash.update(fs::metadata(path)?.len().to_le_bytes());
         hash.update(fs::read(path)?);
     }
-    hash.update(
-        b"ComponentizeJS/0.21.0;Wizer/10.0.0;Wasmtime/38.0.4;init-clock/0;semver-merge/off",
-    );
-    Ok(hash
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    hash.update(b"ComponentizeJS/0.21.0;Wizer/10.0.0;Wasmtime/38.0.4;init-clock/0;semver-merge/off");
+    Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
 }

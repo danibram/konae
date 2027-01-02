@@ -1,5 +1,4 @@
-
-use crate::refusal::{refuse, Refusal};
+use crate::refusal::{Refusal, refuse};
 use crate::*;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 #[cfg(any(test, feature = "testing"))]
@@ -11,13 +10,11 @@ mod outbox;
 #[cfg(test)]
 pub(crate) use outbox::install_outbox;
 
-pub(crate) use outbox::{prepare_transfer, resume_import, retire_recovered_outcomes};
-use outbox::{
-    app_connection, claim_live_work, claim_recovery, finish, read_outbox, release, store_response,
-};
 use crate::execution::ExecutionMode;
 #[cfg(test)]
 use outbox::claim;
+use outbox::{app_connection, claim_live_work, claim_recovery, finish, read_outbox, release, store_response};
+pub(crate) use outbox::{prepare_transfer, resume_import, retire_recovered_outcomes};
 
 pub const CALLS_DATABASE: &str = "calls.sqlite";
 const MAX_URL_CHARS: usize = 2048;
@@ -65,19 +62,23 @@ impl ThenOutcome {
 }
 
 impl ThenAttempt<'_> {
-    fn complete(
-        self,
-        connection: &rusqlite::Connection,
-        app: &str,
-        action: &str,
-        outcome: &ThenOutcome,
-    ) -> Result<()> {
+    fn complete(self, connection: &rusqlite::Connection, app: &str, action: &str, outcome: &ThenOutcome) -> Result<()> {
         let (state, message) = outcome.record();
         let changed = connection.execute(
             "UPDATE __konae_calls SET then_action=?1, then_state=?2, then_message=?3, leased_until=NULL, updated_at=?4
              WHERE id=?5 AND deployment=?6 AND release=?7 AND attempts=?8 AND then_state='processing'
                AND leased_until=?9 AND leased_until>=?4",
-            rusqlite::params![action, state, message, now(), self.call_id, app, self.release, self.number, self.leased_until],
+            rusqlite::params![
+                action,
+                state,
+                message,
+                now(),
+                self.call_id,
+                app,
+                self.release,
+                self.number,
+                self.leased_until
+            ],
         )?;
         anyhow::ensure!(changed == 1, "The call attempt no longer owns its continuation.");
         Ok(())
@@ -111,7 +112,9 @@ fn check_pending_continuations(database: &std::path::Path) -> Result<()> {
 
 pub(crate) fn check_pending_continuations_on_connection(connection: &rusqlite::Connection) -> Result<()> {
     let exists: bool = crate::exact_table_exists(connection, "__konae_calls")?;
-    if !exists { return Ok(()); }
+    if !exists {
+        return Ok(());
+    }
     let mut query = connection.prepare(
         "SELECT id, continuation FROM __konae_calls WHERE continuation IS NOT NULL AND (state='pending' OR then_state IN ('pending','processing')) ORDER BY created_at, id",
     )?;
@@ -120,8 +123,11 @@ pub(crate) fn check_pending_continuations_on_connection(connection: &rusqlite::C
         let (id, raw) = row?;
         let continuation: Value = serde_json::from_str(&raw)?;
         let definition: ActionDefinition = serde_json::from_value(continuation["definition"].clone())?;
-        let compatible = connection.prepare(&definition.statement).map(|_| ()).map_err(anyhow::Error::from)
-            .and_then(|()| crate::notify::check_columns(connection, continuation["action"].as_str().unwrap_or(""), &definition).map_err(anyhow::Error::from));
+        let compatible =
+            connection.prepare(&definition.statement).map(|_| ()).map_err(anyhow::Error::from).and_then(|()| {
+                crate::notify::check_columns(connection, continuation["action"].as_str().unwrap_or(""), &definition)
+                    .map_err(anyhow::Error::from)
+            });
         if let Err(error) = compatible {
             return Err(anyhow::Error::new(refuse(
                 "schema.pending-work",
@@ -211,7 +217,6 @@ pub struct Then {
     pub inputs: Vec<(String, String)>,
 }
 
-
 pub fn check_kind(name: &str, action: &ActionDefinition) -> Result<Option<Call>, Refusal> {
     if action.kind != "call" {
         if action.call.any() {
@@ -220,9 +225,12 @@ pub fn check_kind(name: &str, action: &ActionDefinition) -> Result<Option<Call>,
                 "mutation" => "mutation",
                 _ => "signal action",
             };
-            return Err(refuse("call.keys-on-other-kind", format!(
-                r#"Action {name} is a {kind}, so it cannot declare url, method, body, headers, auth or then. Those keys belong to an action of "kind": "call"."#
-            )));
+            return Err(refuse(
+                "call.keys-on-other-kind",
+                format!(
+                    r#"Action {name} is a {kind}, so it cannot declare url, method, body, headers, auth or then. Those keys belong to an action of "kind": "call"."#
+                ),
+            ));
         }
         return Ok(None);
     }
@@ -230,18 +238,30 @@ pub fn check_kind(name: &str, action: &ActionDefinition) -> Result<Option<Call>,
 }
 
 pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Call, Refusal> {
-    if !action.statement.trim().is_empty() || action.signal.is_some() || action.guard.is_some() || action.http.is_some() {
-        return Err(refuse("call.keys-refused", format!(
-            "Action {name} is a call, so it runs no SQL and cannot declare a statement, a signal, a guard or an http route."
-        )));
+    if !action.statement.trim().is_empty() || action.signal.is_some() || action.guard.is_some() || action.http.is_some()
+    {
+        return Err(refuse(
+            "call.keys-refused",
+            format!(
+                "Action {name} is a call, so it runs no SQL and cannot declare a statement, a signal, a guard or an http route."
+            ),
+        ));
     }
     if action.bindings.iter().any(|binding| binding.source != "input") {
-        return Err(refuse("call.bindings-input-only", format!("Action {name} is a call, so its bindings may only be inputs.")));
+        return Err(refuse(
+            "call.bindings-input-only",
+            format!("Action {name} is a call, so its bindings may only be inputs."),
+        ));
     }
     let method = match action.call.method.as_ref().and_then(Value::as_str) {
         Some("GET") => "GET",
         Some("POST") => "POST",
-        _ => return Err(refuse("call.method-invalid", format!(r#"Action {name} must call with "method": "GET" or "POST"."#))),
+        _ => {
+            return Err(refuse(
+                "call.method-invalid",
+                format!(r#"Action {name} must call with "method": "GET" or "POST"."#),
+            ));
+        }
     };
     let url = static_url(name, action.call.url.as_ref())?;
     let inputs: Vec<&str> = action.bindings.iter().filter_map(|binding| binding.key.as_deref()).collect();
@@ -254,10 +274,18 @@ pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Call, Refusa
 
 fn static_url(name: &str, value: Option<&Value>) -> Result<url::Url, Refusal> {
     let invalid = || {
-        refuse("call.url-invalid", format!("Action {name} has an invalid url. Use an absolute https:// URL without credentials or a fragment, up to 2048 characters."))
+        refuse(
+            "call.url-invalid",
+            format!(
+                "Action {name} has an invalid url. Use an absolute https:// URL without credentials or a fragment, up to 2048 characters."
+            ),
+        )
     };
     let text = value.and_then(Value::as_str).ok_or_else(invalid)?;
-    if text.chars().count() > MAX_URL_CHARS || text.contains('#') || text.chars().any(|c| (c as u32) <= 0x20 || c as u32 == 0x7f) {
+    if text.chars().count() > MAX_URL_CHARS
+        || text.contains('#')
+        || text.chars().any(|c| (c as u32) <= 0x20 || c as u32 == 0x7f)
+    {
         return Err(invalid());
     }
     let url = url::Url::parse(text).map_err(|_| invalid())?;
@@ -270,13 +298,19 @@ fn static_url(name: &str, value: Option<&Value>) -> Result<url::Url, Refusal> {
     }
     let bare = host.trim_end_matches('.');
     if matches!(bare, "localhost" | "metadata" | "instance-data") || bare.ends_with(".internal") {
-        return Err(refuse("call.host-local", format!("Action {name} calls {host}, which names this machine or a cloud metadata service.")));
+        return Err(refuse(
+            "call.host-local",
+            format!("Action {name} calls {host}, which names this machine or a cloud metadata service."),
+        ));
     }
     let first = url.path().split('/').nth(1).unwrap_or("");
     if crate::routing::is_reserved_action_segment(first) {
-        return Err(refuse("call.path-reserved", format!(
-            "Action {name} calls a path under /_konae, /oauth, /.well-known or /mcp, which belong to the Kernel."
-        )));
+        return Err(refuse(
+            "call.path-reserved",
+            format!(
+                "Action {name} calls a path under /_konae, /oauth, /.well-known or /mcp, which belong to the Kernel."
+            ),
+        ));
     }
     Ok(url)
 }
@@ -292,7 +326,7 @@ fn valid_body_segment(segment: &str) -> bool {
         return false;
     }
     if segment.bytes().all(|byte| byte.is_ascii_digit()) {
-        if !(segment == "0" || !segment.starts_with('0')) {
+        if segment != "0" && segment.starts_with('0') {
             return false;
         }
         return segment.parse::<usize>().ok().is_some_and(|index| index <= MAX_BODY_INDEX);
@@ -303,7 +337,9 @@ fn valid_body_segment(segment: &str) -> bool {
 }
 
 fn mapped_value(value: &Value, allow_null: bool) -> Option<BodyValue> {
-    if let Some(input) = value.as_str() { return Some(BodyValue::Input(input.to_owned())); }
+    if let Some(input) = value.as_str() {
+        return Some(BodyValue::Input(input.to_owned()));
+    }
     let record = value.as_object().filter(|record| record.len() == 1)?;
     let constant = record.get("value")?;
     let valid = match constant {
@@ -322,34 +358,55 @@ fn unbound_input<'a>(sent: &'a BodyValue, inputs: &[&str]) -> Option<&'a str> {
     }
 }
 
-fn body_map(name: &str, method: &str, value: Option<&Value>, inputs: &[&str]) -> Result<Vec<(String, BodyValue)>, Refusal> {
+fn body_map(
+    name: &str,
+    method: &str,
+    value: Option<&Value>,
+    inputs: &[&str],
+) -> Result<Vec<(String, BodyValue)>, Refusal> {
     let Some(value) = value else { return Ok(Vec::new()) };
     let invalid = || {
-        refuse("call.body-invalid", format!(r#"Action {name} has an invalid body. Map each body key to one of the call's input keys or to a constant written as an object with "value", at most 32."#))
+        refuse(
+            "call.body-invalid",
+            format!(
+                r#"Action {name} has an invalid body. Map each body key to one of the call's input keys or to a constant written as an object with "value", at most 32."#
+            ),
+        )
     };
     let record = value.as_object().ok_or_else(invalid)?;
     if record.len() > MAX_BODY_KEYS {
         return Err(invalid());
     }
-    let mut body: Vec<_> = record.iter().map(|(key, value)| {
-        let sent = mapped_value(value, true).filter(|_| valid_body_key(key)).ok_or_else(invalid)?;
-        Ok((key.to_owned(), sent)) }).collect::<Result<_, Refusal>>()?;
+    let mut body: Vec<_> = record
+        .iter()
+        .map(|(key, value)| {
+            let sent = mapped_value(value, true).filter(|_| valid_body_key(key)).ok_or_else(invalid)?;
+            Ok((key.to_owned(), sent))
+        })
+        .collect::<Result<_, Refusal>>()?;
     body.sort_by(|(left, _), (right, _)| left.cmp(right));
     for (index, (key, _)) in body.iter().enumerate() {
         if method == "GET" && key.contains('.') {
-            return Err(refuse("call.body-path-on-get", format!(
-                "Action {name} sends body key {key} with a path. Nested body keys belong on POST.")));
+            return Err(refuse(
+                "call.body-path-on-get",
+                format!("Action {name} sends body key {key} with a path. Nested body keys belong on POST."),
+            ));
         }
         for (other, _) in &body[index + 1..] {
             if other.starts_with(&format!("{key}.")) {
-                return Err(refuse("call.body-overlap", format!(
-                    "Action {name} has body keys {key} and {other}, which overlap. Use one path or the other.")));
+                return Err(refuse(
+                    "call.body-overlap",
+                    format!("Action {name} has body keys {key} and {other}, which overlap. Use one path or the other."),
+                ));
             }
         }
     }
     for (key, sent) in &body {
         if let Some(input) = unbound_input(sent, inputs) {
-            return Err(refuse("call.body-unbound", format!("Action {name} sends body key {key} from {input}, which is not one of its input bindings.")));
+            return Err(refuse(
+                "call.body-unbound",
+                format!("Action {name} sends body key {key} from {input}, which is not one of its input bindings."),
+            ));
         }
     }
     Ok(body)
@@ -361,7 +418,12 @@ const MAX_HEADERS: usize = 8;
 fn headers_map(name: &str, value: Option<&Value>, inputs: &[&str]) -> Result<Vec<(String, BodyValue)>, Refusal> {
     let Some(value) = value else { return Ok(Vec::new()) };
     let invalid = || {
-        refuse("call.headers-invalid", format!(r#"Action {name} has an invalid headers. Map Idempotency-Key to an input or a constant, at most 8."#))
+        refuse(
+            "call.headers-invalid",
+            format!(
+                r#"Action {name} has an invalid headers. Map Idempotency-Key to an input or a constant, at most 8."#
+            ),
+        )
     };
     let record = value.as_object().ok_or_else(invalid)?;
     if record.is_empty() || record.len() > MAX_HEADERS {
@@ -372,12 +434,17 @@ fn headers_map(name: &str, value: Option<&Value>, inputs: &[&str]) -> Result<Vec
     let mut headers = Vec::new();
     for key in keys {
         if key.as_str() != ALLOWED_CALL_HEADER {
-            return Err(refuse("call.header-refused", format!(
-                "Action {name} sets header {key}, which is not allowed. Only Idempotency-Key is allowed.")));
+            return Err(refuse(
+                "call.header-refused",
+                format!("Action {name} sets header {key}, which is not allowed. Only Idempotency-Key is allowed."),
+            ));
         }
         let sent = mapped_value(&record[key], false).ok_or_else(invalid)?;
         if let Some(input) = unbound_input(&sent, inputs) {
-            return Err(refuse("call.header-unbound", format!("Action {name} sends header {key} from {input}, which is not one of its input bindings.")));
+            return Err(refuse(
+                "call.header-unbound",
+                format!("Action {name} sends header {key} from {input}, which is not one of its input bindings."),
+            ));
         }
         headers.push((key.clone(), sent));
     }
@@ -387,7 +454,12 @@ fn headers_map(name: &str, value: Option<&Value>, inputs: &[&str]) -> Result<Vec
 fn auth(name: &str, value: Option<&Value>) -> Result<Option<Auth>, Refusal> {
     let Some(value) = value else { return Ok(None) };
     let invalid = || {
-        refuse("call.auth-invalid", format!(r#"Action {name} has an invalid auth. Name a secret with "secret" to sign the request, or with "key" to send the API key it holds."#))
+        refuse(
+            "call.auth-invalid",
+            format!(
+                r#"Action {name} has an invalid auth. Name a secret with "secret" to sign the request, or with "key" to send the API key it holds."#
+            ),
+        )
     };
     let record = value.as_object().ok_or_else(invalid)?;
     let signs = record.contains_key("secret");
@@ -398,9 +470,12 @@ fn auth(name: &str, value: Option<&Value>) -> Result<Option<Auth>, Refusal> {
     }
     let secret = record.get(if signs { "secret" } else { "key" }).and_then(Value::as_str).unwrap_or("");
     if !super::valid_secret_name(secret) {
-        return Err(refuse("call.secret-invalid", format!(
-            r#"Action {name} names an invalid auth secret. Use lowercase letters, digits and "_", starting with a letter."#
-        )));
+        return Err(refuse(
+            "call.secret-invalid",
+            format!(
+                r#"Action {name} names an invalid auth secret. Use lowercase letters, digits and "_", starting with a letter."#
+            ),
+        ));
     }
     if !signs {
         return Ok(Some(Auth::Key { secret: secret.to_owned() }));
@@ -410,26 +485,41 @@ fn auth(name: &str, value: Option<&Value>) -> Result<Option<Auth>, Refusal> {
         Some(header) => {
             let header = header.as_str().unwrap_or("");
             if !super::valid_signature_header(header) {
-                return Err(refuse("call.signature-header-invalid", format!("Action {name} has an invalid signature header.")));
+                return Err(refuse(
+                    "call.signature-header-invalid",
+                    format!("Action {name} has an invalid signature header."),
+                ));
             }
-            header.to_owned() } };
+            header.to_owned()
+        }
+    };
     Ok(Some(Auth::Sign { secret: secret.to_owned(), header }))
 }
 
 fn then(name: &str, value: Option<&Value>, inputs: &[&str]) -> Result<Option<Then>, Refusal> {
     let Some(value) = value else { return Ok(None) };
-    let invalid = || refuse("call.then-invalid", format!("Action {name} has an invalid then. Name a mutation and map its input keys to JSON pointers into the answer."));
+    let invalid = || {
+        refuse(
+            "call.then-invalid",
+            format!(
+                "Action {name} has an invalid then. Name a mutation and map its input keys to JSON pointers into the answer."
+            ),
+        )
+    };
     let record = value.as_object().ok_or_else(invalid)?;
     if record.keys().any(|key| key != "action" && key != "inputs") {
         return Err(invalid());
     }
-    let action = record.get("action").and_then(Value::as_str).filter(|action| !action.is_empty()).ok_or_else(invalid)?;
+    let action =
+        record.get("action").and_then(Value::as_str).filter(|action| !action.is_empty()).ok_or_else(invalid)?;
     let mapped = match record.get("inputs") {
         None => serde_json::Map::new(),
         Some(Value::Object(mapped)) => mapped.clone(),
         Some(_) => return Err(invalid()),
     };
-    if mapped.len() > crate::action_shape::MAX_ACTIONS || mapped.iter().any(|(key, pointer)| key.is_empty() || !pointer.is_string()) {
+    if mapped.len() > crate::action_shape::MAX_ACTIONS
+        || mapped.iter().any(|(key, pointer)| key.is_empty() || !pointer.is_string())
+    {
         return Err(invalid());
     }
     let mut pairs: Vec<(String, String)> =
@@ -443,14 +533,20 @@ fn then(name: &str, value: Option<&Value>, inputs: &[&str]) -> Result<Option<The
             || !escapes_valid
             || !ANSWER_ROOTS.contains(&segments[0])
         {
-            return Err(refuse("call.then-pointer-invalid", format!(
-                "Action {name} reads {pointer} for then, which is not a JSON pointer into /ok, /status, /error, /body or /input."
-            )));
+            return Err(refuse(
+                "call.then-pointer-invalid",
+                format!(
+                    "Action {name} reads {pointer} for then, which is not a JSON pointer into /ok, /status, /error, /body or /input."
+                ),
+            ));
         }
         if segments[0] == "input" && segments.len() > 1 {
             let key = segments[1].replace("~1", "/").replace("~0", "~");
             if !inputs.contains(&key.as_str()) {
-                return Err(refuse("call.then-input-unbound", format!("Action {name} reads {pointer} for then, but {key} is not one of its input bindings.")));
+                return Err(refuse(
+                    "call.then-input-unbound",
+                    format!("Action {name} reads {pointer} for then, but {key} is not one of its input bindings."),
+                ));
             }
         }
     }
@@ -465,33 +561,56 @@ pub fn check_program(program: &ActionProgram) -> Result<(), Refusal> {
         let Some(then) = call.then else { continue };
         let target = &then.action;
         let Some(mutation) = program.actions.get(target) else {
-            return Err(refuse("call.then-undeclared", format!("Action {name} names {target} as its then, which is not declared.")));
+            return Err(refuse(
+                "call.then-undeclared",
+                format!("Action {name} names {target} as its then, which is not declared."),
+            ));
         };
         if mutation.kind != "mutation" {
-            return Err(refuse("call.then-not-mutation", format!("Action {name} names {target} as its then, which is not a mutation.")));
+            return Err(refuse(
+                "call.then-not-mutation",
+                format!("Action {name} names {target} as its then, which is not a mutation."),
+            ));
         }
         if mutation.access == "scheduled" {
-            return Err(refuse("call.then-scheduled", format!("Action {name} names {target} as its then, but that action runs only inside a scheduled Function.")));
+            return Err(refuse(
+                "call.then-scheduled",
+                format!(
+                    "Action {name} names {target} as its then, but that action runs only inside a scheduled Function."
+                ),
+            ));
         }
         if mutation.issue.is_some() {
-            return Err(refuse("call.then-issues-document", format!(
-                "Action {name} names {target} as its then, which issues a document. A then mutation runs with no caller."
-            )));
+            return Err(refuse(
+                "call.then-issues-document",
+                format!(
+                    "Action {name} names {target} as its then, which issues a document. A then mutation runs with no caller."
+                ),
+            ));
         }
         if mutation.http.is_some() {
-            return Err(refuse("call.then-routed", format!(
-                "Action {name} names {target} as its then, which answers on an HTTP route. A then mutation runs only after its call."
-            )));
+            return Err(refuse(
+                "call.then-routed",
+                format!(
+                    "Action {name} names {target} as its then, which answers on an HTTP route. A then mutation runs only after its call."
+                ),
+            ));
         }
         if mutation.bindings.iter().any(|binding| binding.source == "actor") {
-            return Err(refuse("call.then-binds-actor", format!(
-                "Action {name} names {target} as its then, which binds the actor. A then mutation runs with no caller."
-            )));
+            return Err(refuse(
+                "call.then-binds-actor",
+                format!(
+                    "Action {name} names {target} as its then, which binds the actor. A then mutation runs with no caller."
+                ),
+            ));
         }
         let inputs = mutation.inputs().collect::<Vec<_>>();
         for (key, _) in &then.inputs {
             if !inputs.iter().any(|binding| binding.key.as_deref() == Some(key.as_str())) {
-                return Err(refuse("call.then-fills-unknown", format!("Action {name} fills {key}, which is not an input of {target}.")));
+                return Err(refuse(
+                    "call.then-fills-unknown",
+                    format!("Action {name} fills {key}, which is not an input of {target}."),
+                ));
             }
         }
         let mut required: Vec<&str> =
@@ -499,9 +618,12 @@ pub fn check_program(program: &ActionProgram) -> Result<(), Refusal> {
         required.sort();
         for key in required {
             if !then.inputs.iter().any(|(filled, _)| filled == key) {
-                return Err(refuse("call.then-unfilled", format!(
-                    "Action {name} leaves {key} of {target} unfilled. Fill it from the answer or make the input nullable."
-                )));
+                return Err(refuse(
+                    "call.then-unfilled",
+                    format!(
+                        "Action {name} leaves {key} of {target} unfilled. Fill it from the answer or make the input nullable."
+                    ),
+                ));
             }
         }
     }
@@ -526,31 +648,41 @@ pub fn secrets(program: &ActionProgram) -> Vec<(String, String)> {
     let mut names = program.actions.keys().collect::<Vec<_>>();
     names.sort();
     names
-.into_iter().filter_map(|name| { let auth = check_kind(name, &program.actions[name]).ok().flatten()?.auth?;
+        .into_iter()
+        .filter_map(|name| {
+            let auth = check_kind(name, &program.actions[name]).ok().flatten()?.auth?;
             Some((name.clone(), auth.secret().to_owned()))
         })
         .collect()
 }
 
-
 const MAX_CONNECTS: usize = 10;
 
 pub fn check_connects(manifest: &Value) -> Result<(), Refusal> {
     let Some(value) = manifest.get("connects").filter(|value| !value.is_null()) else { return Ok(()) };
-    let invalid = || refuse("connects.invalid", r#"connects must be a list of at most 10 origins, such as ["https://api.example.com"]."#);
+    let invalid = || {
+        refuse(
+            "connects.invalid",
+            r#"connects must be a list of at most 10 origins, such as ["https://api.example.com"]."#,
+        )
+    };
     let entries = value.as_array().filter(|entries| entries.len() <= MAX_CONNECTS).ok_or_else(invalid)?;
     let mut seen: Vec<&str> = Vec::new();
     for entry in entries {
         let entry = entry.as_str().ok_or_else(invalid)?;
-        let local = |url: &url::Url| url.host_str().is_some_and(|host| host == "localhost" || host.ends_with(".localhost"));
+        let local =
+            |url: &url::Url| url.host_str().is_some_and(|host| host == "localhost" || host.ends_with(".localhost"));
         let origin = url::Url::parse(entry)
             .ok()
             .filter(|url| (url.scheme() == "https" || (url.scheme() == "http" && local(url))) && !entry.contains('*'))
             .map(|url| url.origin().ascii_serialization());
         if origin.as_deref() != Some(entry) {
-            return Err(refuse("connects.origin-invalid", format!(
-                "connects lists {entry}, which is not an origin. Write it as https://host or https://host:port, with no path; http only for a host under localhost."
-            )));
+            return Err(refuse(
+                "connects.origin-invalid",
+                format!(
+                    "connects lists {entry}, which is not an origin. Write it as https://host or https://host:port, with no path; http only for a host under localhost."
+                ),
+            ));
         }
         if seen.contains(&entry) {
             return Err(refuse("connects.origin-twice", format!("connects lists {entry} twice.")));
@@ -570,7 +702,6 @@ pub fn connects(manifest: &Value) -> Vec<String> {
         .map(|entries| entries.iter().filter_map(Value::as_str).map(str::to_owned).collect())
         .unwrap_or_default()
 }
-
 
 fn host_of(url: &url::Url) -> String {
     url.host_str().unwrap_or("").trim_end_matches('.').to_ascii_lowercase()
@@ -597,11 +728,19 @@ fn check_calls(rules: &crate::domain::Rules, db: &Connection, program: &ActionPr
         let host = host_of(&call.url);
         anyhow::ensure!(
             !editor_host(rules, &host),
-            refuse("call.host-editor", format!("Action {name} calls {host}, the editor's host. A call reaches an app or an outside service, never the editor."))
+            refuse(
+                "call.host-editor",
+                format!(
+                    "Action {name} calls {host}, the editor's host. A call reaches an app or an outside service, never the editor."
+                )
+            )
         );
         anyhow::ensure!(
             call.url.scheme() == "https" || installation_host(rules, &host),
-            refuse("call.http-off-installation", format!("Action {name} calls http://{host}, which is not an app of this installation. Use https."))
+            refuse(
+                "call.http-off-installation",
+                format!("Action {name} calls http://{host}, which is not an app of this installation. Use https.")
+            )
         );
         if let Some(auth) = &call.auth {
             let secret = auth.secret();
@@ -609,8 +748,11 @@ fn check_calls(rules: &crate::domain::Rules, db: &Connection, program: &ActionPr
                 crate::http::project_secret(db, secret)?.is_some(),
                 refuse(
                     "call.secret-unset",
-                    format!("Action {name} calls with the secret {secret}, which is not set for this project. Set it with secret_set before publishing.")
-));
+                    format!(
+                        "Action {name} calls with the secret {secret}, which is not set for this project. Set it with secret_set before publishing."
+                    )
+                )
+            );
         }
     }
     Ok(())
@@ -640,10 +782,17 @@ fn public_v4(address: Ipv4Addr) -> bool {
 }
 
 fn public_v6(address: Ipv6Addr) -> bool {
-    if let Some(v4) = address.to_ipv4_mapped() { return public_v4(v4); }
+    if let Some(v4) = address.to_ipv4_mapped() {
+        return public_v4(v4);
+    }
     let segments = address.segments();
     if segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
-        return public_v4(Ipv4Addr::new((segments[6] >> 8) as u8, segments[6] as u8, (segments[7] >> 8) as u8, segments[7] as u8));
+        return public_v4(Ipv4Addr::new(
+            (segments[6] >> 8) as u8,
+            segments[6] as u8,
+            (segments[7] >> 8) as u8,
+            segments[7] as u8,
+        ));
     }
     !(address.is_unspecified()
         || address.is_loopback()
@@ -655,7 +804,7 @@ fn public_v6(address: Ipv6Addr) -> bool {
 }
 
 enum Target {
-    App(Deployment),
+    App(Box<Deployment>),
     Outside(SocketAddr),
 }
 
@@ -669,10 +818,12 @@ async fn target(state: &AppState, url: &url::Url) -> Result<Target, (&'static st
         return Err(("editor-host", false));
     }
     if let Some(deployment) = state.deployments.read().await.get(&host).cloned() {
-        return Ok(Target::App(deployment));
+        return Ok(Target::App(Box::new(deployment)));
     }
-    if let Some(id) = crate::hostname::held_by(state, &host) {
-        if let Some(deployment) = crate::deployment_by_id(state, &id).await { return Ok(Target::App(deployment)); }
+    if let Some(id) = crate::hostname::held_by(state, &host)
+        && let Some(deployment) = crate::deployment_by_id(state, &id).await
+    {
+        return Ok(Target::App(Box::new(deployment)));
     }
     if installation_host(&rules, &host) {
         return Err(("app-not-found", false));
@@ -684,10 +835,11 @@ async fn target(state: &AppState, url: &url::Url) -> Result<Target, (&'static st
         return Err(("address-refused", false));
     }
     let port = url.port_or_known_default().unwrap_or(443);
-    let addresses: Vec<SocketAddr> = match tokio::time::timeout(TIMEOUT, tokio::net::lookup_host((host.as_str(), port))).await {
-        Ok(Ok(addresses)) => addresses.collect(),
-        _ => return Err(("dns-failed", true)),
-    };
+    let addresses: Vec<SocketAddr> =
+        match tokio::time::timeout(TIMEOUT, tokio::net::lookup_host((host.as_str(), port))).await {
+            Ok(Ok(addresses)) => addresses.collect(),
+            _ => return Err(("dns-failed", true)),
+        };
     if addresses.is_empty() {
         return Err(("dns-failed", true));
     }
@@ -697,19 +849,22 @@ async fn target(state: &AppState, url: &url::Url) -> Result<Target, (&'static st
     Ok(Target::Outside(addresses[0]))
 }
 
-
 fn legacy_connection(data_root: &Path) -> Result<Connection> {
     let db = Connection::open(data_root.join(CALLS_DATABASE))?;
     db.busy_timeout(Duration::from_secs(5))?;
     db.execute_batch(&format!(include_str!("calls.sql"), table = "calls", release_columns = ""))?;
     db.execute_batch(include_str!("calls-dispatcher.sql"))?;
-    crate::ensure_table_columns(&db, "calls", &[
-        ("execution_mode", "TEXT NOT NULL DEFAULT 'live'"),
-        ("request_body", "TEXT"),
-        ("request_headers", "TEXT"),
-        ("response_body", "BLOB"),
-        ("traceparent", "TEXT"),
-    ])?;
+    crate::ensure_table_columns(
+        &db,
+        "calls",
+        &[
+            ("execution_mode", "TEXT NOT NULL DEFAULT 'live'"),
+            ("request_body", "TEXT"),
+            ("request_headers", "TEXT"),
+            ("response_body", "BLOB"),
+            ("traceparent", "TEXT"),
+        ],
+    )?;
     Ok(db)
 }
 
@@ -726,7 +881,9 @@ fn frozen_continuation(source: &Value, call: &Call) -> Option<Value> {
 
 fn migrate_legacy_calls(data_root: &Path, deployments: &[Deployment]) -> Result<usize> {
     let legacy_path = data_root.join(CALLS_DATABASE);
-    if !legacy_path.exists() { return Ok(0); }
+    if !legacy_path.exists() {
+        return Ok(0);
+    }
     let legacy = legacy_connection(data_root)?;
     let mut moved = 0;
     for deployment in deployments {
@@ -743,13 +900,38 @@ fn migrate_legacy_calls(data_root: &Path, deployments: &[Deployment]) -> Result<
         )))?;
         let source: Value = serde_json::from_str(&deployment.actions)?;
         for row in rows {
-            let (id, action, input, old_state, attempts, next_at, leased, method, url, status, error, answer, old_then_action, then_state,
-                then_message, mode, request_body, request_headers, response_body, created_at, updated_at, traceparent) = row;
+            let (
+                id,
+                action,
+                input,
+                old_state,
+                attempts,
+                next_at,
+                leased,
+                method,
+                url,
+                status,
+                error,
+                answer,
+                old_then_action,
+                then_state,
+                then_message,
+                mode,
+                request_body,
+                request_headers,
+                response_body,
+                created_at,
+                updated_at,
+                traceparent,
+            ) = row;
             let raw_declaration = source["actions"].get(&action).cloned().unwrap_or_else(|| json!({}));
             let call = call_from_declaration(&action, &raw_declaration);
             let continuation = call.as_ref().and_then(|call| frozen_continuation(&source, call));
             let valid_call = call.is_some();
-            anyhow::ensure!(old_state != "pending" || valid_call, "Cannot migrate pending legacy Call {id}: its accepted action declaration is unavailable. Keep the source row and drain it with the previous release.");
+            anyhow::ensure!(
+                old_state != "pending" || valid_call,
+                "Cannot migrate pending legacy Call {id}: its accepted action declaration is unavailable. Keep the source row and drain it with the previous release."
+            );
             let db = app_connection(data_root, &deployment.id)?;
             let tx = db.unchecked_transaction()?;
             tx.execute(
@@ -761,7 +943,8 @@ fn migrate_legacy_calls(data_root: &Path, deployments: &[Deployment]) -> Result<
                     request_body,request_headers,response_body,created_at,updated_at,traceparent],
             )?;
             tx.commit()?;
-            legacy.execute("DELETE FROM calls WHERE id = ?1 AND deployment = ?2", rusqlite::params![id,deployment.id])?;
+            legacy
+                .execute("DELETE FROM calls WHERE id = ?1 AND deployment = ?2", rusqlite::params![id, deployment.id])?;
             moved += 1;
         }
     }
@@ -770,10 +953,14 @@ fn migrate_legacy_calls(data_root: &Path, deployments: &[Deployment]) -> Result<
 
 pub(crate) fn preflight_legacy_calls(data_root: &Path, deployment: &Deployment) -> Result<()> {
     let path = data_root.join(CALLS_DATABASE);
-    if !path.is_file() { return Ok(()); }
+    if !path.is_file() {
+        return Ok(());
+    }
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let exists: bool = crate::exact_table_exists(&db, "calls")?;
-    if !exists { return Ok(()); }
+    if !exists {
+        return Ok(());
+    }
     check_pending_calls(&db, deployment)
 }
 
@@ -787,7 +974,10 @@ pub(crate) fn check_pending_calls(db: &Connection, deployment: &Deployment) -> R
     let actions: Value = serde_json::from_str(&deployment.actions)?;
     for (id, name) in rows {
         let valid = actions["actions"].get(&name).and_then(|raw| call_from_declaration(&name, raw)).is_some();
-        anyhow::ensure!(valid, "Cannot convert pending legacy Call {id}: its accepted declaration is missing from the current release. Keep the source row and use the previous release to drain this job, then repeat queue migration.");
+        anyhow::ensure!(
+            valid,
+            "Cannot convert pending legacy Call {id}: its accepted declaration is missing from the current release. Keep the source row and use the previous release to drain this job, then repeat queue migration."
+        );
     }
     Ok(())
 }
@@ -824,29 +1014,43 @@ fn mode_key(mode: ExecutionMode) -> &'static str {
 fn sensitive_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     ["authorization", "cookie", "token", "secret", "password", "signature", "credential", "key"]
-        .iter().any(|part| name.contains(part))
+        .iter()
+        .any(|part| name.contains(part))
 }
 
 fn redact_value(value: &Value) -> Value {
     match value {
-        Value::Object(fields) => Value::Object(fields.iter().map(|(key, value)| {
-            (key.clone(), if sensitive_name(key) { Value::String("[redacted]".into()) } else { redact_value(value) })
-        }).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        key.clone(),
+                        if sensitive_name(key) { Value::String("[redacted]".into()) } else { redact_value(value) },
+                    )
+                })
+                .collect(),
+        ),
         Value::Array(values) => Value::Array(values.iter().map(redact_value).collect()),
         _ => value.clone(),
     }
 }
 
 fn redact_body(body: &str) -> String {
-    serde_json::from_str::<Value>(body).map(|value| redact_value(&value).to_string()).unwrap_or_else(|_| "[redacted]".into())
+    serde_json::from_str::<Value>(body)
+        .map(|value| redact_value(&value).to_string())
+        .unwrap_or_else(|_| "[redacted]".into())
 }
 
 fn redact_url(url: &url::Url) -> String {
     let mut url = url.clone();
     if url.query().is_some() {
-        let pairs: Vec<(String, String)> = url.query_pairs().map(|(key, value)| {
-            (key.to_string(), if sensitive_name(&key) { "[redacted]".to_owned() } else { value.to_string() })
-        }).collect();
+        let pairs: Vec<(String, String)> = url
+            .query_pairs()
+            .map(|(key, value)| {
+                (key.to_string(), if sensitive_name(&key) { "[redacted]".to_owned() } else { value.to_string() })
+            })
+            .collect();
         url.set_query(None);
         url.query_pairs_mut().extend_pairs(pairs);
     }
@@ -867,15 +1071,17 @@ pub enum SyntheticSubmission {
 
 enum RecordedSyntheticResponse {
     RetryScheduled,
-    Completed {
-        deployment: String,
-        input: Value,
-        continuation: Option<Value>,
-        revision: String,
-        attempt: Attempt,
-        number: i64,
-        leased_until: i64,
-    },
+    Completed(Box<CompletedSyntheticCall>),
+}
+
+struct CompletedSyntheticCall {
+    deployment: String,
+    input: Value,
+    continuation: Option<Value>,
+    revision: String,
+    attempt: Attempt,
+    number: i64,
+    leased_until: i64,
 }
 
 pub async fn list_captured_requests(state: &AppState) -> Result<Vec<Value>> {
@@ -973,7 +1179,13 @@ pub async fn retire_after_local_reset(state: &AppState, app_id: &str) -> Result<
     }).await?
 }
 
-pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str, response_number: i64, outcome: SyntheticOutcome) -> Result<SyntheticSubmission> {
+pub async fn submit_synthetic_response(
+    state: &AppState,
+    app_id: &str,
+    id: &str,
+    response_number: i64,
+    outcome: SyntheticOutcome,
+) -> Result<SyntheticSubmission> {
     anyhow::ensure!(state.execution_mode.is_test(), "Synthetic responses require test execution mode.");
     let (status, error, body, retryable) = match outcome {
         SyntheticOutcome::Http { status, body } => {
@@ -983,12 +1195,25 @@ pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str,
         }
         SyntheticOutcome::Network { error } => {
             let kind = stored_error(&error)
-                .filter(|kind| matches!(*kind, "network" | "timeout" | "dns-failed" |
-                    "address-refused" | "editor-host" | "app-not-found" |
-                    "secret-unset" | "secret-unavailable" | "answer-too-large"))
+                .filter(|kind| {
+                    matches!(
+                        *kind,
+                        "network"
+                            | "timeout"
+                            | "dns-failed"
+                            | "address-refused"
+                            | "editor-host"
+                            | "app-not-found"
+                            | "secret-unset"
+                            | "secret-unavailable"
+                            | "answer-too-large"
+                    )
+                })
                 .context("Unsupported network outcome.")?;
             let retryable = matches!(kind, "network" | "timeout" | "dns-failed" | "secret-unavailable");
-            (None, Some(kind), Vec::new(), retryable) } };
+            (None, Some(kind), Vec::new(), retryable)
+        }
+    };
     let data_root = state.data_root.clone();
     let app_id = app_id.to_owned();
     let id = id.to_owned();
@@ -1027,7 +1252,7 @@ pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str,
         )?;
         if changed != 1 { return Ok(None); }
         tx.commit()?;
-        Ok(Some(RecordedSyntheticResponse::Completed {
+        Ok(Some(RecordedSyntheticResponse::Completed(Box::new(CompletedSyntheticCall {
             deployment,
             input: serde_json::from_str(&input).unwrap_or(json!({})),
             continuation: continuation.and_then(|value| serde_json::from_str(&value).ok()),
@@ -1035,11 +1260,20 @@ pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str,
             attempt,
             number: next_attempt,
             leased_until,
-        })) }).await??;
+        })))) }).await??;
     let Some(response) = response else { return Ok(SyntheticSubmission::Unchanged) };
-    let RecordedSyntheticResponse::Completed {
-        deployment: deployment_id, input, continuation, revision, attempt, number, leased_until,
-    } = response else { return Ok(SyntheticSubmission::Accepted) };
+    let RecordedSyntheticResponse::Completed(call) = response else {
+        return Ok(SyntheticSubmission::Accepted);
+    };
+    let CompletedSyntheticCall {
+        deployment: deployment_id,
+        input,
+        continuation,
+        revision,
+        attempt,
+        number,
+        leased_until,
+    } = *call;
     let deployment = crate::deployment_by_id(state, &deployment_id).await;
     if let Some(mut deployment) = deployment {
         deployment.artifact_version = revision.clone();
@@ -1056,7 +1290,8 @@ pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str,
                     &input,
                     &attempt,
                     ThenAttempt { call_id: &id, release: &revision, number, leased_until },
-).await?;
+                )
+                .await?;
             }
         }
     }
@@ -1070,17 +1305,35 @@ pub async fn enqueue(state: &AppState, deployment: &Deployment, name: &str, inpu
     }
 }
 
-pub(crate) async fn enqueue_with_traceparent(state: &AppState, deployment: &Deployment, name: &str, input: &Value, traceparent: Option<&str>) -> std::result::Result<Value, crate::actions::ActionFailure> {
+pub(crate) async fn enqueue_with_traceparent(
+    state: &AppState,
+    deployment: &Deployment,
+    name: &str,
+    input: &Value,
+    traceparent: Option<&str>,
+) -> std::result::Result<Value, crate::actions::ActionFailure> {
     use crate::actions::ActionFailure;
 
     if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "queue an app call") {
         return Err(ActionFailure::Conflict(failure.to_string()));
     }
-    if let Err(refused) = crate::modules::require_on(&deployment.modules, "calls") { return Err(ActionFailure::Refused(refused)); }
-    let source: Value = match serde_json::from_str(&deployment.actions) { Ok(v) => v, Err(error_value) => return Err(ActionFailure::Internal(error_value.to_string())) };
-    let program: ActionProgram = match serde_json::from_value(source.clone()) { Ok(v) => v, Err(error_value) => return Err(ActionFailure::Internal(error_value.to_string())) };
-    let Some(definition) = program.actions.get(name) else { return Err(ActionFailure::Invalid("Call action is not declared.".into())) };
-    let Some(call) = check_kind(name, definition).ok().flatten() else { return Err(ActionFailure::Invalid("Call action declaration is invalid.".into())) };
+    if let Err(refused) = crate::modules::require_on(&deployment.modules, "calls") {
+        return Err(ActionFailure::Refused(refused));
+    }
+    let source: Value = match serde_json::from_str(&deployment.actions) {
+        Ok(v) => v,
+        Err(error_value) => return Err(ActionFailure::Internal(error_value.to_string())),
+    };
+    let program: ActionProgram = match serde_json::from_value(source.clone()) {
+        Ok(v) => v,
+        Err(error_value) => return Err(ActionFailure::Internal(error_value.to_string())),
+    };
+    let Some(definition) = program.actions.get(name) else {
+        return Err(ActionFailure::Invalid("Call action is not declared.".into()));
+    };
+    let Some(call) = check_kind(name, definition).ok().flatten() else {
+        return Err(ActionFailure::Invalid("Call action declaration is invalid.".into()));
+    };
     let declaration = source["actions"][name].clone();
     let continuation = frozen_continuation(&source, &call);
     let data_root = state.data_root.clone();
@@ -1097,9 +1350,14 @@ pub(crate) async fn enqueue_with_traceparent(state: &AppState, deployment: &Depl
                 || crate::functions::trace::traceparent_sampled(value).unwrap_or(false),
                 |exporter| exporter.should_sample(&trace_id),
             );
-            crate::functions::trace::normalize_traceparent(value, sampled) }) } else { None };
+            crate::functions::trace::normalize_traceparent(value, sampled)
+        })
+    } else {
+        None
+    };
     let wake = crate::installation::app_wakes::reserve(state, crate::execution::WorkResource::Calls, &deployment_id)
-        .await.map_err(|error| ActionFailure::Internal(error.to_string()))?;
+        .await
+        .map_err(|error| ActionFailure::Internal(error.to_string()))?;
     let queued = tokio::task::spawn_blocking(move || -> Result<Option<String>> {
         let _wake = wake;
         let mut db = app_connection(&data_root, &deployment_id)?;
@@ -1166,10 +1424,18 @@ struct StoredResponse {
 
 fn stored_error(value: &str) -> Option<&'static str> {
     Some(match value {
-        "network" => "network", "timeout" => "timeout", "dns-failed" => "dns-failed",
-        "address-refused" => "address-refused", "editor-host" => "editor-host", "app-not-found" => "app-not-found",
-        "secret-unset" => "secret-unset", "secret-unavailable" => "secret-unavailable", "answer-too-large" => "answer-too-large",
-        "invalid-header" => "invalid-header", "http-outside" => "http-outside", _ => return None,
+        "network" => "network",
+        "timeout" => "timeout",
+        "dns-failed" => "dns-failed",
+        "address-refused" => "address-refused",
+        "editor-host" => "editor-host",
+        "app-not-found" => "app-not-found",
+        "secret-unset" => "secret-unset",
+        "secret-unavailable" => "secret-unavailable",
+        "answer-too-large" => "answer-too-large",
+        "invalid-header" => "invalid-header",
+        "http-outside" => "http-outside",
+        _ => return None,
     })
 }
 
@@ -1208,30 +1474,42 @@ impl Attempt {
 pub async fn run_once(state: &AppState) -> Result<usize> {
     let mut deployments = state.deployments.read().await.values().cloned().collect::<Vec<_>>();
     deployments.sort_by(|left, right| left.id.cmp(&right.id));
-    if deployments.is_empty() { return Ok(0); }
+    if deployments.is_empty() {
+        return Ok(0);
+    }
     if state.execution_mode.is_test() {
         for deployment in &deployments {
             let root = state.data_root.clone();
             let app_id = deployment.id.clone();
-            if let Some(job) = tokio::task::spawn_blocking(move || claim_recovery(&root, &app_id, ExecutionMode::Test)).await?? {
+            if let Some(job) =
+                tokio::task::spawn_blocking(move || claim_recovery(&root, &app_id, ExecutionMode::Test)).await??
+            {
                 process(state, job).await?;
             }
         }
         mark_interrupted_test_continuations(state).await?;
         let data_root = state.data_root.clone();
         return tokio::task::spawn_blocking(move || {
-            deployments.iter().try_fold(0usize, |total, deployment| Ok::<_, anyhow::Error>(total + capture_test_requests(&data_root, deployment)?))
-        }).await?;
+            deployments.iter().try_fold(0usize, |total, deployment| {
+                Ok::<_, anyhow::Error>(total + capture_test_requests(&data_root, deployment)?)
+            })
+        })
+        .await?;
     }
     let data_root = state.data_root.clone();
     static LAST_APP: OnceLock<std::sync::Mutex<Option<String>>> = OnceLock::new();
     let cursor = LAST_APP.get_or_init(|| std::sync::Mutex::new(None)).lock().unwrap().clone();
-    let start = cursor.as_ref().and_then(|last| deployments.iter().position(|deployment| &deployment.id == last)).map_or(0, |index| (index + 1) % deployments.len());
+    let start = cursor
+        .as_ref()
+        .and_then(|last| deployments.iter().position(|deployment| &deployment.id == last))
+        .map_or(0, |index| (index + 1) % deployments.len());
     deployments.rotate_left(start);
     let mut claimed = Vec::new();
     let mut last_app = cursor;
     for deployment in deployments {
-        if claimed.len() >= BATCH as usize { break; }
+        if claimed.len() >= BATCH as usize {
+            break;
+        }
         let app_id = deployment.id.clone();
         let root = data_root.clone();
         let job = tokio::task::spawn_blocking(move || claim_live_work(&root, &app_id)).await??;
@@ -1284,13 +1562,11 @@ fn capture_test_requests(data_root: &Path, deployment_row: &Deployment) -> Resul
            AND (error IS NULL OR error <> 'awaiting-response')
          ORDER BY created_at LIMIT ?2",
     )?;
-    let rows = statement.query_map(rusqlite::params![now(), BATCH, app_id], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, String>(3)?,
-)) })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows = statement
+        .query_map(rusqlite::params![now(), BATCH, app_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut captured = 0;
     for (id, action, input, declaration) in rows {
         let input: Value = serde_json::from_str(&input).unwrap_or(json!({}));
@@ -1298,18 +1574,32 @@ fn capture_test_requests(data_root: &Path, deployment_row: &Deployment) -> Resul
         let Some(call) = check_kind(&action, &definition).ok().flatten() else { continue };
         let (url, body) = request_parts(&call, &input);
         let mut headers = Vec::new();
-        if call.method != "GET" { headers.push(("content-type".to_owned(), "application/json".to_owned())); }
+        if call.method != "GET" {
+            headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        }
         headers.extend(request_headers(&call, &input));
-        let redacted_headers: Vec<(String, String)> = headers.into_iter().map(|(name, value)| {
-            let value = if sensitive_name(&name) { "[redacted]".to_owned() } else { value };
-            (name, value) }).collect();
+        let redacted_headers: Vec<(String, String)> = headers
+            .into_iter()
+            .map(|(name, value)| {
+                let value = if sensitive_name(&name) { "[redacted]".to_owned() } else { value };
+                (name, value)
+            })
+            .collect();
         let body_text = String::from_utf8_lossy(&body).into_owned();
         let changed = db.execute(
             "UPDATE __konae_calls SET method = ?1, url = ?2, request_body = ?3, request_headers = ?4, then_action = ?5,
                error = 'awaiting-response', updated_at = ?6
              WHERE id = ?7 AND state = 'pending' AND execution_mode = 'test'
                AND (error IS NULL OR error <> 'awaiting-response')",
-            rusqlite::params![call.method, redact_url(&url), if body.is_empty() { None } else { Some(redact_body(&body_text)) }, serde_json::to_string(&redacted_headers)?, call.then.as_ref().map(|then| then.action.as_str()), now(), id],
+            rusqlite::params![
+                call.method,
+                redact_url(&url),
+                if body.is_empty() { None } else { Some(redact_body(&body_text)) },
+                serde_json::to_string(&redacted_headers)?,
+                call.then.as_ref().map(|then| then.action.as_str()),
+                now(),
+                id
+            ],
         )?;
         captured += changed;
     }
@@ -1329,7 +1619,8 @@ pub fn spawn_worker(state: AppState) {
             }
         }
         serve_serial_work(&state, resource, TimerOnWake::Cancel, timers, async |state, app| {
-            if !crate::deployments::deployment_exists(state, app).await { return NextTurn::Disabled;
+            if !crate::deployments::deployment_exists(state, app).await {
+                return NextTurn::Disabled;
             }
             if let Err(error_value) = run_app_once(state, app).await {
                 eprintln!("Call worker pass failed for {app}: {error_value}");
@@ -1347,7 +1638,11 @@ pub fn spawn_worker(state: AppState) {
                 Ok(None) => NextTurn::Idle,
                 Err(error_value) => {
                     eprintln!("Call retry schedule failed for {app}: {error_value}");
-                    NextTurn::Retry } } }).await;
+                    NextTurn::Retry
+                }
+            }
+        })
+        .await;
     });
 }
 
@@ -1425,7 +1720,8 @@ async fn run_app_once(state: &AppState, app_id: &str) -> Result<usize> {
     let operation = state.copies.operations.clone().read_owned().await;
     let claim_lock = crate::database_lock(state, app_id).await;
     if !crate::layout::database(&state.data_root, app_id).is_file()
-        || crate::maintenance::pause(&state.data_root, app_id).is_some() {
+        || crate::maintenance::pause(&state.data_root, app_id).is_some()
+    {
         return Ok(0);
     }
     let root = state.data_root.clone();
@@ -1434,16 +1730,20 @@ async fn run_app_once(state: &AppState, app_id: &str) -> Result<usize> {
     let job = tokio::task::spawn_blocking(move || {
         let _operation = operation;
         if test { claim_recovery(&root, &id, ExecutionMode::Test) } else { claim_live_work(&root, &id) }
-    }).await??;
+    })
+    .await??;
     drop(claim_lock);
     if test {
-        if let Some(job) = job { process(state, job).await?; }
+        if let Some(job) = job {
+            process(state, job).await?;
+        }
         let operation = state.copies.operations.clone().read_owned().await;
         let root = state.data_root.clone();
         return tokio::task::spawn_blocking(move || {
             let _operation = operation;
             capture_test_requests(&root, &deployment)
-        }).await?;
+        })
+        .await?;
     }
     let Some(job) = job else { return Ok(0) };
     process_live(state, job).await?;
@@ -1452,7 +1752,8 @@ async fn run_app_once(state: &AppState, app_id: &str) -> Result<usize> {
 
 async fn process_live(state: &AppState, job: Claimed) -> Result<()> {
     let subject = format!("{}/{} job {}", job.deployment, job.action, job.id);
-    let pending = crate::copies::Pending::begin(&state.data_root, &subject, "delivering a call and committing its continuation")?;
+    let pending =
+        crate::copies::Pending::begin(&state.data_root, &subject, "delivering a call and committing its continuation")?;
     let processed = crate::usage::confirmed_signals(process(state, job)).await;
     pending.finish()?;
     processed?
@@ -1476,7 +1777,10 @@ fn nest_body(flat: Vec<(String, Value)>) -> Value {
         let mut cursor = &mut root;
         for (index, segment) in segments.iter().enumerate() {
             let last = index + 1 == segments.len();
-            let array_index = segment.bytes().all(|byte| byte.is_ascii_digit()).then(|| segment.parse::<usize>().expect("digit segment"));
+            let array_index = segment
+                .bytes()
+                .all(|byte| byte.is_ascii_digit())
+                .then(|| segment.parse::<usize>().expect("digit segment"));
             if let Some(at) = array_index {
                 if !cursor.is_array() {
                     *cursor = Value::Array(Vec::new());
@@ -1492,7 +1796,10 @@ fn nest_body(flat: Vec<(String, Value)>) -> Value {
                 if array[at].is_null() {
                     let next = segments[index + 1];
                     array[at] = if next.bytes().all(|byte| byte.is_ascii_digit()) {
-                        Value::Array(Vec::new()) } else { Value::Object(serde_json::Map::new()) };
+                        Value::Array(Vec::new())
+                    } else {
+                        Value::Object(serde_json::Map::new())
+                    };
                 }
                 cursor = &mut array[at];
             } else {
@@ -1509,7 +1816,11 @@ fn nest_body(flat: Vec<(String, Value)>) -> Value {
                     object.insert(
                         segment.to_string(),
                         if next.bytes().all(|byte| byte.is_ascii_digit()) {
-                            Value::Array(Vec::new()) } else { Value::Object(serde_json::Map::new()) });
+                            Value::Array(Vec::new())
+                        } else {
+                            Value::Object(serde_json::Map::new())
+                        },
+                    );
                 }
                 cursor = object.get_mut(*segment).expect("just inserted");
             }
@@ -1589,14 +1900,27 @@ async fn process(state: &AppState, mut job: Claimed) -> Result<()> {
     };
     let (url, body) = request_parts(&call, &job.input);
     let attempt = if let Some(stored) = &job.stored_response {
-        Attempt { method: Some(call.method.clone()), url: Some(url.to_string()), status: stored.status, error: stored.error, answer: stored.answer.clone() }
+        Attempt {
+            method: Some(call.method.clone()),
+            url: Some(url.to_string()),
+            status: stored.status,
+            error: stored.error,
+            answer: stored.answer.clone(),
+        }
     } else {
         let extra_headers = request_headers(&call, &job.input);
-        let mut attempt = Attempt { method: Some(call.method.clone()), url: Some(url.to_string()), ..Default::default() };
+        let mut attempt =
+            Attempt { method: Some(call.method.clone()), url: Some(url.to_string()), ..Default::default() };
         let mut retry = false;
         match send(state, &deployment, &call, &url, &body, &extra_headers, job.traceparent.as_deref()).await {
-            Ok((status, answer)) => { attempt.status = Some(status); attempt.answer = answer; }
-            Err((kind, retryable)) => { attempt.error = Some(kind); retry = retryable; }
+            Ok((status, answer)) => {
+                attempt.status = Some(status);
+                attempt.answer = answer;
+            }
+            Err((kind, retryable)) => {
+                attempt.error = Some(kind);
+                retry = retryable;
+            }
         }
         if let Some(backoff) = attempt.retry_delay(job.attempts, retry) {
             return release(&data_root, &job, backoff, true, &attempt);
@@ -1607,20 +1931,30 @@ async fn process(state: &AppState, mut job: Claimed) -> Result<()> {
             };
             job.leased_until = leased_until;
         }
-        attempt };
+        attempt
+    };
     let Some(then) = &call.then else {
         return finish(&data_root, &job, &attempt, None);
     };
     let Some(continuation) = &job.continuation else {
-        return finish(&data_root, &job, &attempt, Some((
-            &then.action, "failed", Some("The accepted continuation declaration is missing."),
-        )));
+        return finish(
+            &data_root,
+            &job,
+            &attempt,
+            Some((&then.action, "failed", Some("The accepted continuation declaration is missing."))),
+        );
     };
     let definition = serde_json::from_value(continuation["definition"].clone())?;
     run_then(
-        state, &deployment, &definition, then, &job.input, &attempt,
+        state,
+        &deployment,
+        &definition,
+        then,
+        &job.input,
+        &attempt,
         ThenAttempt { call_id: &job.id, release: &job.release, number: job.attempts, leased_until: job.leased_until },
-    ).await
+    )
+    .await
 }
 
 async fn send(
@@ -1650,7 +1984,8 @@ async fn send_to_target(
     let secret = match &call.auth {
         None => None,
         Some(auth) => {
-            let found = crate::http::read_secrets(&state.data_root, &deployment.id).and_then(|db| crate::http::project_secret(&db, auth.secret()));
+            let found = crate::http::read_secrets(&state.data_root, &deployment.id)
+                .and_then(|db| crate::http::project_secret(&db, auth.secret()));
             match found {
                 Ok(Some(value)) => Some(value),
                 Ok(None) => return Err(("secret-unset", false)),
@@ -1670,13 +2005,16 @@ async fn send_to_target(
         (Some(Auth::Key { .. }), Some(secret)) => headers.push(("authorization".into(), format!("Bearer {secret}"))),
         _ => {}
     }
-    if let Some(traceparent) = traceparent.filter(|_| !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("traceparent"))) {
-        if let Some(attempt_traceparent) = crate::functions::trace::child_traceparent(traceparent) {
-            headers.push(("traceparent".into(), attempt_traceparent));
-        }
+    if let Some(traceparent) =
+        traceparent.filter(|_| !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("traceparent")))
+        && let Some(attempt_traceparent) = crate::functions::trace::child_traceparent(traceparent)
+    {
+        headers.push(("traceparent".into(), attempt_traceparent));
     }
     match target {
-        Target::App(app) => Ok(send_in_process(state, deployment, &app, &call.method, &path, &query, &headers, body).await?),
+        Target::App(app) => {
+            Ok(send_in_process(state, deployment, &app, &call.method, &path, &query, &headers, body).await?)
+        }
         Target::Outside(address) => send_outside(url, address, &call.method, &headers, body).await,
     }
 }
@@ -1704,9 +2042,13 @@ async fn send_in_process(
     #[cfg(test)]
     if let Some(value) = map.get("traceparent").and_then(|value| value.to_str().ok()) {
         TEST_IN_PROCESS_TRACEPARENTS
-.get_or_init(Default::default).lock().unwrap_or_else(|error| error.into_inner()).push(value.to_owned());
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(value.to_owned());
     }
-    let response = crate::http::call_route(state, app, method, path, query, body, &map, caller_address(&caller.id)).await;
+    let response =
+        crate::http::call_route(state, app, method, path, query, body, &map, caller_address(&caller.id)).await;
     let status = response.status().as_u16();
     match axum::body::to_bytes(response.into_body(), MAX_ANSWER_BYTES).await {
         Ok(bytes) => Ok((status, bytes.to_vec())),
@@ -1725,15 +2067,21 @@ pub async fn send_outside(
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
-.timeout(TIMEOUT).user_agent("Konae-Kernel").resolve(host, address).build().map_err(|_| ("network", true))?;
-    let mut request = if method == "GET" { client.get(url.clone()) } else { client.post(url.clone()).body(body.to_vec()) };
+        .timeout(TIMEOUT)
+        .user_agent("Konae-Kernel")
+        .resolve(host, address)
+        .build()
+        .map_err(|_| ("network", true))?;
+    let mut request =
+        if method == "GET" { client.get(url.clone()) } else { client.post(url.clone()).body(body.to_vec()) };
     for (name, value) in headers {
         if method == "GET" && name == "content-type" {
             continue;
         }
         request = request.header(name.as_str(), value.as_str());
     }
-    let failure = |error_value: reqwest::Error| if error_value.is_timeout() { ("timeout", true) } else { ("network", true) };
+    let failure =
+        |error_value: reqwest::Error| if error_value.is_timeout() { ("timeout", true) } else { ("network", true) };
     let mut response = request.send().await.map_err(failure)?;
     let status = response.status().as_u16();
     if response.content_length().is_some_and(|length| length as usize > MAX_ANSWER_BYTES) {
@@ -1770,7 +2118,8 @@ async fn run_then(
     identity: ThenAttempt<'_>,
 ) -> Result<()> {
     if let Err(refused) = crate::modules::require_on(&deployment.modules, "calls") {
-        return persist_then_outcome(state, deployment, identity, &then.action, ThenOutcome::Failed(refused.message)).await;
+        return persist_then_outcome(state, deployment, identity, &then.action, ThenOutcome::Failed(refused.message))
+            .await;
     }
     let execution = crate::execution::Context::new(
         deployment.id.clone(),
@@ -1792,7 +2141,8 @@ async fn run_then(
         let declared = mutation
             .bindings
             .iter()
-.find(|binding| binding.key.as_deref() == Some(key.as_str())).and_then(|binding| binding.value_type.as_deref());
+            .find(|binding| binding.key.as_deref() == Some(key.as_str()))
+            .and_then(|binding| binding.value_type.as_deref());
         let value = match (declared, value) {
             (Some("string"), Value::String(_)) => value.clone(),
             (Some("string"), other) => Value::String(other.to_string()),
@@ -1805,13 +2155,19 @@ async fn run_then(
         Ok(params) => params,
         Err(message) => {
             return persist_then_outcome(state, deployment, identity, &then.action, ThenOutcome::Failed(message)).await;
-        },
+        }
     };
     let path = database_path(state, &deployment.id);
     let action = mutation.clone();
     let notify_context = crate::notify::MutationContext {
-        app: deployment.id.clone(), release: identity.release.to_owned(), action: then.action.clone(),
-        input: values.clone(), account: None, actor_id: None, at: crate::now_ms(), documents_rule: None,
+        app: deployment.id.clone(),
+        release: identity.release.to_owned(),
+        action: then.action.clone(),
+        input: values.clone(),
+        account: None,
+        actor_id: None,
+        at: crate::now_ms(),
+        documents_rule: None,
     };
     let operation = {
         let guard = action_lock(state, &deployment.id, &mutation.kind).await;
@@ -1831,24 +2187,28 @@ async fn run_then(
                     let internal_access = connection.kernel_effect_token();
                     let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                     let ran = crate::actions::run_mutation_effects_on_connection(
-                        &transaction, &internal_access, &action, parameters, action.notify.as_ref().map(|_| notify_context),
+                        &transaction,
+                        &internal_access,
+                        &action,
+                        parameters,
+                        action.notify.as_ref().map(|_| notify_context),
                     )?;
                     if let crate::guard::Outcome::Refused(message) =
                         crate::guard::outcome(&call_name, &action, &ran.answer)
                     {
                         return Err(GuardRefused(message).into());
                     }
-                    let identity = ThenAttempt { call_id: &receipt_call_id, release: &receipt_release, number, leased_until };
+                    let identity =
+                        ThenAttempt { call_id: &receipt_call_id, release: &receipt_release, number, leased_until };
                     crate::app_data::with_kernel_effect_access(&internal_access, || {
-                        identity.complete(&transaction, &receipt_app_id, &call_name, &ThenOutcome::Done) })?;
+                        identity.complete(&transaction, &receipt_app_id, &call_name, &ThenOutcome::Done)
+                    })?;
                     transaction.commit()?;
                     Ok(ran)
-                }).await
-            },
-            Err(_) => {
-                let message = "The continuation could not acquire an app and installation SQL slot.";
-                return persist_then_outcome(state, deployment, identity, &then.action, ThenOutcome::Failed(message.into())).await;
-            },
+                })
+                .await
+            }
+            Err(_) => anyhow::bail!("Continuation {} waits for a free SQL slot.", then.action),
         }
     };
     match operation {
@@ -1858,22 +2218,41 @@ async fn run_then(
             crate::usage::count(&state.data_root, &deployment.id, crate::usage::Operation::Action(then.action.clone()));
             if matches!(outcome, crate::guard::Outcome::Changed) {
                 crate::usage::signal(&state.data_root, &deployment.id, &then.action, mutation, &values, None);
-                if ran.notify_intent.is_some() { crate::notify::wake_for_commit(state, &deployment.id); }
+                if ran.notify_intent.is_some() {
+                    crate::notify::wake_for_commit(state, &deployment.id);
+                }
             }
-            Ok(()) } Ok(Err(error_value)) => { let outcome = continuation_error(&error_value);
+            Ok(())
+        }
+        Ok(Err(error)) if crate::actions::database_unavailable(&error) => {
+            Err(error.context(format!("Continuation {} could not use the app's database.", then.action)))
+        }
+        Ok(Err(error_value)) => {
+            let outcome = continuation_error(&error_value);
             let refused = matches!(outcome, ThenOutcome::Refused(_));
             persist_then_outcome(state, deployment, identity, &then.action, outcome).await?;
             if refused {
                 crate::usage::execution(&state.data_root, &deployment.id, &then.action, "continuation", "refused");
-                crate::usage::count(&state.data_root, &deployment.id, crate::usage::Operation::Refused(then.action.clone()));
+                crate::usage::count(
+                    &state.data_root,
+                    &deployment.id,
+                    crate::usage::Operation::Refused(then.action.clone()),
+                );
             } else {
                 crate::usage::execution(&state.data_root, &deployment.id, &then.action, "continuation", "failed");
             }
             Ok(())
         }
         Err(error_value) => {
-            persist_then_outcome(state, deployment, identity, &then.action, ThenOutcome::Failed(error_value.to_string())).await
-        },
+            persist_then_outcome(
+                state,
+                deployment,
+                identity,
+                &then.action,
+                ThenOutcome::Failed(error_value.to_string()),
+            )
+            .await
+        }
     }
 }
 
@@ -1895,9 +2274,9 @@ async fn persist_then_outcome(
         let identity = ThenAttempt { call_id: &call, release: &revision, number, leased_until };
         let db = app_connection(&root, &app)?;
         identity.complete(&db, &app, &action, &outcome)
-    }).await?
+    })
+    .await?
 }
-
 
 pub fn page_before(a: &Value) -> Result<i64> {
     crate::row_page::before(a.get("cursor").and_then(Value::as_str))
@@ -1952,7 +2331,9 @@ mod tests {
         let claimed = claim(&root, "app").unwrap().unwrap();
         assert_eq!(claimed.id, "waiting");
         let db = app_connection(&root, "app").unwrap();
-        let row: (String,String) = db.query_row("SELECT state,error FROM __konae_calls WHERE id='claimed'", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+        let row: (String, String) = db
+            .query_row("SELECT state,error FROM __konae_calls WHERE id='claimed'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
         assert_eq!(row, ("failed".into(), "recovery-outcome-unknown".into()));
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
@@ -1965,7 +2346,8 @@ mod tests {
             "access": "anonymous",
             "statement": "UPDATE items SET value='miss' WHERE id=999",
             "bindings": [],
-            "guard": "No item changed." })).unwrap();
+            "guard": "No item changed." }))
+        .unwrap();
         let guard_error = match crate::guard::outcome("items.guarded", &action, &json!({"changes": 0})) {
             crate::guard::Outcome::Refused(message) => anyhow::Error::new(GuardRefused(message)),
             _ => panic!("expected a guard refusal"),
@@ -1984,7 +2366,9 @@ mod tests {
             &state,
             call_action("https://hooks.invalid/send"),
             "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);",
-).await.unwrap();
+        )
+        .await
+        .unwrap();
 
         app_connection(&root, &app.id).unwrap().execute(
             "INSERT INTO __konae_calls (id,deployment,release,action,input,state,attempts,next_attempt_at,leased_until,then_state,created_at,updated_at)
@@ -1998,7 +2382,9 @@ mod tests {
                 ThenAttempt { call_id, release: &app.artifact_version, number: 1, leased_until: 0 },
                 "hook.logged",
                 ThenOutcome::Failed("synthetic persistence check".into()),
-).await.unwrap_err();
+            )
+            .await
+            .unwrap_err();
             assert!(error.to_string().contains("no longer owns its continuation"));
         }
         let _ = std::fs::remove_dir_all(root);
@@ -2011,7 +2397,9 @@ mod tests {
             &state,
             call_action("https://hooks.invalid/send"),
             "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);",
-).await.unwrap();
+        )
+        .await
+        .unwrap();
         let lease = now() + LEASE_MS;
         app_connection(&root, &app.id)
             .unwrap()
@@ -2037,7 +2425,8 @@ mod tests {
         drop(db);
 
         let old = ThenAttempt { call_id: "job", release: "published", number: 2, leased_until: 1 };
-        let claimed = claim_recovery(&root, "app", ExecutionMode::Live)?.context("The expired continuation was not reclaimed.")?;
+        let claimed = claim_recovery(&root, "app", ExecutionMode::Live)?
+            .context("The expired continuation was not reclaimed.")?;
         assert_eq!(claimed.attempts, old.number);
         assert!(claimed.leased_until > old.leased_until);
         let db = app_connection(&root, "app")?;
@@ -2064,7 +2453,10 @@ mod tests {
         state.execution_mode = crate::execution::ExecutionMode::Live;
         assert!(schedule_next_call(&state, "app").await?.is_none());
         let db = app_connection(&root, "app")?;
-        db.execute("UPDATE __konae_calls SET state='delivered',then_state='processing',leased_until=?1", [now() + PAUSE_WAIT_MS])?;
+        db.execute(
+            "UPDATE __konae_calls SET state='delivered',then_state='processing',leased_until=?1",
+            [now() + PAUSE_WAIT_MS],
+        )?;
         assert!(schedule_next_call(&state, "app").await?.is_none());
         state.execution_mode = crate::execution::ExecutionMode::Test;
         assert!(schedule_next_call(&state, "app").await?.is_some());
@@ -2081,7 +2473,13 @@ mod tests {
         let (state, root) = editor_apps_state("konae-call-wake-upgrade").await;
         drop(Connection::open(root.join(crate::installation::database::FILE))?);
         state.app_recovery.mark_unavailable(crate::app_recovery::storage::INSTALLATION_ID);
-        let app = publish(&state, call_action("https://hooks.invalid/backfill"), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
+        let app = publish(
+            &state,
+            call_action("https://hooks.invalid/backfill"),
+            "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);",
+        )
+        .await
+        .unwrap();
         let db = app_connection(&root, &app.id)?;
         let deadline = now() - 10;
         db.execute(
@@ -2107,19 +2505,25 @@ mod tests {
         let root = temp_root("konae-pending-continuation");
         let (database, connection) = notes_pending_calls_db(&root);
         let continuation = json!({"action":"notes.finish","definition":{"kind":"mutation","access":"anonymous","bindings":[],"statement":"UPDATE notes SET retired = 1 WHERE id = 1"}}).to_string();
-        connection.execute("INSERT INTO __konae_calls VALUES ('job-a', ?1, 'pending', NULL, 1)", [&continuation]).unwrap();
+        connection
+            .execute("INSERT INTO __konae_calls VALUES ('job-a', ?1, 'pending', NULL, 1)", [&continuation])
+            .unwrap();
         drop(connection);
 
         let refused = check_pending_continuations(&database).unwrap_err();
         let refusal = crate::refusal::of(&refused).unwrap();
         assert_eq!(refusal.code, "schema.pending-work");
         assert!(refusal.message.contains("job-a"));
-        let unchanged: i64 = rusqlite::Connection::open(&database).unwrap()
-            .query_row("SELECT COUNT(*) FROM notes", [], |row| row.get(0)).unwrap();
+        let unchanged: i64 = rusqlite::Connection::open(&database)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM notes", [], |row| row.get(0))
+            .unwrap();
         assert_eq!(unchanged, 0, "rehearsal must not alter the app database");
 
-        rusqlite::Connection::open(&database).unwrap()
-            .execute("UPDATE __konae_calls SET state='delivered', then_state='done' WHERE id='job-a'", []).unwrap();
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute("UPDATE __konae_calls SET state='delivered', then_state='done' WHERE id='job-a'", [])
+            .unwrap();
         check_pending_continuations(&database).unwrap();
         let _ = std::fs::remove_dir_all(root);
     }
@@ -2131,8 +2535,11 @@ mod tests {
         let continuation = json!({"action":"notes.finish","definition":{
             "kind":"mutation","access":"anonymous","bindings":[],"statement":"UPDATE notes SET id=1 WHERE id=1",
             "notify":{"to":"owner","changes":["retired"],"subject":"Updated","body":"{changes}"}
-        }}).to_string();
-        connection.execute("INSERT INTO __konae_calls VALUES ('job-notice', ?1, 'delivered', 'pending', 1)", [&continuation]).unwrap();
+        }})
+        .to_string();
+        connection
+            .execute("INSERT INTO __konae_calls VALUES ('job-notice', ?1, 'delivered', 'pending', 1)", [&continuation])
+            .unwrap();
         let refused = check_pending_continuations(&database).unwrap_err();
         assert_eq!(crate::refusal::of(&refused).unwrap().code, "schema.pending-work");
         connection.execute("ALTER TABLE notes ADD COLUMN retired TEXT", []).unwrap();
@@ -2168,20 +2575,27 @@ mod tests {
                 // A value that is not base64 when the case says it is no svix key.
                 let value = if secret["svixKey"] == json!(false) {
                     format!("whsec_not*base64*{index}")
-                } else { format!("whsec_{}", base64::engine::general_purpose::STANDARD.encode(format!("release-case-key-{index}"))) };
+                } else {
+                    format!(
+                        "whsec_{}",
+                        base64::engine::general_purpose::STANDARD.encode(format!("release-case-key-{index}"))
+                    )
+                };
                 let set = json!({"name": secret["name"], "value": value, "use": secret["use"]});
                 crate::http::secrets_call(&db, "project_a", None, "secret_set", &set).unwrap();
             }
             let listed = crate::http::secrets_call(&db, "project_a", None, "secrets_list", &json!({})).unwrap();
             for secret in case["secrets"].as_array().unwrap() {
-                let row = listed["secrets"].as_array().unwrap().iter().find(|row| row["name"] == secret["name"]).unwrap();
+                let row =
+                    listed["secrets"].as_array().unwrap().iter().find(|row| row["name"] == secret["name"]).unwrap();
                 assert_eq!(row["use"], secret["use"], "{name}: secrets_list answers the use the case set");
                 if let Some(flag) = secret.get("svixKey") {
                     assert_eq!(&row["svixKey"], flag, "{name}: secrets_list answers whether the value is a svix key");
                 }
             }
-            let outcome = check_release(&rules, &db, &program(&case["actions"]))
-                .map_err(|error| crate::refusal::of(&error).cloned().unwrap_or_else(|| panic!("{name}: {error} carries no code")));
+            let outcome = check_release(&rules, &db, &program(&case["actions"])).map_err(|error| {
+                crate::refusal::of(&error).cloned().unwrap_or_else(|| panic!("{name}: {error} carries no code"))
+            });
             crate::refusal::assert_case(case, outcome);
             let _ = std::fs::remove_dir_all(root);
         }
@@ -2195,7 +2609,9 @@ mod tests {
         for case in cases {
             let outcome = if let Some(connects) = case.get("connects") {
                 check_connects(&json!({"connects": connects}))
-            } else { crate::action_shape::check_program(&program(&case["actions"])) };
+            } else {
+                crate::action_shape::check_program(&program(&case["actions"]))
+            };
             crate::refusal::assert_case(&case, outcome);
         }
     }
@@ -2203,15 +2619,38 @@ mod tests {
     #[test]
     fn private_loopback_link_local_and_disguised_addresses_are_not_public() {
         let refused = [
-            "127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "0.1.2.3",
-            "255.255.255.255", "224.0.0.1", "240.0.0.1", "192.0.0.8", "198.18.0.1", "192.0.2.1", "::1", "::", "fc00::1",
-            "fd00:ec2::254", "fe80::1", "ff02::1", "::ffff:127.0.0.1", "::ffff:169.254.169.254", "64:ff9b::a9fe:a9fe",
-            "2001:db8::1", "::127.0.0.1",
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "0.1.2.3",
+            "255.255.255.255",
+            "224.0.0.1",
+            "240.0.0.1",
+            "192.0.0.8",
+            "198.18.0.1",
+            "192.0.2.1",
+            "::1",
+            "::",
+            "fc00::1",
+            "fd00:ec2::254",
+            "fe80::1",
+            "ff02::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "64:ff9b::a9fe:a9fe",
+            "2001:db8::1",
+            "::127.0.0.1",
         ];
         for address in refused {
             assert!(!public_address(address.parse().unwrap()), "{address}");
         }
-        for address in ["93.184.216.34", "1.1.1.1", "2606:4700:4700::1111", "::ffff:93.184.216.34", "64:ff9b::5db8:d822"] {
+        for address in
+            ["93.184.216.34", "1.1.1.1", "2606:4700:4700::1111", "::ffff:93.184.216.34", "64:ff9b::5db8:d822"]
+        {
             assert!(public_address(address.parse().unwrap()), "{address}");
         }
     }
@@ -2220,7 +2659,10 @@ mod tests {
     fn the_answer_document_carries_status_body_error_and_input() {
         let attempt = Attempt { status: Some(403), answer: br#"{"error":"No."}"#.to_vec(), ..Default::default() };
         let document = answer_document(&json!({"id": 7}), &attempt);
-        assert_eq!(document, json!({"ok": false, "status": 403, "error": null, "body": {"error": "No."}, "input": {"id": 7}}));
+        assert_eq!(
+            document,
+            json!({"ok": false, "status": 403, "error": null, "body": {"error": "No."}, "input": {"id": 7}})
+        );
         let attempt = Attempt { error: Some("timeout"), ..Default::default() };
         assert_eq!(answer_document(&json!({}), &attempt)["error"], "timeout");
         assert!(attempt.retryable(true));
@@ -2242,7 +2684,10 @@ mod tests {
         assert!(body.is_empty());
         let post = Call { method: "POST".into(), ..call };
         let (_, body) = request_parts(&post, &json!({"q": "x", "n": 3}));
-        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"query": "x", "limit": 3, "source": "tasks"}));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({"query": "x", "limit": 3, "source": "tasks"})
+        );
     }
 
     #[test]
@@ -2265,11 +2710,18 @@ mod tests {
             "auth": {"key": "stripe_secret"}
         })).unwrap();
         let call = declaration("orders.checkout", &action).unwrap();
-        let (_, body) = request_parts(&call, &json!({"orderId": "42", "qty": 2, "price": "price_print", "idempotency": "order-42"}));
+        let (_, body) = request_parts(
+            &call,
+            &json!({"orderId": "42", "qty": 2, "price": "price_print", "idempotency": "order-42"}),
+        );
         assert_eq!(
             serde_json::from_slice::<Value>(&body).unwrap(),
-            json!({ "mode": "payment", "client_reference_id": "42", "line_items": [{"price": "price_print", "quantity": 2}] }));
-        assert_eq!(request_headers(&call, &json!({"idempotency": "order-42"})), vec![("Idempotency-Key".into(), "order-42".into())]);
+            json!({ "mode": "payment", "client_reference_id": "42", "line_items": [{"price": "price_print", "quantity": 2}] })
+        );
+        assert_eq!(
+            request_headers(&call, &json!({"idempotency": "order-42"})),
+            vec![("Idempotency-Key".into(), "order-42".into())]
+        );
     }
 
     #[test]
@@ -2293,7 +2745,8 @@ mod tests {
             tokio::time::sleep(delay).await;
             let _ = socket.write_all(&answer).await;
             request.truncate(read);
-            request });
+            request
+        });
         (address, handle)
     }
 
@@ -2301,30 +2754,39 @@ mod tests {
     async fn an_outside_call_reads_the_answer_follows_no_redirect_and_caps_the_body() {
         let url = url::Url::parse("https://api.example.com/hook").unwrap();
         let plain = url::Url::parse("http://api.example.com/hook").unwrap();
-        let (address, request) = server(b"HTTP/1.1 201 Created\r\ncontent-length: 11\r\n\r\n{\"ok\":true}".to_vec(), Duration::ZERO).await;
+        let (address, request) =
+            server(b"HTTP/1.1 201 Created\r\ncontent-length: 11\r\n\r\n{\"ok\":true}".to_vec(), Duration::ZERO).await;
         let answer = send_outside(&plain, address, "POST", &[("x-sig".into(), "t=1".into())], b"{}").await.unwrap();
         assert_eq!(answer, (201, br#"{"ok":true}"#.to_vec()));
         let sent = String::from_utf8(request.await.unwrap()).unwrap();
         assert!(sent.starts_with("POST /hook HTTP/1.1"), "{sent}");
         assert!(sent.to_ascii_lowercase().contains("x-sig: t=1"), "{sent}");
 
-        let (address, _) = server(b"HTTP/1.1 302 Found\r\nlocation: http://169.254.169.254/\r\ncontent-length: 0\r\n\r\n".to_vec(), Duration::ZERO).await;
+        let (address, _) = server(
+            b"HTTP/1.1 302 Found\r\nlocation: http://169.254.169.254/\r\ncontent-length: 0\r\n\r\n".to_vec(),
+            Duration::ZERO,
+        )
+        .await;
         assert_eq!(send_outside(&plain, address, "GET", &[], b"").await.unwrap().0, 302);
 
-        let big = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{}", MAX_ANSWER_BYTES + 1, "x".repeat(MAX_ANSWER_BYTES + 1));
+        let big = format!(
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{}",
+            MAX_ANSWER_BYTES + 1,
+            "x".repeat(MAX_ANSWER_BYTES + 1)
+        );
         let (address, _) = server(big.into_bytes(), Duration::ZERO).await;
         assert_eq!(send_outside(&plain, address, "GET", &[], b"").await, Err(("answer-too-large", false)));
 
         // https to a server that speaks plain HTTP fails as a network error, which retries.
         let (address, _) = server(b"HTTP/1.1 200 OK\r\n\r\n".to_vec(), Duration::ZERO).await;
-        assert_eq!(send_outside(&url, address, "GET", &[], b"").await.unwrap_err().1, true);
+        assert!(send_outside(&url, address, "GET", &[], b"").await.unwrap_err().1);
     }
 
     fn test_state(root: &Path, public_origin: &str) -> AppState {
         AppState {
             public_origin: public_origin.into(),
             host_suffix: "apps.example.org".into(),
-            ..AppState::for_test(&root)
+            ..AppState::for_test(root)
         }
     }
 
@@ -2357,15 +2819,23 @@ mod tests {
         let db = app_connection(&root, "app").unwrap();
         db.execute(
             "INSERT INTO __konae_calls (id,deployment,action,input,state,next_attempt_at,created_at,updated_at)
-             VALUES ('call-stale','app','hook.send','{}','pending',0,0,0)", [],
-        ).unwrap();
+             VALUES ('call-stale','app','hook.send','{}','pending',0,0,0)",
+            [],
+        )
+        .unwrap();
         drop(db);
         let job = claim(&root, "app").unwrap().unwrap();
-        let success = Attempt { method: Some("POST".into()), url: Some("https://example.test".into()), status: Some(200), ..Default::default() };
+        let success = Attempt {
+            method: Some("POST".into()),
+            url: Some("https://example.test".into()),
+            status: Some(200),
+            ..Default::default()
+        };
         let stale = Claimed { attempts: job.attempts - 1, ..job };
         finish(&root, &stale, &success, None).unwrap();
         let db = app_connection(&root, "app").unwrap();
-        let state: String = db.query_row("SELECT state FROM __konae_calls WHERE id='call-stale'", [], |row| row.get(0)).unwrap();
+        let state: String =
+            db.query_row("SELECT state FROM __konae_calls WHERE id='call-stale'", [], |row| row.get(0)).unwrap();
         assert_eq!(state, "pending", "an old attempt cannot complete a job claimed by another attempt");
         let installation = AppState::for_test(&root);
         let blocked = crate::modules::prepare_transfer(&installation, "app").unwrap_err();
@@ -2398,12 +2868,19 @@ mod tests {
             "visibility": "public",
             "artifact": {"version": 1, "entrypoint": "index.html", "files": {"index.html": "<p>app</p>"}}
         });
-        let response = deploy(&state, body.to_string().as_bytes()).await;
+        let response = deploy(state, body.to_string().as_bytes()).await;
         if response.status() != StatusCode::OK {
             let bytes = axum::body::to_bytes(response.into_body(), 100_000).await.unwrap();
             return Err(serde_json::from_slice::<Value>(&bytes).unwrap()["error"].as_str().unwrap_or("").to_owned());
         }
-        state.deployments.read().await.values().find(|deployment| deployment.project_id == id).cloned().ok_or_else(|| "Published Deployment was not loaded.".to_owned())
+        state
+            .deployments
+            .read()
+            .await
+            .values()
+            .find(|deployment| deployment.project_id == id)
+            .cloned()
+            .ok_or_else(|| "Published Deployment was not loaded.".to_owned())
     }
 
     fn call_action(url: &str) -> Value {
@@ -2419,16 +2896,23 @@ mod tests {
     fn captured_headers(request: &[u8]) -> (std::collections::HashMap<String, String>, Vec<u8>) {
         let text = String::from_utf8_lossy(request);
         let (head, body) = text.split_once("\r\n\r\n").unwrap();
-        let headers = head.lines().skip(1).filter_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            Some((name.to_ascii_lowercase(), value.trim().to_owned())) }).collect();
+        let headers = head
+            .lines()
+            .skip(1)
+            .filter_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                Some((name.to_ascii_lowercase(), value.trim().to_owned()))
+            })
+            .collect();
         (headers, body.as_bytes().to_vec())
     }
 
     async fn verify_captured_signature(root: &Path, signature: &str, body: &[u8]) {
         let db = crate::http::secrets_store(root, "caller").unwrap();
         let request = crate::http::SignedRequest { method: "POST", path: "/hook", query: "", body };
-        let result = crate::http::verify_signature(&db, &request, "synthetic-call-secret", Some(signature), now_ms() / 1000).unwrap();
+        let result =
+            crate::http::verify_signature(&db, &request, "synthetic-call-secret", Some(signature), now_ms() / 1000)
+                .unwrap();
         assert_eq!(result, crate::http::SignatureCheck::Valid);
     }
 
@@ -2443,8 +2927,18 @@ mod tests {
                 "auth":{"secret":"hook_secret","header":"X-Signature"}}
         }});
         let secrets = crate::http::secrets_store(&root, "caller").unwrap();
-        crate::http::secrets_call(&secrets, "caller", None, "secret_set", &json!({"name":"hook_secret","value":"synthetic-call-secret","use":"call"})).unwrap();
-        let deployment = publish(&state, action_json.clone(), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
+        crate::http::secrets_call(
+            &secrets,
+            "caller",
+            None,
+            "secret_set",
+            &json!({"name":"hook_secret","value":"synthetic-call-secret","use":"call"}),
+        )
+        .unwrap();
+        let deployment =
+            publish(&state, action_json.clone(), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);")
+                .await
+                .unwrap();
         let action_program: ActionProgram = serde_json::from_str(&deployment.actions).unwrap();
         let call = declaration("hook.send", &action_program.actions["hook.send"]).unwrap();
         let url = url::Url::parse("http://hooks.example.net/hook").unwrap();
@@ -2457,25 +2951,61 @@ mod tests {
         drop(db);
         let first = claim(&root, &deployment.id).unwrap().unwrap();
         assert_eq!(first.traceparent.as_deref(), Some(parent));
-        let (address, request) = server(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n".to_vec(), Duration::ZERO).await;
-        let first_answer = send_to_target(&state, &deployment, &call, &url, body, &[], first.traceparent.as_deref(), Target::Outside(address)).await.unwrap();
+        let (address, request) =
+            server(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n".to_vec(), Duration::ZERO).await;
+        let first_answer = send_to_target(
+            &state,
+            &deployment,
+            &call,
+            &url,
+            body,
+            &[],
+            first.traceparent.as_deref(),
+            Target::Outside(address),
+        )
+        .await
+        .unwrap();
         assert_eq!(first_answer.0, 503);
         let (first_headers, first_body) = captured_headers(&request.await.unwrap());
         assert_eq!(first_body, body);
         verify_captured_signature(&root, &first_headers["x-signature"], &first_body).await;
         let first_attempt = first_headers["traceparent"].clone();
-        assert_eq!(crate::functions::trace::traceparent_id(&first_attempt), crate::functions::trace::traceparent_id(parent));
+        assert_eq!(
+            crate::functions::trace::traceparent_id(&first_attempt),
+            crate::functions::trace::traceparent_id(parent)
+        );
         release(&root, &first, FIRST_BACKOFF_MS, true, &Attempt { status: Some(503), ..Default::default() }).unwrap();
-        app_connection(&root, &deployment.id).unwrap().execute("UPDATE __konae_calls SET next_attempt_at = 0 WHERE id = 'pending'", []).unwrap();
+        app_connection(&root, &deployment.id)
+            .unwrap()
+            .execute("UPDATE __konae_calls SET next_attempt_at = 0 WHERE id = 'pending'", [])
+            .unwrap();
         let retry = claim(&root, &deployment.id).unwrap().unwrap();
         assert_eq!(retry.traceparent, first.traceparent);
         assert_eq!(retry.attempts, first.attempts + 1);
-        let (address, request) = server(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}".to_vec(), Duration::ZERO).await;
-        assert_eq!(send_to_target(&state, &deployment, &call, &url, body, &[], retry.traceparent.as_deref(), Target::Outside(address)).await.unwrap(), (200, b"{}".to_vec()));
+        let (address, request) =
+            server(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}".to_vec(), Duration::ZERO).await;
+        assert_eq!(
+            send_to_target(
+                &state,
+                &deployment,
+                &call,
+                &url,
+                body,
+                &[],
+                retry.traceparent.as_deref(),
+                Target::Outside(address)
+            )
+            .await
+            .unwrap(),
+            (200, b"{}".to_vec())
+        );
         let (retry_headers, retry_body) = captured_headers(&request.await.unwrap());
         verify_captured_signature(&root, &retry_headers["x-signature"], &retry_body).await;
         let retry_attempt = &retry_headers["traceparent"];
-        assert_eq!(crate::functions::trace::traceparent_id(retry_attempt), crate::functions::trace::traceparent_id(parent));
+        assert_eq!(
+            crate::functions::trace::traceparent_id(retry_attempt),
+            crate::functions::trace::traceparent_id(parent)
+        );
         assert_ne!(&first_attempt[36..52], &retry_attempt[36..52]);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -2490,33 +3020,79 @@ mod tests {
                 "http":{"method":"POST","path":"/hooks/signed","signature":{"header":"X-Signature","secret":"hook_secret"},"callers":["signature"]}}
         }});
         let receiver_secrets = crate::http::secrets_store(&root, "receiver").unwrap();
-        crate::http::secrets_call(&receiver_secrets, "receiver", None, "secret_set", &json!({"name":"hook_secret","value":"synthetic-call-secret","use":"route"})).unwrap();
-        let receiver = publish_named(&state, "receiver", "Receiver", "receiver", receiver_actions,
-            "CREATE TABLE IF NOT EXISTS received (message TEXT);").await.unwrap();
+        crate::http::secrets_call(
+            &receiver_secrets,
+            "receiver",
+            None,
+            "secret_set",
+            &json!({"name":"hook_secret","value":"synthetic-call-secret","use":"route"}),
+        )
+        .unwrap();
+        let receiver = publish_named(
+            &state,
+            "receiver",
+            "Receiver",
+            "receiver",
+            receiver_actions,
+            "CREATE TABLE IF NOT EXISTS received (message TEXT);",
+        )
+        .await
+        .unwrap();
         let caller_actions = json!({"version":1,"actions":{
             "hook.send":{"kind":"call","access":"anonymous","method":"POST","url":"https://receiver.apps.example.org/hooks/signed",
                 "bindings":[{"source":"input","key":"message","type":"string"}],"body":{"message":"message"},
                 "auth":{"secret":"hook_secret","header":"X-Signature"}}
         }});
         let caller_secrets = crate::http::secrets_store(&root, "caller").unwrap();
-        crate::http::secrets_call(&caller_secrets, "caller", None, "secret_set", &json!({"name":"hook_secret","value":"synthetic-call-secret","use":"call"})).unwrap();
-        let caller = publish(&state, caller_actions.clone(), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
+        crate::http::secrets_call(
+            &caller_secrets,
+            "caller",
+            None,
+            "secret_set",
+            &json!({"name":"hook_secret","value":"synthetic-call-secret","use":"call"}),
+        )
+        .unwrap();
+        let caller =
+            publish(&state, caller_actions.clone(), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);")
+                .await
+                .unwrap();
         let action_program: ActionProgram = serde_json::from_str(&caller.actions).unwrap();
         let call = declaration("hook.send", &action_program.actions["hook.send"]).unwrap();
         let url = call.url.clone();
         let body = br#"{"message":"synthetic"}"#;
         TEST_IN_PROCESS_TRACEPARENTS.get_or_init(Default::default).lock().unwrap().clear();
         for _ in 0..2 {
-            let answer = send_to_target(&state, &caller, &call, &url, body, &[], Some(parent), Target::App(receiver.clone())).await.unwrap();
+            let answer = send_to_target(
+                &state,
+                &caller,
+                &call,
+                &url,
+                body,
+                &[],
+                Some(parent),
+                Target::App(Box::new(receiver.clone())),
+            )
+            .await
+            .unwrap();
             assert_eq!(answer.0, 200);
         }
-        assert_eq!(send_to_target(&state, &caller, &call, &url, body, &[], None, Target::App(receiver.clone())).await.unwrap().0, 200);
+        assert_eq!(
+            send_to_target(&state, &caller, &call, &url, body, &[], None, Target::App(Box::new(receiver.clone())))
+                .await
+                .unwrap()
+                .0,
+            200
+        );
         let observed = TEST_IN_PROCESS_TRACEPARENTS.get_or_init(Default::default).lock().unwrap().clone();
         assert_eq!(observed.len(), 2);
-        assert!(observed.iter().all(|header| crate::functions::trace::traceparent_id(header) == crate::functions::trace::traceparent_id(parent)));
+        assert!(
+            observed.iter().all(|header| crate::functions::trace::traceparent_id(header)
+                == crate::functions::trace::traceparent_id(parent))
+        );
         assert_ne!(&observed[0][36..52], &observed[1][36..52]);
         let db = Connection::open(crate::layout::database(&root, &receiver.id)).unwrap();
-        let received = db.query_row("SELECT group_concat(message, ',') FROM received", [], |row| row.get::<_, String>(0)).unwrap();
+        let received =
+            db.query_row("SELECT group_concat(message, ',') FROM received", [], |row| row.get::<_, String>(0)).unwrap();
         assert_eq!(received, "synthetic,synthetic,synthetic");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -2525,22 +3101,50 @@ mod tests {
     async fn a_call_that_keeps_failing_retries_with_backoff_then_fails_and_runs_its_then_once() {
         let (state, root) = editor_apps_state("konae-calls-retry").await;
         // .invalid never resolves (RFC 2606), so every attempt fails DNS, which retries.
-        let app = publish(&state, call_action("https://hooks.invalid/send"), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
+        let app = publish(
+            &state,
+            call_action("https://hooks.invalid/send"),
+            "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);",
+        )
+        .await
+        .unwrap();
         let queued = enqueue(&state, &app, "hook.send", &json!({})).await;
         assert_eq!(queued.status(), StatusCode::OK);
         let row = |root: &Path| {
-            connection(root).unwrap().query_row("SELECT state, attempts, error, next_attempt_at - updated_at FROM __konae_calls", [], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, i64>(3)?))
-            }).unwrap() };
+            connection(root)
+                .unwrap()
+                .query_row(
+                    "SELECT state, attempts, error, next_attempt_at - updated_at FROM __konae_calls",
+                    [],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                            row.get::<_, i64>(3)?,
+                        ))
+                    },
+                )
+                .unwrap()
+        };
         let logged = |root: &Path| -> Vec<(Option<i64>, Option<String>)> {
-            let db = Connection::open(crate::layout::database(&root, &app.id)).unwrap();
+            let db = Connection::open(crate::layout::database(root, &app.id)).unwrap();
             let mut query = db.prepare("SELECT status, error FROM log").unwrap();
-            query.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap() };
+            query
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
         for attempt in 1..MAX_ATTEMPTS {
             assert_eq!(run_once(&state).await.unwrap(), 1);
             let (state_name, attempts, error, wait) = row(&root);
             assert_eq!((state_name.as_str(), attempts, error.as_deref()), ("pending", attempt, Some("dns-failed")));
-            assert_eq!(wait, FIRST_BACKOFF_MS << (attempt - 1), "attempt {attempt} waits twice as long as the one before");
+            assert_eq!(
+                wait,
+                FIRST_BACKOFF_MS << (attempt - 1),
+                "attempt {attempt} waits twice as long as the one before"
+            );
             assert!(logged(&root).is_empty(), "the then mutation waits for the last attempt");
             // Not due yet: a pass leaves it alone.
             assert_eq!(run_once(&state).await.unwrap(), 0);
@@ -2558,35 +3162,114 @@ mod tests {
         crate::maintenance::pause_for_test(&root, &app.id, true);
         assert_eq!(enqueue(&state, &app, "hook.send", &json!({})).await.status(), StatusCode::OK);
         assert_eq!(run_once(&state).await.unwrap(), 1);
-        let waiting = connection(&root).unwrap().query_row(
-            "SELECT state, attempts FROM __konae_calls ORDER BY rowid DESC LIMIT 1", [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))).unwrap();
+        let waiting = connection(&root)
+            .unwrap()
+            .query_row("SELECT state, attempts FROM __konae_calls ORDER BY rowid DESC LIMIT 1", [], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .unwrap();
         assert_eq!(waiting, ("pending".to_owned(), 0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_continuation_without_a_free_sql_slot_stays_pending() {
+        let (mut state, root) = editor_apps_state("konae-calls-busy").await;
+        let app = publish(
+            &state,
+            call_action("https://hooks.invalid/send"),
+            "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);",
+        )
+        .await
+        .unwrap();
+        assert_eq!(enqueue(&state, &app, "hook.send", &json!({})).await.status(), StatusCode::OK);
+        let (call_id, revision): (String, String) = connection(&root)
+            .unwrap()
+            .query_row("SELECT id, release FROM __konae_calls", [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
+        let leased_until = now() + LEASE_MS;
+        connection(&root)
+            .unwrap()
+            .execute(
+                "UPDATE __konae_calls SET state='delivered', attempts=1, then_state='processing', leased_until=?1",
+                [leased_until],
+            )
+            .unwrap();
+        state.guards = Arc::new(crate::limits::Guards::new(Vec::new()).with_statement_wait(Duration::from_millis(5)));
+        let program: ActionProgram = serde_json::from_value(call_action("https://hooks.invalid/send")).unwrap();
+        let then = Then { action: "hook.logged".into(), inputs: Vec::new() };
+        let input = json!({});
+        let attempt = Attempt::default();
+        let continuation = async || {
+            run_then(
+                &state,
+                &app,
+                &program.actions[&then.action],
+                &then,
+                &input,
+                &attempt,
+                ThenAttempt { call_id: &call_id, release: &revision, number: 1, leased_until },
+            )
+            .await
+        };
+        let outcome = || {
+            connection(&root)
+                .unwrap()
+                .query_row("SELECT then_state FROM __konae_calls", [], |row| row.get::<_, String>(0))
+                .unwrap()
+        };
+        let mut slots = Vec::new();
+        while let Ok(slot) = state.guards.statement_permit(&app.id).await {
+            slots.push(slot);
+        }
+        assert!(continuation().await.is_err());
+        assert_eq!(outcome(), "processing");
+        drop(slots);
+        continuation().await.unwrap();
+        assert_eq!(outcome(), "done");
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn accepted_calls_keep_their_declaration_when_calls_is_turned_off() {
         let (state, root) = editor_apps_state("konae-calls-module-off").await;
-        let mut app = publish(&state, call_action("https://hooks.invalid/send"), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
+        let mut app = publish(
+            &state,
+            call_action("https://hooks.invalid/send"),
+            "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);",
+        )
+        .await
+        .unwrap();
         assert_eq!(enqueue(&state, &app, "hook.send", &json!({})).await.status(), StatusCode::OK);
         assert_eq!(run_once(&state).await.unwrap(), 1, "the first failed send remains in the outbox for retry");
         connection(&root).unwrap().execute("UPDATE __konae_calls SET next_attempt_at = 0", []).unwrap();
         app.modules.get_mut("calls").unwrap()["on"] = json!(false);
         state.deployments.write().await.insert(app.hostname.clone(), app.clone());
-        assert_eq!(enqueue(&state, &app, "hook.send", &json!({})).await.status(), StatusCode::BAD_REQUEST, "new calls refuse before entering the outbox");
+        assert_eq!(
+            enqueue(&state, &app, "hook.send", &json!({})).await.status(),
+            StatusCode::BAD_REQUEST,
+            "new calls refuse before entering the outbox"
+        );
         assert_eq!(run_once(&state).await.unwrap(), 1, "the accepted call still uses its saved declaration");
-        let (state_name, error, attempts): (String, Option<String>, i64) = connection(&root).unwrap().query_row(
-            "SELECT state, error, attempts FROM __konae_calls", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).unwrap();
+        let (state_name, error, attempts): (String, Option<String>, i64) = connection(&root)
+            .unwrap()
+            .query_row("SELECT state, error, attempts FROM __konae_calls", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap();
         assert_eq!((state_name.as_str(), error.as_deref(), attempts), ("pending", Some("dns-failed"), 2));
-        let (call_id, revision): (String, String) = connection(&root).unwrap().query_row(
-            "SELECT id, release FROM __konae_calls", [], |row| Ok((row.get(0)?, row.get(1)?)),
-        ).unwrap();
+        let (call_id, revision): (String, String) = connection(&root)
+            .unwrap()
+            .query_row("SELECT id, release FROM __konae_calls", [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
         let leased_until = now() + LEASE_MS;
-        connection(&root).unwrap().execute(
-            "UPDATE __konae_calls SET state='delivered', then_state='processing', leased_until=?1 WHERE id=?2",
-            rusqlite::params![leased_until, call_id],
-        ).unwrap();
+        connection(&root)
+            .unwrap()
+            .execute(
+                "UPDATE __konae_calls SET state='delivered', then_state='processing', leased_until=?1 WHERE id=?2",
+                rusqlite::params![leased_until, call_id],
+            )
+            .unwrap();
         let program: ActionProgram = serde_json::from_value(call_action("https://hooks.invalid/send")).unwrap();
         let then = Then { action: "hook.logged".into(), inputs: Vec::new() };
         run_then(
@@ -2597,13 +3280,22 @@ mod tests {
             &json!({}),
             &Attempt::default(),
             ThenAttempt { call_id: &call_id, release: &revision, number: attempts, leased_until },
-).await.unwrap();
-        let saved: (String, Option<String>) = connection(&root).unwrap().query_row(
-            "SELECT then_state, then_message FROM __konae_calls WHERE id=?1", [&call_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).unwrap();
+        )
+        .await
+        .unwrap();
+        let saved: (String, Option<String>) = connection(&root)
+            .unwrap()
+            .query_row("SELECT then_state, then_message FROM __konae_calls WHERE id=?1", [&call_id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
         assert_eq!(saved.0, "failed");
-        assert_eq!(saved.1.as_deref(), Some("Module calls is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run."));
+        assert_eq!(
+            saved.1.as_deref(),
+            Some(
+                "Module calls is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run."
+            )
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2620,7 +3312,9 @@ mod tests {
                 "bindings":[{"source":"input","key":"status","type":"number","nullable":true}, {"source":"input","key":"error","type":"string","nullable":true}, {"source":"input","key":"ok","type":"boolean"}],
                 "notify":{"to":"owner","subject":"Call completed","body":"The continuation committed."}}
         }});
-        let app = publish(&state, actions, "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT, ok INTEGER);").await.unwrap();
+        let app = publish(&state, actions, "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT, ok INTEGER);")
+            .await
+            .unwrap();
         enqueue(&state, &app, "hook.send", &json!({"password":"owner-secret", "message":"hello"})).await;
         assert_eq!(run_once(&state).await.unwrap(), 1);
         let request = list_captured_requests(&state).await.unwrap().remove(0);
@@ -2632,27 +3326,76 @@ mod tests {
         assert_eq!(readback["input"], request["input"]);
         assert_eq!(readback["deployment"], app.id);
         assert!(readback["awaitingAt"].is_i64());
-        assert_eq!(connection(&root).unwrap().query_row("SELECT attempts, error FROM __konae_calls WHERE id = ?1", [&call_id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))).unwrap(), (0, "awaiting-response".into()));
+        assert_eq!(
+            connection(&root)
+                .unwrap()
+                .query_row("SELECT attempts, error FROM __konae_calls WHERE id = ?1", [&call_id], |row| Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?
+                )))
+                .unwrap(),
+            (0, "awaiting-response".into())
+        );
 
         // A restarted live worker must not drain a job captured in test mode.
         let mut restarted = test_state(&root, "https://editor.example.org");
         restarted.deployments.write().await.insert(app.hostname.clone(), app.clone());
         assert_eq!(run_once(&restarted).await.unwrap(), 0);
         assert!(list_captured_requests(&restarted).await.is_err());
-        assert!(submit_synthetic_response(&restarted, &app.id, &call_id, 1, SyntheticOutcome::Http { status: 200, body: Vec::new() }).await.is_err());
+        assert!(
+            submit_synthetic_response(
+                &restarted,
+                &app.id,
+                &call_id,
+                1,
+                SyntheticOutcome::Http { status: 200, body: Vec::new() }
+            )
+            .await
+            .is_err()
+        );
 
         // Retry classification and backoff stay the same as a delivered call.
         restarted.execution_mode = crate::execution::ExecutionMode::Test;
-        assert_eq!(submit_synthetic_response(&restarted, "another-app", &call_id, 1, SyntheticOutcome::Http { status: 200, body: Vec::new() }).await.unwrap(), SyntheticSubmission::Unchanged);
-        assert_eq!(submit_synthetic_response(&restarted, &app.id, &call_id, 1, SyntheticOutcome::Http { status: 503, body: b"busy".to_vec() }).await.unwrap(), SyntheticSubmission::Accepted);
-        let (attempts, error, state_name): (i64, Option<String>, String) = connection(&root).unwrap().query_row("SELECT attempts, error, state FROM __konae_calls WHERE id = ?1", [&call_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap();
+        assert_eq!(
+            submit_synthetic_response(
+                &restarted,
+                "another-app",
+                &call_id,
+                1,
+                SyntheticOutcome::Http { status: 200, body: Vec::new() }
+            )
+            .await
+            .unwrap(),
+            SyntheticSubmission::Unchanged
+        );
+        assert_eq!(
+            submit_synthetic_response(
+                &restarted,
+                &app.id,
+                &call_id,
+                1,
+                SyntheticOutcome::Http { status: 503, body: b"busy".to_vec() }
+            )
+            .await
+            .unwrap(),
+            SyntheticSubmission::Accepted
+        );
+        let (attempts, error, state_name): (i64, Option<String>, String) = connection(&root)
+            .unwrap()
+            .query_row("SELECT attempts, error, state FROM __konae_calls WHERE id = ?1", [&call_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap();
         assert_eq!((attempts, error, state_name.as_str()), (1, None, "pending"));
         let retry_state = list_test_calls_for_app(&restarted, &app.id).await.unwrap().remove(0);
         assert!(retry_state["awaitingAt"].is_null());
         let wait = retry_state["nextAttemptAt"].as_i64().unwrap() - now();
         assert!((FIRST_BACKOFF_MS - 1000..=FIRST_BACKOFF_MS).contains(&wait));
         assert_eq!(retry_state["responseNumber"], 2);
-        connection(&root).unwrap().execute("UPDATE __konae_calls SET next_attempt_at = 0 WHERE id = ?1", [&call_id]).unwrap();
+        connection(&root)
+            .unwrap()
+            .execute("UPDATE __konae_calls SET next_attempt_at = 0 WHERE id = ?1", [&call_id])
+            .unwrap();
         assert_eq!(run_once(&restarted).await.unwrap(), 1);
         assert_eq!(list_captured_requests(&restarted).await.unwrap().len(), 1);
         connection(&root).unwrap().execute(
@@ -2660,18 +3403,61 @@ mod tests {
                then_action='hook.logged', then_state='processing', leased_until=NULL WHERE id=?2 AND state='pending' AND error='awaiting-response'",
             rusqlite::params![br#"{"ok":true}"#.as_slice(), call_id],
         ).unwrap();
-        assert_eq!(run_once(&restarted).await.unwrap(), 0, "a restarted worker resumes the stored provider response without capturing another request");
-        assert_eq!(submit_synthetic_response(&restarted, &app.id, &call_id, 2, SyntheticOutcome::Http { status: 200, body: br#"{"ok":true}"#.to_vec() }).await.unwrap(), SyntheticSubmission::Unchanged);
-        assert_eq!(submit_synthetic_response(&restarted, &app.id, &call_id, 1, SyntheticOutcome::Http { status: 200, body: br#"{"ok":true}"#.to_vec() }).await.unwrap(), SyntheticSubmission::Unchanged);
-        assert_eq!(submit_synthetic_response(&restarted, &app.id, &call_id, 2, SyntheticOutcome::Http { status: 200, body: br#"{"ok":true}"#.to_vec() }).await.unwrap(), SyntheticSubmission::Unchanged);
+        assert_eq!(
+            run_once(&restarted).await.unwrap(),
+            0,
+            "a restarted worker resumes the stored provider response without capturing another request"
+        );
+        assert_eq!(
+            submit_synthetic_response(
+                &restarted,
+                &app.id,
+                &call_id,
+                2,
+                SyntheticOutcome::Http { status: 200, body: br#"{"ok":true}"#.to_vec() }
+            )
+            .await
+            .unwrap(),
+            SyntheticSubmission::Unchanged
+        );
+        assert_eq!(
+            submit_synthetic_response(
+                &restarted,
+                &app.id,
+                &call_id,
+                1,
+                SyntheticOutcome::Http { status: 200, body: br#"{"ok":true}"#.to_vec() }
+            )
+            .await
+            .unwrap(),
+            SyntheticSubmission::Unchanged
+        );
+        assert_eq!(
+            submit_synthetic_response(
+                &restarted,
+                &app.id,
+                &call_id,
+                2,
+                SyntheticOutcome::Http { status: 200, body: br#"{"ok":true}"#.to_vec() }
+            )
+            .await
+            .unwrap(),
+            SyntheticSubmission::Unchanged
+        );
         let logged: Vec<(Option<i64>, Option<String>, bool)> = {
             let db = Connection::open(crate::layout::database(&root, &app.id)).unwrap();
             let mut query = db.prepare("SELECT status, error, ok FROM log").unwrap();
-            query.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? != 0))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+            query
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? != 0)))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
         };
         assert_eq!(logged, vec![(Some(200), None, true)]);
         let app_db = app_connection(&root, &app.id).unwrap();
-        let pending_notify: i64 = app_db.query_row("SELECT COUNT(*) FROM __konae_notify_intents WHERE state='pending'", [], |row| row.get(0)).unwrap();
+        let pending_notify: i64 = app_db
+            .query_row("SELECT COUNT(*) FROM __konae_notify_intents WHERE state='pending'", [], |row| row.get(0))
+            .unwrap();
         assert_eq!(pending_notify, 1, "the continuation commits its notice intent with the log row");
         assert!(list_captured_requests(&restarted).await.unwrap().is_empty());
         let mut after_restart = test_state(&root, "https://editor.example.org");
@@ -2680,7 +3466,8 @@ mod tests {
         assert_eq!(run_once(&after_restart).await.unwrap(), 0);
         let recovered: i64 = app_db.query_row("SELECT COUNT(*) FROM log", [], |row| row.get(0)).unwrap();
         assert_eq!(recovered, 1, "restart must not replay an ambiguous committed continuation");
-        let state_name: String = app_db.query_row("SELECT then_state FROM __konae_calls WHERE id=?1", [&call_id], |row| row.get(0)).unwrap();
+        let state_name: String =
+            app_db.query_row("SELECT then_state FROM __konae_calls WHERE id=?1", [&call_id], |row| row.get(0)).unwrap();
         assert_eq!(state_name, "done");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2695,25 +3482,58 @@ mod tests {
             state.execution_mode = crate::execution::ExecutionMode::Test;
             let mut continuation = json!({"kind":"mutation","access":"anonymous","statement":statement,"bindings":[],
                 "notify":{"to":"owner","subject":"Call result","body":"A continuation ran."}});
-            if let Some(guard) = guard { continuation["guard"] = json!(guard); }
+            if let Some(guard) = guard {
+                continuation["guard"] = json!(guard);
+            }
             let actions = json!({"version":1,"actions":{
                 "hook.send":{"kind":"call","access":"anonymous","method":"POST","url":"https://hooks.invalid/send","bindings":[],
                     "then":{"action":"hook.logged","inputs":{}}},
                 "hook.logged":continuation }});
-            let app = publish(&state, actions, "CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY, value INTEGER NOT NULL);").await.unwrap();
+            let app = publish(
+                &state,
+                actions,
+                "CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY, value INTEGER NOT NULL);",
+            )
+            .await
+            .unwrap();
             enqueue(&state, &app, "hook.send", &json!({})).await;
             assert_eq!(run_once(&state).await.unwrap(), 1);
             let request = list_captured_requests(&state).await.unwrap().remove(0);
             let call_id = request["callId"].as_str().unwrap();
             if drop_table {
-                Connection::open(crate::layout::database(&root, &app.id)).unwrap().execute("DROP TABLE counter", []).unwrap();
+                Connection::open(crate::layout::database(&root, &app.id))
+                    .unwrap()
+                    .execute("DROP TABLE counter", [])
+                    .unwrap();
             }
-            assert_eq!(submit_synthetic_response(&state, &app.id, call_id, 1, SyntheticOutcome::Http { status: 200, body: Vec::new() }).await.unwrap(), SyntheticSubmission::Accepted);
+            assert_eq!(
+                submit_synthetic_response(
+                    &state,
+                    &app.id,
+                    call_id,
+                    1,
+                    SyntheticOutcome::Http { status: 200, body: Vec::new() }
+                )
+                .await
+                .unwrap(),
+                SyntheticSubmission::Accepted
+            );
             let db = Connection::open(crate::layout::database(&root, &app.id)).unwrap();
-            let then_state: String = db.query_row("SELECT then_state FROM __konae_calls WHERE id=?1", [call_id], |row| row.get(0)).unwrap();
+            let then_state: String =
+                db.query_row("SELECT then_state FROM __konae_calls WHERE id=?1", [call_id], |row| row.get(0)).unwrap();
             assert_eq!(then_state, expected_state);
-            let has_intents: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_notify_intents')", [], |row| row.get(0)).unwrap();
-            let intents: i64 = if has_intents { db.query_row("SELECT COUNT(*) FROM __konae_notify_intents", [], |row| row.get(0)).unwrap() } else { 0 };
+            let has_intents: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_notify_intents')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let intents: i64 = if has_intents {
+                db.query_row("SELECT COUNT(*) FROM __konae_notify_intents", [], |row| row.get(0)).unwrap()
+            } else {
+                0
+            };
             assert_eq!(intents, 0, "a refused or failed continuation commits no notify intention");
             if !drop_table {
                 let count: i64 = db.query_row("SELECT COUNT(*) FROM counter", [], |row| row.get(0)).unwrap();
@@ -2732,7 +3552,10 @@ mod tests {
                 "bindings":[{"source":"input","key":"message","type":"string"}],
                 "http":{"method":"POST","path":"/receive"}}
         }});
-        let receiver = publish_as(&state, "receiver", receiver_actions, "CREATE TABLE IF NOT EXISTS received (message TEXT);").await.unwrap();
+        let receiver =
+            publish_as(&state, "receiver", receiver_actions, "CREATE TABLE IF NOT EXISTS received (message TEXT);")
+                .await
+                .unwrap();
         let accepted = json!({"version":1,"actions":{
             "hook.send":{"kind":"call","access":"anonymous","method":"POST","url":format!("https://{}/receive", receiver.hostname),
                 "bindings":[{"source":"input","key":"message","type":"string"}],"body":{"message":"message"},
@@ -2744,19 +3567,35 @@ mod tests {
         let secrets = crate::http::secrets_store(&root, "caller").unwrap();
         secrets.execute("INSERT INTO secrets(name,value,updated_at,use) VALUES ('receiver_credential','credential-value-never-exported',0,'call')", []).unwrap();
         drop(secrets);
-        let app_a = publish(&state, accepted, "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
+        let app_a =
+            publish(&state, accepted, "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
         let response = enqueue(&state, &app_a, "hook.send", &json!({"message":"from A"})).await;
         let call_id = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
-        let call_id = serde_json::from_slice::<Value>(&call_id).unwrap()["result"]["callId"].as_str().unwrap().to_owned();
-        let app_b = publish(&state, call_action("https://hooks.invalid/b"), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
+        let call_id =
+            serde_json::from_slice::<Value>(&call_id).unwrap()["result"]["callId"].as_str().unwrap().to_owned();
+        let app_b = publish(
+            &state,
+            call_action("https://hooks.invalid/b"),
+            "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);",
+        )
+        .await
+        .unwrap();
         assert_ne!(app_a.artifact_version, app_b.artifact_version);
 
         let export = root.join("portable-export");
         let source_data = crate::layout::data(&root, &app_b.id);
-        let store: std::sync::Arc<dyn crate::file_store::FileStore> = std::sync::Arc::new(crate::file_store::LocalFolder::new(&root));
+        let store: std::sync::Arc<dyn crate::file_store::FileStore> =
+            std::sync::Arc::new(crate::file_store::LocalFolder::new(&root));
         let blobs = crate::file_store::BlockingFiles::new(store, &app_b.id);
         crate::package::snapshot(&source_data, &export.join("data"), &blobs, &app_b.modules).unwrap();
-        let destination = publish_as(&state, "receiving_app", call_action("https://hooks.invalid/b"), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
+        let destination = publish_as(
+            &state,
+            "receiving_app",
+            call_action("https://hooks.invalid/b"),
+            "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);",
+        )
+        .await
+        .unwrap();
         let secrets = crate::http::secrets_store(&root, &destination.id).unwrap();
         secrets.execute("INSERT INTO secrets(name,value,updated_at,use) VALUES ('receiver_credential','destination-fixture-credential',0,'call')", []).unwrap();
         drop(secrets);
@@ -2769,7 +3608,11 @@ mod tests {
         let message: String = receiver_db.query_row("SELECT message FROM received", [], |row| row.get(0)).unwrap();
         assert_eq!(message, "from A", "the post-import delivery used the body saved by release A");
         let db = Connection::open(crate::layout::database(&root, &destination.id)).unwrap();
-        let (status, method, url, release): (Option<i64>, String, String, String) = db.query_row("SELECT status, method, url, release FROM __konae_calls WHERE id=?1", [&call_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).unwrap();
+        let (status, method, url, release): (Option<i64>, String, String, String) = db
+            .query_row("SELECT status, method, url, release FROM __konae_calls WHERE id=?1", [&call_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap();
         assert_eq!(status, Some(200), "the continuation accepted with release A ran after import under release B");
         assert_eq!(method, "POST");
         assert_eq!(url, format!("https://{}/receive", receiver.hostname));
@@ -2777,10 +3620,15 @@ mod tests {
         let completed = read_outbox(&root, &destination.id, i64::MAX).unwrap();
         assert_eq!(completed["calls"][0]["then"]["state"], "done");
         let rows: Vec<(i64, Option<String>)> = db
-            .prepare("SELECT status, error FROM log").unwrap()
-.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            .prepare("SELECT status, error FROM log")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
         assert_eq!(rows, vec![(200, None)]);
-        let declaration: String = db.query_row("SELECT declaration FROM __konae_calls WHERE id=?1", [&call_id], |row| row.get(0)).unwrap();
+        let declaration: String =
+            db.query_row("SELECT declaration FROM __konae_calls WHERE id=?1", [&call_id], |row| row.get(0)).unwrap();
         assert!(declaration.contains(&receiver.hostname));
         assert!(declaration.contains("receiver_credential"));
         assert!(!declaration.contains("credential-value-never-exported"));
@@ -2794,7 +3642,13 @@ mod tests {
     async fn legacy_installation_jobs_move_once_into_the_app_database() {
         let (mut state, root) = editor_apps_state("konae-call-migration").await;
         state.execution_mode = crate::execution::ExecutionMode::Test;
-        let app = publish(&state, call_action("https://hooks.invalid/legacy"), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
+        let app = publish(
+            &state,
+            call_action("https://hooks.invalid/legacy"),
+            "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);",
+        )
+        .await
+        .unwrap();
         let legacy = legacy_connection(&root).unwrap();
         legacy.execute(
             "INSERT INTO calls (id,deployment,action,input,state,next_attempt_at,execution_mode,created_at,updated_at)
@@ -2802,9 +3656,18 @@ mod tests {
         ).unwrap();
         drop(legacy);
 
-        assert_eq!(run_once(&state).await.unwrap(), 0, "ordinary worker startup leaves legacy rows untouched until preflighted migration");
+        assert_eq!(
+            run_once(&state).await.unwrap(),
+            0,
+            "ordinary worker startup leaves legacy rows untouched until preflighted migration"
+        );
         let legacy = Connection::open(root.join(CALLS_DATABASE)).unwrap();
-        assert_eq!(legacy.query_row("SELECT count(*) FROM calls WHERE id='call_legacy'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(
+            legacy
+                .query_row("SELECT count(*) FROM calls WHERE id='call_legacy'", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
         drop(legacy);
         migrate_legacy_calls_explicit(&root, &app).unwrap();
         assert_eq!(run_once(&state).await.unwrap(), 1);
@@ -2812,28 +3675,60 @@ mod tests {
         assert_eq!(captured[0]["callId"], "call_legacy");
         assert_eq!(captured[0]["url"], "https://hooks.invalid/legacy");
         let legacy = Connection::open(root.join(CALLS_DATABASE)).unwrap();
-        assert_eq!(legacy.query_row("SELECT COUNT(*) FROM calls WHERE id='call_legacy'", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(
+            legacy
+                .query_row("SELECT COUNT(*) FROM calls WHERE id='call_legacy'", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
         let app_db = Connection::open(crate::layout::database(&root, &app.id)).unwrap();
-        assert_eq!(app_db.query_row("SELECT COUNT(*) FROM __konae_calls WHERE id='call_legacy'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(
+            app_db
+                .query_row("SELECT COUNT(*) FROM __konae_calls WHERE id='call_legacy'", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn migration_refuses_a_pending_call_without_its_accepted_declaration() {
         let (state, root) = editor_apps_state("konae-call-migration-preflight").await;
-        let app = publish(&state, call_action("https://hooks.invalid/current"), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
+        let app = publish(
+            &state,
+            call_action("https://hooks.invalid/current"),
+            "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);",
+        )
+        .await
+        .unwrap();
         let legacy = legacy_connection(&root).unwrap();
-        legacy.execute(
-            "INSERT INTO calls (id,deployment,action,input,state,next_attempt_at,created_at,updated_at)
-             VALUES ('call_old_release','caller','hook.removed','{}','pending',0,1,1)", [],
-        ).unwrap();
+        legacy
+            .execute(
+                "INSERT INTO calls (id,deployment,action,input,state,next_attempt_at,created_at,updated_at)
+             VALUES ('call_old_release','caller','hook.removed','{}','pending',0,1,1)",
+                [],
+            )
+            .unwrap();
         drop(legacy);
 
         let report = crate::installation::queue_migration::preflight(&root, std::slice::from_ref(&app)).unwrap();
         assert_eq!(report.affected_apps, vec!["caller"]);
-        assert!(report.blockers.iter().any(|blocker| blocker.contains("accepted declaration is missing") && blocker.contains("previous release")), "{:?}", report.blockers);
+        assert!(
+            report
+                .blockers
+                .iter()
+                .any(|blocker| blocker.contains("accepted declaration is missing")
+                    && blocker.contains("previous release")),
+            "{:?}",
+            report.blockers
+        );
         let legacy = Connection::open(root.join(CALLS_DATABASE)).unwrap();
-        assert_eq!(legacy.query_row("SELECT count(*) FROM calls WHERE id='call_old_release'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(
+            legacy
+                .query_row("SELECT count(*) FROM calls WHERE id='call_old_release'", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2841,7 +3736,13 @@ mod tests {
     async fn queue_migration_resumes_without_duplicates_and_rolls_back_from_backup() {
         let (mut state, root) = editor_apps_state("konae-queue-migration").await;
         state.execution_mode = crate::execution::ExecutionMode::Test;
-        let app = publish(&state, call_action("https://hooks.invalid/migrate"), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
+        let app = publish(
+            &state,
+            call_action("https://hooks.invalid/migrate"),
+            "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);",
+        )
+        .await
+        .unwrap();
         let legacy = legacy_connection(&root).unwrap();
         for id in ["call_first", "call_second"] {
             legacy.execute(
@@ -2854,7 +3755,12 @@ mod tests {
              VALUES ('call_terminal','caller','hook.send','{\"note\":\"carry\"}','failed',4,0,'POST','https://hooks.invalid/old',502,'network','old answer','interrupted','test',X'6f6c64',2,3)", [],
         ).unwrap();
         drop(legacy);
-        assert!(!crate::installation::queue_migration::preflight(&root, std::slice::from_ref(&app)).unwrap().consumers_paused, "preflight reports that affected consumers still need pausing");
+        assert!(
+            !crate::installation::queue_migration::preflight(&root, std::slice::from_ref(&app))
+                .unwrap()
+                .consumers_paused,
+            "preflight reports that affected consumers still need pausing"
+        );
         crate::maintenance::set(&root, &app.id, true).unwrap();
         let mail = Connection::open(root.join(crate::mail::MAIL_DATABASE)).unwrap();
         crate::mail::install(&mail).unwrap();
@@ -2881,8 +3787,23 @@ mod tests {
         let report_again = crate::installation::queue_migration::migrate(&root, std::slice::from_ref(&app)).unwrap();
         assert_eq!(report_again.calls_rows, 0, "a second migration sees no legacy source rows");
         let app_db = Connection::open(crate::layout::database(&root, &app.id)).unwrap();
-        assert_eq!(app_db.query_row("SELECT count(*) FROM __konae_calls WHERE id IN ('call_first','call_second','call_terminal')", [], |row| row.get::<_, i64>(0)).unwrap(), 3);
-        let terminal: (String, Option<String>, Option<String>, i64) = app_db.query_row("SELECT state,error,then_state,attempts FROM __konae_calls WHERE id='call_terminal'", [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).unwrap();
+        assert_eq!(
+            app_db
+                .query_row(
+                    "SELECT count(*) FROM __konae_calls WHERE id IN ('call_first','call_second','call_terminal')",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            3
+        );
+        let terminal: (String, Option<String>, Option<String>, i64) = app_db
+            .query_row(
+                "SELECT state,error,then_state,attempts FROM __konae_calls WHERE id='call_terminal'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
         assert_eq!(terminal, ("failed".to_owned(), Some("network".to_owned()), Some("interrupted".to_owned()), 4));
         #[derive(Debug, PartialEq)]
         struct StoredCallContent {
@@ -2893,24 +3814,39 @@ mod tests {
             answer: Option<String>,
             response_body: Option<Vec<u8>>,
         }
-        let content = app_db.query_row(
-            "SELECT input,method,url,status,answer,response_body FROM __konae_calls WHERE id='call_terminal'",
-            [],
-            |row| Ok(StoredCallContent {
-                input: row.get(0)?, method: row.get(1)?, url: row.get(2)?,
-                status: row.get(3)?, answer: row.get(4)?, response_body: row.get(5)?,
-            }),
-        ).unwrap();
-        assert_eq!(content, StoredCallContent {
-            input: "{\"note\":\"carry\"}".into(), method: Some("POST".into()),
-            url: Some("https://hooks.invalid/old".into()), status: Some(502),
-            answer: Some("old answer".into()), response_body: Some(b"old".to_vec()),
-        });
+        let content = app_db
+            .query_row(
+                "SELECT input,method,url,status,answer,response_body FROM __konae_calls WHERE id='call_terminal'",
+                [],
+                |row| {
+                    Ok(StoredCallContent {
+                        input: row.get(0)?,
+                        method: row.get(1)?,
+                        url: row.get(2)?,
+                        status: row.get(3)?,
+                        answer: row.get(4)?,
+                        response_body: row.get(5)?,
+                    })
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            content,
+            StoredCallContent {
+                input: "{\"note\":\"carry\"}".into(),
+                method: Some("POST".into()),
+                url: Some("https://hooks.invalid/old".into()),
+                status: Some(502),
+                answer: Some("old answer".into()),
+                response_body: Some(b"old".to_vec()),
+            }
+        );
         let legacy = Connection::open(root.join(CALLS_DATABASE)).unwrap();
         assert_eq!(legacy.query_row("SELECT count(*) FROM calls", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
         drop(legacy);
         let mail = Connection::open(root.join(crate::mail::MAIL_DATABASE)).unwrap();
-        let recipient: String = mail.query_row("SELECT recipient FROM jobs WHERE id='mail_keep'", [], |row| row.get(0)).unwrap();
+        let recipient: String =
+            mail.query_row("SELECT recipient FROM jobs WHERE id='mail_keep'", [], |row| row.get(0)).unwrap();
         assert_eq!(recipient, "reader@example.invalid");
         assert_eq!(std::fs::read(root.join("preserved.marker")).unwrap(), b"leave this file untouched");
 
@@ -2918,7 +3854,16 @@ mod tests {
         let legacy = Connection::open(root.join(CALLS_DATABASE)).unwrap();
         assert_eq!(legacy.query_row("SELECT count(*) FROM calls", [], |row| row.get::<_, i64>(0)).unwrap(), 3);
         let restored_app = Connection::open(crate::layout::database(&root, &app.id)).unwrap();
-        assert_eq!(restored_app.query_row("SELECT count(*) FROM __konae_calls WHERE id IN ('call_first','call_second','call_terminal')", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(
+            restored_app
+                .query_row(
+                    "SELECT count(*) FROM __konae_calls WHERE id IN ('call_first','call_second','call_terminal')",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
         drop(restored_app);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2927,16 +3872,44 @@ mod tests {
     async fn a_failed_synthetic_reply_runs_then_with_failure_values() {
         let (mut state, root) = editor_apps_state("konae-failed-reply").await;
         state.execution_mode = crate::execution::ExecutionMode::Test;
-        let app = publish(&state, call_action("https://hooks.invalid/send"), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
+        let app = publish(
+            &state,
+            call_action("https://hooks.invalid/send"),
+            "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);",
+        )
+        .await
+        .unwrap();
         enqueue(&state, &app, "hook.send", &json!({})).await;
         run_once(&state).await.unwrap();
         let call_id = list_captured_requests(&state).await.unwrap()[0]["callId"].as_str().unwrap().to_owned();
-        submit_synthetic_response(&state, &app.id, &call_id, 1, SyntheticOutcome::Http { status: 400, body: br#"{"message":"bad request"}"#.to_vec() }).await.unwrap();
-        submit_synthetic_response(&state, &app.id, &call_id, 1, SyntheticOutcome::Http { status: 400, body: Vec::new() }).await.unwrap();
-        let row = connection(&root).unwrap().query_row("SELECT state, then_state, status FROM __konae_calls WHERE id = ?1", [&call_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, i64>(2)?))).unwrap();
+        submit_synthetic_response(
+            &state,
+            &app.id,
+            &call_id,
+            1,
+            SyntheticOutcome::Http { status: 400, body: br#"{"message":"bad request"}"#.to_vec() },
+        )
+        .await
+        .unwrap();
+        submit_synthetic_response(
+            &state,
+            &app.id,
+            &call_id,
+            1,
+            SyntheticOutcome::Http { status: 400, body: Vec::new() },
+        )
+        .await
+        .unwrap();
+        let row = connection(&root)
+            .unwrap()
+            .query_row("SELECT state, then_state, status FROM __konae_calls WHERE id = ?1", [&call_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, i64>(2)?))
+            })
+            .unwrap();
         assert_eq!(row, ("failed".into(), Some("done".into()), 400));
         let db = Connection::open(crate::layout::database(&root, &app.id)).unwrap();
-        let logged: (Option<i64>, Option<String>) = db.query_row("SELECT status, error FROM log", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        let logged: (Option<i64>, Option<String>) =
+            db.query_row("SELECT status, error FROM log", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
         assert_eq!(logged.0, Some(400));
         assert_eq!(logged.1, None);
         let _ = std::fs::remove_dir_all(&root);
@@ -2946,7 +3919,11 @@ mod tests {
     async fn local_reset_retires_unfinished_live_and_test_jobs_without_running_then() {
         let (mut state, root) = editor_apps_state("konae-reset-calls").await;
         let db = app_connection(&root, "app").unwrap();
-        for (id, mode, status, then_state) in [("live_pending", "live", "pending", "processing"), ("test_pending", "test", "pending", "processing"), ("done", "test", "delivered", "done")] {
+        for (id, mode, status, then_state) in [
+            ("live_pending", "live", "pending", "processing"),
+            ("test_pending", "test", "pending", "processing"),
+            ("done", "test", "delivered", "done"),
+        ] {
             db.execute("INSERT INTO __konae_calls (id, deployment, action, input, state, execution_mode, next_attempt_at, then_action, then_state, created_at, updated_at) VALUES (?1, 'app', 'hook.send', '{}', ?2, ?3, 0, 'hook.logged', ?4, 1, 1)", rusqlite::params![id, status, mode, then_state]).unwrap();
         }
         assert!(retire_after_local_reset(&state, "app").await.is_err());
@@ -2955,14 +3932,26 @@ mod tests {
         let db = app_connection(&root, "app").unwrap();
         let rows: Vec<(String, String, Option<String>)> = {
             let mut query = db.prepare("SELECT id, state, error FROM __konae_calls ORDER BY id").unwrap();
-            query.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+            query
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
         };
-        assert_eq!(rows, vec![
-            ("done".into(), "delivered".into(), None),
-            ("live_pending".into(), "failed".into(), Some("local-reset".into())),
-            ("test_pending".into(), "failed".into(), Some("local-reset".into())),
-        ]);
-        assert_eq!(db.query_row("SELECT then_state FROM __konae_calls WHERE id = 'test_pending'", [], |row| row.get::<_, Option<String>>(0)).unwrap(), Some("skipped".into()));
+        assert_eq!(
+            rows,
+            vec![
+                ("done".into(), "delivered".into(), None),
+                ("live_pending".into(), "failed".into(), Some("local-reset".into())),
+                ("test_pending".into(), "failed".into(), Some("local-reset".into())),
+            ]
+        );
+        assert_eq!(
+            db.query_row("SELECT then_state FROM __konae_calls WHERE id = 'test_pending'", [], |row| row
+                .get::<_, Option<String>>(0))
+                .unwrap(),
+            Some("skipped".into())
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2986,7 +3975,10 @@ mod tests {
         );
         assert!(publish(&state, call_action("http://gone-1.apps.example.org/send"), schema).await.is_ok());
         let url = |text: &str| url::Url::parse(text).unwrap();
-        assert!(matches!(target(&state, &url("http://gone-1.apps.example.org/send")).await, Err(("app-not-found", false))));
+        assert!(matches!(
+            target(&state, &url("http://gone-1.apps.example.org/send")).await,
+            Err(("app-not-found", false))
+        ));
         assert!(matches!(target(&state, &url("https://editor.example.org/x")).await, Err(("editor-host", false))));
         assert!(matches!(target(&state, &url("https://localhost/x")).await, Err(("address-refused", false))));
         let _ = std::fs::remove_dir_all(&root);
@@ -2995,7 +3987,8 @@ mod tests {
     #[tokio::test]
     async fn an_outside_call_that_answers_too_late_times_out() {
         let plain = url::Url::parse("http://api.example.com/slow").unwrap();
-        let (address, _) = server(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n".to_vec(), TIMEOUT + Duration::from_secs(2)).await;
+        let (address, _) =
+            server(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n".to_vec(), TIMEOUT + Duration::from_secs(2)).await;
         let started = std::time::Instant::now();
         assert_eq!(send_outside(&plain, address, "GET", &[], b"").await, Err(("timeout", true)));
         assert!(started.elapsed() < TIMEOUT + Duration::from_secs(2));
@@ -3015,7 +4008,10 @@ mod tests {
         crate::hostname::set(&state, "notes", "journal").await.unwrap();
         for host in ["journal.apps.example.com", "notes.apps.example.com"] {
             let url = url::Url::parse(&format!("https://{host}/api")).unwrap();
-            assert!(matches!(target(&state, &url).await, Ok(Target::App(app)) if app.id == "notes" && app.hostname == "journal.apps.example.com"), "{host}");
+            assert!(
+                matches!(target(&state, &url).await, Ok(Target::App(app)) if app.id == "notes" && app.hostname == "journal.apps.example.com"),
+                "{host}"
+            );
         }
         let _ = tokio::fs::remove_dir_all(root).await;
     }

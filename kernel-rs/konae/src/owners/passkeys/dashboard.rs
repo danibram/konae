@@ -14,11 +14,7 @@ pub(crate) fn operator_command() -> Result<bool> {
     let root = PathBuf::from(env("KONAE_DATA_DIR", "/data"));
     let mut db = database::open(&root)?;
     set_grant(&mut db, &args[1], &args[2], grant)?;
-    println!(
-        "Installation counts access {} for passkey {}.",
-        if grant { "granted" } else { "revoked" },
-        args[2]
-    );
+    println!("Installation counts access {} for passkey {}.", if grant { "granted" } else { "revoked" }, args[2]);
     Ok(true)
 }
 
@@ -32,11 +28,7 @@ fn set_grant(db: &mut Connection, email: &str, id: &str, grant: bool) -> Result<
         )? == 1,
         "No matching owner passkey. Check the email, account status and passkey reference."
     );
-    let event = if grant {
-        "owner_dashboard_grant"
-    } else {
-        "owner_dashboard_revoke"
-    };
+    let event = if grant { "owner_dashboard_grant" } else { "owner_dashboard_revoke" };
     tx.execute(
         "INSERT INTO audit(at,actor,tool,target,ok) VALUES(?1,'operator',?2,?3,1)",
         params![now_ms(), event, id],
@@ -49,10 +41,7 @@ pub(super) fn counts(state: &Konae, db: &Connection) -> Result<Value> {
     let total = |sql: &str| db.query_row(sql, [], |r| r.get::<_, usize>(0));
     let owners = total("SELECT COUNT(*) FROM app_users")?;
     let projects = total("SELECT COUNT(*) FROM projects")?;
-    let (deployments, databases) = if state
-        .app_recovery
-        .protects(app_recovery::storage::INSTALLATION_ID)
-    {
+    let (deployments, databases) = if state.app_recovery.protects(app_recovery::storage::INSTALLATION_ID) {
         durable_totals(db)?
     } else {
         let ids = state
@@ -99,11 +88,9 @@ mod tests {
             INSERT INTO owner_passkeys(id,owner,created) VALUES('other','a',1),('primary','z',2),('backup','z',3);")?;
         super::super::install(&db)?;
         let approved = |db: &Connection| {
-            db.query_row(
-                "SELECT group_concat(id) FROM owner_passkeys WHERE dashboard=1",
-                [],
-                |r| r.get::<_, Option<String>>(0),
-            )
+            db.query_row("SELECT group_concat(id) FROM owner_passkeys WHERE dashboard=1", [], |r| {
+                r.get::<_, Option<String>>(0)
+            })
         };
         assert_eq!(approved(&db)?, None);
         set_grant(&mut db, "first@test.local", "primary", true)?;
@@ -138,11 +125,8 @@ mod tests {
             tx.commit()?;
         }
         assert_eq!(
-            db.query_row(
-                "SELECT group_concat(id) FROM owner_passkeys WHERE dashboard=1",
-                [],
-                |row| row.get::<_, Option<String>>(0)
-            )?,
+            db.query_row("SELECT group_concat(id) FROM owner_passkeys WHERE dashboard=1", [], |row| row
+                .get::<_, Option<String>>(0))?,
             None
         );
         Ok(())
@@ -173,11 +157,7 @@ mod tests {
         db.execute("INSERT INTO owner_passkeys(id,owner,rp,name,credential,passkey,created)
                     VALUES('first',?1,'localhost','laptop',X'00','{}',0),('second',?1,'localhost','phone',X'01','{}',0)",[&owner])?;
         let grants = |db: &Connection| {
-            db.query_row(
-                "SELECT COALESCE(SUM(dashboard),0) FROM owner_passkeys",
-                [],
-                |r| r.get::<_, usize>(0),
-            )
+            db.query_row("SELECT COALESCE(SUM(dashboard),0) FROM owner_passkeys", [], |r| r.get::<_, usize>(0))
         };
         assert_eq!(grants(&db)?, 0);
         assert!(set_grant(&mut db, "other@keys.test", "first", true).is_err());
@@ -189,18 +169,8 @@ mod tests {
         assert_eq!(grants(&db)?, 0);
         set_grant(&mut db, email, "second", true)?;
         let challenge = service.request_recovery(email)?.unwrap();
-        complete_creator(
-            &state,
-            Purpose::Recovery,
-            &challenge.token,
-            "new owner password",
-        )
-        .await?;
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM owner_passkeys", [], |row| row
-                .get::<_, usize>(0))?,
-            0
-        );
+        complete_creator(&state, Purpose::Recovery, &challenge.token, "new owner password").await?;
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM owner_passkeys", [], |row| row.get::<_, usize>(0))?, 0);
         Ok(())
     }
 }

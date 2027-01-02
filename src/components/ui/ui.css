@@ -41,7 +41,8 @@
 .ui-segmented { display: inline-flex; border: var(--ds-bw) solid var(--ds-stroke); background: var(--ds-field); box-shadow: var(--ds-shadow-sm); }
 .ui-segmented button { white-space: nowrap; min-height: 34px; padding: 0 13px; border: 0; border-right: 1px solid var(--ds-stroke); background: transparent; color: var(--ds-muted); font: 650 12px/1 var(--ds-font); cursor: pointer; }
 .ui-segmented button:last-child { border-right: 0; }
-.ui-segmented button:hover { color: var(--ds-text); background: var(--ds-subtle); }
+.ui-segmented button:disabled { cursor: not-allowed; opacity: .6; }
+.ui-segmented button:enabled:hover { color: var(--ds-text); background: var(--ds-subtle); }
 .ui-segmented button[aria-checked="true"] { background: var(--ds-accent); color: var(--ds-on-accent); }
 
 .ui-alert {

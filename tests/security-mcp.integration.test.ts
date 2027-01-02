@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { buildKernel } from "./kernel-harness";
 import { Database } from "bun:sqlite";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -17,8 +18,7 @@ const origin = `http://127.0.0.1:${port}`;
 const setupKey = crypto.randomUUID();
 
 beforeAll(async () => {
-  const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], { stdout: "ignore", stderr: "inherit" });
-  expect(await build.exited).toBe(0);
+  await buildKernel();
   root = await mkdtemp(path.join(tmpdir(), "konae-security-mcp-"));
   kernel = Bun.spawn(["kernel-rs/target/debug/konae"], {
     env: {

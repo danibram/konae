@@ -7,7 +7,7 @@ import googleCases from "../../kernel-rs/kernel/src/google-client-cases.json";
 import { ownerFixes } from "../kernel/refusal";
 import { McpError } from "../mcp/client";
 import {
-  accountChoice, canResetPasskeys, accessEffect, firstPublishAccess, apiKeyProblem, batchKey, googleRefusal, redirectUriLabel, revokedKeyNotes, expiryText, fileCurl, firstPublishModes, invitationResultMessage, invitationView,
+  accountChoice, canResetPasskeys, passkeyAction, accessEffect, firstPublishAccess, apiKeyProblem, batchKey, googleRefusal, redirectUriLabel, revokedKeyNotes, expiryText, fileCurl, firstPublishModes, invitationResultMessage, invitationView,
   mailReadiness, parseEmailBatch, republishAccessNote, routeActions, routeCurl, secretProblem, secretUsage, signupModeCopy,
   userStateView, visibilityCopy, selfInviteOutcome } from "./app-access";
 
@@ -42,6 +42,20 @@ function allCopy() {
 
 describe("owner passkey recovery", () => {
   const member = { state: "active", email: "member@example.test", verified: true } as const;
+
+  test("the Kernel distinguishes a first passkey from an extra key and recovery", () => {
+    const approved = { ...member, needsPassword: true, passkeys: [], canEnrollPasskey: true };
+    expect(passkeyAction(approved, false)).toBe("restart");
+    expect(passkeyAction({ ...approved, state: "pending" }, true)).toBe("restart");
+    expect(passkeyAction({ ...approved, state: "suspended" }, false)).toBeUndefined();
+    expect(passkeyAction({ ...approved, canEnrollPasskey: undefined }, false)).toBeUndefined();
+    const lost = { ...member, passkeys: [], canResetPasskeys: true };
+    expect(canResetPasskeys(lost, false)).toBe(true);
+    expect(passkeyAction(lost, false)).toBeUndefined();
+    expect(passkeyAction({ ...member, passkeys: [] }, false)).toBe("add");
+    expect(passkeyAction({ ...member, passkeys: [], canAddPasskey: false }, false)).toBeUndefined();
+    expect(canResetPasskeys({ ...member, canResetPasskeys: false }, true)).toBe(false);
+  });
 
   test("accepted email accounts can reset only in passkeys-only apps, including after a lost reset link", () => {
     for (const state of ["active", "pending"] as const) {
@@ -264,7 +278,7 @@ describe("selfInviteOutcome", () => {
     expect(again.sent).toBe(false);
   });
   test("an accepted invitation says the app opens, and the development mailbox hands over the link", () => {
-    expect(selfInviteOutcome({ email, status: "invited", invitationId: "i", expiresAt: 1, acceptable: true, delivery: "queued" }, { delivery: "queued" }, email)).toEqual({ sent: true, text: `Invitation sent to ${email}. Open the link in that email, choose a password, and the app opens.` });
+    expect(selfInviteOutcome({ email, status: "invited", invitationId: "i", expiresAt: 1, acceptable: true, delivery: "queued" }, { delivery: "queued" }, email)).toEqual({ sent: true, text: `Invitation sent to ${email}. Open the link in that email to set up your account and enter the app.` });
     const local = selfInviteOutcome({ email, status: "invited", invitationId: "i", expiresAt: 1, acceptable: true, delivery: "local-mailbox", acceptUrl: "https://n.test/_konae/invitation#invitation=t" }, { delivery: "queued" }, email);
     expect(local.sent).toBe(true);
     expect(local.link).toBe("https://n.test/_konae/invitation#invitation=t");

@@ -1,7 +1,6 @@
 //! Restore points for storage layout 2. A point keeps the confirmed heads of one
-//! app, or of the installation, as a small object in the same folder. The history
-//! it names is already in the bucket, so a point copies nothing. The sweep then
-//! removes the objects that no current head and no kept point can reach.
+//! app or the installation. A changed app saves its captured WAL tail under
+//! its immutable key. The sweep keeps the history of the live and retained heads.
 
 use super::{CopyKey, Staging, blocks::AppJobFailures, blocks::AppSources, cut, portable};
 use crate::{
@@ -55,10 +54,7 @@ struct Binding {
 
 impl Binding {
     fn sources(&self) -> Option<AppSources> {
-        Some(AppSources {
-            draft: self.sources.get("draft")?.clone(),
-            released: self.sources.get("released")?.clone(),
-        })
+        Some(AppSources { draft: self.sources.get("draft")?.clone(), released: self.sources.get("released")?.clone() })
     }
 }
 
@@ -108,7 +104,9 @@ struct Catalog {
 impl Catalog {
     fn read(root: &Path) -> Result<Self> {
         let db = installation::database::open_with_flags(
-            installation::database::path(root), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            installation::database::path(root),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
         let catalog = Self::on(&db)?;
         db.verified_read(catalog)
     }
@@ -125,20 +123,23 @@ impl Catalog {
             projects.entry(app).or_default().published = true;
         }
         if crate::exact_table_exists(db, "source_versions")? {
-            for (project, kind, reference) in crate::query_rows(db,
-                "SELECT project,kind,reference FROM source_versions", [],
-                |row| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get::<_, String>(2)?)))?
+            for (project, kind, reference) in
+                crate::query_rows(db, "SELECT project,kind,reference FROM source_versions", [], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get(1)?, row.get::<_, String>(2)?))
+                })?
             {
                 ensure!(crate::is_lower_sha256(&reference), "Project {project} has an invalid source reference.");
                 projects.entry(project).or_default().binding.sources.insert(kind, reference);
             }
         }
         if crate::exact_table_exists(db, "installation_app_catalog")? {
-            for (app, publication, pending, deleted) in crate::query_rows(db,
+            for (app, publication, pending, deleted) in crate::query_rows(
+                db,
                 "SELECT app_id,publication_cut,pending_cut IS NOT NULL,deleted_at_ms IS NOT NULL
-                 FROM installation_app_catalog", [],
-                |row| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get::<_, bool>(2)?, row.get::<_, bool>(3)?)))?
-            {
+                 FROM installation_app_catalog",
+                [],
+                |row| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get::<_, bool>(2)?, row.get::<_, bool>(3)?)),
+            )? {
                 if deleted {
                     projects.remove(&app);
                 } else if let Some(project) = projects.get_mut(&app) {
@@ -147,28 +148,44 @@ impl Catalog {
                 }
             }
         }
-        for table in ["installation_app_imports", "installation_app_publications", "installation_storage_pending_apps"] {
+        for table in ["installation_app_imports", "installation_app_publications", "installation_storage_pending_apps"]
+        {
             for app in names(&format!("SELECT app_id FROM {table}"), table)? {
                 projects.entry(app).or_default().busy = true;
             }
         }
         let mut deleted = BTreeMap::new();
         if crate::exact_table_exists(db, "installation_deleted_projects")? {
-            for (app, draft, released, at) in crate::query_rows(db,
-                "SELECT app,draft_source,released_source,deleted_at_ms FROM installation_deleted_projects", [],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, i64>(3)?)))?
-            {
+            for (app, draft, released, at) in crate::query_rows(
+                db,
+                "SELECT app,draft_source,released_source,deleted_at_ms FROM installation_deleted_projects",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                },
+            )? {
                 let published = released.is_some();
-                let sources = [("draft", draft), ("released", released)].into_iter()
-                    .filter_map(|(kind, reference)| Some((kind.to_owned(), reference?))).collect();
+                let sources = [("draft", draft), ("released", released)]
+                    .into_iter()
+                    .filter_map(|(kind, reference)| Some((kind.to_owned(), reference?)))
+                    .collect();
                 let binding = Binding { sources, publication: None };
                 deleted.insert(app, (at.try_into()?, Project { published, busy: false, binding }));
             }
         }
-        let configuration = names("SELECT reference FROM installation_configuration", "installation_configuration")?.pop();
-        let backups = names("SELECT package FROM installation_app_import_backups ORDER BY app_id,backup_id",
-            "installation_app_import_backups")?;
-        let restoring = !names("SELECT phase FROM installation_historical_restore", "installation_historical_restore")?.is_empty();
+        let configuration =
+            names("SELECT reference FROM installation_configuration", "installation_configuration")?.pop();
+        let backups = names(
+            "SELECT package FROM installation_app_import_backups ORDER BY app_id,backup_id",
+            "installation_app_import_backups",
+        )?;
+        let restoring =
+            !names("SELECT phase FROM installation_historical_restore", "installation_historical_restore")?.is_empty();
         Ok(Self { projects, deleted, keeps: InstallationKeeps { configuration, backups }, restoring })
     }
 
@@ -246,11 +263,16 @@ impl Opened {
         let Some(entries) = crate::optional_file(std::fs::read_dir(&self.0))? else {
             return Ok(BTreeMap::new());
         };
-        entries.map(|entry| {
-            let entry = entry?;
-            let app = entry.file_name().into_string().map_err(|_| anyhow::anyhow!("Invalid app name in {}.", self.0.display()))?;
-            Ok((app, std::fs::read_to_string(entry.path())?))
-        }).collect()
+        entries
+            .map(|entry| {
+                let entry = entry?;
+                let app = entry
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("Invalid app name in {}.", self.0.display()))?;
+                Ok((app, std::fs::read_to_string(entry.path())?))
+            })
+            .collect()
     }
 
     /// Forgets a mark that was read before the capture, unless the app opened again.
@@ -273,7 +295,10 @@ fn installation_point_contents(head: &ConfirmedHead, keeps: &InstallationKeeps) 
 }
 
 fn app_point_contents(point: &AppPoint) -> Result<String> {
-    let databases = point.databases.iter().map(|(identity, head)| Ok((identity, head.contents()?)))
+    let databases = point
+        .databases
+        .iter()
+        .map(|(identity, head)| Ok((identity, head.contents()?)))
         .collect::<Result<BTreeMap<_, _>>>()?;
     digest_of(&(databases, &point.binding))
 }
@@ -281,8 +306,12 @@ fn app_point_contents(point: &AppPoint) -> Result<String> {
 async fn capture(state: &AppState, storage: &StorageConfig, app: &str, project: &Project) -> Result<AppPoint> {
     ensure!(!project.busy, "App {app} has an operation in progress. The next round retries it.");
     let databases = if project.published {
-        cut::capture_heads(state, app, storage, None).await?.heads.into_iter()
-            .map(|(identity, _, head)| (identity, head)).collect()
+        cut::capture_heads(state, app, storage, None)
+            .await?
+            .heads
+            .into_iter()
+            .map(|(identity, _, head)| (identity, head))
+            .collect()
     } else {
         BTreeMap::new()
     };
@@ -311,8 +340,11 @@ pub(super) async fn publish(state: &AppState, name: &str) -> Result<()> {
         for (app, project) in &catalog.projects {
             let changed = match points.get(app) {
                 Some(point) => point.binding != project.binding,
-                None => resident.contains(app) || marks.contains_key(app)
-                    || ledger.0.get(app).map(|entry| &entry.binding) != Some(&digest_of(&project.binding)?),
+                None => {
+                    resident.contains(app)
+                        || marks.contains_key(app)
+                        || ledger.0.get(app).map(|entry| &entry.binding) != Some(&digest_of(&project.binding)?)
+                }
             };
             if changed {
                 due.push((app.clone(), project.clone()));
@@ -356,28 +388,40 @@ pub(super) async fn publish(state: &AppState, name: &str) -> Result<()> {
     };
     points.retain(|app, _| catalog.projects.contains_key(app));
     failures.retain(|app, _| catalog.projects.contains_key(app));
-    ledger.0.retain(|app, _| app == INSTALLATION_ID || catalog.projects.contains_key(app) || catalog.deleted.contains_key(app));
+    ledger.0.retain(|app, _| {
+        app == INSTALLATION_ID || catalog.projects.contains_key(app) || catalog.deleted.contains_key(app)
+    });
 
     let sweep_at = now_ms().saturating_add(quiet(&storage)?.map_or(DAY_MS, |quiet| quiet.as_millis() as u64));
     let remember = |ledger: &mut Ledger, key: &str, contents: String, binding: String| {
         let pending = ledger.0.get(key).and_then(|entry| entry.sweep_at);
-        ledger.0.insert(key.to_owned(), Entry {
-            point: name.to_owned(), contents, binding,
-            sweep_at: Some(pending.map_or(sweep_at, |at| at.min(sweep_at))),
-        });
+        ledger.0.insert(
+            key.to_owned(),
+            Entry {
+                point: name.to_owned(),
+                contents,
+                binding,
+                sweep_at: Some(pending.map_or(sweep_at, |at| at.min(sweep_at))),
+            },
+        );
     };
     let written = stream::iter(points)
-        .map(|(app, point)| {
+        .map(|(app, mut point)| {
             let (storage, ledger) = (&storage, &ledger);
             async move {
                 let outcome = async {
                     let contents = app_point_contents(&point)?;
                     let unchanged = ledger.0.get(&app).is_some_and(|entry| entry.contents == contents);
                     if !unchanged {
-                        storage.repository(Store::App(&app))?.put_point(name, serde_json::to_vec(&point)?).await?;
+                        let repository = storage.repository(Store::App(&app))?;
+                        if let Some(head) = point.databases.get_mut(&app) {
+                            repository.materialize_for_copy(head).await?;
+                        }
+                        repository.put_point(name, serde_json::to_vec(&point)?).await?;
                     }
                     Ok::<_, anyhow::Error>((!unchanged).then_some((contents, digest_of(&point.binding)?)))
-                }.await;
+                }
+                .await;
                 (app, outcome)
             }
         })
@@ -395,7 +439,9 @@ pub(super) async fn publish(state: &AppState, name: &str) -> Result<()> {
                 }
                 saved.push(app);
             }
-            Err(error) => { failures.insert(app, error); }
+            Err(error) => {
+                failures.insert(app, error);
+            }
         }
     }
     for app in catalog.deleted.keys() {
@@ -440,13 +486,17 @@ pub(super) async fn keep_current(state: &AppState, app: Option<&str>) -> Result<
 /// turns the sweep off.
 fn quiet(storage: &StorageConfig) -> Result<Option<Duration>> {
     let seconds = match crate::optional_env("KONAE_STORAGE_SWEEP_SECONDS")? {
-        Some(value) => value.trim().parse()
+        Some(value) => value
+            .trim()
+            .parse()
             .context("KONAE_STORAGE_SWEEP_SECONDS must be a whole number of seconds, or 0 to keep every object.")?,
         None => 24 * 60 * 60,
     };
     let laboratory = url::Url::parse(&storage.s3.endpoint)?.host_str() == Some("127.0.0.1");
-    ensure!(seconds == 0 || seconds >= 60 * 60 || laboratory,
-        "KONAE_STORAGE_SWEEP_SECONDS must be 0 or at least 3600, so the sweep never meets a write in progress.");
+    ensure!(
+        seconds == 0 || seconds >= 60 * 60 || laboratory,
+        "KONAE_STORAGE_SWEEP_SECONDS must be 0 or at least 3600, so the sweep never meets a write in progress."
+    );
     Ok((seconds > 0).then(|| Duration::from_secs(seconds)))
 }
 
@@ -460,7 +510,9 @@ fn quiet(storage: &StorageConfig) -> Result<Option<Duration>> {
 /// one day longer, in case the round stopped between the two. `kept_of_app` has the
 /// case of a deleted project.
 fn kept(names: &[String], now: u64, spare: u64) -> Result<(Vec<String>, Vec<u64>)> {
-    let times = names.iter().map(|name| parse_copy_id(name).with_context(|| format!("Invalid restore point {name}.")))
+    let times = names
+        .iter()
+        .map(|name| parse_copy_id(name).with_context(|| format!("Invalid restore point {name}.")))
         .collect::<Result<Vec<_>>>()?;
     let mut kept = Vec::new();
     let mut expiries = Vec::new();
@@ -490,8 +542,8 @@ fn next_visit(condemned: bool, expiries: &[u64], now: u64, quiet: Duration) -> O
 /// project, so the day after its deletion does. The last installation point of the
 /// day it was deleted can still need it. Only its last state stays for good.
 fn kept_of_app(mut names: Vec<String>, deleted: Option<u64>, now: u64) -> Result<(Vec<String>, Vec<u64>)> {
-    let end = deleted.map(|at| copy_id((at / DAY_MS + 1) * DAY_MS))
-        .filter(|end| names.last().is_none_or(|last| last < end));
+    let end =
+        deleted.map(|at| copy_id((at / DAY_MS + 1) * DAY_MS)).filter(|end| names.last().is_none_or(|last| last < end));
     names.extend(end.clone());
     let (mut names, expiries) = kept(&names, now, APP_SPARE_MS)?;
     names.retain(|name| Some(name) != end.as_ref());
@@ -539,7 +591,8 @@ impl Visit {
 async fn read_points<T: DeserializeOwned>(repository: &Repository, names: &[String]) -> Result<Vec<T>> {
     stream::iter(names.to_vec())
         .map(|name| async move {
-            let bytes = repository.read_point(&name).await?.with_context(|| format!("Restore point {name} is missing."))?;
+            let bytes =
+                repository.read_point(&name).await?.with_context(|| format!("Restore point {name} is missing."))?;
             serde_json::from_slice(&bytes).with_context(|| format!("Restore point {name} has an unsupported shape."))
         })
         .buffered(APPS_AT_ONCE)
@@ -562,8 +615,12 @@ pub(super) async fn sweep(state: &AppState) -> Result<usize> {
     let record = folder(&state.data_root).join("state.json");
     let mut ledger: Ledger = read_json(&record)?;
     let now = now_ms();
-    let due = ledger.0.iter().filter(|(_, entry)| entry.sweep_at.is_some_and(|at| at <= now))
-        .map(|(key, _)| key.clone()).collect::<Vec<_>>();
+    let due = ledger
+        .0
+        .iter()
+        .filter(|(_, entry)| entry.sweep_at.is_some_and(|at| at <= now))
+        .map(|(key, _)| key.clone())
+        .collect::<Vec<_>>();
     let mut removed = 0;
     let mut failures = Vec::new();
     for key in due {
@@ -589,15 +646,18 @@ pub(super) async fn sweep(state: &AppState) -> Result<usize> {
                 (None, Some((at, project))) => sweep_app(&storage, &key, project, Some(*at), &turn).await.map(Some),
                 _ => Ok(None),
             }
-        }.await;
+        }
+        .await;
         match visit {
             Ok(None) => {}
             Ok(Some((mut visit, expiries))) => {
                 removed += visit.removed;
                 visit.condemned.at = now;
                 let condemned = visit.condemned.keys.values().map(BTreeSet::len).sum::<usize>();
-                println!("Swept {key}: removed {} objects ({} bytes), kept {} bytes, {condemned} objects wait for the next sweep.",
-                    visit.removed, visit.removed_bytes, visit.kept_bytes);
+                println!(
+                    "Swept {key}: removed {} objects ({} bytes), kept {} bytes, {condemned} objects wait for the next sweep.",
+                    visit.removed, visit.removed_bytes, visit.kept_bytes
+                );
                 write_json(&path, &visit.condemned).await?;
                 if let Some(entry) = ledger.0.get_mut(&key) {
                     entry.sweep_at = next_visit(condemned > 0, &expiries, now, quiet);
@@ -612,13 +672,19 @@ pub(super) async fn sweep(state: &AppState) -> Result<usize> {
 }
 
 async fn sweep_app(
-    storage: &StorageConfig, app: &str, project: &Project, deleted: Option<u64>, turn: &Turn<'_>,
+    storage: &StorageConfig,
+    app: &str,
+    project: &Project,
+    deleted: Option<u64>,
+    turn: &Turn<'_>,
 ) -> Result<(Visit, Vec<u64>)> {
     let data = storage.repository(Store::App(app))?;
     let (names, expiries) = kept_of_app(data.points().await?, deleted, turn.now)?;
     let points = read_points::<AppPoint>(&data, &names).await?;
-    ensure!(points.iter().all(|point| point.version == VERSION && point.app == app),
-        "The folder of app {app} holds a restore point this version cannot read.");
+    ensure!(
+        points.iter().all(|point| point.version == VERSION && point.app == app),
+        "The folder of app {app} holds a restore point this version cannot read."
+    );
     // The heads outlive the publication when somebody deletes the project or restores a
     // time before its first publication. They keep what the app last was.
     let published = project.published || data.has_head().await?;
@@ -637,14 +703,17 @@ async fn sweep_app(
             let heads = points.iter().filter_map(|point| point.databases.get(&identity).cloned()).collect::<Vec<_>>();
             repository.roots(&heads).await?
         } else {
-            Roots::default()
+            Roots::none()?
         };
         if is_data {
             let bindings = points.iter().map(|point| &point.binding).chain([&project.binding]);
             for binding in bindings {
                 binding.sources.values().for_each(|reference| roots.keep_source(reference));
             }
-            let builds = roots.cut_metadata().iter().filter_map(|cut| published_build_in(cut).transpose())
+            let builds = roots
+                .cut_metadata()
+                .iter()
+                .filter_map(|cut| published_build_in(cut).transpose())
                 .collect::<Result<BTreeSet<_>>>()?;
             for record in builds {
                 for source in build::objects(&repository, app, &record).await? {
@@ -658,12 +727,18 @@ async fn sweep_app(
     Ok((visit, expiries))
 }
 
-async fn sweep_installation(storage: &StorageConfig, current: &InstallationKeeps, turn: &Turn<'_>) -> Result<(Visit, Vec<u64>)> {
+async fn sweep_installation(
+    storage: &StorageConfig,
+    current: &InstallationKeeps,
+    turn: &Turn<'_>,
+) -> Result<(Visit, Vec<u64>)> {
     let repository = storage.repository(Store::Installation)?;
     let (names, expiries) = kept(&repository.points().await?, turn.now, 0)?;
     let points = read_points::<InstallationPoint>(&repository, &names).await?;
-    ensure!(points.iter().all(|point| point.version == VERSION),
-        "The installation has a restore point this version cannot read.");
+    ensure!(
+        points.iter().all(|point| point.version == VERSION),
+        "The installation has a restore point this version cannot read."
+    );
     let mut roots = repository.roots(&points.iter().map(|point| point.database.clone()).collect::<Vec<_>>()).await?;
     let keeps = points.iter().map(|point| &point.keeps).chain([current]).collect::<Vec<_>>();
     for reference in keeps.iter().filter_map(|keeps| keeps.configuration.as_deref()) {
@@ -691,7 +766,9 @@ fn select(names: Vec<String>, at: Option<&str>) -> Result<String> {
         return names.into_iter().next_back().context("The bucket has no restore point yet.");
     };
     ensure!(parse_copy_id(at).is_some(), "Invalid restore point {at}.");
-    names.into_iter().rfind(|name| name.as_str() <= at)
+    names
+        .into_iter()
+        .rfind(|name| name.as_str() <= at)
         .with_context(|| format!("The bucket has no restore point from {at} or before."))
 }
 
@@ -705,7 +782,12 @@ pub(super) async fn newest_with(storage: &StorageConfig, apps: impl IntoIterator
 }
 
 /// Writes the files of one app as they were at an installation point.
-pub(super) async fn stage_app(storage: &StorageConfig, at: &str, app: &str, staging: &Path) -> Result<(String, AppSources)> {
+pub(super) async fn stage_app(
+    storage: &StorageConfig,
+    at: &str,
+    app: &str,
+    staging: &Path,
+) -> Result<(String, AppSources)> {
     let (name, point) = point_of(storage, at, app).await?;
     let sources = stage_point(storage, app, &point, staging).await?;
     Ok((name, sources))
@@ -716,7 +798,10 @@ async fn point_of(storage: &StorageConfig, at: &str, app: &str) -> Result<(Strin
     let (names, _) = kept(&repository.points().await?, now_ms(), APP_SPARE_MS)?;
     let name = select(names, Some(at)).with_context(|| format!("Could not choose a point for app {app}."))?;
     let point = read_points::<AppPoint>(&repository, std::slice::from_ref(&name)).await?.remove(0);
-    ensure!(point.version == VERSION && point.app == app, "Restore point {name} of app {app} is not readable by this version.");
+    ensure!(
+        point.version == VERSION && point.app == app,
+        "Restore point {name} of app {app} is not readable by this version."
+    );
     Ok((name, point))
 }
 
@@ -725,16 +810,25 @@ async fn stage_point(storage: &StorageConfig, app: &str, point: &AppPoint, stagi
     let mut heads = Vec::new();
     for store in Store::of_app(app) {
         let identity = store.identity()?;
-        let head = point.databases.get(&identity).with_context(|| format!("The restore point of app {app} lacks {identity}."))?;
+        let head = point
+            .databases
+            .get(&identity)
+            .with_context(|| format!("The restore point of app {app} lacks {identity}."))?;
         heads.push((identity, storage.repository(store)?, head.clone()));
     }
     let data = storage.repository(Store::App(app))?;
     let metadata = data.confirmed_cut_metadata(&point.databases[app]).await?;
     let captured = cut::CapturedHeads { sources: Some(sources.clone()), heads };
     let mut space = crate::package::free_bytes(staging)?;
-    captured.inventory(storage, app).await?.persist(staging, app, &mut space).await
+    captured
+        .inventory(storage, app)
+        .await?
+        .persist(staging, app, &mut space)
+        .await
         .with_context(|| format!("Could not read app {app} at this point."))?;
-    if let Some(record) = published_build_in(&metadata)? && !layout::dist(staging, app).try_exists()? {
+    if let Some(record) = published_build_in(&metadata)?
+        && !layout::dist(staging, app).try_exists()?
+    {
         build::materialize(&data, staging, app, &record).await?;
     }
     Ok(sources)
@@ -743,7 +837,10 @@ async fn stage_point(storage: &StorageConfig, app: &str, point: &AppPoint, stagi
 /// Writes an installation point as a directory copy, the same shape that
 /// `KONAE_COPY_DIR` receives, so every restore path can read it.
 pub(super) async fn export(
-    storage: &StorageConfig, installation: &installation::Installation, requested: Option<&str>, directory: &Path,
+    storage: &StorageConfig,
+    installation: &installation::Installation,
+    requested: Option<&str>,
+    directory: &Path,
     key: Option<&CopyKey>,
 ) -> Result<String> {
     let name = select(names(storage).await?, requested)?;
@@ -756,7 +853,7 @@ pub(super) async fn export(
     crate::private_dir_builder().recursive(true).create(directory)?;
     let staging = Staging(directory.join(format!(".partial-{name}")));
     crate::optional_file(std::fs::remove_dir_all(&staging.0))?;
-    crate::private_dir_builder().recursive(true).create(&layout::apps(&staging.0))?;
+    crate::private_dir_builder().recursive(true).create(layout::apps(&staging.0))?;
 
     let history = repository.inventory_confirmed_head(&point.database).await?;
     let database = installation::database::path(&staging.0);
@@ -765,7 +862,8 @@ pub(super) async fn export(
         let db = Connection::open(&database)?;
         // A copy holds closed images, without the files that WAL keeps beside them.
         db.pragma_update(None, "journal_mode", "DELETE")?;
-        confirmed_apps_on(&db).with_context(|| format!("Restore point {name} was taken during a change. Choose another point."))?;
+        confirmed_apps_on(&db)
+            .with_context(|| format!("Restore point {name} was taken during a change. Choose another point."))?;
         (Catalog::on(&db)?, portable::drafts(&db)?)
     };
     for (id, reference) in &drafts {
@@ -777,15 +875,19 @@ pub(super) async fn export(
     }
     for (app, project) in catalog.projects.iter().filter(|(_, project)| project.published) {
         let (found, saved) = point_of(storage, &name, app).await?;
-        ensure!(saved.binding == project.binding,
-            "App {app} was changing at {name} and its point {found} holds an earlier version. Choose another point.");
+        ensure!(
+            saved.binding == project.binding,
+            "App {app} was changing at {name} and its point {found} holds an earlier version. Choose another point."
+        );
         if point.behind.contains(app) {
             eprintln!("Point {name} could not save app {app}. The app comes from its earlier point {found}.");
         }
         stage_point(storage, app, &saved, &staging.0).await?;
     }
-    let backups = import::backup_catalogue(&staging.0)?.into_iter()
-        .filter(|entry| catalog.projects.get(&entry.app).is_some_and(|project| project.published)).collect::<Vec<_>>();
+    let backups = import::backup_catalogue(&staging.0)?
+        .into_iter()
+        .filter(|entry| catalog.projects.get(&entry.app).is_some_and(|project| project.published))
+        .collect::<Vec<_>>();
     import::materialize_backups(&repository, &backups, &staging.0, |_| Ok(())).await?;
 
     let root = staging.0.clone();
@@ -810,7 +912,8 @@ pub(super) async fn revocations(storage: &StorageConfig, key: Option<&CopyKey>) 
 }
 
 async fn write_revocations(storage: &StorageConfig, directory: &Path, key: Option<&CopyKey>) -> Result<()> {
-    let entries = revocations(storage, key).await?
+    let entries = revocations(storage, key)
+        .await?
         .context("The revocation record is missing, so a restore could bring back a revoked access.")?;
     let folder = directory.join(crate::recovery::LEDGER_DIR);
     crate::private_dir_builder().recursive(true).create(&folder)?;
@@ -838,7 +941,9 @@ mod tests {
         let installation = (0..24 * 60).map(|hour| copy_id(at(0, hour))).collect::<Vec<_>>();
         for day in 0..75 {
             let now = at(day, 5);
-            let written = |names: &[String]| names.iter().filter(|name| parse_copy_id(name).unwrap() <= now).cloned().collect::<Vec<_>>();
+            let written = |names: &[String]| {
+                names.iter().filter(|name| parse_copy_id(name).unwrap() <= now).cloned().collect::<Vec<_>>()
+            };
             let (kept_app, _) = kept(&written(&app), now, APP_SPARE_MS)?;
             for point in kept(&written(&installation), now, 0)?.0 {
                 let needed = app.iter().rfind(|name| **name <= point).unwrap();
@@ -877,7 +982,10 @@ mod tests {
         for day in 4..33 {
             let (installation, _) = kept(&next_day, at(day, 0), 0)?;
             assert!(installation.contains(&names[23]), "day {day}");
-            assert!(kept_of_app(names.clone(), Some(at(3, 23) + 60_000), at(day, 0))?.0.contains(&names[23]), "day {day}");
+            assert!(
+                kept_of_app(names.clone(), Some(at(3, 23) + 60_000), at(day, 0))?.0.contains(&names[23]),
+                "day {day}"
+            );
         }
         Ok(())
     }

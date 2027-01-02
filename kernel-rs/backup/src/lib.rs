@@ -1,22 +1,30 @@
 pub mod blocks;
+mod crypto;
 #[cfg(feature = "s3")]
 pub mod database_log;
-mod crypto;
 mod reader;
-mod writer;
 mod snapshot;
 pub mod sqlite_files;
+mod writer;
 pub use snapshot::SqliteSnapshot;
 #[cfg(feature = "s3")]
 mod s3;
 
 pub use crypto::CopyKey;
-pub use reader::{CopyReader, Source, UnencryptedS3Copy, check_sealed, newest_authentic_copy, read_manifest, verified_bytes};
 #[cfg(feature = "s3")]
 pub use reader::manifest_cache_key;
-pub use writer::{checksum_copy, checksum_file, copy_file_with_checksum, copy_tree_with, expired_copies, list_files, prune_directory, send_to_directory, vacuum_into};
+pub use reader::{
+    CopyReader, Source, UnencryptedS3Copy, check_sealed, newest_authentic_copy, read_manifest, verified_bytes,
+};
 #[cfg(feature = "s3")]
-pub use s3::{S3CopyTarget, list_s3_keys, list_s3_objects, prune_s3_cached, put_if_current, read_s3_bytes, s3_status, send_to_s3, send_to_s3_reusing, VerifiedObjects};
+pub use s3::{
+    S3CopyTarget, VerifiedObjects, list_s3_keys, list_s3_objects, prune_s3_cached, put_if_current, read_s3_bytes,
+    s3_status, send_to_s3, send_to_s3_reusing,
+};
+pub use writer::{
+    checksum_copy, checksum_file, copy_file_with_checksum, copy_tree_with, expired_copies, list_files, prune_directory,
+    send_to_directory, vacuum_into,
+};
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -25,7 +33,9 @@ use std::{collections::HashMap, path::Path};
 pub trait PathScope: Sync {
     fn allows(&self, path: &str) -> bool;
 
-    fn sqlite_image(&self, _path: &str) -> bool { false }
+    fn sqlite_image(&self, _path: &str) -> bool {
+        false
+    }
 }
 
 impl<F: Fn(&str) -> bool + Sync> PathScope for F {
@@ -147,9 +157,7 @@ pub fn safe_relative_path(path: &str) -> bool {
     !path.is_empty()
         && !path.starts_with('/')
         && !path.contains('\\')
-        && path
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..")
+        && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
 fn check_manifest_paths(scope: &dyn PathScope, copy: &str, manifest: &Manifest) -> Result<()> {
@@ -158,13 +166,12 @@ fn check_manifest_paths(scope: &dyn PathScope, copy: &str, manifest: &Manifest) 
         ensure!(
             safe_relative_path(&file.path) && allowed,
             "The copy's manifest names a path outside a data directory: {}",
-            file.path);
+            file.path
+        );
     }
     for file in &manifest.files {
         let home = file.home_copy.as_deref().unwrap_or(copy);
-        ensure!(
-            parse_copy_id(home).is_some(),
-            "Copy {copy} has an invalid object reference. Nothing was installed.");
+        ensure!(parse_copy_id(home).is_some(), "Copy {copy} has an invalid object reference. Nothing was installed.");
     }
     Ok(())
 }
@@ -173,9 +180,12 @@ pub fn encode_manifest(scope: &dyn PathScope, id: &str, manifest: &Manifest) -> 
     ensure!(parse_copy_id(id).is_some() && manifest.copy_id == id, "The manifest must name the copy being published.");
     check_manifest_paths(scope, id, manifest)?;
     let bytes = serde_json::to_vec_pretty(manifest)?;
-    ensure!(bytes.len() as u64 <= MAX_MANIFEST_BYTES,
+    ensure!(
+        bytes.len() as u64 <= MAX_MANIFEST_BYTES,
         "The final manifest of copy {} is {} bytes. Restore accepts at most {MAX_MANIFEST_BYTES} bytes.",
-        manifest.copy_id, bytes.len());
+        manifest.copy_id,
+        bytes.len()
+    );
     Ok(bytes)
 }
 
@@ -183,7 +193,8 @@ pub fn sealed_manifest(manifest: &Manifest, key: &CopyKey) -> Manifest {
     let mut sealed = Manifest {
         encryption: Some(Encryption { algorithm: ENCRYPTION.into(), key_check: key.fingerprint().to_owned() }),
         mac: None,
-..manifest.clone() };
+        ..manifest.clone()
+    };
     sealed.mac = Some(key.sign_manifest(&manifest.copy_id, &sealed));
     sealed
 }
@@ -206,8 +217,7 @@ pub fn is_lower_sha256(value: &str) -> bool {
 }
 
 fn hex_lower(text: &str, length: usize) -> bool {
-    text.len() == length
-        && text.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    text.len() == length && text.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 struct TemporaryFile(std::path::PathBuf);

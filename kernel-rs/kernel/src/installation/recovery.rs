@@ -1,9 +1,9 @@
-
 use crate::installation::{Installation, RevocationStore};
 use std::sync::{LazyLock, RwLock as SyncRwLock};
 
 use anyhow::{Context, bail, ensure};
 use aws_sdk_s3::primitives::ByteStream;
+use futures_util::FutureExt;
 
 use crate::copies::{CopyKey, Target};
 use crate::*;
@@ -50,7 +50,6 @@ impl Entry {
     }
 }
 
-
 static HOLDS: LazyLock<SyncRwLock<HashMap<PathBuf, Option<String>>>> = LazyLock::new(Default::default);
 
 pub fn hold(data_root: &Path) -> Option<String> {
@@ -60,9 +59,13 @@ pub fn hold(data_root: &Path) -> Option<String> {
     }
     let held = match std::fs::read(&path) {
         Ok(bytes) => {
-            let reason = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| v["reason"].as_str().map(str::to_owned)).unwrap_or_default();
+            let reason = serde_json::from_slice::<Value>(&bytes)
+                .ok()
+                .and_then(|v| v["reason"].as_str().map(str::to_owned))
+                .unwrap_or_default();
             Some(format!(
-                "This installation was restored from a copy and stays in maintenance until its record of suspensions and revocations is applied. {reason} The operator runs {} reconcile.", crate::program()
+                "This installation was restored from a copy and stays in maintenance until its record of suspensions and revocations is applied. {reason} The operator runs {} reconcile.",
+                crate::program()
             ))
         }
         Err(error_value) if error_value.kind() == std::io::ErrorKind::NotFound => None,
@@ -77,7 +80,11 @@ pub fn set_hold(data_root: &Path, reason: &str) -> Result<()> {
 }
 
 fn save_hold(data_root: &Path, reason: &str, key_check: Option<&str>) -> Result<()> {
-    write_file(data_root, HOLD_FILE, &serde_json::to_vec(&json!({"reason": reason, "at": now_ms(), "keyCheck": key_check}))?)?;
+    write_file(
+        data_root,
+        HOLD_FILE,
+        &serde_json::to_vec(&json!({"reason": reason, "at": now_ms(), "keyCheck": key_check}))?,
+    )?;
     HOLDS.write().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&data_root.join(HOLD_FILE));
     Ok(())
 }
@@ -89,8 +96,13 @@ fn clear_hold(data_root: &Path) -> Result<()> {
     Ok(())
 }
 
-
-pub async fn write(targets: &[Target], s3: Option<&S3Client>, bucket: &str, entry: &Entry, key: Option<&CopyKey>) -> Result<()> {
+pub async fn write(
+    targets: &[Target],
+    s3: Option<&S3Client>,
+    bucket: &str,
+    entry: &Entry,
+    key: Option<&CopyKey>,
+) -> Result<()> {
     let bytes = serde_json::to_vec(entry)?;
     for target in targets {
         match target {
@@ -108,10 +120,17 @@ pub async fn write(targets: &[Target], s3: Option<&S3Client>, bucket: &str, entr
                     Some(key) => {
                         let mut value = serde_json::to_value(entry)?;
                         value["mac"] = Value::String(key.sign_entry(&entry.file_name(), entry)?);
-                        serde_json::to_vec(&value)? } None => bytes.clone(), };
+                        serde_json::to_vec(&value)?
+                    }
+                    None => bytes.clone(),
+                };
                 s3.put_object()
                     .bucket(bucket)
-.key(format!("{prefix}{LEDGER_DIR}/{}", entry.file_name())).body(ByteStream::from(bytes)).send().await?;
+                    .key(format!("{prefix}{LEDGER_DIR}/{}", entry.file_name()))
+                    .body(ByteStream::from(bytes))
+                    .send()
+                    .boxed()
+                    .await?;
             }
         }
     }
@@ -134,7 +153,9 @@ fn write_file(directory: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     file.sync_all()?;
     std::fs::rename(temporary, directory.join(name))?;
     std::fs::File::open(directory)?.sync_all()?;
-    if let Some(parent) = directory.parent() { std::fs::File::open(parent)?.sync_all()?; }
+    if let Some(parent) = directory.parent() {
+        std::fs::File::open(parent)?.sync_all()?;
+    }
     Ok(())
 }
 
@@ -158,14 +179,18 @@ pub(crate) async fn record_targets(state: &AppState, entry: Entry) -> Result<()>
 pub fn record_offline(data_root: &Path, entry: Entry) -> Result<()> {
     copies::disk::queue_revocation(data_root, &entry)?;
     let read = |name: &str| std::env::var(name).ok().filter(|value| !value.trim().is_empty());
-    if ["KONAE_COPY_DIR", "KONAE_COPY_S3", "KONAE_COPY_V3_DIR", "KONAE_COPY_V3_S3", "KONAE_STORAGE_S3_BUCKET"].iter().all(|name| read(name).is_none()) {
+    if ["KONAE_COPY_DIR", "KONAE_COPY_S3", "KONAE_COPY_V3_DIR", "KONAE_COPY_V3_S3", "KONAE_STORAGE_S3_BUCKET"]
+        .iter()
+        .all(|name| read(name).is_none())
+    {
         return Ok(());
     }
     let run = async {
         let s3 = crate::copy_bucket_from_env()?;
         let Some(config) = copies::CopyConfig::from_env(data_root, s3.is_some())? else { return Ok(()) };
         let (client, bucket) = s3.map_or((None, String::new()), |(client, bucket)| (Some(client), bucket));
-        write(&config.targets, client.as_ref(), &bucket, &entry, copies::CopyKey::from_env()?.as_ref()).await };
+        write(&config.targets, client.as_ref(), &bucket, &entry, copies::CopyKey::from_env()?.as_ref()).await
+    };
     let result = match tokio::runtime::Handle::try_current() {
         Ok(handle) => tokio::task::block_in_place(|| handle.block_on(run)),
         Err(_) => tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(run),
@@ -173,7 +198,14 @@ pub fn record_offline(data_root: &Path, entry: Entry) -> Result<()> {
     result.context("The change holds on this server, but it could not be recorded at the copy target, so a restore could undo it. Run the command again")
 }
 
-async fn append_record(target: &Target, s3: Option<&S3Client>, bucket: &str, key: Option<&CopyKey>, name: &str, mut value: Value) -> Result<()> {
+async fn append_record(
+    target: &Target,
+    s3: Option<&S3Client>,
+    bucket: &str,
+    key: Option<&CopyKey>,
+    name: &str,
+    mut value: Value,
+) -> Result<()> {
     let source = copies::blocks::source(target, s3, bucket)?;
     let repository = copies::blocks::source_identity(&source).context("Invalid v3 repository.")?;
     let mac = key.context("Set KONAE_COPY_SECRET for the revocation record.")?.record_mac(repository, name, &value)?;
@@ -183,11 +215,19 @@ async fn append_record(target: &Target, s3: Option<&S3Client>, bucket: &str, key
 
 pub async fn start(target: &Target, s3: Option<&S3Client>, bucket: &str) -> Result<()> {
     let key = if matches!(target, Target::BlocksDirectory(_) | Target::BlocksS3 { .. }) {
-        CopyKey::from_env()? } else { None };
+        CopyKey::from_env()?
+    } else {
+        None
+    };
     start_with_key(target, s3, bucket, key.as_ref()).await
 }
 
-pub(crate) async fn start_with_key(target: &Target, s3: Option<&S3Client>, bucket: &str, key: Option<&CopyKey>) -> Result<()> {
+pub(crate) async fn start_with_key(
+    target: &Target,
+    s3: Option<&S3Client>,
+    bucket: &str,
+    key: Option<&CopyKey>,
+) -> Result<()> {
     let bytes = serde_json::to_vec(&json!({"version": 1}))?;
     match target {
         Target::BlocksDirectory(_) | Target::BlocksS3 { .. } => {
@@ -201,23 +241,31 @@ pub(crate) async fn start_with_key(target: &Target, s3: Option<&S3Client>, bucke
             let prefix = ledger_prefix(target);
             s3.context("S3 is not configured.")?
                 .put_object()
-.bucket(bucket).key(format!("{prefix}{LEDGER_DIR}/{LEDGER_START}")).body(ByteStream::from(bytes)).send().await?;
+                .bucket(bucket)
+                .key(format!("{prefix}{LEDGER_DIR}/{LEDGER_START}"))
+                .body(ByteStream::from(bytes))
+                .send()
+                .boxed()
+                .await?;
             Ok(())
         }
     }
 }
 
-
 pub fn parse(files: &[Vec<u8>]) -> Result<Vec<Entry>> {
     files
         .iter()
-        .map(|bytes| serde_json::from_slice::<Entry>(bytes).context("The revocation record holds a file that does not parse."))
+        .map(|bytes| {
+            serde_json::from_slice::<Entry>(bytes).context("The revocation record holds a file that does not parse.")
+        })
         .collect()
 }
 
 pub fn check_signed(key: &CopyKey, name: &str, bytes: &[u8]) -> Result<()> {
-    let value: Value = serde_json::from_slice(bytes).with_context(|| format!("The revocation record file {name} does not parse."))?;
-    let entry: Entry = serde_json::from_value(value.clone()).with_context(|| format!("The revocation record file {name} does not parse."))?;
+    let value: Value =
+        serde_json::from_slice(bytes).with_context(|| format!("The revocation record file {name} does not parse."))?;
+    let entry: Entry = serde_json::from_value(value.clone())
+        .with_context(|| format!("The revocation record file {name} does not parse."))?;
     match value.get("mac") {
         Some(Value::String(mac)) => {
             ensure!(
@@ -226,13 +274,19 @@ pub fn check_signed(key: &CopyKey, name: &str, bytes: &[u8]) -> Result<()> {
             );
             Ok(())
         }
-        Some(_) => bail!("The revocation record file {name} has a MAC that does not verify, so it was not written with this KONAE_COPY_SECRET or was altered."),
-        None => bail!("The revocation record file {name} carries no MAC, so someone without this KONAE_COPY_SECRET wrote it."),
+        Some(_) => bail!(
+            "The revocation record file {name} has a MAC that does not verify, so it was not written with this KONAE_COPY_SECRET or was altered."
+        ),
+        None => bail!(
+            "The revocation record file {name} carries no MAC, so someone without this KONAE_COPY_SECRET wrote it."
+        ),
     }
 }
 
 fn identity_path(root: &Path, installation: &Installation, entry: &Entry) -> Option<PathBuf> {
-    if let Some(account) = installation.account_for_kind(&entry.kind) { return Some(root.join(account.file)); }
+    if let Some(account) = installation.account_for_kind(&entry.kind) {
+        return Some(root.join(account.file));
+    }
     let app = entry.deployment_id.as_deref()?;
     (!app.is_empty() && !app.contains(['/', '\\', '.'])).then(|| layout::identity(root, app))
 }
@@ -243,7 +297,9 @@ fn revocation_store(installation: &Installation, entry: &Entry) -> Option<Revoca
             applied: crate::app_accounts::invitations::revoked,
             apply: crate::app_accounts::invitations::restore_revocation,
         }),
-        ("passkey", "revoked") => Some(RevocationStore { applied: crate::passkeys::revoked, apply: crate::passkeys::restore }),
+        ("passkey", "revoked") => {
+            Some(RevocationStore { applied: crate::passkeys::revoked, apply: crate::passkeys::restore })
+        }
         ("api-key", "revoked") => Some(RevocationStore::API_KEY),
         ("app-user", "suspended") => Some(RevocationStore {
             applied: crate::passkeys::app_suspended,
@@ -255,10 +311,16 @@ fn revocation_store(installation: &Installation, entry: &Entry) -> Option<Revoca
 }
 
 pub(crate) fn prove_revocation(
-    root: &Path, installation: &Installation, record: Result<Option<Vec<Vec<u8>>>>, hash: &str, cut: u64,
+    root: &Path,
+    installation: &Installation,
+    record: Result<Option<Vec<Vec<u8>>>>,
+    hash: &str,
+    cut: u64,
 ) -> Result<usize> {
     let files = record?.context("The required revocation record could not be read.")?;
-    let bytes = files.iter().find(|entry| crate::digest(entry) == hash)
+    let bytes = files
+        .iter()
+        .find(|entry| crate::digest(entry) == hash)
         .context("The required revocation entry is absent from the verified record.")?;
     let entry: Entry = serde_json::from_slice(bytes)?;
     ensure!(entry.at > cut, "The required revocation must follow the selected cut.");
@@ -277,11 +339,20 @@ pub fn reconcile(root: &Path, installation: &Installation, entries: &[Entry]) ->
     let mut latest: HashMap<(String, Option<String>, String), &Entry> = HashMap::new();
     for entry in entries {
         let app_entry = matches!(entry.kind.as_str(), "app-user" | "api-key" | "passkey" | "invitation");
-        let expected = if matches!(entry.kind.as_str(),"api-key" | "passkey" | "invitation") { "revoked" } else { "suspended" };
-        ensure!(entry.state == expected && !entry.subject.is_empty() && !entry.id.is_empty()
-            && (app_entry || installation.account_for_kind(&entry.kind).is_some())
-            && if app_entry { entry.deployment_id.as_deref().is_some_and(crate::runtime::valid_app_id) }
-               else { entry.deployment_id.is_none() }, "Invalid subject, scope or state in the revocation record.");
+        let expected =
+            if matches!(entry.kind.as_str(), "api-key" | "passkey" | "invitation") { "revoked" } else { "suspended" };
+        ensure!(
+            entry.state == expected
+                && !entry.subject.is_empty()
+                && !entry.id.is_empty()
+                && (app_entry || installation.account_for_kind(&entry.kind).is_some())
+                && if app_entry {
+                    entry.deployment_id.as_deref().is_some_and(crate::runtime::valid_app_id)
+                } else {
+                    entry.deployment_id.is_none()
+                },
+            "Invalid subject, scope or state in the revocation record."
+        );
         let key = (entry.kind.clone(), entry.deployment_id.clone(), entry.subject.clone());
         let newer = latest.get(&key).is_none_or(|seen| (entry.at, &entry.id) > (seen.at, &seen.id));
         if newer {
@@ -304,12 +375,20 @@ pub fn reconcile(root: &Path, installation: &Installation, entries: &[Entry]) ->
     Ok(changed)
 }
 
-pub fn apply_or_hold(root: &Path, installation: &Installation, record: Result<Option<Vec<Vec<u8>>>>) -> Result<std::result::Result<usize, String>> {
+pub fn apply_or_hold(
+    root: &Path,
+    installation: &Installation,
+    record: Result<Option<Vec<Vec<u8>>>>,
+) -> Result<std::result::Result<usize, String>> {
     apply_or_hold_for_key(root, installation, record, None)
 }
 
-pub(crate) fn apply_or_hold_for_key(root: &Path, installation: &Installation, record: Result<Option<Vec<Vec<u8>>>>,
-    key_check: Option<&str>) -> Result<std::result::Result<usize, String>> {
+pub(crate) fn apply_or_hold_for_key(
+    root: &Path,
+    installation: &Installation,
+    record: Result<Option<Vec<Vec<u8>>>>,
+    key_check: Option<&str>,
+) -> Result<std::result::Result<usize, String>> {
     let reason = match record {
         Ok(Some(files)) => match parse(&files).and_then(|entries| reconcile(root, installation, &entries)) {
             Ok(changed) => return Ok(Ok(changed)),
@@ -331,12 +410,17 @@ pub async fn drill_check(installation: &Installation) -> Result<bool> {
     ensure!(startup.data_root.is_dir(), "The restored directory is missing.");
     crate::copies::check_activation(&startup.data_root)?;
     ensure!(hold(&startup.data_root).is_none(), "The revocation record needs reconciliation.");
-    let denied = |error: Option<std::io::Error>| error.is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
-    ensure!(denied(std::net::TcpListener::bind(("127.0.0.1", 0)).err()), "The drill must deny listeners before loading the Kernel.");
+    let denied =
+        |error: Option<std::io::Error>| error.is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+    ensure!(
+        denied(std::net::TcpListener::bind(("127.0.0.1", 0)).err()),
+        "The drill must deny listeners before loading the Kernel."
+    );
     let outbound = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], 9).into(), std::time::Duration::from_secs(1));
     ensure!(denied(outbound.err()), "The drill must deny outbound connections before loading the Kernel.");
     let _operation = crate::file_store::external_operation(&startup.data_root)?;
-    let (state, _) = state_from_env(&startup, installation.clone(), "recovery-drill-local-mail-key-only", Vec::new(), None).await?;
+    let (state, _) =
+        state_from_env(&startup, installation.clone(), "recovery-drill-local-mail-key-only", Vec::new(), None).await?;
     let deployments = state.deployments.read().await.len();
     let request = Request::builder().uri("/_konae/health").body(Body::empty())?;
     let response = tower::ServiceExt::oneshot(stack(state, Router::new()), request).await?;
@@ -352,42 +436,62 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
     }
     let root = PathBuf::from(std::env::var("KONAE_DATA_DIR").unwrap_or_else(|_| "/data".into()));
     if copies::disk::selected() || root.join(".disk-async.json").try_exists()? {
-        ensure!(matches!(args.as_slice(), [_, option, _, review] if option=="--from" && review=="--reviewed-access"),
-            "Disk restores require reconcile --from <authority directory> --reviewed-access after reviewing permissions.");
-        let _volume=crate::file_store::hold_while_stopped(&root,"reconcile")?;
+        ensure!(
+            matches!(args.as_slice(), [_, option, _, review] if option=="--from" && review=="--reviewed-access"),
+            "Disk restores require reconcile --from <authority directory> --reviewed-access after reviewing permissions."
+        );
+        let _volume = crate::file_store::hold_while_stopped(&root, "reconcile")?;
         copies::check_activation(&root)?;
-        copies::disk::promote(&root,installation,Path::new(&args[2]))?;
+        copies::disk::promote(&root, installation, Path::new(&args[2]))?;
         clear_hold(&root)?;
         println!("Revocations checked. The restored volume now owns the writer grant.");
         return Ok(true);
     }
-    ensure!(matches!(args.as_slice(), [_, option] if option == "--without-record")
-        || matches!(args.as_slice(), [_, option, _] if option == "--from"), "{}", reconcile_usage());
+    ensure!(
+        matches!(args.as_slice(), [_, option] if option == "--without-record")
+            || matches!(args.as_slice(), [_, option, _] if option == "--from"),
+        "{}",
+        reconcile_usage()
+    );
     ensure!(root.is_dir(), "The restored directory is missing.");
     let _volume = crate::file_store::hold_while_stopped(&root, "reconcile")?;
     crate::copies::check_activation(&root)?;
     let recovered = if crate::app_recovery::StorageConfig::from_env()?.is_some() {
         let startup = crate::Startup::from_env()?;
-        Some(crate::state_from_env(&startup, installation.clone(), &crate::operator::mail_key(&root)?, Vec::new(), None).await?.0)
-    } else { None };
+        Some(
+            crate::state_from_env(&startup, installation.clone(), &crate::operator::mail_key(&root)?, Vec::new(), None)
+                .await?
+                .0,
+        )
+    } else {
+        None
+    };
     if let Some(state) = recovered.as_ref() {
         state.app_recovery.verify_available("installation").await?;
-        for id in crate::app_recovery::storage::list_apps(&root)? { state.app_recovery.verify_available(&id).await?; }
+        for id in crate::app_recovery::storage::list_apps(&root)? {
+            state.app_recovery.verify_available(&id).await?;
+        }
     }
     match args.get(1).map(String::as_str) {
         Some("--without-record") if args.len() == 2 => {
             clear_hold(&root)?;
             println!(
                 "Reopened {} without the revocation record. Accounts suspended and API keys revoked after the restored copy may be active again; check them in each app's Settings > Access > Users and revoke again. Start the Kernel again.",
-                root.display());
+                root.display()
+            );
         }
         Some("--from") if args.len() == 3 => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
-            struct Hold { key_check: Option<String> }
+            struct Hold {
+                key_check: Option<String>,
+            }
             let path = root.join(HOLD_FILE);
             let key_check = if path.try_exists()? {
-                serde_json::from_slice::<Hold>(&std::fs::read(path)?)?.key_check } else { None };
+                serde_json::from_slice::<Hold>(&std::fs::read(path)?)?.key_check
+            } else {
+                None
+            };
             let key = copies::CopyKey::from_env()?;
             let record = match copies::record_source(&args[2]).await {
                 Err(error) => Err(error),
@@ -401,13 +505,16 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
                         };
                         ensure!(actual.as_ref() == Some(required), "{reason}");
                     }
-                    copies::read_source_record(&source, key.as_ref()).await } };
+                    copies::read_source_record(&source, key.as_ref()).await
+                }
+            };
             match apply_or_hold_for_key(&root, installation, record, key_check.as_deref())? {
                 Ok(changed) => {
                     clear_hold(&root)?;
                     println!(
                         "Applied the revocation record to {}: {changed} rows changed. Start the Kernel again.",
-                        root.display());
+                        root.display()
+                    );
                 }
                 Err(reason) => bail!("The installation stays in maintenance. {reason}"),
             }
@@ -438,17 +545,20 @@ mod tests {
         }
         let record = copies::read_record(one.to_str().unwrap(), None).await.unwrap().unwrap();
         assert_eq!(parse(&record).unwrap(), vec![entry]);
-        assert!(copies::read_record(two.to_str().unwrap(), None).await.unwrap().is_none(), "no started.json means no readable record");
+        assert!(
+            copies::read_record(two.to_str().unwrap(), None).await.unwrap().is_none(),
+            "no started.json means no readable record"
+        );
         std::fs::remove_dir_all(one).unwrap();
         std::fs::remove_dir_all(two).unwrap();
     }
 
     fn state_with(root: &Path, target: &Path) -> AppState {
-        let config = copies::CopyConfig { targets: vec![Target::Directory(target.to_owned())], interval: std::time::Duration::from_secs(3600) };
-        AppState {
-            copies: Arc::new(copies::CopyStatus::new(Some(&config))),
-            ..AppState::for_test(&root)
-        }
+        let config = copies::CopyConfig {
+            targets: vec![Target::Directory(target.to_owned())],
+            interval: std::time::Duration::from_secs(3600),
+        };
+        AppState { copies: Arc::new(copies::CopyStatus::new(Some(&config))), ..AppState::for_test(root) }
     }
 
     #[tokio::test]
@@ -459,8 +569,14 @@ mod tests {
         assert_eq!(std::fs::read_dir(target.join(LEDGER_DIR)).unwrap().count(), 1);
         let blocked = scratch();
         std::fs::write(&blocked, "not a directory").unwrap();
-        let refused = record(&state_with(&root, &blocked), Entry::new("api-key", Some("app-1"), "key-2", "revoked")).await.unwrap_err().to_string();
-        assert!(refused.contains("could not be recorded at the copy target") && refused.contains("Repeat the same request"), "{refused}");
+        let refused = record(&state_with(&root, &blocked), Entry::new("api-key", Some("app-1"), "key-2", "revoked"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("could not be recorded at the copy target") && refused.contains("Repeat the same request"),
+            "{refused}"
+        );
         for path in [root, target] {
             std::fs::remove_dir_all(path).unwrap();
         }
@@ -477,11 +593,16 @@ mod tests {
         let db = Connection::open(&path).unwrap();
         let user = account.user.user_id;
         for id in ["retired", "active"] {
-            db.execute("INSERT INTO passkeys(id,user_id,rp,credential,created) VALUES(?1,?2,'test.localhost','{}',1)",
-                [id, &user]).unwrap();
+            db.execute(
+                "INSERT INTO passkeys(id,user_id,rp,credential,created) VALUES(?1,?2,'test.localhost','{}',1)",
+                [id, &user],
+            )
+            .unwrap();
         }
-        let sessions = || db.query_row("SELECT COUNT(*) FROM app_sessions WHERE user_id=?1", [&user],
-            |r| r.get::<_,usize>(0)).unwrap();
+        let sessions = || {
+            db.query_row("SELECT COUNT(*) FROM app_sessions WHERE user_id=?1", [&user], |r| r.get::<_, usize>(0))
+                .unwrap()
+        };
         assert!(sessions() > 0);
         let entries = ["retired", "later"].map(|id| Entry::new("passkey", Some("app-1"), id, "revoked"));
         let installation = crate::installation::Installation::for_test();
@@ -516,20 +637,32 @@ mod tests {
         ];
         let mut invalid = entries.clone();
         invalid.push(Entry::new("app-user", Some("../app-1"), &kept.user.user_id, "suspended"));
-        assert!(reconcile(&root, &crate::installation::Installation::for_test(), &invalid).unwrap_err().to_string().contains("Invalid subject"));
+        assert!(
+            reconcile(&root, &crate::installation::Installation::for_test(), &invalid)
+                .unwrap_err()
+                .to_string()
+                .contains("Invalid subject")
+        );
         assert!(reconcile(&root, &crate::installation::Installation::for_test(), &entries).unwrap() >= 4);
         let state = |path: &Path, id: &str| -> String {
-            Connection::open(path).unwrap().query_row("SELECT state FROM app_users WHERE id=?1", [id], |r| r.get(0)).unwrap() };
+            Connection::open(path)
+                .unwrap()
+                .query_row("SELECT state FROM app_users WHERE id=?1", [id], |r| r.get(0))
+                .unwrap()
+        };
         assert_eq!(state(&folder.join("data/identity.sqlite"), &gone.user.user_id), "suspended");
         assert_ne!(state(&folder.join("data/identity.sqlite"), &kept.user.user_id), "suspended");
         assert_eq!(state(&root.join("accounts.sqlite"), &creator.user.user_id), "suspended");
         let sessions: i64 = Connection::open(folder.join("data/identity.sqlite"))
-.unwrap().query_row("SELECT COUNT(*) FROM app_sessions WHERE user_id=?1", [&gone.user.user_id], |r| r.get(0)).unwrap();
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM app_sessions WHERE user_id=?1", [&gone.user.user_id], |r| r.get(0))
+            .unwrap();
         assert_eq!(sessions, 0);
         let revoked: Vec<(String, Option<i64>)> = {
             let db = Connection::open(folder.join("data/identity.sqlite")).unwrap();
             let mut query = db.prepare("SELECT id, revoked_at FROM api_keys ORDER BY id").unwrap();
-            query.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect() };
+            query.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+        };
         assert!(revoked[0].1.is_some() && revoked[1].1.is_none());
         assert_eq!(reconcile(&root, &crate::installation::Installation::for_test(), &entries).unwrap(), 0);
         std::fs::remove_dir_all(root).unwrap();
@@ -542,8 +675,11 @@ mod tests {
         let folder = layout::data(&root, "one");
         std::fs::create_dir_all(&folder).unwrap();
         let db = Connection::open(folder.join("identity.sqlite")).unwrap();
-        db.execute_batch("CREATE TABLE api_keys(id TEXT PRIMARY KEY, revoked_at INTEGER);
-                          INSERT INTO api_keys VALUES('retired', NULL), ('other', NULL)").unwrap();
+        db.execute_batch(
+            "CREATE TABLE api_keys(id TEXT PRIMARY KEY, revoked_at INTEGER);
+                          INSERT INTO api_keys VALUES('retired', NULL), ('other', NULL)",
+        )
+        .unwrap();
         let entry = Entry::new("api-key", Some("one"), "retired", "revoked");
         let bytes = serde_json::to_vec(&entry).unwrap();
         let hash = hex::encode(Sha256::digest(&bytes));
@@ -551,7 +687,10 @@ mod tests {
         assert!(prove(entry.at).unwrap_err().to_string().contains("must follow"));
         assert_eq!(prove(entry.at - 1).unwrap(), 1);
         assert!(prove(entry.at - 1).unwrap_err().to_string().contains("already holds"));
-        assert!(db.query_row("SELECT revoked_at IS NULL FROM api_keys WHERE id='other'", [], |r| r.get::<_, bool>(0)).unwrap());
+        assert!(
+            db.query_row("SELECT revoked_at IS NULL FROM api_keys WHERE id='other'", [], |r| r.get::<_, bool>(0))
+                .unwrap()
+        );
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -560,16 +699,29 @@ mod tests {
     fn an_unreadable_record_holds_the_installation_until_reconciled() {
         let root = scratch();
         std::fs::create_dir_all(&root).unwrap();
-        let reason = apply_or_hold(&root, &crate::installation::Installation::for_test(), Ok(None)).unwrap().unwrap_err();
+        let reason =
+            apply_or_hold(&root, &crate::installation::Installation::for_test(), Ok(None)).unwrap().unwrap_err();
         assert!(reason.contains("started.json"));
         assert!(hold(&root).unwrap().contains("reconcile"));
         assert!(crate::maintenance::pause(&root, "any-app").is_some());
         assert!(crate::maintenance::holds_mail(&root, "installation"));
-        let broken = apply_or_hold(&root, &crate::installation::Installation::for_test(), Ok(Some(vec![b"{not json".to_vec()]))).unwrap().unwrap_err();
+        let broken =
+            apply_or_hold(&root, &crate::installation::Installation::for_test(), Ok(Some(vec![b"{not json".to_vec()])))
+                .unwrap()
+                .unwrap_err();
         assert!(broken.contains("does not parse"));
-        let failed = apply_or_hold(&root, &crate::installation::Installation::for_test(), Err(anyhow::anyhow!("bucket unreachable"))).unwrap().unwrap_err();
+        let failed = apply_or_hold(
+            &root,
+            &crate::installation::Installation::for_test(),
+            Err(anyhow::anyhow!("bucket unreachable")),
+        )
+        .unwrap()
+        .unwrap_err();
         assert!(failed.contains("bucket unreachable"));
-        assert_eq!(apply_or_hold(&root, &crate::installation::Installation::for_test(), Ok(Some(Vec::new()))).unwrap(), Ok(0));
+        assert_eq!(
+            apply_or_hold(&root, &crate::installation::Installation::for_test(), Ok(Some(Vec::new()))).unwrap(),
+            Ok(0)
+        );
         clear_hold(&root).unwrap();
         assert!(hold(&root).is_none());
         std::fs::remove_dir_all(root).unwrap();

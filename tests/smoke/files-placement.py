@@ -22,7 +22,7 @@ def mc(*args, data=None, check=True):
 
 with tempfile.TemporaryDirectory(prefix="konae-place-") as directory:
     env = installation.setting(Path(directory))
-    env.update(KONAE_SETUP_KEY=smoke.SETUP_KEY, PATH=os.environ["PATH"], RUST_MIN_STACK=os.getenv("RUST_MIN_STACK", "16777216"))
+    env.update(KONAE_SETUP_KEY=smoke.SETUP_KEY, PATH=os.environ["PATH"])
     for key in ["ENDPOINT", "BUCKET", "ACCESS_KEY", "SECRET_KEY"]:
         env["KONAE_S3_" + key] = os.environ["KONAE_TEST_S3_" + key]
     with installation.server(binary, env) as (port, _):

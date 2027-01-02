@@ -1,4 +1,3 @@
-
 #[cfg(test)]
 use std::sync::Mutex;
 use std::time::Duration;
@@ -8,8 +7,8 @@ use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::params;
 use sha2::{Digest, Sha256};
 
-use crate::*;
 use super::{identity::writable_identity_deployment, session::ReturnQuery};
+use crate::*;
 use auth::{IdentityIntent, IdentityOutcome, VerifiedIdentity};
 
 mod provider;
@@ -30,18 +29,18 @@ pub fn is_client_name(name: &str) -> bool {
 
 pub const NOT_ON: &str = "Google sign-in is not turned on for this app.";
 pub const NEEDS_CLIENT: &str = "Set this app's Google client ID and client secret before turning Google on.";
-pub const NAMES_RESERVED: &str = "google_client_id and google_client_secret hold this app's Google client. Set them with use google.";
+pub const NAMES_RESERVED: &str =
+    "google_client_id and google_client_secret hold this app's Google client. Set them with use google.";
 pub const NAMES_ONLY: &str = "A secret with use google is named google_client_id or google_client_secret.";
-pub const ID_LOOKS_LIKE_SECRET: &str = "This looks like the client secret. The client ID ends with .apps.googleusercontent.com.";
+pub const ID_LOOKS_LIKE_SECRET: &str =
+    "This looks like the client secret. The client ID ends with .apps.googleusercontent.com.";
 const FAILED: &str = "Google sign-in failed. Start again from the sign-in page.";
 const UNVERIFIED: &str = "Google has not verified this email address, so it cannot sign in here.";
-pub const NOT_AUTHORITATIVE: &str =
-    "This Google account uses an email address Google does not manage, so it cannot sign in here. Sign in with email and password.";
+pub const NOT_AUTHORITATIVE: &str = "This Google account uses an email address Google does not manage, so it cannot sign in here. Sign in with email and password.";
 const CHECKS: &str = "Google's answer did not pass its checks. Start again from the sign-in page.";
 const STALE: &str = "This Google sign-in expired or was already used. Start again from the sign-in page.";
 const OTHER_BROWSER: &str = "This Google sign-in started in another browser. Start again from the sign-in page.";
-pub const NOT_ON_HOME: &str =
-    "Google sign-in does not run on the installation's home address. Open this app on its own address to continue with Google.";
+pub const NOT_ON_HOME: &str = "Google sign-in does not run on the installation's home address. Open this app on its own address to continue with Google.";
 
 pub fn still_on(name: &str) -> String {
     format!("Google sign-in is on for this app and needs {name}. Turn Google off before deleting it.")
@@ -67,20 +66,23 @@ impl ClientSet {
 
 fn client(state: &AppState, deployment: &Deployment) -> Option<Client> {
     match stored_client(&state.data_root, &deployment.id) {
-        StoredClient { id: Some(id), secret: Some(secret) } => Some(Client { id, secret }),
-        _ => None,
+        Ok(StoredClient { id: Some(id), secret: Some(secret) }) => Some(Client { id, secret }),
+        Ok(_) => None,
+        Err(error) => {
+            eprintln!("The Google client of {} could not be read: {error:#}", deployment.id);
+            None
+        }
     }
 }
 
-fn stored_client(root: &std::path::Path, app: &str) -> StoredClient {
-    http::read_secrets(root, app)
-        .and_then(|db| http::google_client(&db))
-        .unwrap_or_default()
+fn stored_client(root: &std::path::Path, app: &str) -> Result<StoredClient> {
+    let db = http::read_secrets(root, app)?;
+    http::google_client(&db)
 }
 
-pub fn client_set(state: &AppState, deployment: &Deployment) -> ClientSet {
-    let stored = stored_client(&state.data_root, &deployment.id);
-    ClientSet { id: stored.id.is_some(), secret: stored.secret.is_some() }
+pub fn client_set(state: &AppState, deployment: &Deployment) -> Result<ClientSet> {
+    let stored = stored_client(&state.data_root, &deployment.id)?;
+    Ok(ClientSet { id: stored.id.is_some(), secret: stored.secret.is_some() })
 }
 
 pub fn requested_sign_in_methods(
@@ -92,10 +94,13 @@ pub fn requested_sign_in_methods(
     super::policy::check_passkeys(requested, true, &crate::SignupPolicy::initial())?;
     let requested = serde_json::from_value::<Vec<SignInMethod>>(requested.clone())
         .map_err(|_| refuse("signin.methods-invalid", "Name the methods as password and google."))?;
-    let methods = crate::sign_in_methods_from_input(&requested)
-        .map_err(|message| refuse("signin.password-required", message))?;
+    let methods =
+        crate::sign_in_methods_from_input(&requested).map_err(|message| refuse("signin.password-required", message))?;
     if methods.contains(&SignInMethod::Google) {
-        let stored = stored_client(root, app);
+        let stored = stored_client(root, app).map_err(|error| {
+            eprintln!("The Google client of {app} could not be read: {error:#}");
+            refuse("signin.google-client-unset", "The app's Google client could not be read. Try again.")
+        })?;
         if stored.id.is_none() || stored.secret.is_none() {
             return Err(refuse("signin.google-client-unset", NEEDS_CLIENT));
         }
@@ -104,7 +109,9 @@ pub fn requested_sign_in_methods(
 }
 
 pub fn offered(state: &AppState, deployment: &Deployment) -> bool {
-    !state.execution_mode.is_test() && deployment.sign_in_methods.contains(&SignInMethod::Google) && client(state, deployment).is_some()
+    !state.execution_mode.is_test()
+        && deployment.sign_in_methods.contains(&SignInMethod::Google)
+        && client(state, deployment).is_some()
 }
 
 pub fn offered_here(state: &AppState, deployment: &Deployment, headers: &HeaderMap) -> bool {
@@ -116,7 +123,10 @@ pub fn redirect_uris(state: &AppState, deployment: &Deployment) -> Vec<String> {
     if let Some(record) = domain::read_record(state, &deployment.id).filter(|record| record.verified) {
         hosts.push(record.hostname);
     }
-    let mut uris: Vec<String> = hosts.into_iter().map(|host| format!("{}{CALLBACK_PATH}", deployment_url(&state.public_origin, &host))).collect();
+    let mut uris: Vec<String> = hosts
+        .into_iter()
+        .map(|host| format!("{}{CALLBACK_PATH}", deployment_url(&state.public_origin, &host)))
+        .collect();
     if let Some(uri) = path_callback(state, deployment) {
         uris.push(uri);
     }
@@ -130,7 +140,12 @@ fn path_callback(state: &AppState, deployment: &Deployment) -> Option<String> {
         .map(|_| format!("{origin}/p/{}{CALLBACK_PATH}", deployment.id))
 }
 
-fn callback_uri(state: &AppState, deployment: &Deployment, headers: &HeaderMap, origin: &str) -> std::result::Result<String, &'static str> {
+fn callback_uri(
+    state: &AppState,
+    deployment: &Deployment,
+    headers: &HeaderMap,
+    origin: &str,
+) -> std::result::Result<String, &'static str> {
     if path::on_path_host(state, headers) {
         return match path::prefix(headers) {
             Some(_) => path_callback(state, deployment).ok_or(FAILED),
@@ -139,7 +154,6 @@ fn callback_uri(state: &AppState, deployment: &Deployment, headers: &HeaderMap, 
     }
     Ok(format!("{origin}{CALLBACK_PATH}"))
 }
-
 
 const GOOGLE_DATABASE: &str = "google.sqlite";
 
@@ -194,11 +208,16 @@ fn cookie_name(state: &AppState, deployment: &Deployment, headers: &HeaderMap) -
     if path::on_path_host(state, headers) { format!("{base}_{}", deployment.id) } else { base.to_owned() }
 }
 
-fn browser_cookie(state: &AppState, deployment: &Deployment, headers: &HeaderMap, value: &str, max_age: i64) -> HeaderValue {
+fn browser_cookie(
+    state: &AppState,
+    deployment: &Deployment,
+    headers: &HeaderMap,
+    value: &str,
+    max_age: i64,
+) -> HeaderValue {
     let name = cookie_name(state, deployment, headers);
     crate::http_only_cookie(&name, value, max_age, crate::CookieSameSite::Lax).unwrap()
 }
-
 
 pub fn routes() -> Router<AppState> {
     Router::new().route(START_PATH, get(start).post(start)).route(CALLBACK_PATH, get(callback))
@@ -228,19 +247,24 @@ async fn start_flow(state: AppState, return_to: String, request: Request) -> Res
     let deployment = writable_identity_deployment(&state, &headers, not_found, "start Google sign-in").await?;
     let intent = if accepting_invite {
         let input: InvitationStart = crate::accounts::read_account_json(
-            request, "Authentication request is too large.", "Send the invitation token.",
-        ).await?;
+            request,
+            "Authentication request is too large.",
+            "Send the invitation token.",
+        )
+        .await?;
         IdentityIntent::Invitation { token_hash: auth::hash_token(&input.invitation) }
     } else {
-        IdentityIntent::SignIn };
-    let (location, cookie) = begin(&state, &deployment, &headers, peer, intent, &return_to).await
-        .map_err(|(status, message)| {
+        IdentityIntent::SignIn
+    };
+    let (location, cookie) =
+        begin(&state, &deployment, &headers, peer, intent, &return_to).await.map_err(|(status, message)| {
             if accepting_invite { error(status, &message) } else { login_link_page(status, &message, &return_to) }
         })?;
     let mut response = if accepting_invite {
         Json(json!({"result": {"location": location}})).into_response()
     } else {
-        (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response() };
+        (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response()
+    };
     response.headers_mut().insert(header::SET_COOKIE, cookie);
     Ok(crate::security::no_store(response))
 }
@@ -257,15 +281,21 @@ async fn begin(
     intent: IdentityIntent,
     return_to: &str,
 ) -> std::result::Result<(String, HeaderValue), (StatusCode, String)> {
-    state.app_recovery.allow_store_change(&deployment.id, "start Google sign-in")
+    state
+        .app_recovery
+        .allow_store_change(&deployment.id, "start Google sign-in")
         .map_err(|failure| (StatusCode::CONFLICT, failure.to_string()))?;
     let client = enabled_client(state, deployment).ok_or((StatusCode::NOT_FOUND, NOT_ON.into()))?;
     let ip = state.guards.client_ip(peer, headers);
     if let Err(wait) = state.guards.auth_attempt(&deployment.id, ip, "google") {
-        return Err((StatusCode::TOO_MANY_REQUESTS, format!("Too many sign-in attempts. Try again in {} seconds.", wait.as_secs().max(1))));
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("Too many sign-in attempts. Try again in {} seconds.", wait.as_secs().max(1)),
+        ));
     }
     let origin = app_origin(state, headers).ok_or((StatusCode::BAD_REQUEST, FAILED.to_owned()))?;
-    let redirect_uri = callback_uri(state, deployment, headers, &origin).map_err(|message| (StatusCode::BAD_REQUEST, message.to_owned()))?;
+    let redirect_uri = callback_uri(state, deployment, headers, &origin)
+        .map_err(|message| (StatusCode::BAD_REQUEST, message.to_owned()))?;
     if !redirect_uris(state, deployment).contains(&redirect_uri) {
         return Err((StatusCode::BAD_REQUEST, FAILED.into()));
     }
@@ -283,13 +313,15 @@ async fn begin(
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![crate::digest(flow_state.as_bytes()), crate::digest(browser.as_bytes()), deployment.id, origin, nonce, verifier, intent_name, intent_value, now + FLOW_TTL_SECONDS, return_to],
         )?;
-        Ok(()) })();
+        Ok(())
+    })();
     if let Err(error_value) = stored {
         eprintln!("Google sign-in could not record a flow: {error_value}");
         return Err((StatusCode::INTERNAL_SERVER_ERROR, FAILED.into()));
     }
     let challenge = base64url(&Sha256::digest(verifier.as_bytes()));
-    let mut location = url::Url::parse(state.accounts.google.authorization_endpoint()).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, FAILED.to_owned()))?;
+    let mut location = url::Url::parse(state.accounts.google.authorization_endpoint())
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, FAILED.to_owned()))?;
     location
         .query_pairs_mut()
         .append_pair("client_id", &client.id)
@@ -299,7 +331,8 @@ async fn begin(
         .append_pair("state", &flow_state)
         .append_pair("nonce", &nonce)
         .append_pair("code_challenge", &challenge)
-.append_pair("code_challenge_method", "S256").append_pair("prompt", "select_account");
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("prompt", "select_account");
     Ok((location.into(), browser_cookie(state, deployment, headers, &browser, FLOW_TTL_SECONDS)))
 }
 
@@ -320,15 +353,34 @@ struct Flow {
     return_to: String,
 }
 
-fn take_flow(db: &Connection, flow_state: &str, deployment_id: &str, origin: &str, browser: Option<&str>, now: i64) -> std::result::Result<Flow, &'static str> {
-    let row: Option<(String, String, String, String, String, String, String, i64, String)> = db
+fn take_flow(
+    db: &Connection,
+    flow_state: &str,
+    deployment_id: &str,
+    origin: &str,
+    browser: Option<&str>,
+    now: i64,
+) -> std::result::Result<Flow, &'static str> {
+    type FlowRow = (String, String, String, String, String, String, String, i64, String);
+    let row: Option<FlowRow> = db
         .query_row(
             "SELECT browser_hash, deployment_id, app_origin, nonce, verifier, intent, intent_value, expires_at, return_to
              FROM google_flows WHERE state_hash = ?1",
             [crate::digest(flow_state.as_bytes())],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?)),
 ).optional().map_err(|_| FAILED)?;
-    let Some((browser_hash, flow_deployment, flow_origin, nonce, verifier, intent, intent_value, expires_at, return_to)) = row else {
+    let Some((
+        browser_hash,
+        flow_deployment,
+        flow_origin,
+        nonce,
+        verifier,
+        intent,
+        intent_value,
+        expires_at,
+        return_to,
+    )) = row
+    else {
         return Err(STALE);
     };
     if expires_at <= now || flow_deployment != deployment_id || flow_origin != origin {
@@ -337,7 +389,9 @@ fn take_flow(db: &Connection, flow_state: &str, deployment_id: &str, origin: &st
     if browser.map(|value| crate::digest(value.as_bytes())).as_deref() != Some(browser_hash.as_str()) {
         return Err(OTHER_BROWSER);
     }
-    let taken = db.execute("DELETE FROM google_flows WHERE state_hash = ?1", [crate::digest(flow_state.as_bytes())]).map_err(|_| FAILED)?;
+    let taken = db
+        .execute("DELETE FROM google_flows WHERE state_hash = ?1", [crate::digest(flow_state.as_bytes())])
+        .map_err(|_| FAILED)?;
     if taken != 1 {
         return Err(STALE);
     }
@@ -349,10 +403,17 @@ fn take_flow(db: &Connection, flow_state: &str, deployment_id: &str, origin: &st
 }
 
 async fn callback(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<CallbackQuery>) -> Response {
-    if state.execution_mode.is_test() { return error(StatusCode::FORBIDDEN, "Google sign-in is unavailable in local test mode."); }
+    if state.execution_mode.is_test() {
+        return error(StatusCode::FORBIDDEN, "Google sign-in is unavailable in local test mode.");
+    }
     let deployment = match writable_identity_deployment(
-        &state, &headers, "Konae deployment not found.", "change app identity through Google sign-in",
-    ).await {
+        &state,
+        &headers,
+        "Konae deployment not found.",
+        "change app identity through Google sign-in",
+    )
+    .await
+    {
         Ok(deployment) => deployment,
         Err(response) => return response,
     };
@@ -363,7 +424,12 @@ async fn callback(State(state): State<AppState>, headers: HeaderMap, Query(query
     response
 }
 
-async fn callback_in(state: &AppState, deployment: &Deployment, headers: &HeaderMap, query: CallbackQuery) -> Result<Response, Response> {
+async fn callback_in(
+    state: &AppState,
+    deployment: &Deployment,
+    headers: &HeaderMap,
+    query: CallbackQuery,
+) -> Result<Response, Response> {
     let bad_request = || login_link_page(StatusCode::BAD_REQUEST, FAILED, "/");
     let origin = app_origin(state, headers).ok_or_else(bad_request)?;
     let flow_state = query.state.filter(|value| value.len() <= 128).ok_or_else(bad_request)?;
@@ -383,8 +449,11 @@ async fn callback_in(state: &AppState, deployment: &Deployment, headers: &Header
     let redirect_uri = callback_uri(state, deployment, headers, &origin).map_err(|_| bad_request())?;
     let token = google.exchange(&client, &code, &flow.verifier, &redirect_uri).await.map_err(|failure| {
         eprintln!("Google sign-in exchange failed: {failure}");
-        refused(StatusCode::BAD_GATEWAY, FAILED) })?;
-    let identity = google.verify(&token, &client.id, &flow.nonce, now).await
+        refused(StatusCode::BAD_GATEWAY, FAILED)
+    })?;
+    let identity = google
+        .verify(&token, &client.id, &flow.nonce, now)
+        .await
         .map_err(|message| refused(StatusCode::FORBIDDEN, message))?;
     let email = identity.email.clone();
     let signed = match sign_in(state, deployment, flow.intent, identity).await {
@@ -403,7 +472,8 @@ async fn callback_in(state: &AppState, deployment: &Deployment, headers: &Header
             return Err(refused(status, &error_value.to_string()));
         }
     };
-    let operation = if signed.outcome == IdentityOutcome::Created { usage::Operation::Signup } else { usage::Operation::Login };
+    let operation =
+        if signed.outcome == IdentityOutcome::Created { usage::Operation::Signup } else { usage::Operation::Login };
     usage::count(&state.data_root, &deployment.id, operation);
     let mut response = (StatusCode::SEE_OTHER, [(header::LOCATION, flow.return_to.as_str())]).into_response();
     let session_cookie = crate::app_cookie_name(state, &deployment.id, headers);
@@ -430,10 +500,7 @@ async fn sign_in(
             &identity,
             &intent,
             |email| {
-                deployments
-                    .blocking_read()
-                    .by_id(&new_id)
-                    .is_some_and(|current| current.signup_policy.allows(email))
+                deployments.blocking_read().by_id(&new_id).is_some_and(|current| current.signup_policy.allows(email))
             },
             |email| {
                 deployments_too
@@ -446,7 +513,6 @@ async fn sign_in(
     })
     .await
 }
-
 
 fn escape(value: &str) -> String {
     value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
@@ -466,7 +532,14 @@ fn html(status: StatusCode, body: String) -> Response {
 }
 
 fn page_with_link(status: StatusCode, message: &str, link: &str) -> Response {
-    html(status, format!("{PAGE_HEAD}{}</p><p><a href=\"{}\">Back to sign in</a></p></main></html>", escape(message), escape(link)))
+    html(
+        status,
+        format!(
+            "{PAGE_HEAD}{}</p><p><a href=\"{}\">Back to sign in</a></p></main></html>",
+            escape(message),
+            escape(link)
+        ),
+    )
 }
 
 fn login_link_page(status: StatusCode, message: &str, return_to: &str) -> Response {
@@ -481,11 +554,14 @@ mod tests {
 
     #[test]
     fn google_error_pages_are_not_indexed() {
-        assert_eq!(login_link_page(StatusCode::BAD_REQUEST, "Sign-in failed.", "/").headers()["x-robots-tag"], "noindex");
+        assert_eq!(
+            login_link_page(StatusCode::BAD_REQUEST, "Sign-in failed.", "/").headers()["x-robots-tag"],
+            "noindex"
+        );
     }
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use accounts::AccountSettings;
     use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     const KERNEL: &str = "http://localhost:8790";
     const APP: &str = "practice.localhost:8790";
@@ -519,7 +595,8 @@ mod tests {
         let message = format!(
             "{}.{}",
             encode(json!({"alg": "RS256", "kid": kid}).to_string().as_bytes()),
-            encode(claims.to_string().as_bytes()));
+            encode(claims.to_string().as_bytes())
+        );
         let mut signature = vec![0; key.public().modulus_len()];
         key.sign(&RSA_PKCS1_SHA256, &SystemRandom::new(), message.as_bytes(), &mut signature).unwrap();
         format!("{message}.{}", encode(&signature))
@@ -530,17 +607,32 @@ mod tests {
         let fake = Fake::default();
         let jwks_fake = fake.clone();
         let token_fake = fake.clone();
-        let router = Router::new().route("/jwks", get(move || { let fake = jwks_fake.clone();
+        let router = Router::new()
+            .route(
+                "/jwks",
+                get(move || {
+                    let fake = jwks_fake.clone();
                     async move {
                         fake.key_fetches.fetch_add(1, Ordering::SeqCst);
-                        ([(header::CACHE_CONTROL, "public, max-age=300")], include_str!("../../../test-fixtures/clerk/jwks.json"))
+                        (
+                            [(header::CACHE_CONTROL, "public, max-age=300")],
+                            include_str!("../../../test-fixtures/clerk/jwks.json"),
+                        )
                     }
                 }),
-).route("/token", post(move |body: String| { let fake = token_fake.clone();
+            )
+            .route(
+                "/token",
+                post(move |body: String| {
+                    let fake = token_fake.clone();
                     async move {
-                        let form: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
-                        let grant = fake.grants.lock().unwrap().remove(form.get("code").map(String::as_str).unwrap_or(""));
-                        let Some(grant) = grant else { return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid_grant"}))); };
+                        let form: HashMap<String, String> =
+                            url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
+                        let grant =
+                            fake.grants.lock().unwrap().remove(form.get("code").map(String::as_str).unwrap_or(""));
+                        let Some(grant) = grant else {
+                            return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid_grant"})));
+                        };
                         let verifier = form.get("code_verifier").cloned().unwrap_or_default();
                         if form.get("client_secret").map(String::as_str) != Some(CLIENT_SECRET_VALUE)
                             || form.get("redirect_uri") != Some(&grant.redirect_uri)
@@ -548,7 +640,10 @@ mod tests {
                         {
                             return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid_request"})));
                         }
-                        (StatusCode::OK, Json(json!({"id_token": signed(grant.kid, &grant.claims)}))) } }));
+                        (StatusCode::OK, Json(json!({"id_token": signed(grant.kid, &grant.claims)})))
+                    }
+                }),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -570,8 +665,22 @@ mod tests {
 
     fn set_client(state: &AppState, project: &str, client_id: &str) {
         let db = http::secrets_store(&state.data_root, project).unwrap();
-        http::secrets_call(&db, project, None, "secret_set", &json!({"name": CLIENT_ID, "value": client_id, "use": "google"})).unwrap();
-        http::secrets_call(&db, project, None, "secret_set", &json!({"name": CLIENT_SECRET, "value": CLIENT_SECRET_VALUE})).unwrap();
+        http::secrets_call(
+            &db,
+            project,
+            None,
+            "secret_set",
+            &json!({"name": CLIENT_ID, "value": client_id, "use": "google"}),
+        )
+        .unwrap();
+        http::secrets_call(
+            &db,
+            project,
+            None,
+            "secret_set",
+            &json!({"name": CLIENT_SECRET, "value": CLIENT_SECRET_VALUE}),
+        )
+        .unwrap();
     }
 
     async fn fixture(mode: SignupMode) -> Fixture {
@@ -599,7 +708,8 @@ mod tests {
                 sign_in_methods: vec![SignInMethod::Password, SignInMethod::Google],
                 contact_email: None,
                 modules: crate::modules::auth_enabled_defaults(),
-                released_schema: String::new(), server: None,
+                released_schema: String::new(),
+                server: None,
             };
             std::fs::create_dir_all(crate::layout::data(&root, &item.id)).unwrap();
             deployments.insert(hostname.to_owned(), item);
@@ -614,7 +724,8 @@ mod tests {
             },
             public_origin: KERNEL.into(),
             path_origin: Some(PATH_ORIGIN.into()),
-..AppState::for_test(&root) };
+            ..AppState::for_test(&root)
+        };
         let fixture = Fixture { state, fake, base, root };
         set_client(&fixture.state, &fixture.deployment(APP).await.project_id, APP_CLIENT);
         set_client(&fixture.state, &fixture.deployment(OTHER).await.project_id, OTHER_CLIENT);
@@ -656,7 +767,8 @@ mod tests {
     /// A Gmail address: Google is its authority.
     const ANA: Person = Person { subject: "100000000000000000001", email: "ana@gmail.com", hd: None };
     /// A Workspace address: the `hd` claim names its domain.
-    const BEA: Person = Person { subject: "100000000000000000002", email: "bea@practice.example", hd: Some("practice.example") };
+    const BEA: Person =
+        Person { subject: "100000000000000000002", email: "bea@practice.example", hd: Some("practice.example") };
     /// A Google account made with an outside address.
     const CARL: Person = Person { subject: "100000000000000000003", email: "carl@outside.example", hd: None };
 
@@ -666,7 +778,7 @@ mod tests {
         }
 
         fn identity(&self, deployment_id: &str) -> Connection {
-            Connection::open(crate::layout::identity(&self.root, &deployment_id)).unwrap()
+            Connection::open(crate::layout::identity(&self.root, deployment_id)).unwrap()
         }
 
         /// Starts a flow on `host` and returns the browser cookie and the
@@ -681,7 +793,15 @@ mod tests {
             (cookie, url.query_pairs().into_owned().collect())
         }
 
-        async fn google(&self, host: &str, cookie: &str, query: &HashMap<String, String>, person: &Person, kid: &'static str, edit: impl FnOnce(&mut Value)) -> Response {
+        async fn google(
+            &self,
+            host: &str,
+            cookie: &str,
+            query: &HashMap<String, String>,
+            person: &Person,
+            kid: &'static str,
+            edit: impl FnOnce(&mut Value),
+        ) -> Response {
             let now = auth::now_seconds();
             let mut claims = json!({
                 "iss": self.base, "aud": query["client_id"], "azp": query["client_id"], "sub": person.subject,
@@ -692,7 +812,12 @@ mod tests {
             }
             edit(&mut claims);
             let code = format!("code-{}", Uuid::new_v4());
-            let grant = Grant { claims, challenge: query["code_challenge"].clone(), redirect_uri: query["redirect_uri"].clone(), kid };
+            let grant = Grant {
+                claims,
+                challenge: query["code_challenge"].clone(),
+                redirect_uri: query["redirect_uri"].clone(),
+                kid,
+            };
             self.fake.grants.lock().unwrap().insert(code.clone(), grant);
             let callback_query = CallbackQuery { code: Some(code), state: Some(query["state"].clone()), error: None };
             callback(State(self.state.clone()), headers(host, Some(cookie)), Query(callback_query)).await
@@ -705,7 +830,10 @@ mod tests {
         }
 
         async fn session_user(&self, host: &str, response: &Response) -> Value {
-            let cookie = set_cookies(response).into_iter().find(|c| c.starts_with("konae_app_session=")).expect("a session cookie");
+            let cookie = set_cookies(response)
+                .into_iter()
+                .find(|c| c.starts_with("konae_app_session="))
+                .expect("a session cookie");
             let response = session(State(self.state.clone()), headers(host, Some(&cookie))).await;
             serde_json::from_str::<Value>(&text(response).await).unwrap()["result"].clone()
         }
@@ -716,9 +844,13 @@ mod tests {
                 crate::layout::identity(&self.root, &deployment.id),
                 &auth::deployment_scope(&deployment.id),
                 auth::Verification::Local,
-).unwrap();
-            let session = store.create_account(auth::NewAccount::prepare(email, "correct horse battery").unwrap()).unwrap();
-            self.identity(&deployment.id).execute("UPDATE app_users SET verified_at = 1 WHERE email = ?1", [email]).unwrap();
+            )
+            .unwrap();
+            let session =
+                store.create_account(auth::NewAccount::prepare(email, "correct horse battery").unwrap()).unwrap();
+            self.identity(&deployment.id)
+                .execute("UPDATE app_users SET verified_at = 1 WHERE email = ?1", [email])
+                .unwrap();
             session.user.user_id
         }
 
@@ -744,7 +876,9 @@ mod tests {
         assert_eq!(fixture.session_user(APP, &again).await["userId"], user["userId"]);
         let app = fixture.deployment(APP).await;
         let (verified, hash): (Option<i64>, String) = fixture
-.identity(&app.id).query_row("SELECT verified_at, password_hash FROM app_users", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+            .identity(&app.id)
+            .query_row("SELECT verified_at, password_hash FROM app_users", [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
         assert!(verified.is_some());
         assert!(hash.starts_with("pbkdf2-sha256$600000$") && hash != auth::NO_PASSWORD);
         assert_eq!(fixture.users(&fixture.deployment(OTHER).await.id), 0);
@@ -758,12 +892,27 @@ mod tests {
         assert_eq!(shown, vec![format!("http://{APP}{CALLBACK_PATH}")]);
         let (_, query) = fixture.start(APP).await;
         assert!(shown.contains(&query["redirect_uri"]));
-        let record = domain::Record { hostname: "practice.example.com".into(), token: "t".into(), passkeys_on_generated: false, verified: true, verified_at: Some(1), created_at: 1 };
+        let record = domain::Record {
+            hostname: "practice.example.com".into(),
+            token: "t".into(),
+            passkeys_on_generated: false,
+            verified: true,
+            verified_at: Some(1),
+            created_at: 1,
+        };
         std::fs::create_dir_all(crate::layout::private(&fixture.root, &app.id)).unwrap();
-        std::fs::write(crate::layout::private(&fixture.root, &app.id).join(domain::RECORD_FILE), serde_json::to_vec(&record).unwrap()).unwrap();
+        std::fs::write(
+            crate::layout::private(&fixture.root, &app.id).join(domain::RECORD_FILE),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
         let shown = redirect_uris(&fixture.state, &app);
         assert_eq!(shown[1], format!("http://practice.example.com:8790{CALLBACK_PATH}"));
-        let request = Request::builder().uri(START_PATH).header(header::HOST, "practice.localhost:9999").body(Body::empty()).unwrap();
+        let request = Request::builder()
+            .uri(START_PATH)
+            .header(header::HOST, "practice.localhost:9999")
+            .body(Body::empty())
+            .unwrap();
         let refused = start(State(fixture.state.clone()), Query(ReturnQuery::default()), request).await;
         assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
         assert!(text(refused).await.contains(&escape(FAILED)));
@@ -784,21 +933,47 @@ mod tests {
             if let Some(cookie) = cookie {
                 request = request.header(header::COOKIE, cookie);
             }
-            request.body(Body::empty()).unwrap() };
-        let started = router(fixture.state.clone()).oneshot(get("/p/spring-practice/_konae/auth/google/start?returnTo=%2Fnota.html%3Fid%3D12%23fin".into(), None)).await.unwrap();
+            request.body(Body::empty()).unwrap()
+        };
+        let started = router(fixture.state.clone())
+            .oneshot(get(
+                "/p/spring-practice/_konae/auth/google/start?returnTo=%2Fnota.html%3Fid%3D12%23fin".into(),
+                None,
+            ))
+            .await
+            .unwrap();
         assert_eq!(started.status(), StatusCode::SEE_OTHER);
-        let query: HashMap<String, String> = url::Url::parse(&location(&started)).unwrap().query_pairs().into_owned().collect();
+        let query: HashMap<String, String> =
+            url::Url::parse(&location(&started)).unwrap().query_pairs().into_owned().collect();
         assert_eq!(query["redirect_uri"], callback_uri);
-        let flow_cookie = set_cookies(&started).into_iter().find(|c| c.starts_with(&format!("konae_google_{}=", app.id))).expect("a flow cookie named for the app");
+        let flow_cookie = set_cookies(&started)
+            .into_iter()
+            .find(|c| c.starts_with(&format!("konae_google_{}=", app.id)))
+            .expect("a flow cookie named for the app");
         let now = auth::now_seconds();
         let claims = json!({"iss": fixture.base, "aud": APP_CLIENT, "azp": APP_CLIENT, "sub": ANA.subject, "email": ANA.email,
             "email_verified": true, "nonce": query["nonce"], "iat": now, "exp": now + 3600});
-        fixture.fake.grants.lock().unwrap().insert("path-code".into(), Grant { claims, challenge: query["code_challenge"].clone(), redirect_uri: callback_uri.clone(), kid: "local-test" });
+        fixture.fake.grants.lock().unwrap().insert(
+            "path-code".into(),
+            Grant {
+                claims,
+                challenge: query["code_challenge"].clone(),
+                redirect_uri: callback_uri.clone(),
+                kid: "local-test",
+            },
+        );
         let back = format!("/p/{}/_konae/auth/google/callback?code=path-code&state={}", app.id, query["state"]);
         let signed = router(fixture.state.clone()).oneshot(get(back, Some(flow_cookie))).await.unwrap();
         assert_eq!(signed.status(), StatusCode::SEE_OTHER, "{}", text(signed).await);
-        assert_eq!(location(&signed), format!("/p/{}/nota.html?id=12#fin", app.id), "the person returns to the page they asked for");
-        assert!(set_cookies(&signed).iter().any(|c| c.starts_with(&format!("konae_app_session_{}=", app.id))), "the session is named for the app on the shared origin");
+        assert_eq!(
+            location(&signed),
+            format!("/p/{}/nota.html?id=12#fin", app.id),
+            "the person returns to the page they asked for"
+        );
+        assert!(
+            set_cookies(&signed).iter().any(|c| c.starts_with(&format!("konae_app_session_{}=", app.id))),
+            "the session is named for the app on the shared origin"
+        );
         assert_eq!(fixture.users(&app.id), 1);
         path::turn_on_for_test(&fixture.state, &app.id, Some(path::HOME_NAME)).await;
         let home = router(fixture.state.clone()).oneshot(get("/_konae/auth/google/start".into(), None)).await.unwrap();
@@ -806,11 +981,20 @@ mod tests {
         assert!(text(home).await.contains(&escape(NOT_ON_HOME)));
         let page = router(fixture.state.clone()).oneshot(get("/_konae/login".into(), None)).await.unwrap();
         assert!(!text(page).await.contains("Continue with Google"), "the home's sign-in page offers no Google");
-        let page = router(fixture.state.clone()).oneshot(get(format!("/p/{}/_konae/login", app.id), None)).await.unwrap();
+        let page =
+            router(fixture.state.clone()).oneshot(get(format!("/p/{}/_konae/login", app.id), None)).await.unwrap();
         assert!(text(page).await.contains("Continue with Google"), "the path address's sign-in page does");
         let back = ReturnQuery::for_test("/p/other-app/");
-        assert_eq!(back.path(&fixture.state, &headers(PATH_HOST, None)), "/", "the home does not return into another app");
-        assert_eq!(back.path(&fixture.state, &headers(APP, None)), "/p/other-app/", "an app may have its own /p/ pages");
+        assert_eq!(
+            back.path(&fixture.state, &headers(PATH_HOST, None)),
+            "/",
+            "the home does not return into another app"
+        );
+        assert_eq!(
+            back.path(&fixture.state, &headers(APP, None)),
+            "/p/other-app/",
+            "an app may have its own /p/ pages"
+        );
     }
 
     #[tokio::test]
@@ -821,13 +1005,24 @@ mod tests {
             "CREATE TABLE google_flows (state_hash TEXT PRIMARY KEY, browser_hash TEXT NOT NULL, deployment_id TEXT NOT NULL,
              app_origin TEXT NOT NULL, nonce TEXT NOT NULL, verifier TEXT NOT NULL, intent TEXT NOT NULL,
              intent_value TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL)").unwrap();
-        let get = |uri: String, cookie: &str| Request::builder().uri(uri).header(header::HOST, APP).header(header::COOKIE, cookie).body(Body::empty()).unwrap();
+        let get = |uri: String, cookie: &str| {
+            Request::builder()
+                .uri(uri)
+                .header(header::HOST, APP)
+                .header(header::COOKIE, cookie)
+                .body(Body::empty())
+                .unwrap()
+        };
         let router = || crate::stack(fixture.state.clone(), Router::new());
         let started = router().oneshot(get(format!("{START_PATH}?returnTo=%2Fnota.html%3Fid%3D12"), "")).await.unwrap();
         assert_eq!(started.status(), StatusCode::SEE_OTHER);
-        let query: HashMap<String, String> = url::Url::parse(&location(&started)).unwrap().query_pairs().into_owned().collect();
+        let query: HashMap<String, String> =
+            url::Url::parse(&location(&started)).unwrap().query_pairs().into_owned().collect();
         let cookie = set_cookies(&started).into_iter().find(|c| c.starts_with("konae_google=")).unwrap();
-        let cancelled = router().oneshot(get(format!("{CALLBACK_PATH}?error=access_denied&state={}", query["state"]), &cookie)).await.unwrap();
+        let cancelled = router()
+            .oneshot(get(format!("{CALLBACK_PATH}?error=access_denied&state={}", query["state"]), &cookie))
+            .await
+            .unwrap();
         assert_eq!(cancelled.status(), StatusCode::FORBIDDEN);
         assert!(text(cancelled).await.contains("../../login?returnTo=%2Fnota.html%3Fid%3D12"));
         // 0.28.0 names its columns, so it still writes here after a rollback.
@@ -839,10 +1034,18 @@ mod tests {
     #[tokio::test]
     async fn a_forged_expired_foreign_mismatched_or_unverified_token_is_refused() {
         let mut fixture = fixture(SignupMode::Open).await;
-        let cases: Vec<(&str, &'static str, Box<dyn FnOnce(&mut Value)>)> = vec![
+        type Forge = Box<dyn FnOnce(&mut Value)>;
+        let cases: Vec<(&str, &'static str, Forge)> = vec![
             ("unknown key", "someone-else", Box::new(|_| {})),
             ("expired", "local-test", Box::new(|c| c["exp"] = json!(auth::now_seconds() - 1))),
-            ("another app's client", "local-test", Box::new(|c| { c["aud"] = json!(OTHER_CLIENT); c["azp"] = json!(OTHER_CLIENT); })),
+            (
+                "another app's client",
+                "local-test",
+                Box::new(|c| {
+                    c["aud"] = json!(OTHER_CLIENT);
+                    c["azp"] = json!(OTHER_CLIENT);
+                }),
+            ),
             ("wrong issuer", "local-test", Box::new(|c| c["iss"] = json!("https://issuer.example"))),
             ("wrong nonce", "local-test", Box::new(|c| c["nonce"] = json!("not-the-nonce"))),
             ("unverified email", "local-test", Box::new(|c| c["email_verified"] = json!(false))),
@@ -857,7 +1060,10 @@ mod tests {
             assert!(body.contains(&escape(expected)), "{case}: {body}");
         }
         let (_, query) = fixture.start(APP).await;
-        let token = signed("local-test", &json!({"iss": fixture.base, "aud": APP_CLIENT, "sub": "1", "email": ANA.email, "email_verified": true, "nonce": query["nonce"], "iat": 0, "exp": i64::MAX}));
+        let token = signed(
+            "local-test",
+            &json!({"iss": fixture.base, "aud": APP_CLIENT, "sub": "1", "email": ANA.email, "email_verified": true, "nonce": query["nonce"], "iat": 0, "exp": i64::MAX}),
+        );
         let parts: Vec<&str> = token.split('.').collect();
         let forged = format!("{}.{}.{}", parts[0], encode(br#"{"iss":"x"}"#), parts[2]);
         let google = fixture.state.accounts.google.clone();
@@ -896,7 +1102,8 @@ mod tests {
         assert_eq!(outside.status(), StatusCode::FORBIDDEN);
         assert!(text(outside).await.contains(&escape(NOT_AUTHORITATIVE)));
         let (cookie, query) = fixture.start(APP).await;
-        let foreign = fixture.google(APP, &cookie, &query, &BEA, "local-test", |c| c["hd"] = json!("other.example")).await;
+        let foreign =
+            fixture.google(APP, &cookie, &query, &BEA, "local-test", |c| c["hd"] = json!("other.example")).await;
         assert!(text(foreign).await.contains(&escape(NOT_AUTHORITATIVE)));
         assert_eq!(fixture.users(&fixture.deployment(APP).await.id), 0);
         let workspace = fixture.sign_in(APP, &BEA).await;
@@ -909,7 +1116,8 @@ mod tests {
     async fn the_string_true_counts_as_a_verified_email() {
         let fixture = fixture(SignupMode::Open).await;
         let (cookie, query) = fixture.start(APP).await;
-        let callback = fixture.google(APP, &cookie, &query, &ANA, "local-test", |c| c["email_verified"] = json!("true")).await;
+        let callback =
+            fixture.google(APP, &cookie, &query, &ANA, "local-test", |c| c["email_verified"] = json!("true")).await;
         assert_eq!(callback.status(), StatusCode::SEE_OTHER);
     }
 
@@ -924,11 +1132,17 @@ mod tests {
         assert_eq!(port.status(), StatusCode::GONE);
         let stranger = fixture.google(APP, "konae_google=someone-else", &query, &ANA, "local-test", |_| {}).await;
         assert!(text(stranger).await.contains(&escape(OTHER_BROWSER)));
-        assert_eq!(fixture.google(APP, &cookie, &query, &ANA, "local-test", |_| {}).await.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            fixture.google(APP, &cookie, &query, &ANA, "local-test", |_| {}).await.status(),
+            StatusCode::SEE_OTHER
+        );
         let replay = fixture.google(APP, &cookie, &query, &ANA, "local-test", |_| {}).await;
         assert_eq!(replay.status(), StatusCode::GONE);
         let (cookie, query) = fixture.start(APP).await;
-        open(&fixture.state).unwrap().execute("UPDATE google_flows SET expires_at = ?1", [auth::now_seconds() - 1]).unwrap();
+        open(&fixture.state)
+            .unwrap()
+            .execute("UPDATE google_flows SET expires_at = ?1", [auth::now_seconds() - 1])
+            .unwrap();
         assert_eq!(fixture.google(APP, &cookie, &query, &ANA, "local-test", |_| {}).await.status(), StatusCode::GONE);
     }
 
@@ -975,7 +1189,9 @@ mod tests {
         }
         let (cookie, query) = fixture.start(OTHER).await;
         assert_eq!(query["client_id"], OTHER_CLIENT);
-        let there = fixture.google(OTHER, &cookie, &query, &ANA, "local-test", |c| c["sub"] = json!("a-different-subject")).await;
+        let there = fixture
+            .google(OTHER, &cookie, &query, &ANA, "local-test", |c| c["sub"] = json!("a-different-subject"))
+            .await;
         assert_eq!(there.status(), StatusCode::SEE_OTHER, "{}", text(there).await);
         assert_eq!(fixture.session_user(OTHER, &there).await["userId"], user["userId"]);
     }
@@ -1003,7 +1219,11 @@ mod tests {
 
     async fn accept_with_google(fixture: &Fixture, token: &str, person: &Person) -> Response {
         let request = Request::builder()
-.method("POST").uri(START_PATH).header(header::HOST, APP).body(Body::from(json!({"invitation": token}).to_string())).unwrap();
+            .method("POST")
+            .uri(START_PATH)
+            .header(header::HOST, APP)
+            .body(Body::from(json!({"invitation": token}).to_string()))
+            .unwrap();
         let started = start(State(fixture.state.clone()), Query(ReturnQuery::default()), request).await;
         assert_eq!(started.status(), StatusCode::OK);
         let cookie = set_cookies(&started).into_iter().next().unwrap();
@@ -1020,7 +1240,9 @@ mod tests {
         let fixture = fixture(SignupMode::Invitation).await;
         let get_invitation = || {
             invitations::routes().with_state(fixture.state.clone()).oneshot(
-                Request::builder().uri("/_konae/invitation").header(header::HOST, APP).body(Body::empty()).unwrap()) };
+                Request::builder().uri("/_konae/invitation").header(header::HOST, APP).body(Body::empty()).unwrap(),
+            )
+        };
 
         let enabled = get_invitation().await.unwrap();
         assert_eq!(enabled.status(), StatusCode::OK);
@@ -1031,7 +1253,8 @@ mod tests {
         assert!(!page.contains(crate::own_page::MARKER));
 
         let hostname = fixture.deployment(APP).await.hostname;
-        fixture.state.deployments.write().await.get_mut(&hostname).unwrap().sign_in_methods = vec![SignInMethod::Password];
+        fixture.state.deployments.write().await.get_mut(&hostname).unwrap().sign_in_methods =
+            vec![SignInMethod::Password];
         let disabled = get_invitation().await.unwrap();
         assert_eq!(disabled.status(), StatusCode::OK);
         assert!(!text(disabled).await.contains(button));
@@ -1070,21 +1293,34 @@ mod tests {
             layout::identity(&fixture.root, &app.id),
             &auth::deployment_scope(&app.id),
             auth::Verification::Local,
-        ).unwrap();
+        )
+        .unwrap();
         let original = local.signup(BEA.email, old_password).unwrap();
         let mailbox = Arc::new(accounts::MemoryMailbox::default());
         fixture.state.accounts.mail = Some(mailbox.clone());
         let inviter = invitations::Inviter { id: "owner".into(), email: None };
-        invitations::run(&fixture.state, &app, &inviter, "app_invitations_create", &json!({
-            "emails":[BEA.email], "idempotencyKey":"google-invitation" })).await.unwrap();
+        invitations::run(
+            &fixture.state,
+            &app,
+            &inviter,
+            "app_invitations_create",
+            &json!({
+            "emails":[BEA.email], "idempotencyKey":"google-invitation" }),
+        )
+        .await
+        .unwrap();
         let token = mailbox.0.lock().unwrap()[0].link.split_once('=').unwrap().1.to_owned();
         let accepted = accept_with_google(&fixture, &token, &BEA).await;
         let status = accepted.status();
         assert_eq!(status, StatusCode::SEE_OTHER, "{}", text(accepted).await);
         let auth = accounts::app_store(&fixture.state, &app).unwrap();
-        let stored: (String, String, i64) = auth.read(|db| {
-            Ok(db.query_row("SELECT id, state, verified_at FROM app_users WHERE email=?1", [BEA.email],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?) }).unwrap();
+        let stored: (String, String, i64) = auth
+            .read(|db| {
+                Ok(db.query_row("SELECT id, state, verified_at FROM app_users WHERE email=?1", [BEA.email], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?)
+            })
+            .unwrap();
         assert_eq!(stored.0, original.user.user_id);
         assert_eq!(stored.1, "active");
         assert!(stored.2 > 0);
@@ -1097,7 +1333,8 @@ mod tests {
         let fixture = fixture(SignupMode::Open).await;
         let start = |state: AppState| async move {
             let request = Request::builder().uri(START_PATH).header(header::HOST, APP).body(Body::empty()).unwrap();
-            start(State(state), Query(ReturnQuery::default()), request).await };
+            start(State(state), Query(ReturnQuery::default()), request).await
+        };
         for item in fixture.state.deployments.write().await.values_mut() {
             item.sign_in_methods = vec![SignInMethod::Password];
         }
@@ -1108,10 +1345,16 @@ mod tests {
             item.sign_in_methods = vec![SignInMethod::Password, SignInMethod::Google];
         }
         let app = fixture.deployment(APP).await;
-        http::secrets_store(&fixture.state.data_root, &app.id).unwrap().execute("DELETE FROM secrets WHERE name = ?1", [CLIENT_SECRET]).unwrap();
+        http::secrets_store(&fixture.state.data_root, &app.id)
+            .unwrap()
+            .execute("DELETE FROM secrets WHERE name = ?1", [CLIENT_SECRET])
+            .unwrap();
         assert!(!offered(&fixture.state, &app));
-        assert_eq!(client_set(&fixture.state, &app), ClientSet { id: true, secret: false });
+        assert_eq!(client_set(&fixture.state, &app).unwrap(), ClientSet { id: true, secret: false });
         assert!(text(start(fixture.state.clone()).await).await.contains(&escape(NOT_ON)));
+        std::fs::write(crate::layout::secrets(&fixture.state.data_root, &app.id), [b'x'; 8192]).unwrap();
+        assert!(client_set(&fixture.state, &app).is_err());
+        assert!(!offered(&fixture.state, &app));
     }
 
     #[tokio::test]
@@ -1121,18 +1364,32 @@ mod tests {
         let app = fixture.deployment(APP).await;
         assert!(!offered(&fixture.state, &app));
         let request = Request::builder().uri(START_PATH).header(header::HOST, APP).body(Body::empty()).unwrap();
-        assert_eq!(start(State(fixture.state.clone()), Query(ReturnQuery::default()), request).await.status(), StatusCode::FORBIDDEN);
-        let response = super::callback(State(fixture.state.clone()), headers(APP, None), Query(CallbackQuery {
-            code: Some("code".into()), state: Some("state".into()), error: None,
-        })).await;
+        assert_eq!(
+            start(State(fixture.state.clone()), Query(ReturnQuery::default()), request).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        let response = super::callback(
+            State(fixture.state.clone()),
+            headers(APP, None),
+            Query(CallbackQuery { code: Some("code".into()), state: Some("state".into()), error: None }),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert_eq!(fixture.fake.key_fetches.load(Ordering::SeqCst), 0);
     }
 
     #[test]
     fn the_test_issuer_needs_local_http() {
-        assert!(local_http("http://localhost:8790") && local_http("http://127.0.0.1:9") && local_http("http://app.localhost"));
-        assert!(!local_http("https://localhost") && !local_http("http://example.com") && !local_http("http://localhost.example.com"));
+        assert!(
+            local_http("http://localhost:8790")
+                && local_http("http://127.0.0.1:9")
+                && local_http("http://app.localhost")
+        );
+        assert!(
+            !local_http("https://localhost")
+                && !local_http("http://example.com")
+                && !local_http("http://localhost.example.com")
+        );
         assert_eq!(Google::real().key_endpoint(), "https://www.googleapis.com/oauth2/v3/certs");
     }
 }

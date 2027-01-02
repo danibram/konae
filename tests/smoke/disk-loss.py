@@ -1,4 +1,4 @@
-"""Exercise irreversible loss on synthetic data inside with-minio.py."""
+"""Exercise irreversible loss on synthetic data inside with-rustfs.py."""
 import json
 import os
 from pathlib import Path

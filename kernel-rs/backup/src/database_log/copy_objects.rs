@@ -67,11 +67,7 @@ impl CopyObjects {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(root).with_context(|| format!("Could not create {}", root.display()))?;
-        Ok(Self {
-            root: root.to_owned(),
-            endpoint: endpoint.to_owned(),
-            state: Mutex::new(State { objects, budget }),
-        })
+        Ok(Self { root: root.to_owned(), endpoint: endpoint.to_owned(), state: Mutex::new(State { objects, budget }) })
     }
 
     pub(super) fn name(&self, bucket: &str, scope: &str, key: &str) -> String {
@@ -88,8 +84,8 @@ impl CopyObjects {
     pub(super) fn keep(&self, name: &str, etag: &str, ciphertext: &[u8]) -> Result<()> {
         {
             let mut state = self.state();
-            state.budget = state.budget.checked_sub(ciphertext.len() as u64)
-                .context("The volume has too little free space.")?;
+            state.budget =
+                state.budget.checked_sub(ciphertext.len() as u64).context("The volume has too little free space.")?;
         }
         let partial = self.root.join(format!(".{}", Uuid::new_v4()));
         let path = self.root.join(file_name(name, etag));
@@ -109,7 +105,10 @@ impl CopyObjects {
 
     /// Deletes every object that the finished copy did not read.
     pub fn retain_used(&self) -> Result<()> {
-        let used: HashSet<_> = self.state().objects.iter()
+        let used: HashSet<_> = self
+            .state()
+            .objects
+            .iter()
             .filter(|(_, kept)| kept.used)
             .map(|(name, kept)| file_name(name, &kept.etag))
             .collect();
@@ -155,7 +154,10 @@ mod tests {
         small.keep("a", "\"one\"", b"four").unwrap();
         assert!(small.keep("b", "\"two\"", b"x").is_err(), "new objects took more than half of the free space");
         assert_eq!(open(u64::MAX, true).read("a"), None);
-        assert_ne!(small.name("b", "s", "k"), CopyObjects::open(&root, "http://other", 0, false).unwrap().name("b", "s", "k"));
+        assert_ne!(
+            small.name("b", "s", "k"),
+            CopyObjects::open(&root, "http://other", 0, false).unwrap().name("b", "s", "k")
+        );
         fs::remove_dir_all(root).unwrap();
         fs::remove_file(staged).unwrap();
     }

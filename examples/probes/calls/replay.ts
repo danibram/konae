@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { readUsage } from "../../replay-support";
+import { setSecret } from "../../../scripts/konae";
 import { probe } from "../_kit";
 
 const here = import.meta.dir;
@@ -19,10 +21,10 @@ await probe("calls", 23070, async (kit) => {
   await owner.call("project_create", { projectId: "probe_tasks", name: "probe_tasks", slug: "probe-tasks", manifest: { version: 1, visibility: "public" } });
   const refusedReuse = await kit.errorText(owner.call("secret_set", { projectId: "probe_tasks", name: "desk_tickets", value: deskSecret }));
   assert.equal(refusedReuse, reused);
-  await owner.call("secret_set", { projectId: "probe_tasks", name: "desk_tickets", value: deskSecret, use: "call" });
-  await owner.call("secret_set", { projectId: "probe_tasks", name: "desk_guess", value: `guess-${crypto.randomUUID()}`, use: "call" });
-  const deskKey = await owner.call<{ key: string; keyId: string }>("api_keys_create", { deploymentId: desk.deploymentId, name: "Tasks app", actions: ["tickets.count"] });
-  await owner.call("secret_set", { projectId: "probe_tasks", name: "desk_key", value: deskKey.key, use: "call" });
+  await setSecret(owner, "probe_tasks", "desk_tickets", deskSecret, "call");
+  await setSecret(owner, "probe_tasks", "desk_guess", `guess-${crypto.randomUUID()}`, "call");
+  const deskKey = await owner.call<{ key: string; keyId: string }>("api_keys_create", { projectId: desk.projectId, name: "Tasks app", actions: ["tickets.count"] });
+  await setSecret(owner, "probe_tasks", "desk_key", deskKey.key, "call");
   const secrets = await owner.call<{ secrets: { name: string; use: string }[] }>("secrets_list", { projectId: "probe_tasks" });
   assert.deepEqual(secrets.secrets.map((secret) => [secret.name, secret.use]), [["desk_guess", "call"], ["desk_key", "call"], ["desk_tickets", "call"]]);
   kit.pass("A secret for calls only", `secret_set refuses the desk's value as a route secret of the tasks app ("${refusedReuse.slice(0, 54)}...") and takes it with "use": "call"; secrets_list names all three with use call, and never a value.`);
@@ -74,8 +76,8 @@ await probe("calls", 23070, async (kit) => {
   assert.equal(mail.length, 3);
   assert(mail.every((message) => message.to === "owner@probe.example"));
   assert.deepEqual(mail.map((message) => message.subject).sort(), ["Task 1 answered 200", "Task 1 answered 403", "Task 2 answered 401"]);
-  const noticeUsage = await owner.call<{ totals: { kind: string; name: string; count: number }[] }>("usage_read", {
-    deploymentId: tasks.deploymentId, from: new Date().toISOString().slice(0, 10), to: new Date().toISOString().slice(0, 10),
+  const noticeUsage = await readUsage(owner, {
+    projectId: tasks.projectId, from: new Date().toISOString().slice(0, 10), to: new Date().toISOString().slice(0, 10),
   });
   assert.equal(noticeUsage.totals.find((row) => row.kind === "notify" && row.name === "tasks.escalated: queued")?.count, 3);
   assert.equal(noticeUsage.totals.find((row) => row.kind === "notify" && row.name === "desk.counted: no-account")?.count, 1);
@@ -89,7 +91,7 @@ await probe("calls", 23070, async (kit) => {
   assert.equal(badInput, "taskId must be a number.");
   kit.pass("Who may start a call and write its answer", `A person writing tasks.escalated answers "${thenOnly}"; a visitor starting the authenticated call answers ${signedOut}; a text taskId answers "${badInput}", and none is queued.`);
 
-  const outbox = await owner.call<{ calls: Call[] }>("calls_read", { deploymentId: tasks.deploymentId });
+  const outbox = await owner.call<{ calls: Call[] }>("calls_read", { projectId: tasks.projectId });
   assert.deepEqual(outbox.calls.map((call) => [call.action, call.state, call.status, call.then?.state, call.then?.message ?? null]), [
     ["desk.count", "delivered", 200, "done", null],
     ["tasks.forge", "failed", 401, "done", null],
@@ -98,31 +100,27 @@ await probe("calls", 23070, async (kit) => {
   ]);
   assert(outbox.calls.every((call) => call.attempts === 1));
   const today = new Date().toISOString().slice(0, 10);
-  const usage = await owner.call<{ totals: { kind: string; name: string; count: number }[] }>("usage_read", { deploymentId: tasks.deploymentId, from: today, to: today });
+  const usage = await readUsage(owner, { projectId: tasks.projectId, from: today, to: today });
   const total = (kind: string, name: string) => usage.totals.find((row) => row.kind === kind && row.name === name)?.count ?? 0;
   assert.deepEqual([total("call", "tasks.escalate"), total("call", "tasks.forge"), total("call", "desk.count"), total("action", "tasks.escalated")], [2, 1, 1, 3]);
-  const deskUsage = await owner.call<{ totals: { kind: string; name: string; count: number }[] }>("usage_read", { deploymentId: desk.deploymentId, from: today, to: today });
+  const deskUsage = await readUsage(owner, { projectId: desk.projectId, from: today, to: today });
   const deskTotal = (kind: string, name: string) => deskUsage.totals.find((row) => row.kind === kind && row.name === name)?.count ?? 0;
   assert.deepEqual([deskTotal("route", "POST /hooks/tickets"), deskTotal("refused", "tickets.open"), deskTotal("route", "GET /api/count")], [1, 1, 1]);
   kit.pass("Outbox and Usage", `calls_read lists the four calls newest first with state, status and what the then did, each sent once. The tasks app counts call ${total("call", "tasks.escalate")} for tasks.escalate and action ${total("action", "tasks.escalated")} for its then; the desk counts its route, its guard refusal and its keyed GET, as for a request from outside.`);
 
   await ana.call("actions_invoke", { name: "nobody.ping", input: {} });
-  const nobody = await until(() => owner.call<{ calls: Call[] }>("calls_read", { deploymentId: tasks.deploymentId }), (page) => page.calls[0].state !== "pending", "the call to no app");
+  const nobody = await until(() => owner.call<{ calls: Call[] }>("calls_read", { projectId: tasks.projectId }), (page) => page.calls[0].state !== "pending", "the call to no app");
   assert.deepEqual([nobody.calls[0].state, nobody.calls[0].error, nobody.calls[0].attempts], ["failed", "app-not-found", 1]);
-  let queuedCount = 5;
-  let limited = "";
-  while (!limited) {
-    try {
-      await ana.call("actions_invoke", { name: "nobody.ping", input: {} });
-      queuedCount += 1;
-    } catch (error) {
-      limited = (error as Error).message;
-    }
-    assert(queuedCount <= 20, "The Kernel queued more than 20 calls in a minute.");
+  const callsPerMinute = 20;
+  const ping = () => ana.call<{ queued: boolean }>("actions_invoke", { name: "nobody.ping", input: {} });
+  for (let count = nobody.calls.length; count < callsPerMinute; count++) {
+    assert.equal((await ping()).queued, true);
   }
-  assert.equal(queuedCount, 20);
-  assert.equal(limited, "This app reached its limit of calls in the last minute. Try again in a minute.");
-  kit.pass("Limits", `A call to a host under the installation's suffix that no app holds fails at once with app-not-found and is not retried. After ${queuedCount} calls in a minute the next answers "${limited}"`);
+  assert.equal(await kit.errorText(ping()), "rate-limited");
+  assert.equal((await mine()).length, 2, "Ana can still query her tasks when the app has reached its call quota.");
+  const full = await owner.call<{ calls: Call[] }>("calls_read", { projectId: tasks.projectId });
+  assert.equal(full.calls.length, callsPerMinute);
+  kit.pass("Limits", `A call to an unassigned app host fails once with app-not-found. The outbox holds exactly ${callsPerMinute} calls. The next call returns rate-limited through MCP, and Ana can still read her tasks.`);
 
   const tasksFiles = { "schema.sql": await readFile(path.join(here, "tasks/schema.sql"), "utf8") };
   const program = JSON.parse(tasksSource);

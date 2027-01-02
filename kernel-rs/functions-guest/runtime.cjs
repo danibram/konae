@@ -36,11 +36,16 @@ function actionContext(userId, actions, freezeObject) {
   return { actor: freezeObject({ userId: userId || null }), actions: freezeObject(actions) };
 }
 
-function responseHeaders(response, ResponseClass, byteLength, reject) {
+function responseHeaders(response, ResponseClass, byteLength, reject, entries = headers => [...headers]) {
   if (!(response instanceof ResponseClass)) reject('invalid_response');
-  const headers = [...response.headers];
-  let size = 0;
-  for (const [name, value] of headers) size += byteLength(name) + byteLength(value);
+  const headers = entries(response.headers);
+  let units = 0;
+  for (let i = 0; i < headers.length; i++) units += headers[i][0].length + headers[i][1].length;
+  let size = units;
+  if (units * 3 > 16384) {
+    size = 0;
+    for (const [name, value] of headers) size += byteLength(name) + byteLength(value);
+  }
   if (headers.length > 128 || size > 16384) reject('response_too_large');
   return headers;
 }

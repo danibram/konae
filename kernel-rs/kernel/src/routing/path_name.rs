@@ -1,5 +1,4 @@
-
-use crate::refusal::{refuse, Refusal};
+use crate::refusal::{Refusal, refuse};
 
 const RESERVED: &[&str] = &["_konae", "p", "app", "mcp", "www", "api", "admin", "runtime.js"];
 
@@ -19,7 +18,10 @@ pub fn check_name(raw: &str) -> Result<String, Refusal> {
     }
     let length = name.chars().count();
     if length < MIN_LENGTH {
-        return Err(refuse("path.length", format!("{name} is too short. Use {MIN_LENGTH} to {MAX_LENGTH} characters.")));
+        return Err(refuse(
+            "path.length",
+            format!("{name} is too short. Use {MIN_LENGTH} to {MAX_LENGTH} characters."),
+        ));
     }
     if length > MAX_LENGTH {
         return Err(refuse("path.length", format!("{name} is too long. Use {MIN_LENGTH} to {MAX_LENGTH} characters.")));
@@ -39,7 +41,9 @@ pub fn check_name(raw: &str) -> Result<String, Refusal> {
     if is_uuid_shape(&name) {
         return Err(refuse(
             "path.uuid-shape",
-            format!("{name} has the shape of an app id. Choose a name that does not look like one, such as spring-menu."),
+            format!(
+                "{name} has the shape of an app id. Choose a name that does not look like one, such as spring-menu."
+            ),
         ));
     }
     Ok(name)
@@ -49,10 +53,9 @@ fn is_uuid_shape(name: &str) -> bool {
     let bytes = name.as_bytes();
     match bytes.len() {
         32 => bytes.iter().all(u8::is_ascii_hexdigit),
-        36 => bytes
-            .iter()
-            .enumerate()
-            .all(|(index, byte)| if matches!(index, 8 | 13 | 18 | 23) { *byte == b'-' } else { byte.is_ascii_hexdigit() }),
+        36 => bytes.iter().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) { *byte == b'-' } else { byte.is_ascii_hexdigit() }
+        }),
         _ => false,
     }
 }

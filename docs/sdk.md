@@ -201,7 +201,8 @@ Returns the session as session() does: { userId, name, role: "member" }.
 
 | Message | When | Source | Editor preview |
 | --- | --- | --- | --- |
-| `No passkey confirmed. Try again.` | the person closed the device prompt or it timed out | SDK | `The editor preview has no passkeys. Use the published app.` |
+| `The device could not complete the passkey request. Try again.` | `error.code` = `passkey.device`. the browser could not prepare, obtain or encode a credential. See error.cause for the browser error | SDK | `The editor preview has no passkeys. Use the published app.` |
+| `No passkey confirmed. Try again.` | `error.code` = `passkey.unconfirmed`. the browser returned NotAllowedError, for example after a cancellation or timeout | SDK | `The editor preview has no passkeys. Use the published app.` |
 | `Passkey verification failed. Try again or ask the owner for a new link.` | the app does not offer passkeys at this address, or the passkey does not belong to an active account (403) | Kernel | Never refuses |
 
 Editor preview: Refuses with "The editor preview has no passkeys. Use the published app."
@@ -285,7 +286,8 @@ Returns the session as session() does: { userId, name, role: "member" }.
 | Message | When | Source | Editor preview |
 | --- | --- | --- | --- |
 | `This app does not let people create an account with only a passkey.` | the owner has not turned it on | Kernel | `The editor preview has no passkeys. Use the published app.` |
-| `No passkey confirmed. Try again.` | the person closed the device prompt or it timed out | SDK | `The editor preview has no passkeys. Use the published app.` |
+| `The device could not complete the passkey request. Try again.` | `error.code` = `passkey.device`. the browser could not prepare, obtain or encode a credential. See error.cause for the browser error | SDK | `The editor preview has no passkeys. Use the published app.` |
+| `No passkey confirmed. Try again.` | `error.code` = `passkey.unconfirmed`. the browser returned NotAllowedError, for example after a cancellation or timeout | SDK | `The editor preview has no passkeys. Use the published app.` |
 | `Passkey verification failed. Try again or ask the owner for a new link.` | the app does not offer passkeys at this address, or the passkey does not belong to an active account (403) | Kernel | Never refuses |
 
 Editor preview: Refuses with "The editor preview has no passkeys. Use the published app."
@@ -689,6 +691,7 @@ Returns a Promise of the path "&lt;base&gt;/_konae/files/&lt;id&gt;", where &lt;
 | --- | --- | --- | --- |
 | `A file ID is required.` | fileId is not a non-empty string | SDK | Same |
 | `File not found.` | reading the path, when the file does not exist, was deleted, or the caller may not read it (404) | Kernel | Same |
+| `The file could not be read. Try again.` | reading the path, when the Kernel cannot read the file index or the stored bytes (503) | Kernel | Never refuses |
 | `authentication-required` | reading the path on a private Deployment without a session (401) | Kernel | Never refuses |
 
 Limits:
@@ -915,7 +918,7 @@ Owner control: the owner can change this module with module_set. Permission: `pu
 - For setup and examples, see the repository guide docs/functions.md. The editor preview does not run functions. Functions remain experimental. StarlingMonkey is the default runner. Operators can select deno_core. Workers start on demand and may stay warm until their idle timeout. Each request gets fresh JavaScript state.
 - An HTTP POST handler with actions must consume the complete request body before its first awaited context.actions.call. GET may call queries only; POST actions need an Idempotency-Key of 1 to 128 visible ASCII bytes. Retry the same request with the same key; reusing it for another request is refused. An uncertain outcome can mean the action committed. An identical retry returns 409 idempotency_replay. Read current state through an authorized request that applies current row access.
 - The action allowlist accepts only queries and mutations without external effects. It refuses notify, issue, signal, schedule, subscribe, HTTP routes, grants, granted access and actions targeted by an outgoing call. Responses are UTF-8 text or JSON, not binary; the runtime provides no outbound network fetch. A request body can be up to 100000000 bytes decimal, but that does not raise worker heap, action, query or response caps. Each serialized action operation is limited to 1 MiB and 64 operations per invocation. Await context.actions.call before returning. The HTTP-to-Hono stream is bounded and does not spool the whole request.
-- The Kernel and runner speak konae-functions-ipc/7. Published bundles use konae-functions/1. Upgrade the Kernel, runner, and preparer together and restart the service. The app folder carries private bundles in server/. No JavaScript state outlives its request. Server Actions commit app rows together. A successful files.save persists even if a later Action fails. The runner never calls an export other than handle.
+- The Kernel and runner speak konae-functions-ipc/8. Published bundles use konae-functions/1. Upgrade the Kernel, runner, and preparer together and restart the service. The app folder carries private bundles in server/. No JavaScript state outlives its request. Server Actions commit app rows together. A successful files.save persists even if a later Action fails. The runner never calls an export other than handle.
 
 Declared with `functions` in `functions.json`. Version 1 maps names to entry, mount, methods, access and allowed actions. Access defaults to authenticated. Use access scheduled for a cron target and omit mount and methods. Bundles export handle(request, context) and use ABI konae-functions/1. context.actions.call(name, input) invokes an allowed action with the actor fixed by the Kernel. The Kernel can end an invocation at its deadline without delivering an abort event to Request.signal.
 

@@ -82,6 +82,22 @@ function fakeKernel(answer: (name: string, args: Record<string, unknown>) => unk
   return calls;
 }
 
+test("the first passkey link belongs to the account created with the requested email", async () => {
+  const email = "sam@example.test";
+  const link = { userId: "member", enrollmentId: "first", url: "https://app.example.test/_konae/passkeys#enroll=first", expiresAt: 123 };
+  const user = { ...link, state: "pending", email: null as string | null, passkeys: [] };
+  fakeKernel(() => ({ users: [user], nextCursor: null }));
+  const mcp = globalThis.fetch;
+  globalThis.fetch = (async (input, init) => {
+    if (input !== "/_konae/owner/passkeys") return mcp(input, init);
+    expect(JSON.parse(String(init?.body))).toEqual({ projectId: "project", action: "enroll", target: "Sam", email });
+    return Response.json(link);
+  }) as typeof fetch;
+  await expect(managePasskey("project", "enroll", "Sam", { email })).rejects.toThrow("Could not confirm");
+  user.email = email;
+  expect(await managePasskey("project", "enroll", "Sam", { email })).toMatchObject({ url: link.url, user: { email } });
+});
+
 test("a superseded passkey reset link stays hidden even while the account is pending", async () => {
   const calls = fakeKernel(() => ({
     users: [{ userId: "member", state: "pending", enrollmentId: "newer" }], nextCursor: null,
@@ -172,7 +188,7 @@ describe("app users and invitations", () => {
     const user = { userId: "u", email: "ana@example.com", state: "active", ownerVerifiedAt: 123, verified: true, needsPassword: true, setupId: "id" };
     const calls = fakeKernel((name) => name === "app_users_list" ? { users: [user] } : { setupUrl: "https://app.test/#setup=abc", setupId: "id", expiresAt: 900 });
     const verify = () => verifyAppUser("p", user.userId, user.email);
-    expect(await verify()).toEqual({ url: "https://app.test/#setup=abc", expiresAt: 900 });
+    expect(await verify()).toEqual({ url: "https://app.test/#setup=abc", expiresAt: 900, setupId: "id" });
     expect(calls).toEqual([
       { name: "app_user_verify", args: { projectId: "p", userId: user.userId, email: user.email } },
       { name: "app_users_list", args: { projectId: "p", userId: user.userId } },

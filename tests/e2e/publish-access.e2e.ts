@@ -1,5 +1,5 @@
-import { expect, test, type Page } from "playwright/test";
-import { createProject, mcpClientFor, openSettings, showSection, signInApp, signupOwner, waitForKernelSave } from "./helpers";
+import { devices, expect, test, type Page } from "playwright/test";
+import { createProject, mcpClientFor, openSettings, showSection, signInApp, signupOwner, confirmProjectCreation, expectSavedSources, saveFixtureSources } from "./helpers";
 
 test.beforeEach(async ({ page }) => {
   const client = `198.51.100.${1 + Math.floor(Math.random() * 254)}`;
@@ -45,17 +45,19 @@ test("a private family app tests two identities and publishes with passkeys only
   await expect(page.getByRole("banner").locator(".app-status-access")).toHaveText("Private");
   const users = page.getByRole("region", { name: "App users" });
   await expect(users.getByText("No app accounts yet.", { exact: false })).toBeVisible();
-  await users.getByLabel("Display name").fill("Family guest");
-  await users.getByRole("button", { name: "Invite without email" }).click();
-  await expect(users.locator("svg").filter({ hasText: "Scan to register a passkey" })).toHaveCount(1);
+  await users.getByRole("button", { name: "Create user", exact: true }).click();
+  await dialog.getByLabel("Display name").fill("Family guest");
+  await dialog.getByRole("button", { name: "Create user and register passkey" }).click();
+  await expect(dialog.locator("svg").filter({ hasText: "Scan to register a passkey" })).toHaveCount(1);
   await expect(users.getByRole("row", { name: /Family guest/ })).toContainText("Pending");
-  await users.getByRole("button", { name: "Invite another person" }).click();
-  await users.getByLabel("Display name").fill("Second guest");
-  await users.getByRole("button", { name: "Invite without email" }).click();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await users.getByRole("button", { name: "Create user", exact: true }).click();
+  await dialog.getByLabel("Display name").fill("Second guest");
+  await dialog.getByRole("button", { name: "Create user and register passkey" }).click();
   await expect(users.getByRole("row", { name: /Second guest/ })).toContainText("Waiting for passkey");
-  await users.getByRole("button", { name: "Cancel link" }).click();
-  await expect(users.getByText("Link cancelled.")).toBeVisible();
-  await expect(users.getByRole("link", { name: "Open on this device" })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Cancel link" }).click();
+  await expect(dialog.getByText("Link cancelled.")).toBeVisible();
+  await expect(dialog.getByRole("link", { name: /Create passkey on/ })).toHaveCount(0);
   const client = await mcpClientFor(page);
   const result = await client.call<{ users: { name: string; enrollmentExpiresAt: number | null }[] }>("app_users_list", { projectId: new URL(page.url()).pathname.split("/").at(-1) });
   expect(result.users).toHaveLength(2);
@@ -102,7 +104,7 @@ test("a public app accepts visitors while customers need an invitation and can a
   await expect(status).toHaveText("Private");
   await visitor.reload();
   await expect(visitor.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
-  await waitForKernelSave(page);
+  await expectSavedSources(page, { manifest: { visibility: "private" } });
   await deployDialog(page);
   await expect(dialog).toContainText("Private");
   await page.keyboard.press("Escape");
@@ -118,14 +120,11 @@ test("a public page without sign-in deploys without enabling app accounts", asyn
   const client = await mcpClientFor(page);
   const projectId = `hours-${crypto.randomUUID()}`;
   const project = {
-    id: projectId, name: "Hours", slug: projectId, manifest: { version: 1, visibility: "public" },
+    id: projectId, name: "Hours", slug: projectId, manifest: { version: 1, visibility: "public" } as const,
     directories: [], updatedAt: Date.now(), files: { "index.html": "<main>Open daily</main>" },
   };
   await client.call("project_create", { projectId, name: project.name, slug: project.slug, manifest: project.manifest });
-  const upload = await client.upload(new TextEncoder().encode(JSON.stringify(project)), projectId);
-  try {
-    await client.call("project_sources_save", { projectId, transferId: upload.transferId, expectedRevision: 0 });
-  } finally { await client.cancel(upload.transferId); }
+  await saveFixtureSources(page, { ...project, revision: 0 });
   await page.goto(`/app/${projectId}`);
   const dialog = await deployDialog(page);
   await expect(dialog.getByLabel("Who can create an app account")).toHaveCount(0);
@@ -155,9 +154,7 @@ test("the first account in a public form only sees messages after the owner gran
   await page.getByRole("button", { name: "Public form", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText(/Anyone can send a message.*inbox/);
-  await dialog.getByRole("button", { name: /^Create/ }).click();
-  await expect(page).toHaveURL(/\/app\/[^/]+$/);
-  await waitForKernelSave(page);
+  await confirmProjectCreation(page);
   await deployDialog(page);
   await dialog.getByRole("button", { name: "Deploy public", exact: true }).click();
   const url = await dialog.locator("a.published-url").getAttribute("href");
@@ -233,12 +230,7 @@ test("the owner lets people create an account with only a passkey", async ({ pag
   await page.screenshot({ path: test.info().outputPath("settings.png"), fullPage: true });
 
   const visitor = await context.newPage();
-  const cdp = await context.newCDPSession(visitor);
-  await cdp.send("WebAuthn.enable");
-  await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
-    protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true,
-    isUserVerified: true, automaticPresenceSimulation: true,
-  } });
+  await virtualPasskey(visitor);
   await visitor.goto(new URL("/_konae/login", url).href);
   await visitor.getByText("New here? Create an account without email").click();
   await visitor.screenshot({ path: test.info().outputPath("mixed.png"), fullPage: true });
@@ -282,12 +274,7 @@ test("the owner creates a separate app account from the first deployment receipt
   const opened = context.waitForEvent("page");
   await dialog.getByRole("button", { name: "Create my account and enter" }).click();
   const app = await opened;
-  const cdp = await context.newCDPSession(app);
-  await cdp.send("WebAuthn.enable");
-  await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
-    protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true,
-    isUserVerified: true, automaticPresenceSimulation: true,
-  } });
+  await virtualPasskey(app);
   await expect(app.getByRole("button", { name: "Create passkey" })).toBeVisible();
   expect(await app.evaluate(() => window.opener === null)).toBe(true);
   await app.getByRole("button", { name: "Create passkey" }).click();
@@ -300,17 +287,17 @@ test("the owner creates a separate app account from the first deployment receipt
   await expect(account).not.toContainText("Email not verified");
   await expect(account.getByText("Open as")).toHaveCount(0);
   await account.getByRole("button", { name: "Passkeys" }).click();
-  await page.getByRole("button", { name: "Reset lost passkeys" }).click();
-  const reset = page.getByRole("dialog", { name: "Reset lost passkeys?" });
+  const reset = page.getByRole("dialog", { name: "Manage passkeys" });
+  await reset.getByText("Reset access", { exact: true }).click();
   await expect(reset).toContainText("take over this account");
   const userId = await account.locator(".access-user-id").innerText();
   await reset.getByLabel("Your Konae password").fill("Owner-test-password-2026");
-  const issue = reset.getByRole("button", { name: "Reset and issue link" });
+  const issue = reset.getByRole("button", { name: "Revoke all and issue link" });
   await expect(issue).toBeDisabled();
-  await reset.getByLabel("Enter the ID of Alex").fill(userId);
+  await reset.getByLabel("Enter the account ID").fill(userId);
   await issue.click();
-  await expect(reset).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "Open on this device" })).toBeVisible();
+  await expect(issue).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /Create passkey on/ })).toBeVisible();
   await app.reload();
   await expect(app.getByRole("button", { name: "Sign in with a passkey" })).toBeVisible();
   await page.getByRole("button", { name: "Cancel link" }).click();
@@ -341,17 +328,12 @@ test("an emailed member of a passkeys-only app can recover the same account", as
   const manage = page.getByRole("button", { name: "Manage passkeys for " + email });
   const keys = page.getByRole("dialog", { name: "Manage passkeys" });
   await manage.click();
-  await expect(keys).toContainText("Resend");
+  await expect(keys.getByRole("button", { name: "Create first passkey" })).toBeVisible();
   await expect(keys.getByText("Reset access")).toHaveCount(0);
   await keys.getByRole("button", { name: "Close", exact: true }).click();
 
   const app = await context.newPage();
-  const cdp = await context.newCDPSession(app);
-  await cdp.send("WebAuthn.enable");
-  await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
-    protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true,
-    isUserVerified: true, automaticPresenceSimulation: true,
-  } });
+  await virtualPasskey(app);
   await app.goto(results[0].acceptUrl);
   await app.getByRole("button", { name: "Accept with a passkey" }).click();
   await app.getByPlaceholder("Keep a thought…").fill("My original note");
@@ -413,9 +395,9 @@ test("cancelling the first enrollment leaves a pending account with a way back i
   const row = page.getByRole("row", { name: /Sam/ });
   await expect(row).toContainText("No active link");
   await row.getByRole("button", { name: "Passkeys" }).click();
-  await page.getByRole("button", { name: "Replace enrollment link" }).click();
+  await page.getByRole("button", { name: "Create first passkey" }).click();
   await expect(row).toContainText("Waiting for passkey");
-  await expect(page.getByRole("link", { name: "Open on this device" })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Create passkey on/ })).toBeVisible();
 });
 
 test("a verified domain needs a separate decision to move passkey sign-in", async ({ page }) => {
@@ -536,3 +518,102 @@ test("the owner verifies a user in the existing accounts list before the user ch
   await expect(row).not.toContainText("Needs a password");
   await expect(row).toContainText("Verified by owner");
 });
+
+async function virtualPasskey(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
+    protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true,
+    isUserVerified: true, automaticPresenceSimulation: true,
+  } });
+}
+
+for (const flow of ["name only", "name and email", "approved invitation", "pending invitation"] as const) {
+  test(`a signed-out phone registers the first passkey for ${flow}`, async ({ page, browser }) => {
+    const path = await createProject(page, "Phone notes", "notes");
+    const dialog = await deployDialog(page);
+    const enableOnCreate = flow === "name and email";
+    if (!enableOnCreate) await dialog.getByLabel("How people sign in").selectOption("optional");
+    await dialog.getByRole("button", { name: "Deploy private", exact: true }).click();
+    await dialog.getByRole("button", { name: "Invite people", exact: true }).click();
+
+    const email = flow === "name only" ? null : "member@example.test";
+    const owner = await mcpClientFor(page);
+    const projectId = path.split("/").at(-1);
+    const account = async () => {
+      const { users } = await owner.call<{ users: { userId: string; email: string | null; state: string; emailVerified: boolean; passkeys: unknown[] }[] }>("app_users_list", { projectId });
+      expect(users).toHaveLength(1);
+      return users[0];
+    };
+    let originalId: string | undefined;
+    if (flow === "pending invitation" || flow === "approved invitation") {
+      await page.getByLabel("Email addresses").fill(email!);
+      await page.getByRole("button", { name: "Send invitation", exact: true }).click();
+      const row = page.getByRole("group", { name: "App accounts", exact: true }).getByRole("row", { name: /member@example.test/ });
+      await expect(row).toContainText("Invitation pending");
+      originalId = (await account()).userId;
+      if (flow === "approved invitation") {
+        await row.getByRole("button", { name: /Verify user/ }).click();
+        await page.getByRole("dialog").getByRole("button", { name: "Verify user", exact: true }).click();
+        await expect(row).toContainText("Verified by owner");
+      }
+      await row.getByRole("button", { name: /Manage passkeys/ }).click();
+      await page.getByRole("button", { name: "Create first passkey" }).click();
+    } else {
+      await page.getByRole("button", { name: "Create user", exact: true }).click();
+      await dialog.getByLabel("Display name").fill("Alex");
+      if (email) await dialog.getByLabel("Email (optional)").fill(email);
+      await dialog.getByRole("button", { name: enableOnCreate ? "Turn on passkeys and create user" : "Create user and register passkey" }).click();
+    }
+    await expect(dialog.locator("svg").filter({ hasText: "Scan to register a passkey" })).toBeVisible();
+    const link = await dialog.getByRole("link", { name: /Create passkey on/ }).getAttribute("href");
+    expect(new URL(link!).hash.startsWith("#enroll=")).toBe(true);
+    const before = await account();
+    expect(before).toMatchObject({ email, state: "pending", passkeys: [] });
+    if (originalId) expect(before.userId).toBe(originalId);
+    if (email) {
+      const row = page.getByRole("group", { name: "App accounts", exact: true }).getByRole("row", { name: /member@example.test/ });
+      await expect(row).toContainText("Waiting for passkey");
+      await expect(row.getByRole("button", { name: /Send verification/ })).toHaveCount(0);
+      await expect(page.locator(".access-copy code").filter({hasText: /#(setup|invitation)=/})).toHaveCount(0);
+    }
+
+    const phone = await browser.newContext({ ...devices["Pixel 7"] });
+    try {
+      const app = await phone.newPage();
+      await virtualPasskey(app);
+      expect(await phone.cookies()).toHaveLength(0);
+      await app.goto(link!);
+      await expect(app.getByRole("textbox")).toHaveCount(0);
+      const create = app.getByRole("button", { name: "Create passkey" });
+      const accent = await dialog.evaluate(el => getComputedStyle(el).getPropertyValue("--ds-accent"));
+      await expect(create).toHaveCSS("--ds-accent", accent);
+      await expect(create).toHaveCSS("font-family", /DM Sans/);
+      await expect(app.getByRole("heading", { level: 1 })).toHaveCSS("font-family", /Bricolage Grotesque/);
+      await create.tap();
+      await expect(app.getByPlaceholder("Keep a thought…")).toBeVisible();
+      const currentUser = () => app.evaluate<string>("miniapp.auth.session().then(user => user.userId)");
+      expect(await currentUser()).toBe(before.userId);
+      const after = await account();
+      expect(after).toMatchObject({ userId: before.userId, email, state: "active", emailVerified: false });
+      expect(after.passkeys).toHaveLength(1);
+      await page.bringToFront();
+      await expect(dialog).toContainText("Passkey registered.");
+      await app.bringToFront();
+      await app.evaluate("miniapp.auth.signOut()");
+      await app.reload();
+      await app.getByRole("button", { name: "Sign in with a passkey" }).tap();
+      await expect(app.getByPlaceholder("Keep a thought…")).toBeVisible();
+      expect(await currentUser()).toBe(before.userId);
+      await app.goto(link!);
+      await app.getByRole("button", { name: "Create passkey" }).tap();
+      await expect(app.getByRole("alert")).toContainText(/link/i);
+      expect((await account()).passkeys).toHaveLength(1);
+      await app.goto(new URL("/_konae/passkeys", link!).href);
+      await expect(app.getByRole("heading", { name: email ?? "Alex" })).toBeVisible();
+      await expect(app.getByRole("button", { name: "Remove passkey" })).toHaveCount(0);
+    } finally {
+      await phone.close();
+    }
+  });
+}

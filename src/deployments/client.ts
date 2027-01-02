@@ -128,18 +128,24 @@ export type AppUser = {
   emailVerified?: boolean;
   ownerVerifiedAt?: number | null;
   needsPassword?: boolean;
+  canEnrollPasskey?: boolean;
+  canAddPasskey?: boolean;
+  canResetPasskeys?: boolean;
   setupId?: string | null;
   verificationId?: string | null;
   pendingInvitationId?: string | null;
   verifiedAt: number | null;
   createdAt: number;
 };
-export async function requestAppPasskey(
+
+export type PasskeyLink = { user: AppUser; url: string; enrollmentId: string; expiresAt: number };
+
+export async function managePasskey(
   projectId: string,
   action: "enroll" | "add" | "restart" | "reset" | "revoke" | "cancel",
   target: string,
-  options: { key?: string; confirm?: string; password?: string } = {},
-) {
+  options: { email?: string; key?: string; confirm?: string; password?: string } = {},
+): Promise<PasskeyLink | undefined> {
   const response = await fetch("/_konae/owner/passkeys", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -149,23 +155,20 @@ export async function requestAppPasskey(
   if (!result || typeof result !== "object") throw Error("Could not read the passkey response.");
   if (!response.ok) throw Error("error" in result ? String(result.error) : "Could not manage this account.");
   if (!("userId" in result) || typeof result.userId !== "string") throw Error("Missing account ID.");
-  return result as { userId: string; name: string; url: string; enrollmentId: string; expiresAt: number };
-}
-
-export async function managePasskey(
-  projectId: string,
-  action: "enroll" | "add" | "restart" | "reset" | "revoke",
-  target: string,
-  options: { key?: string; confirm?: string; password?: string } = {},
-) {
-  const result = await requestAppPasskey(projectId, action, target, options);
   const userId = action === "enroll" ? result.userId : target;
   const { users } = await listAppUsers(projectId, { userId });
   const user = users.find(row => row.userId === userId);
   if (user && result.userId === userId) {
-    if (action === "revoke" && user.credentials?.some(key => key.id === options.key && key.revoked)) return "";
-    if (user.state === (action === "add" ? "active" : "pending") && result.enrollmentId
-      && user.enrollmentId === result.enrollmentId && typeof result.url === "string") return result.url;
+    if (action === "revoke" && user.credentials?.some(key => key.id === options.key && key.revoked)) return;
+    if (action === "cancel" && !user.enrollmentId) return;
+    if (action !== "revoke" && action !== "cancel"
+      && (action !== "enroll" || user.email === (options.email ?? null))
+      && user.state === (action === "add" ? "active" : "pending")
+      && "enrollmentId" in result && user.enrollmentId && user.enrollmentId === result.enrollmentId
+      && "url" in result && typeof result.url === "string"
+      && "expiresAt" in result && typeof result.expiresAt === "number") {
+      return { user, enrollmentId: user.enrollmentId, url: result.url, expiresAt: result.expiresAt };
+    }
   }
   throw Error("Could not confirm the change. Refresh the accounts list.");
 }
@@ -189,7 +192,7 @@ export async function verifyAppUser(projectId: string, userId: string, email: st
   if (!result.setupUrl || !result.expiresAt || !result.setupId || account.setupId !== result.setupId) {
     throw new Error("The account is active. Refresh the list and replace the password link before sharing it.");
   }
-  return { url: result.setupUrl, expiresAt: result.expiresAt };
+  return { url: result.setupUrl, expiresAt: result.expiresAt, setupId: result.setupId };
 }
 
 export async function sendAppUserVerification(projectId: string, userId: string, email: string) {

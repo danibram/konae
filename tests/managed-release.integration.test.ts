@@ -472,7 +472,9 @@ test.skipIf(!runner)(`the ${kind} handler serves the reviewed ESM before and aft
     const manifest = JSON.parse(new TextDecoder().decode(exported.folder.server!["manifest.json"]));
     expect(manifest.hashes.member).toBe(await checksum(build.artifacts.files["server/member.mjs"]));
   };
-  await call(source, active, await account(source, active.hostname, "signup", "reader@managed.test"));
+  const reader = "reader@managed.test";
+  await setSignupPolicy(source.owner, project.id, { mode: "allowlist", allowlist: [reader] });
+  await call(source, active, await account(source, active.hostname, "signup", reader));
   const moved = await move(build, active);
   await call(target, moved.receipt, moved.cookie);
 }, 180_000);
@@ -485,6 +487,9 @@ test.skipIf(!wasm)("a Wasm initialization failure preserves the previous deploym
   const initial = await plan(first);
   const active = await apply(source, initial.planId);
   expect((await readReceipt(source, project.id, initial.planId)).receipt).toEqual(active);
+  const reader = "reader@prepare.test";
+  await setSignupPolicy(source.owner, project.id, { mode: "allowlist", allowlist: [reader] });
+  const cookie = await account(source, active.hostname, "signup", reader);
   const before = await inspect(source, project.id);
   delete project.initialSettings;
   project.files["index.html"] = "<main>new page</main>";
@@ -493,7 +498,6 @@ test.skipIf(!wasm)("a Wasm initialization failure preserves the previous deploym
   await expect(plan(bad)).rejects.toThrow(/initialization|prepar/i);
   expect(await inspect(source, project.id)).toEqual(before);
   expect(await page(source, active)).toEqual(first.artifacts.files["dist/index.html"]);
-  const cookie = await account(source, active.hostname, "signup", "reader@prepare.test");
   const handler = await appFetch(source, active.hostname, "/api/member", { headers: { cookie } });
   expect(handler.status).toBe(200);
   expect(await handler.text()).toBe("original handler");

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { encodeBase64 } from "../src/mcp/client";
 import { appFetch, buildKernel, release, startKernel, type Kernel } from "./kernel-harness";
-import { readSite, renderPage } from "../scripts/docs-site";
+import { enableSiteSeo, readSite, renderPage } from "../scripts/docs-site";
 
 let root: string;
 let kernel: Kernel;
@@ -295,17 +295,3 @@ test("Konae Home advertises the catalogs, skill and owner MCP card and updates i
   await release(kernel.owner, payload, id);
   expect(await (await get("/sitemap.xml")).text()).not.toContain("/es/</loc>");
 }, 120_000);
-
-async function enableSiteSeo(client: Kernel["owner"], projectId: string) {
-  const { can } = await client.call<{ can: { read: boolean; publish: boolean } }>("session_inspect", {});
-  if (!can.read) throw Error("Reading the site's SEO settings requires read access.");
-  const read = async () => {
-    const result = await client.call<{ modules: { seo: { state: { on: boolean; image?: string | null } } } }>("modules_read", { projectId });
-    return result.modules.seo.state;
-  };
-  const expected = await read();
-  if (expected.on) return;
-  if (!can.publish) throw Error("Enabling SEO requires publish access.");
-  await client.call("module_set", { projectId, module: "seo", on: true, expected, options: { image: expected.image ?? "card.png" } });
-  if (!(await read()).on) throw Error("The site still has SEO turned off.");
-}

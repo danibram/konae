@@ -14,10 +14,7 @@ pub(super) fn directory(root: &Path, project: &str) -> Result<PathBuf> {
 
 async fn live(state: &Konae, project: &str) -> PathBuf {
     let published = kernel::find_project_deployment(&*state.deployments.read().await, project);
-    kernel::layout::assets(
-        &state.data_root,
-        published.as_ref().map_or(project, |d| &d.id),
-    )
+    kernel::layout::assets(&state.data_root, published.as_ref().map_or(project, |d| &d.id))
 }
 
 pub(crate) async fn freeze(
@@ -62,12 +59,7 @@ fn prune(tx: &rusqlite::Transaction<'_>, dir: &Path, project: &str) -> Result<u6
     Ok(bytes)
 }
 
-pub(crate) fn retain(
-    tx: &rusqlite::Transaction<'_>,
-    root: &Path,
-    project: &str,
-    upload: &Upload,
-) -> Result<()> {
+pub(crate) fn retain(tx: &rusqlite::Transaction<'_>, root: &Path, project: &str, upload: &Upload) -> Result<()> {
     let dir = directory(root, project)?;
     kernel::private_dir_builder().recursive(true).create(&dir)?;
     let bytes = prune(tx, &dir, project)?;
@@ -83,12 +75,8 @@ pub(crate) fn gc(root: &Path, db: &rusqlite::Connection) -> Result<()> {
     for entry in std::fs::read_dir(cache)? {
         let entry = entry?;
         let project = entry.file_name();
-        let tx =
-            rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
-        if entry
-            .path()
-            .symlink_metadata()
-            .is_ok_and(|metadata| metadata.is_dir())
+        let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
+        if entry.path().symlink_metadata().is_ok_and(|metadata| metadata.is_dir())
             && prune(&tx, &entry.path(), &project.to_string_lossy())? == 0
         {
             std::fs::remove_dir(entry.path())?;
@@ -98,27 +86,16 @@ pub(crate) fn gc(root: &Path, db: &rusqlite::Connection) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn resolve(
-    state: &Konae,
-    project: &str,
-    snapshot: &Value,
-) -> Result<Option<Upload>> {
+pub(crate) async fn resolve(state: &Konae, project: &str, snapshot: &Value) -> Result<Option<Upload>> {
     let path = live(state, project).await;
     if let Some(hash) = snapshot["assetsBundle"].as_str() {
         let upload = Upload::retained(&directory(&state.data_root, project)?, hash)?;
         let checked = upload.check(path, HashSet::new()).await?;
-        ensure!(
-            checked["digest"] == snapshot["assetsDigest"],
-            "Assets changed. Build and review again."
-        );
+        ensure!(checked["digest"] == snapshot["assetsDigest"], "Assets changed. Build and review again.");
         Ok(Some(upload))
     } else {
         let files = inventory(path).await?;
-        let digest = if files.is_empty() {
-            Value::Null
-        } else {
-            json!(kernel::digest(&serde_json::to_vec(&files)?))
-        };
+        let digest = if files.is_empty() { Value::Null } else { json!(kernel::digest(&serde_json::to_vec(&files)?)) };
         ensure!(
             snapshot["inheritedAssets"] == digest && snapshot.get("assetsDigest").is_none(),
             "Published assets changed. Build and review again."

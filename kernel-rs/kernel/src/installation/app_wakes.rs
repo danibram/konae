@@ -31,9 +31,7 @@ fn install(db: &Connection) -> Result<()> {
 }
 
 fn enabled(state: &AppState) -> bool {
-    state
-        .app_recovery
-        .protects(crate::app_recovery::storage::INSTALLATION_ID)
+    state.app_recovery.protects(crate::app_recovery::storage::INSTALLATION_ID)
 }
 
 pub(crate) async fn lock(state: &AppState, resource: WorkResource, app: &str) -> NamedLockGuard {
@@ -58,11 +56,7 @@ impl Drop for Reservation {
 
 /// Keep the returned guard until the app transaction has committed or rolled
 /// back. The durable deadline itself is the intent, even after a lost reply.
-pub(crate) async fn reserve(
-    state: &AppState,
-    resource: WorkResource,
-    app: &str,
-) -> Result<Option<Reservation>> {
+pub(crate) async fn reserve(state: &AppState, resource: WorkResource, app: &str) -> Result<Option<Reservation>> {
     if !enabled(state) {
         return Ok(None);
     }
@@ -80,11 +74,14 @@ pub(crate) async fn reserve(
         if !crate::exact_table_exists(db, "installation_app_wakes")? {
             return Ok(false);
         }
-        Ok(db.query_row(
-            "SELECT next_wake_ms<=?3 FROM installation_app_wakes WHERE resource=?1 AND app_id=?2",
-            params![resource, query, at],
-            |row| row.get(0),
-        ).optional()?.unwrap_or(false))
+        Ok(db
+            .query_row(
+                "SELECT next_wake_ms<=?3 FROM installation_app_wakes WHERE resource=?1 AND app_id=?2",
+                params![resource, query, at],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
     })
     .await?;
     if !covered {
@@ -99,10 +96,9 @@ pub(crate) async fn reserve_mutation(
     action: &crate::ActionDefinition,
 ) -> Result<Vec<Reservation>> {
     let mut wakes = Vec::new();
-    for (declared, resource) in [
-        (action.notify.is_some(), WorkResource::Notices),
-        (action.issue.is_some(), WorkResource::Documents),
-    ] {
+    for (declared, resource) in
+        [(action.notify.is_some(), WorkResource::Notices), (action.issue.is_some(), WorkResource::Documents)]
+    {
         if declared && let Some(wake) = reserve(state, resource, app).await? {
             wakes.push(wake);
         }
@@ -110,12 +106,8 @@ pub(crate) async fn reserve_mutation(
     Ok(wakes)
 }
 
-pub(crate) const QUEUES: [WorkResource; 4] = [
-    WorkResource::Calls,
-    WorkResource::Notices,
-    WorkResource::Documents,
-    WorkResource::FileIntake,
-];
+pub(crate) const QUEUES: [WorkResource; 4] =
+    [WorkResource::Calls, WorkResource::Notices, WorkResource::Documents, WorkResource::FileIntake];
 
 pub(crate) async fn reconcile(
     state: &AppState,
@@ -131,17 +123,19 @@ pub(crate) async fn reconcile(
     let resource = name(resource);
     let app = app.to_owned();
     let query = app.clone();
-    let old =
-        database::read(state, move |db| {
-            if !crate::exact_table_exists(db, "installation_app_wakes")? {
-                return Ok(None);
-            }
-            Ok(db.query_row(
-            "SELECT next_wake_ms FROM installation_app_wakes WHERE resource=?1 AND app_id=?2",
-            params![resource, query], |row| row.get::<_, i64>(0),
-        ).optional()?)
-        })
-        .await?;
+    let old = database::read(state, move |db| {
+        if !crate::exact_table_exists(db, "installation_app_wakes")? {
+            return Ok(None);
+        }
+        Ok(db
+            .query_row(
+                "SELECT next_wake_ms FROM installation_app_wakes WHERE resource=?1 AND app_id=?2",
+                params![resource, query],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?)
+    })
+    .await?;
     if old != due {
         database::transaction(state, move |tx| {
             install(tx)?;
@@ -151,10 +145,14 @@ pub(crate) async fn reconcile(
                      ON CONFLICT(resource,app_id) DO UPDATE SET next_wake_ms=excluded.next_wake_ms",
                     params![resource, app, at],
                 )?,
-                None => tx.execute("DELETE FROM installation_app_wakes WHERE resource=?1 AND app_id=?2", params![resource, app])?,
+                None => tx.execute(
+                    "DELETE FROM installation_app_wakes WHERE resource=?1 AND app_id=?2",
+                    params![resource, app],
+                )?,
             };
             Ok(())
-        }).await?;
+        })
+        .await?;
     }
     Ok(due)
 }
@@ -165,10 +163,12 @@ pub(crate) async fn migrated(state: &AppState, resource: WorkResource) -> Result
     }
     let resource = name(resource);
     database::read(state, move |db| {
-        Ok(crate::exact_table_exists(db, "installation_app_wake_migrations")? && db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM installation_app_wake_migrations WHERE resource=?1)",
-            [resource], |row| row.get(0),
-        )?)
+        Ok(crate::exact_table_exists(db, "installation_app_wake_migrations")?
+            && db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM installation_app_wake_migrations WHERE resource=?1)",
+                [resource],
+                |row| row.get(0),
+            )?)
     })
     .await
 }
@@ -177,10 +177,7 @@ pub(crate) async fn finish_migration(state: &AppState, resource: WorkResource) -
     if enabled(state) {
         database::transaction(state, move |tx| {
             install(tx)?;
-            tx.execute(
-                "INSERT OR IGNORE INTO installation_app_wake_migrations VALUES(?1)",
-                [name(resource)],
-            )?;
+            tx.execute("INSERT OR IGNORE INTO installation_app_wake_migrations VALUES(?1)", [name(resource)])?;
             tx.execute("DELETE FROM installation_app_wake_backfill WHERE resource=?1", [name(resource)])?;
             Ok(())
         })
@@ -189,7 +186,10 @@ pub(crate) async fn finish_migration(state: &AppState, resource: WorkResource) -
     Ok(())
 }
 
-pub(crate) fn backfill_batches<'a>(apps: &'a mut [String], after: Option<&str>) -> impl Iterator<Item = &'a [String]> + use<'a> {
+pub(crate) fn backfill_batches<'a>(
+    apps: &'a mut [String],
+    after: Option<&str>,
+) -> impl Iterator<Item = &'a [String]> + use<'a> {
     apps.sort_unstable();
     let start = after.map_or(0, |last| apps.partition_point(|id| id.as_str() <= last));
     let mut remaining = &apps[start..];
@@ -206,17 +206,21 @@ pub(crate) fn backfill_batches<'a>(apps: &'a mut [String], after: Option<&str>) 
 
 /// Last durably inspected app for an interrupted legacy queue backfill.
 pub(crate) async fn backfill_after(state: &AppState, resource: WorkResource) -> Result<Option<String>> {
-    if !enabled(state) { return Ok(None); }
+    if !enabled(state) {
+        return Ok(None);
+    }
     let resource = name(resource);
     database::read(state, move |db| {
         if !crate::exact_table_exists(db, "installation_app_wake_backfill")? {
             return Ok(None);
         }
-        Ok(db.query_row(
-            "SELECT after_app_id FROM installation_app_wake_backfill WHERE resource=?1",
-            [resource], |row| row.get(0),
-        ).optional()?)
-    }).await
+        Ok(db
+            .query_row("SELECT after_app_id FROM installation_app_wake_backfill WHERE resource=?1", [resource], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    })
+    .await
 }
 
 /// Commits one app's observed deadline before advancing the migration cursor.
@@ -231,6 +235,13 @@ pub(crate) async fn record_backfill(
         return Ok(());
     }
     reconcile(state, resource, app, async || Ok(deadline)).await?;
+    advance_reconciled_backfill(state, resource, app).await
+}
+
+pub(crate) async fn advance_reconciled_backfill(state: &AppState, resource: WorkResource, app: &str) -> Result<()> {
+    if !enabled(state) {
+        return Ok(());
+    }
     let resource = name(resource);
     let app = app.to_owned();
     database::transaction(state, move |tx| {
@@ -241,21 +252,23 @@ pub(crate) async fn record_backfill(
             params![resource, app],
         )?;
         Ok(())
-    }).await
+    })
+    .await
 }
 
-pub(crate) async fn deadlines(
-    state: &AppState,
-    resource: WorkResource,
-) -> Result<Vec<(String, i64)>> {
+pub(crate) async fn deadlines(state: &AppState, resource: WorkResource) -> Result<Vec<(String, i64)>> {
     database::read(state, move |db| {
         if !crate::exact_table_exists(db, "installation_app_wakes")? {
             return Ok(Vec::new());
         }
-        Ok(crate::query_rows(db,
+        Ok(crate::query_rows(
+            db,
             "SELECT app_id,next_wake_ms FROM installation_app_wakes WHERE resource=?1 ORDER BY next_wake_ms,app_id",
-            [name(resource)], |row| Ok((row.get(0)?, row.get(1)?)))?)
-    }).await
+            [name(resource)],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    })
+    .await
 }
 
 pub(crate) fn instant(at: i64) -> std::time::Instant {
@@ -279,9 +292,11 @@ pub(crate) async fn recover_timers(
 
 fn mark(tx: &Connection, resource: &str, app: &str, at: i64) -> Result<()> {
     install(tx)?;
-    tx.execute("INSERT INTO installation_app_wakes(resource,app_id,next_wake_ms) VALUES(?1,?2,?3)
+    tx.execute(
+        "INSERT INTO installation_app_wakes(resource,app_id,next_wake_ms) VALUES(?1,?2,?3)
         ON CONFLICT(resource,app_id) DO UPDATE SET next_wake_ms=MIN(next_wake_ms,excluded.next_wake_ms)",
-        params![resource, app, at])?;
+        params![resource, app, at],
+    )?;
     Ok(())
 }
 
@@ -363,9 +378,15 @@ mod tests {
                     ids.sort();
                     let mut after: Option<String> = None;
                     loop {
-                        let batch = ids.iter().filter(|id| after.as_ref().is_none_or(|last| *id > last))
-                            .take(8).cloned().collect::<Vec<_>>();
-                        if batch.is_empty() { break; }
+                        let batch = ids
+                            .iter()
+                            .filter(|id| after.as_ref().is_none_or(|last| *id > last))
+                            .take(8)
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        if batch.is_empty() {
+                            break;
+                        }
                         for id in batch {
                             black_box(&id);
                             after = Some(id);
@@ -378,11 +399,15 @@ mod tests {
                         seen += 1;
                     }
                 }
-                if i > 0 { times[j].push(start.elapsed().as_nanos()); }
+                if i > 0 {
+                    times[j].push(start.elapsed().as_nanos());
+                }
                 assert_eq!(seen, apps.len());
             }
         }
-        for ns in &mut times { ns.sort_unstable(); }
+        for ns in &mut times {
+            ns.sort_unstable();
+        }
         eprintln!("10000 app IDs, median ns before={} after={}", times[0][10], times[1][10]);
     }
 
@@ -399,6 +424,13 @@ mod tests {
         assert_eq!(backfill_after(&state, WorkResource::Calls).await?, Some("fixture-due".into()));
         assert!(!migrated(&state, WorkResource::Calls).await?);
         assert_eq!(deadlines(&state, WorkResource::Calls).await?, vec![("fixture-due".into(), deadline)]);
+
+        let resource = WorkResource::FileIntake;
+        reconcile(&state, resource, "archive", async || Ok(None)).await?;
+        drop(reserve(&state, resource, "archive").await?);
+        advance_reconciled_backfill(&state, resource, "archive").await?;
+        assert_eq!(backfill_after(&state, resource).await?.as_deref(), Some("archive"));
+        assert_eq!(deadlines(&state, resource).await?.len(), 1);
 
         finish_migration(&state, WorkResource::Calls).await?;
         assert!(migrated(&state, WorkResource::Calls).await?);

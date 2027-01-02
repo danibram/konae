@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::{AppLock, AppState, copies, database_path, deployment_by_id, import, layout, now_ms, replace_database_file};
+use crate::{
+    AppLock, AppState, copies, database_path, deployment_by_id, import, layout, now_ms, replace_database_file,
+};
 
 use super::locks::{lock_admin_database, lock_release_switch};
 
@@ -44,8 +46,10 @@ pub async fn list_backups(state: &AppState, id: &str) -> Result<Vec<Value>> {
         if entry.path().extension().and_then(|s| s.to_str()) != Some("json") {
             continue;
         }
-        let backup: DatabaseBackup = serde_json::from_slice(&tokio::fs::read(entry.path()).await?)?;
-        backups.push(backup.view());
+        match serde_json::from_slice::<DatabaseBackup>(&tokio::fs::read(entry.path()).await?) {
+            Ok(backup) => backups.push(backup.view()),
+            Err(error) => eprintln!("Backup record {} is damaged: {error}", entry.path().display()),
+        }
     }
     backups.sort_by(|a, b| b["createdAt"].as_u64().cmp(&a["createdAt"].as_u64()));
     Ok(backups)
@@ -68,7 +72,8 @@ pub(super) async fn create_backup_held(state: &AppState, id: &str, label: &str) 
     tokio::fs::create_dir_all(&dir).await?;
     let backup_id = Uuid::new_v4().to_string();
     let snapshot_path = dir.join(format!("{backup_id}.sqlite"));
-    copies::vacuum_into(&db_path, &snapshot_path)?;
+    let snapshot = snapshot_path.clone();
+    tokio::task::spawn_blocking(move || copies::vacuum_into(&db_path, &snapshot)).await??;
     let size = tokio::fs::metadata(&snapshot_path).await?.len();
     let backup = DatabaseBackup {
         id: backup_id.clone(),
@@ -78,14 +83,19 @@ pub(super) async fn create_backup_held(state: &AppState, id: &str, label: &str) 
         key: format!("{backup_id}.sqlite"),
         holds: Vec::new(),
     };
-    tokio::fs::write(dir.join(format!("{backup_id}.json")), serde_json::to_vec(&backup)?).await?;
+    if let Err(error) = crate::write_atomic(&dir.join(format!("{backup_id}.json")), &serde_json::to_vec(&backup)?).await
+    {
+        let _ = konae_backup::sqlite_files::remove_database(&snapshot_path);
+        return Err(error.into());
+    }
     Ok(backup.view())
 }
 
 async fn recovered_record(state: &AppState, id: &str, backup_id: &str) -> Result<DatabaseBackup> {
     if state.app_recovery.protects(id) {
         let record = import::backup_reference(&state.data_root, id, backup_id)?
-.context("This backup has no confirmed S3 reference.")?.record;
+            .context("This backup has no confirmed S3 reference.")?
+            .record;
         anyhow::ensure!(record.id == backup_id, "Backup reference belongs to another backup.");
         import::materialize_backup(state, id, &record).await?;
     }
@@ -93,7 +103,7 @@ async fn recovered_record(state: &AppState, id: &str, backup_id: &str) -> Result
 }
 
 pub async fn restore_backup(state: &AppState, id: &str, backup_id: &str) -> Result<Value> {
-    BackupRestore::prepare(state, id, backup_id).await?.restore().await
+    BackupRestore::prepare(state, id, backup_id).await?.restore(|| Ok(())).await
 }
 
 pub(super) struct BackupRestore<'a> {
@@ -129,7 +139,8 @@ impl RestoreImage {
             let bytes = std::io::copy(&mut reader, &mut output)?;
             anyhow::ensure!(bytes == expected, "The backup changed during restore.");
             Ok(())
-        }).await??;
+        })
+        .await??;
         Ok(image)
     }
 }
@@ -144,7 +155,7 @@ impl<'a> BackupRestore<'a> {
         Ok(Self { state, id, record, publication })
     }
 
-    pub(super) async fn restore(self) -> Result<Value> {
+    pub(super) async fn restore(self, before_sources_change: impl FnOnce() -> Result<()>) -> Result<Value> {
         let Self { state, id, record, publication } = self;
         let backup_id = &record.id;
         let observed = deployment_by_id(state, id).await;
@@ -156,20 +167,33 @@ impl<'a> BackupRestore<'a> {
         anyhow::ensure!(record == current, "Backup {backup_id} changed while preparing restore.");
         if !record.holds.is_empty() {
             let deployment = deployment_by_id(state, id).await.context("Deployment not found.")?;
+            if record.holds.iter().any(|part| part == "sources") {
+                before_sources_change()?;
+            }
             return import::restore_held(state, &deployment, &record, publication).await;
         }
-        anyhow::ensure!(!state.app_recovery.protects(id), "This local backup has no confirmed S3 reference. Import its data through the app data import operation.");
+        anyhow::ensure!(
+            !state.app_recovery.protects(id),
+            "This local backup has no confirmed S3 reference. Import its data through the app data import operation."
+        );
         let backup_path = backup_dir(state, id).join(format!("{backup_id}.sqlite"));
         let live = database_path(state, id);
         let image = RestoreImage::stage(backup_path, live.with_extension("restore.sqlite"), record.size_bytes).await?;
-        create_backup_held(state, id, "Before restore").await?;
-        let check = Connection::open_with_flags(&image.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        let integrity = konae_backup::sqlite_files::integrity_check(&check)?;
-        drop(check);
-        anyhow::ensure!(integrity == "ok", "The backup failed SQLite's integrity check.");
+        let checked = image.0.clone();
+        let files = layout::files(&state.data_root, id);
+        tokio::task::spawn_blocking(move || {
+            let check = Connection::open_with_flags(&checked, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            let integrity = konae_backup::sqlite_files::integrity_check(&check)?;
+            anyhow::ensure!(integrity == "ok", "The backup failed SQLite's integrity check.");
+            drop(check);
+            crate::file_intake::retained::check_kept_files(&checked, &files)
+        })
+        .await??;
         if let Some(app) = &active {
-            super::search::restore_projection(&image.0, app).context("Could not rebuild search indexes for the backup.")?;
+            super::search::restore_projection(&image.0, app)
+                .context("Could not rebuild search indexes for the backup.")?;
         }
+        create_backup_held(state, id, "Before restore").await?;
         let _generation = state.copies.generations.read().await;
         replace_database_file(&image.0, &live)?;
         Ok(json!({"id":backup_id,"sizeBytes":record.size_bytes}))
@@ -204,6 +228,43 @@ mod tests {
 
     fn payload_bytes(path: &Path) -> Result<u64> {
         Ok(Connection::open(path)?.query_row("SELECT sum(length(body)) FROM payload", [], |row| row.get(0))?)
+    }
+
+    #[tokio::test]
+    async fn a_damaged_backup_record_does_not_hide_the_others() -> Result<()> {
+        let root = TempRoot::new("konae-damaged-record");
+        let (state, id, record) = local_backup(&root, 1).await?;
+        fs::write(backup_dir(&state, &id).join("damaged.json"), b"{\"id\":")?;
+        let listed = list_backups(&state, &id).await?;
+        assert_eq!(listed.iter().map(|backup| backup["id"].as_str()).collect::<Vec<_>>(), [Some(record.id.as_str())]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn restoring_old_sqlite_cannot_forget_retained_deliveries() -> Result<()> {
+        let root = TempRoot::new("konae-retained-restore");
+        let (state, id, record) = local_backup(&root, 1).await?;
+        let files = layout::files(&root, &id);
+        fs::create_dir_all(&files)?;
+        let live = database_path(&state, &id);
+        let db = Connection::open(&live)?;
+        db.execute_batch(include_str!("../file_intake/schema.sql"))?;
+        let mut index = Vec::new();
+        for digest in ["a", "b"] {
+            let version = Uuid::new_v4().to_string();
+            db.execute(
+                "INSERT INTO __konae_intake_versions VALUES(?1,'files:nas',1,'input.csv','hash',4,0)",
+                [&version],
+            )?;
+            index.push(json!({"id":version, "retained":true, "intakePlan":digest.repeat(64)}));
+        }
+        drop(db);
+        fs::write(files.join("index.json"), serde_json::to_vec(&index)?)?;
+        let error = restore_backup(&state, &id, &record.id).await.unwrap_err();
+        assert!(error.to_string().contains("retained deliveries"), "{error:#}");
+        assert_eq!(payload_bytes(&live)?, 1);
+        assert!(!live.with_extension("restore.sqlite").exists());
+        Ok(())
     }
 
     #[tokio::test]

@@ -154,7 +154,7 @@ function PasskeyMethod(app: Published) {
     <SettingResult error={error} notice={notice && !personal ? on ? "Passkeys are on in the live app." : "Passkeys are off. People sign in with their password." : ""} />
     {on && <p className="access-note">A passkey works only on the address where the person created it. This app uses {origin}.</p>}
     {on && !personal && <>
-      <p className="access-note">People with an email account add their passkey on this page, after confirming their email.</p>
+      <p className="access-note">People who can sign in can manage their passkeys here. To register a first passkey without signing in, use Passkeys beside the user.</p>
       <CopyLine label="Account settings page" text={`${origin}/_konae/passkeys`} />
     </>}
   </li>;

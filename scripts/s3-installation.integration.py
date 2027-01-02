@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise installation migration and S3 recovery using synthetic HTTP writes.
 
-Run under tests/smoke/with-minio.py for S3 cases. --legacy-binary must be a
+Run under tests/smoke/with-rustfs.py for S3 cases. --legacy-binary must be a
 pre-consolidation Konae executable. No command builds or modifies real state.
 The JSON report lists failures and unexecuted cases separately.
 """
@@ -84,7 +84,7 @@ def server(binary, env):
 
 def env_for(root):
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(('KONAE_', 'AWS_', 'MC_', 'MINIO_'))}
+           if not k.startswith(('KONAE_', 'AWS_', 'MC_', 'RUSTFS_', 'MINIO_'))}
     env.update(installation.setting(root), KONAE_SETUP_KEY=smoke.SETUP_KEY,
                TOKIO_WORKER_THREADS='2', AWS_EC2_METADATA_DISABLED='true')
     return env
@@ -348,7 +348,7 @@ def interrupted(binary, fixture, model, root):
 def s3_env(root, endpoint, bootstrap=False):
     parsed = urlsplit(os.environ.get('KONAE_TEST_S3_ENDPOINT', ''))
     require(parsed.scheme == 'http' and parsed.hostname in ('127.0.0.1', 'localhost'),
-            'S3 cases require a loopback test endpoint from with-minio.py')
+            'S3 cases require a loopback test endpoint from with-rustfs.py')
     require(os.environ.get('KONAE_TEST_S3_BUCKET') == 'konae-test', 'S3 cases require the disposable konae-test bucket')
     env = env_for(root)
     for key in ('BUCKET', 'ACCESS_KEY', 'SECRET_KEY'):
@@ -1091,11 +1091,11 @@ def main():
     if args.module_change and not (args.apps or args.s3_app_profile):
         parser.error('--module-change requires --apps or --s3-app-profile')
     if sum(bool(flag) for flag in s3_cases) > 1:
-        parser.error('Run installation and app S3 campaigns under separate with-minio.py invocations')
+        parser.error('Run installation and app S3 campaigns under separate with-rustfs.py invocations')
     if any(s3_cases):
         for key in ('ENDPOINT', 'BUCKET', 'ACCESS_KEY', 'SECRET_KEY'):
             if not os.environ.get('KONAE_TEST_S3_' + key):
-                parser.error('S3 cases require the disposable environment from with-minio.py')
+                parser.error('S3 cases require the disposable environment from with-rustfs.py')
     args.konae = args.konae.resolve(strict=True)
     args.kernel = args.kernel.resolve(strict=True)
     report = Report(args.report.resolve())

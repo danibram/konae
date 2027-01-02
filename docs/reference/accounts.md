@@ -50,11 +50,11 @@ The `auth` module's `signInMethods` option defaults to `["password"]`. An app ca
 
 `modules_read` reports the selected address in `auth.current.passkeyOrigin`. The app uses that exact hostname as the WebAuthn relying party ID. Use HTTPS or a separate development host under `.localhost`. The Kernel checks the request origin, browser transaction, signed response and account state. A challenge lasts three minutes.
 
-A verified email user can add or remove a key in their own session after confirming their password or signing in with Google or a passkey within five minutes. Support sessions cannot do this.
+Users can manage keys in their own session after confirming their password or signing in with Google or a passkey within five minutes. Users who depend on passkeys must keep one for the current host. Support sessions cannot do this.
 
-Only the owner's editor session can issue an [enrollment link](../accounts-and-access.md#manage-passkeys-in-app-accounts). An active account must present its own session at both registration steps.
+The owner's editor session can issue an [enrollment link](../accounts-and-access.md#manage-passkeys-in-app-accounts) with or without an email address. A first link opens without a session and preserves the account ID. An addition link requires the account's own session at both registration steps. The app checks whether the current session matches before offering registration.
 
-An owner can [reset access](../accounts-and-access.md#recover-a-lost-passkey) for accounts without email. An email account also qualifies when `verified` is true and the app uses only passkeys. A reset leaves `verified` unchanged and sets `state` to `pending` until registration. An unaccepted invitation needs a resend. Suspended accounts cannot reset. A reset requires the account ID and fresh owner authentication. The Kernel records the actor, operation, account ID and time in `passkey_audit`. It stores a hash of the enrollment secret.
+`app_users_list` reports `canEnrollPasskey` for first enrollment, `canAddPasskey` for an addition and `canResetPasskeys` for [owner recovery](../accounts-and-access.md#recover-a-lost-passkey). The Kernel checks eligibility again when the owner acts. A reset leaves `verified` unchanged and sets `state` to `pending` until registration. An unaccepted invitation can switch to first enrollment. Suspended accounts cannot reset. A reset requires the account ID and fresh owner authentication. The Kernel records the actor, operation, account ID and time in `passkey_audit`. It stores a hash of the enrollment secret.
 
 Email verification settings leave accounts without email unchanged. Suspension closes sessions and cancels enrollment. For accounts without email, resume returns an account with a remaining credential to active status and one without a credential to pending status.
 
@@ -112,8 +112,8 @@ These tools take a `projectId` and need `manage_users` and the project grant. Ea
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `app_users_list` | `userId`, `limit` (1 to 100, default 50), `cursor`, `state` | `{ users: [{ userId, email, displayName, name, passkeys, enrollmentId, enrollmentExpiresAt, state, verified, verifiedAt, emailVerified, ownerVerifiedAt, needsPassword, setupId, verificationId, pendingInvitationId, createdAt, credentials? }], nextCursor }`. Email accounts sort by email. Accounts without email sort by ID, have null `email` and `verifiedAt`, and list each credential's `id`, `rp`, `created`, `used` and `revoked`. |
-| `app_user_suspend`, `app_user_resume` | `userId` | `{ userId, email, state }`. Suspension ends sessions and open links and keeps the ID, password and rows. For email accounts, resume returns `active` if the account ever verified, otherwise `pending`. |
+| `app_users_list` | `userId`, `limit` (1 to 100, default 50), `cursor`, `state` | `{ users: [{ userId, email, displayName, name, passkeys, canEnrollPasskey, canAddPasskey, canResetPasskeys, enrollmentId, enrollmentExpiresAt, state, verified, verifiedAt, emailVerified, ownerVerifiedAt, needsPassword, setupId, verificationId, pendingInvitationId, createdAt, credentials? }], nextCursor }`. Email accounts sort by email. Accounts without email sort by ID, have null `email` and `verifiedAt`, and list each credential's `id`, `rp`, `created`, `used` and `revoked`. |
+| `app_user_suspend`, `app_user_resume` | `userId` | `{ userId, email, state }`. Suspension ends sessions and open links and keeps the ID, password and rows. Resume returns `pending` for an unfinished passkey enrollment or reset with no usable credential, even if the owner approved the account. |
 | `app_user_verify` | `userId`, `email`, optional `replaceSetupLink` | Activates the account without email. Share the one-time `setupUrl` privately if the person needs a password. Replace the link only while `needsPassword` is true. |
 | `app_user_send_verification` | `userId`, `email` | Sends a verification link for a pending account or a password recovery link for an active account. Resend a pending invitation through `app_invitation_resend` instead. |
 | `app_user_enter` | `userId` | `{ userId, email, url, expiresAt }`. `url` is `/_konae/enter#entry=<token>` on the app's host and signs the browser that opens it in as that active account, once, within two minutes. Needs the owner's own browser session. Passkeys-only apps refuse this operation. The audit row names the account, and Usage and Signals do not count the session. |
@@ -174,7 +174,7 @@ An emailed challenge has a purpose, `verification`, `recovery` or `invitation`, 
 | Verification | 24 hours |
 | Invitation | Seven days |
 | Recovery | 30 minutes |
-| Passkey for a new account without email | Seven days |
+| First passkey with or without email | Seven days |
 | Passkey added to an account, or a reset | Ten minutes |
 
 A link works once. A new link for the same purpose replaces the earlier one.

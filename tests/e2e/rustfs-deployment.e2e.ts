@@ -6,7 +6,7 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.clear());
 });
 
-test("builds a multi-file app in the browser, deploys it to MinIO, and persists its data", async ({ page, baseURL }) => {
+test("builds a multi-file app in the browser, deploys it with RustFS file storage, and persists its data", async ({ page, baseURL }) => {
   const health = await page.request.get("/_konae/health");
   expect(health.ok()).toBe(true);
   expect((await health.json()).files).toMatchObject({ store: "s3" });
@@ -14,7 +14,7 @@ test("builds a multi-file app in the browser, deploys it to MinIO, and persists 
   await page.goto("/");
 
   await page.getByRole("button", { name: "New project" }).click();
-  await page.getByRole("textbox", { name: "Project name", exact: true }).fill("MinIO tasks");
+  await page.getByRole("textbox", { name: "Project name", exact: true }).fill("RustFS tasks");
   await page.getByText("Start from a template instead", { exact: true }).click();
   await page.getByRole("radio", { name: /^Shared list/ }).check();
   await page.getByRole("button", { name: /^Create/ }).click();
@@ -55,7 +55,7 @@ test("builds a multi-file app in the browser, deploys it to MinIO, and persists 
   const publishedUrl = page.locator("a.published-url");
   await expect(publishedUrl).toBeVisible({ timeout: 30_000 });
   const deploymentUrl = await publishedUrl.getAttribute("href");
-  expect(deploymentUrl).toMatch(new RegExp(`^http://minio-tasks(?:-[a-f0-9]{6})?\\.localhost:${new URL(baseURL!).port}$`));
+  expect(deploymentUrl).toMatch(new RegExp(`^http://rustfs-tasks(?:-[a-f0-9]{6})?\\.localhost:${new URL(baseURL!).port}$`));
 
   await page.goto(deploymentUrl!);
   await expect(page.getByText("Nothing here yet. Anyone with this link sees the same list.")).toBeVisible();

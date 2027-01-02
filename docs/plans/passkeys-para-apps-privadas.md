@@ -74,10 +74,10 @@ Desde la ra√≠z del repositorio, compila el editor con `bun run build`. En una m√
 KONAE_EDITOR_DIR="$PWD/dist" bun test --max-concurrency=1 tests/passkeys.integration.test.ts
 ```
 
-Para incluir S3, pon `minio` y `mc` en el `PATH` y usa el entorno local desechable del repositorio. Pasa los ajustes del navegador y del editor al proceso de prueba porque el entorno elimina las variables de Konae heredadas.
+Para incluir S3, pon `rustfs` y `mc` en el `PATH` y usa el entorno local desechable del repositorio. Pasa los ajustes del navegador y del editor al proceso de prueba porque el entorno elimina las variables de Konae heredadas.
 
 ```sh
-python3 tests/smoke/with-minio.py env KONAE_EDITOR_DIR="$PWD/dist" \
+python3 tests/smoke/with-rustfs.py env KONAE_EDITOR_DIR="$PWD/dist" \
   KONAE_TEST_CHROMIUM="$KONAE_TEST_CHROMIUM" \
   bun test --max-concurrency=1 tests/passkeys.integration.test.ts
 ```

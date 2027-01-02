@@ -16,18 +16,15 @@ use crate::{
 const MIME_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ATTACHMENTS: usize = 8;
 
-pub(super) async fn deployment_for_source(
-    state: &AppState,
-    app_id: &str,
-    source: &str,
-) -> Result<(Deployment, bool)> {
-    let deployment = crate::deployment_by_id(state, app_id).await
-        .context("The email intake binding has no published app.")?;
+pub(super) async fn deployment_for_source(state: &AppState, app_id: &str, source: &str) -> Result<(Deployment, bool)> {
+    let deployment =
+        crate::deployment_by_id(state, app_id).await.context("The email intake binding has no published app.")?;
     let (definition, _) = declared_source(&deployment, source)?;
     state.app_recovery.ensure_available(app_id)?;
     ensure!(
         crate::maintenance::pause(&state.data_root, app_id).is_none(),
-        "Email intake is paused while the app is in maintenance.");
+        "Email intake is paused while the app is in maintenance."
+    );
     Ok((deployment, definition.email.is_some()))
 }
 
@@ -45,22 +42,18 @@ pub(super) struct StagedMessage {
 }
 
 impl StagedMessage {
-    pub(super) async fn parse(
-        state: &AppState,
-        raw: &[u8],
-        max_bytes: usize,
-        email: bool,
-    ) -> Result<Option<Self>> {
+    pub(super) async fn parse(state: &AppState, raw: &[u8], max_bytes: usize, email: bool) -> Result<Option<Self>> {
         let stage = Stage::create(&state.data_root.join("transfers"))?;
         let mut command = python();
         command
             .arg(HELPER)
             .arg(if email { "--email-event" } else { "--message" })
             .arg(state.files.limits.max_file_bytes.to_string())
-.arg(max_bytes.to_string()).arg(MAX_ATTACHMENTS.to_string()).current_dir(&stage.0);
-        let parsed: ParsedEmail =
-            serde_json::from_slice(&helper_output(command, raw, MIME_TIMEOUT).await?)
-                .context("The email intake helper returned an invalid message.")?;
+            .arg(max_bytes.to_string())
+            .arg(MAX_ATTACHMENTS.to_string())
+            .current_dir(&stage.0);
+        let parsed: ParsedEmail = serde_json::from_slice(&helper_output(command, raw, MIME_TIMEOUT).await?)
+            .context("The email intake helper returned an invalid message.")?;
         let Some(attachments) = parsed.attachments else {
             return Ok(None);
         };
@@ -68,12 +61,7 @@ impl StagedMessage {
         for attachment in &attachments {
             attachment.name()?;
         }
-        Ok(Some(Self {
-            stage,
-            digest: crate::digest(raw),
-            attachments,
-            email: parsed.email,
-        }))
+        Ok(Some(Self { stage, digest: crate::digest(raw), attachments, email: parsed.email }))
     }
 
     pub(super) fn prepare_email(
@@ -83,12 +71,8 @@ impl StagedMessage {
     ) -> Result<PreparedEmail<'_>> {
         let metadata = self.email.clone().context("Email event metadata is missing.")?;
         let header = PackedHeader::prepare(envelope, metadata, &self.attachments, limits)?;
-        let digest = crate::digest(&serde_json::to_vec(&[ &self.digest, envelope.from, envelope.to, ])?);
-        Ok(PreparedEmail {
-            message: self,
-            header,
-            digest,
-        })
+        let digest = crate::digest(&serde_json::to_vec(&[&self.digest, envelope.from, envelope.to])?);
+        Ok(PreparedEmail { message: self, header, digest })
     }
 
     pub(super) async fn accept_attachments(
@@ -103,7 +87,7 @@ impl StagedMessage {
             let file = self.stage.0.join(format!("1.{part}"));
             let path = format!("email/webhook/{}/{part}-{}", self.digest, attachment.name);
             let key = format!("email-webhook-v1:{}:{part}", self.digest);
-            results.push(accept(state, deployment, source, &file, &path, Some(&key), || { Ok(()) }).await?);
+            results.push(accept(state, deployment, source, &file, &path, Some(&key), async { Ok(()) }).await?);
         }
         Ok(results)
     }
@@ -131,7 +115,7 @@ impl PreparedEmail<'_> {
             &path,
             &format!("email/messages/{}", self.digest),
             Some(&format!("email-event-v1:{}", self.digest)),
-            || Ok(()),
+            async { Ok(()) },
         )
         .await
     }

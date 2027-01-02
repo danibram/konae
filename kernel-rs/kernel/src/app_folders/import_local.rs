@@ -4,14 +4,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use konae_backup::sqlite_files::{paths as sqlite_paths, remove_database as remove_database_files, remove_if_present as remove_file};
+use konae_backup::sqlite_files::{
+    paths as sqlite_paths, remove_database as remove_database_files, remove_if_present as remove_file,
+};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use super::{
-    DatabaseBackup, HOLDS_DATA, RestorePurpose, forget_unlisted, prepare_source_restore,
-    restore_backup_held,
-};
+use super::{DatabaseBackup, HOLDS_DATA, RestorePurpose, forget_unlisted, prepare_source_restore, restore_backup_held};
 use crate::{AppState, Deployment, copies, installation::database, layout, replace_database_file};
 
 const MARKER: &str = "local-import.json";
@@ -23,17 +22,11 @@ pub(super) struct Identity {
 
 impl Identity {
     pub(super) async fn acquire(state: &AppState, app: &str) -> Self {
-        Self {
-            _guard: crate::AppLock::Identity.acquire(state, app, true).await,
-        }
+        Self { _guard: crate::AppLock::Identity.acquire(state, app, true).await }
     }
 }
 
-pub(super) async fn identity_if_needed(
-    state: &AppState,
-    app: &str,
-    held: Option<&Identity>,
-) -> Option<Identity> {
+pub(super) async fn identity_if_needed(state: &AppState, app: &str, held: Option<&Identity>) -> Option<Identity> {
     match held {
         Some(_) => None,
         None => Some(Identity::acquire(state, app).await),
@@ -44,7 +37,7 @@ pub(super) async fn identity_if_needed(
 #[serde(tag = "phase", rename_all = "snake_case")]
 enum Record {
     Preparing,
-    Ready(LocalImport),
+    Ready(Box<LocalImport>),
 }
 
 pub(super) struct Preparation {
@@ -57,11 +50,9 @@ impl Preparation {
         let path = marker(root, app);
         ensure!(
             !path.try_exists()?,
-            "App {app} has an unfinished local import. Restart to recover it before importing again.");
-        let preparation = Self {
-            path,
-            recorded: false,
-        };
+            "App {app} has an unfinished local import. Restart to recover it before importing again."
+        );
+        let preparation = Self { path, recorded: false };
         write_record(&preparation.path, &Record::Preparing)?;
         Ok(preparation)
     }
@@ -73,12 +64,11 @@ impl Preparation {
         backup: &DatabaseBackup,
     ) -> Result<LocalImport> {
         let import = LocalImport::capture(state, previous, backup)?;
-        let record = Record::Ready(import);
+        let record = Record::Ready(Box::new(import));
         write_record(&self.path, &record)?;
         self.recorded = true;
-        let Record::Ready(import) = record else {
-            unreachable!() };
-        Ok(import)
+        let Record::Ready(import) = record else { unreachable!() };
+        Ok(*import)
     }
 }
 
@@ -137,6 +127,19 @@ impl LocalImport {
         &self.backup
     }
 
+    pub(super) fn app(&self) -> &str {
+        &self.previous.id
+    }
+
+    pub(super) fn confirm_installed(&self, root: &Path) -> Result<()> {
+        let mut db = database::open(root)?;
+        db.pragma_update(None, "synchronous", "FULL")?;
+        let tx = db.transaction()?;
+        self.confirm(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn confirm(&self, tx: &Transaction<'_>) -> Result<()> {
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS installation_local_imports (
@@ -157,20 +160,14 @@ impl LocalImport {
             return Ok(false);
         }
         let backup: Option<String> = db
-            .query_row(
-                "SELECT backup FROM installation_local_imports WHERE app=?1",
-                [&self.previous.id],
-                |row| row.get(0),
-).optional()?;
+            .query_row("SELECT backup FROM installation_local_imports WHERE app=?1", [&self.previous.id], |row| {
+                row.get(0)
+            })
+            .optional()?;
         Ok(backup.as_deref() == Some(&self.backup))
     }
 
-    pub(super) async fn rollback(
-        &self,
-        state: &AppState,
-        backup: &DatabaseBackup,
-        identity: &Identity,
-    ) -> Result<()> {
+    pub(super) async fn rollback(&self, state: &AppState, backup: &DatabaseBackup, identity: &Identity) -> Result<()> {
         let root = &state.data_root;
         let app = &self.previous.id;
         let snapshot = layout::backups(root, app).join(&backup.key);
@@ -178,15 +175,10 @@ impl LocalImport {
         let mut previous = self.previous.clone();
         previous.released_schema.clone_from(&self.schema);
         let publication = prepare_source_restore(state, app, backup, RestorePurpose::Rollback)
-.await?.context("The local import backup has no publication.")?;
-        restore_backup_held(
-            state,
-            &previous,
-            backup,
-            Some(publication),
-            RestorePurpose::Rollback,
-            Some(identity),
-).await?;
+            .await?
+            .context("The local import backup has no publication.")?;
+        restore_backup_held(state, &previous, backup, Some(publication), RestorePurpose::Rollback, Some(identity))
+            .await?;
 
         let main = layout::database(root, app);
         if self.has_database && !self.replaces_data {
@@ -223,28 +215,22 @@ impl LocalImport {
         ] {
             ensure!(
                 snapshot.join(name).try_exists()? == expected,
-                "The local import backup does not match the record for {name}.");
+                "The local import backup does not match the record for {name}."
+            );
         }
         Ok(())
     }
 
     pub(crate) fn sync_installed(&self, root: &Path) -> Result<()> {
         let app = &self.previous.id;
-        for path in [
-            layout::sources(root, app),
-            layout::assets(root, app),
-            layout::dist(root, app),
-            layout::server(root, app),
-        ] {
+        for path in
+            [layout::sources(root, app), layout::assets(root, app), layout::dist(root, app), layout::server(root, app)]
+        {
             if path.try_exists()? {
                 sync_tree(&path)?;
             }
         }
-        for base in [
-            layout::database(root, app),
-            layout::identity(root, app),
-            layout::usage(root, app),
-        ] {
+        for base in [layout::database(root, app), layout::identity(root, app), layout::usage(root, app)] {
             for path in sqlite_paths(&base) {
                 match fs::File::open(&path) {
                     Ok(file) => file.sync_all()?,
@@ -332,24 +318,24 @@ pub(crate) async fn recover_local_imports(state: &AppState) -> Result<()> {
             let id = uuid::Uuid::parse_str(import.id())?;
             ensure!(
                 import.version == 1 && import.previous.id == app && id.to_string() == import.id(),
-                "The local import record does not match the app.");
+                "The local import record does not match the app."
+            );
             if !import.is_confirmed(&state.data_root)? {
                 let path = layout::backups(&state.data_root, &app).join(format!("{id}.json"));
                 let backup: DatabaseBackup = serde_json::from_slice(&fs::read(path)?)?;
                 ensure!(
                     backup.id == import.backup
                         && backup.key == import.backup
-                        && backup.holds.iter().any(|part| part == HOLDS_DATA)
-                            == import.replaces_data,
-                    "The local import record does not match the backup.");
+                        && backup.holds.iter().any(|part| part == HOLDS_DATA) == import.replaces_data,
+                    "The local import record does not match the backup."
+                );
                 let identity = Identity::acquire(state, &app).await;
-                copies::Pending::during_local_import(
-                    import.id(),
-                    import.rollback(state, &backup, &identity),
-).await?;
+                copies::Pending::during_local_import(import.id(), import.rollback(state, &backup, &identity)).await?;
             }
             import.retire(&state.data_root)?;
-            Ok::<_, anyhow::Error>(()) }.await;
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
         result.with_context(|| format!("Could not recover the local import for app {app}."))?;
     }
     Ok(())
@@ -381,9 +367,5 @@ fn remove_database(base: &Path) -> io::Result<()> {
 }
 
 fn allow_missing(error: io::Error) -> io::Result<()> {
-    if error.kind() == io::ErrorKind::NotFound {
-        Ok(())
-    } else {
-        Err(error)
-    }
+    if error.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(error) }
 }

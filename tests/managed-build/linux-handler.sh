@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 set -eu
 
 if [ "$#" != 2 ]; then
@@ -7,12 +7,21 @@ if [ "$#" != 2 ]; then
 fi
 tools=$(cd "$1" && pwd)
 app=$(cd "$2" && pwd)
+. "$(dirname "$0")/linux-env.sh"
 repo=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
-runtime=ghcr.io/danibram/konae@sha256:4c0eb2fdfb1a6b84806a440072991f8f1faf28670f229f35bb16ed6353bcec50
-container=$(docker run -d --platform linux/arm64 -p 127.0.0.1::8787 \
+start_kernel() {
+  if [[ $engine == podman ]]; then
+    # Podman's API service passes oom_score_adj=200 to the Kernel. The Wasm worker needs 0.
+    podman machine ssh "${CONTAINER_CONNECTION:-podman-machine-default}" \
+      "$(printf '%q ' podman run --platform linux/arm64 --label "konae.managed=${KONAE_TEST_RUN:-manual}" "$@")"
+  else
+    container_run "$@"
+  fi
+}
+container=$(start_kernel -d -p 127.0.0.1::8787 \
   -e KONAE_DATA_DIR=/kernel -e KONAE_KERNEL_PORT=8787 \
   -e KONAE_HOST_SUFFIX=localhost -e KONAE_PUBLIC_ORIGIN=http://localhost:8787 \
-  -e KONAE_MAIL_TRANSPORT=development -e KONAE_FUNCTIONS_RUNNER_KIND=wasm \
+  -e KONAE_FUNCTIONS_TIMEOUT_MS=10000 -e KONAE_MAIL_TRANSPORT=development -e KONAE_FUNCTIONS_RUNNER_KIND=wasm \
   --tmpfs /kernel:rw,exec,size=1g -v "$app:/seed:ro" -v "$tools:/usr/local/lib/konae:ro" \
   -v "$repo/ops/kernel-entrypoint.sh:/entrypoint:ro" --entrypoint sh "$runtime" -ec '
     folder=/kernel/apps/managed_build_fixture
@@ -25,16 +34,16 @@ container=$(docker run -d --platform linux/arm64 -p 127.0.0.1::8787 \
   ')
 cleanup() {
   result=$?
-  if [ "$result" -ne 0 ]; then docker logs "$container" >&2 || true; fi
-  docker rm -f "$container" >/dev/null 2>&1 || true
+  if [ "$result" -ne 0 ]; then "$engine" logs "$container" >&2 || true; fi
+  "$engine" rm -f "$container" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-url=http://$(docker port "$container" 8787/tcp)
+url=http://$("$engine" port "$container" 8787/tcp)
 host=managed-build-fixture.localhost
 attempt=0
 until curl -fs --max-time 2 "$url/_konae/health" >/dev/null; do
-  [ "$(docker inspect -f '{{.State.Running}}' "$container")" = true ] || exit 1
+  [ "$("$engine" inspect -f '{{.State.Running}}' "$container")" = true ] || exit 1
   attempt=$((attempt + 1))
   [ "$attempt" -lt 180 ] || { echo "Kernel readiness timed out" >&2; exit 1; }
   sleep 1
@@ -55,7 +64,7 @@ const page = await request("/");
 assert.equal(page.status, 200);
 assert.match(await page.text(), /Build review/);
 const hello = await request("/api/hello");
-assert.equal(hello.status, 200);
+assert.equal(hello.status, 200, await hello.clone().text());
 const reply = await hello.json();
 assert.deepEqual(reply, { message: "Reviewed app", path: "/api/hello" });
 console.log("GET /api/hello", hello.status, JSON.stringify(reply));
@@ -72,13 +81,13 @@ assert.equal(signup.status, 200);
 const cookie = signup.headers.get("set-cookie")?.split(";")[0];
 assert.ok(cookie);
 const member = await request("/api/member", { headers: { Cookie: cookie } });
-assert.equal(member.status, 200);
+assert.equal(member.status, 200, await member.clone().text());
 assert.deepEqual(await member.json(), { alphabetLength: 64 });
 console.log("GET /api/member", "anonymous", anonymous.status, "signed-in", member.status);
 JS
-docker top "$container" | grep 'functions-runner-wasm --function-worker'
-installed=$(docker exec "$container" sha256sum /kernel/apps/managed_build_fixture/server/hello.mjs)
+"$engine" top "$container" | grep 'functions-runner-wasm --function-worker'
+installed=$("$engine" exec "$container" sha256sum /kernel/apps/managed_build_fixture/server/hello.mjs)
 expected=$(shasum -a 256 "$app/server/hello.mjs")
 test "${installed%% *}" = "${expected%% *}"
-docker exec "$container" sha256sum /usr/local/lib/konae/kernel
+"$engine" exec "$container" sha256sum /usr/local/lib/konae/kernel
 printf '%s\n' "$installed"

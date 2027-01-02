@@ -56,14 +56,14 @@ Keep an operator-owned list of critical routes outside the served tree. Include 
 
 Run `python3 ops/verify-deployment.py /etc/konae/probes.json` through the public proxy before stopping and after starting. Supply the entire app cookie in the named environment variable. The command exits nonzero for missing probes, redirects, failures or changed results. It prints names, durations and outcomes. Keep probe names free of secrets. Stop promotion on failure. A failed baseline calls for investigation before an upgrade. For a failed candidate, check which routes failed and whether the previous binary can read the current data before reverting.
 
-Before a [server restart](#restart-on-the-same-volume), rehearse the two binaries on a disposable volume. Install MinIO and mc on PATH. The test signs in again on each version, checks both published apps, exercises a private attachment and repeats an idempotent mutation. It writes one JSON report.
+Before a [server restart](#restart-on-the-same-volume), rehearse the two binaries on a disposable volume. Use `tests/smoke/layout-upgrade.py` for installations created by 0.29.1. The round trip below uses layout 2. Put [RustFS and `mc`](../README.md#tests) on PATH. The test signs in again on each version, checks both published apps, exercises a private attachment and repeats an idempotent mutation. It writes one JSON report.
 
 ```sh
-python3 tests/smoke/with-minio.py python3 tests/smoke/upgrade.py ./previous/konae ./candidate/konae --report upgrade.json
-python3 tests/smoke/with-minio.py python3 tests/smoke/traffic-restart.py ./candidate/konae --cycles 30 --report traffic.json
+python3 tests/smoke/with-rustfs.py python3 tests/smoke/upgrade.py ./previous/konae ./candidate/konae --report upgrade.json
+python3 tests/smoke/with-rustfs.py python3 tests/smoke/traffic-restart.py ./candidate/konae --cycles 30 --report traffic.json
 ```
 
-Release automation rehearses both Konae image architectures on Linux against the last published release before moving the tags. For a different installed version run `bash tests/smoke/rehearse-images.sh upgrade.json` on a disposable Linux Docker host with `PREVIOUS_IMAGE` and `CANDIDATE_IMAGE` set to full image references pinned by digest. The test uses host networking to reach loopback MinIO. The standalone Kernel image has no owner project API and uses the separate recovery tests.
+Release automation rehearses both Konae image architectures on Linux against the last published release before moving the tags. For a different installed version run `bash tests/smoke/rehearse-images.sh upgrade.json` on a disposable Linux Docker host with `PREVIOUS_IMAGE` and `CANDIDATE_IMAGE` set to full image references pinned by digest. The test uses host networking to reach loopback RustFS. The standalone Kernel image has no owner project API and uses the separate recovery tests.
 
 ### Update the editor independently
 
@@ -172,7 +172,7 @@ Rollback checks every backup checksum before it restores databases and sidecars.
 
 ### Installation storage in S3
 
-Set `KONAE_DATA_DIR` and configure one private S3 bucket that supports conditional writes with ETags. The bucket holds confirmed installation and app state, saved drafts, published sources and uploads. Read `version` in `$KONAE_DATA_DIR/.s3-storage-enrollment` to identify the layout.
+Set `KONAE_DATA_DIR` and configure one private S3 bucket on a [store that enforces conditional writes](#stores-that-enforce-conditional-writes). The bucket holds confirmed installation and app state, saved drafts, published sources and uploads. Read `version` in `$KONAE_DATA_DIR/.s3-storage-enrollment` to identify the layout.
 
 | Version | Published builds | Scheduled protection in this bucket |
 | --- | --- | --- |
@@ -180,6 +180,12 @@ Set `KONAE_DATA_DIR` and configure one private S3 bucket that supports condition
 | 2, new or [converted](#move-an-installation-to-one-folder-per-app) | Every published app | [Restore points](#restore-points-in-the-bucket) that refer to existing objects |
 
 In both layouts, SQLite runs on local disk. Each protected database has its own S3 confirmation record.
+
+For a small write to the business database, a writer with a lease normally sends one conditional PUT. The [confirmation record](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#keep-the-active-wal-tail-in-the-head) contains the latest WAL pages. Filling a segment or saving a large transaction requires extra requests. Up to eight eligible queued mutations can share one confirmation.
+
+Existing buckets, copies and points need no conversion. During a slow WAL transfer the writer renews its lease on the last confirmed state. The new rows become durable when S3 accepts the final conditional update. If another Kernel takes over, the old writer cannot confirm the write.
+
+Before switching back to the previous release, follow [Return to 0.31.0](#return-to-0310). Stopping the server leaves the latest WAL pages in S3.
 
 The installation keeps the routing catalog, deadlines and shared services available. A request, an owner operation or due work can open an app. Its four stores have independent heads. S3 confirms protected writes before success is reported. Closing the app releases resources without deferring durability until shutdown.
 
@@ -275,6 +281,40 @@ Retry after that lease expires. Keep the data directory's `kernel.lock`
 on the original volume so a restart retains its node identity. A replacement
 volume receives its own identity. Stop the current version completely
 before rolling back to a version with unconditional startup takeover.
+
+#### Stores that enforce conditional writes
+
+Each database has a `head` object in the bucket. A Kernel replaces it only if no other Kernel has changed it, using `If-Match` and `If-None-Match`. On a store that ignores those headers, a replaced Kernel can overwrite saves that the new one already confirmed.
+
+Before opening databases in installation storage or `KONAE_DURABILITY_*` app recovery, the Kernel tries conflicting writes on a temporary object under `installation/condition-probes/` or the equivalent folder of the older layout. If the store accepts a write that it had to reject, the Kernel exits with this error and leaves the installation unchanged:
+
+```text
+The S3 store of bucket konae accepted a conditional write that it had to reject.
+```
+
+The check does not run for `disk-async`, for separate copy targets or for a bucket that only holds files.
+
+| Store | Version tested | Result |
+| --- | --- | --- |
+| MinIO | 2025-09-07 | Starts |
+| RustFS | Image `ed9210d6411d` | Starts |
+| SeaweedFS | 4.59 | Starts |
+| Versity Gateway on a local folder | 1.12.0 | Starts |
+| Garage | 2.4.1 | Refused. It replaces the object in both cases. |
+
+The check cannot prove that a store is safe in every failure. Test other stores before you keep data in them.
+
+If the Kernel exits because it could not check the bucket, read the cause below that line. The store may be unreachable or limiting requests, or the credentials may not allow reading, writing and deleting objects in that folder.
+
+If the Kernel refuses a store that already holds your installation:
+
+1. Leave the Kernel stopped. Keep the bucket and the data directory.
+2. Copy every object, with its key and metadata, to a new private bucket on a store that enforces conditional writes.
+3. Point the settings at the new bucket and keep the same encryption secret.
+   - For installation storage, change `KONAE_STORAGE_S3_*` and start on an empty `KONAE_DATA_DIR` with `KONAE_STORAGE_BOOTSTRAP` unset. The original directory stays bound to the original bucket.
+   - For `KONAE_DURABILITY_*`, change `KONAE_DURABILITY_S3_*` and start on the original `KONAE_DATA_DIR` with `KONAE_DURABILITY_BOOTSTRAP` unset. That bucket holds one app. The accounts of the owners and the other apps are only in that directory.
+4. If an app waits for its published build, [rebuild the publication](#rebuild-a-recovered-publication).
+5. Check a known row and a private file before routing traffic.
 
 #### Recover the latest confirmed state
 
@@ -439,9 +479,9 @@ Recovery retires queued deliveries whose outcome is unknown. Check the recipient
 
 Each protected database has one writer. Set `KONAE_STORAGE_LEASE_SECONDS` to a value from 15 to 300 seconds. The default is 15 seconds.
 
-With `KONAE_STORAGE_*`, each app database claims its own lease on demand. A write publishes the new S3 head with `If-Match` and extends the lease. Long writes and snapshots can renew it while active. A clean close releases the lease. After a crash, only a Kernel holding the same volume lock and node identity can reclaim a live app lease. A replacement volume must wait for release or expiry.
+With `KONAE_STORAGE_*`, each app database claims its own lease on demand. A write publishes the new S3 head with `If-Match` and extends the lease. A small write after a pause claims the expired lease in that same request. Long writes and snapshots can renew it while active. A clean close releases the lease. After a crash, only a Kernel holding the same volume lock and node identity can reclaim a live app lease. A replacement volume must wait for release or expiry.
 
-Protected app reads can reuse a verified head for `KONAE_STORAGE_REVALIDATE_SECONDS`, five seconds by default. Once that window expires, the next read checks S3. If the check fails, the Kernel refuses the read. If the confirmed image changed, the Kernel must recover it before serving new reads. A longer window lets pages load through a longer S3 stall, but delays detecting another writer. Writes always wait for S3. See [app database ownership](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#claim-each-database-head-on-write).
+Protected app reads can reuse a verified head for `KONAE_STORAGE_REVALIDATE_SECONDS`, five seconds by default. Once that window expires, the next read checks S3. If the check fails, the Kernel refuses the read. If the confirmed image changed, the Kernel must recover it before serving new reads. A longer window lets pages load through a longer S3 stall, but delays detecting another writer. A write that changes a row always waits for S3. See [app database ownership](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#claim-each-database-head-on-write).
 
 The installation database checks its exact head and ETag. Reads share that check for `KONAE_STORAGE_REVALIDATE_SECONDS`, even after the lease expires. A read never extends the lease, and the next write reclaims it. A background worker checks whether a snapshot is due. It sends no periodic lease renewals. The [legacy single-app writer](./app-recovery.md) and offline maintenance commands still renew active leases.
 
@@ -464,7 +504,7 @@ Check `copies.targets` in [copy health](#copy-health). The `points` target keeps
 
 #### Restore points in the bucket
 
-Layout 2 keeps restore points beside the data. A point refers to history the bucket already holds. Each round checks open apps, apps opened since the last round and projects whose sources or publication changed. The Kernel skips unchanged sleeping apps. It writes a point only when the recorded state changes. A round runs every hour by default. Set `KONAE_COPY_INTERVAL_SECONDS` to change the interval.
+Layout 2 keeps restore points beside the data. A point keeps a reference to the complete WAL segment at capture time. Each round checks open apps, apps opened since the last round and projects whose sources or publication changed. The Kernel skips unchanged sleeping apps. It writes a point only when the recorded state changes. A round runs every hour by default. Set `KONAE_COPY_INTERVAL_SECONDS` to change the interval.
 
 The Kernel keeps the newest installation point. When another replaces it, the old point stays for 48 hours, or 30 days if it was the last of its UTC day. App points get one extra day. [Project deletion](./reference/projects-and-releases.md#delete-a-project) retains the final data even after the points expire. Health reports the target `points`.
 
@@ -490,6 +530,8 @@ History objects never change, so each copy keeps them, still encrypted, in `.cop
 After a failed copy, the Kernel retries that destination one minute after the failure, then five minutes after the next failure, then every fifteen minutes. A shorter configured interval caps these delays. The worker runs one job at a time and saves each destination's failure count across restarts. A success returns that destination to its usual schedule.
 
 #### Copies to other destinations
+
+On `SIGTERM`, the Kernel stops scheduling new copies and waits for active copies and disk replication to finish. A slow S3 request can delay shutdown. If you force the process to exit, [check for abandoned reservations](./recovery-drill.md#recover-from-a-stuck-reservation) before restoring a v3 copy.
 
 A configured v3 target publishes both a combined point and split points. The signed split installation point names the exact app points it requires. A failed app prevents completion of that split installation point even if other apps completed. Older split manifests without this mapping use the latest eligible app point at or before the cut.
 
@@ -612,7 +654,7 @@ The command stages the installation, replays the app histories, checks the files
 
 #### Verify one app while other apps run
 
-Use an isolated recovery host with temporary disk space, read access to a signed split v3 copy and an empty disposable MinIO bucket named `konae-restore-drill` on 127.0.0.1. Set `KONAE_COPY_S3_*` for the copy source, `KONAE_COPY_SECRET` for the copy, the original `KONAE_STORAGE_SECRET` and `KONAE_STORAGE_S3_*` for the disposable bucket. Leave bootstrap unset. Use a private temporary directory and keep the live volume unmounted.
+Use an isolated recovery host with temporary disk space, read access to a signed split v3 copy and an empty disposable RustFS bucket named `konae-restore-drill` on 127.0.0.1. Set `KONAE_COPY_S3_*` for the copy source, `KONAE_COPY_SECRET` for the copy, the original `KONAE_STORAGE_SECRET` and `KONAE_STORAGE_S3_*` for the disposable bucket. Leave bootstrap unset. Use a private temporary directory and keep the live volume unmounted.
 
 ```sh
 konae restore --verify-only --app "$APP_ID" --copy "$COPY_ID" --from "$COPY_SOURCE"
@@ -708,6 +750,15 @@ KONAE_DATA_DIR=/data konae reconcile --without-record
 Stop the Kernel before you run `reconcile`. For a held restore of an encrypted S3 copy, supply the same copy key and the signed S3 record. Start the Kernel after the command finishes.
 
 An app that was in maintenance before the copy stays in maintenance after a restore, because its state travels in the copy.
+
+#### Return to 0.31.0
+
+Version 0.31.0 cannot read a live head that contains WAL pages. Rehearse the rollback on a disposable installation first. Restoring ends active sessions and discards changes after the selected point.
+
+1. Pause writes. Confirm that a complete restore point or independent copy includes the last write to every app.
+2. Stop the server. Use the **new Kernel** to verify and restore the whole installation. Follow the steps for [a point](#restore-an-earlier-point) or [verify the copy](#check-a-complete-installation-copy-in-isolation) and [restore it](#restore-an-earlier-s3-copy). Leave out `--app`. Verification alone leaves the live heads unchanged. Wait until the next step before restarting the server.
+3. Check standard error before starting 0.31.0. A full restore seals the last WAL segment of deleted projects so the old Kernel can sweep them. If you see `Do not roll back to 0.31.0`, keep the new Kernel even if the command exited successfully. It can recover active apps while a deleted project remains unreadable. Resolve the storage or lease error and repeat the restore while writes remain paused.
+4. Once the restore succeeds without that warning, start 0.31.0. Sign in again, check the last confirmed rows and private files, and check the next sweep for errors before resuming writes.
 
 #### Restore an earlier point
 
@@ -975,6 +1026,33 @@ Each app database is capped at 256 MiB and each identity database at 64 MiB. Wri
 - [Documents](./documents.md#renderer-setup-and-limits) uses the Typst version bundled in the images. Native Kernels can set `KONAE_DOCUMENTS_TYPST_BIN` to the executable path.
 - [OCR](./guides/extract-text-from-files.md) uses Poppler and Tesseract. The default images and the OCR sidecar include English and Spanish language data. For native installations, set `KONAE_OCR_PDFINFO_BIN`, `KONAE_OCR_PDFTOTEXT_BIN`, `KONAE_OCR_PDFTOPPM_BIN` or `KONAE_OCR_TESSERACT_BIN` to override the corresponding executable. `KONAE_OCR_LANGUAGES` defaults to `eng`. Combine installed languages with `+`, such as `spa+eng`.
 
+### Let a trusted app process work after sign-out
+
+The Kernel can run a specific authenticated Function on behalf of an active app account after its session ends. This gives future releases of that app the same authority. Inspect its code and account filters before granting access. Use a dedicated account when possible. The Kernel checks that queries bind the actor ID. The app must use that binding to restrict the rows it returns.
+
+Set `KONAE_PROCESSING_TIMEOUT_MS=30000` and mount a read-only JSON file at the absolute path in `KONAE_BACKGROUND_FILE`. Replace the example IDs with the deployment ID and the app account ID. Restart the Kernel to load or revoke grants. A transfer carries the app's tables and Functions. The operator at the destination must grant access separately.
+
+```json
+[
+  {
+    "app": "app_example",
+    "user": "account_example",
+    "function": "archive",
+    "ready": "jobs.ready",
+    "pending": "jobs.outstanding",
+    "timeoutMs": 20000
+  }
+]
+```
+
+The Kernel accepts up to 64 grants in 64 KiB, one per account in each app. Grants for the same app must specify the same timeout. The worker visits those accounts in turn, with one active job per app and two across the installation. It waits three seconds after an idle pass. Each check can reopen a sleeping S3 app and reset its idle timer, even if the account has no work. Leave `KONAE_BACKGROUND_FILE` unset to avoid these checks. Kernel test mode skips the worker. See [ADR-0029](./adr/0029-background-work-for-an-app-account.md).
+
+The app must enable auth, actions and functions. Both selectors are authenticated queries with an actor ID binding, no inputs, no pagination and at most one row. The ready row must fit in 2 MiB of JSON.
+
+The worker posts that row to the named authenticated Function using `?op=background&phase=claim&key=UUID`. A 204 ends the step. A 200 starts the run phase with the same key and body. A non-success response from run triggers the fail phase. Each phase has a separate idempotency key and deadline. Check the actor, job version, lease and page in the app's mutations. HTTP clients can also call this route. Use an expiring lease so another worker can recover after a restart.
+
+Before publishing, drain retained Files deliveries and pause or finish work for each granted account. A row from the pending query blocks publication, even while the worker is between steps. Keep both selectors and the authenticated POST Function in the next release. When upgrading an app without these selectors, check its existing backlog before enabling grants. Resume paused work only with a compatible processor and base revision.
+
 ### Deploy OCR as a sidecar
 
 The Kernel uses the local OCR executables by default. To run OCR in a separate container, apply `docker-compose.ocr.yml` to the local Compose stack and enable the `ocr` profile.
@@ -985,7 +1063,7 @@ scripts/dev-compose.sh -f docker-compose.yml -f docker-compose.ocr.yml --profile
 
 The override builds Konae with `KONAE_INCLUDE_LOCAL_OCR=0`, which leaves the OCR packages in the sidecar image. For another deployment, build `Dockerfile.ocr`, mount a dedicated socket directory, and set `KONAE_OCR_SOCKET` in the Kernel to the absolute path of the mounted socket. The sidecar creates `/run/konae-ocr/ocr.sock` with mode `0660`. The two Compose services share group 10001. For native installations, give only the Kernel and the OCR service access to the socket directory and use a shared group. The Kernel mounts the socket directory read-only. The sidecar needs its own writable temporary directory and runs without a network or an app-data mount.
 
-The sidecar includes the same English and Spanish models and uses the language chosen by the Kernel. The Kernel checks the sidecar's contract and the models selected by `KONAE_OCR_LANGUAGES` when publishing or importing a Function that grants `ocr.scan`. A running deployment can reconnect when the sidecar restarts. `KONAE_OCR_SOCKET` selects the sidecar for all OCR calls on the installation, including Intake. Both OCR adapters cap each scan at two minutes and respect a shorter Function deadline. To return to local OCR in Compose, rebuild without the OCR override and recreate the Kernel.
+The sidecar includes the same English and Spanish models and uses the language chosen by the Kernel. Upgrade the sidecar before the Kernel. Both overloads share one grant, so the Kernel checks for `ocr.scan/1`, `ocr.pages/1` and the models selected by `KONAE_OCR_LANGUAGES` when publishing or importing a Function that grants `ocr.scan`. A running deployment can reconnect when the sidecar restarts. `KONAE_OCR_SOCKET` selects the sidecar for all OCR calls on the installation, including Intake. Both OCR adapters cap each scan at two minutes and respect a shorter Function deadline. To return to local OCR in Compose, rebuild without the OCR override and recreate the Kernel.
 
 - Email intake maps [IMAP mailboxes](./file-intake.md#receive-email-attachments), [SMTP addresses](./file-intake.md#receive-email-over-smtp) and [authenticated webhooks](./file-intake.md#receive-email-through-a-webhook) to published File intake sources. Keep the bindings and credentials in the installation's private `email-intake.json`.
 - [FTP / FTPS](./ftps.md) reads listener and TLS settings from `$KONAE_DATA_DIR/ftp.json`. The operator exposes the control port and the full passive range. Publish the app to apply destinations in `app/ftp.json`. Credential changes take effect on the running listener. Enable `allowPlainFtp` only for destinations that declare `transport: "plain-allowed"`. Omit both TLS files for an FTP-only listener, or configure both for FTPS. Existing credentials bound to File intake still require TLS.
@@ -1001,7 +1079,7 @@ The product images package both runners and the matching Wasm preparer. Starling
 
 `scripts/build-functions-runner.sh <amd64|arm64> <output-directory>` builds all three executables. Image builds check each SHA-256 before they install them. The release workflow stores them in one architecture-specific artifact, then uses that artifact to build both images.
 
-The Kernel and runner speak `konae-functions-ipc/7`. The Kernel and preparer use the `konae-functions-wasm/1` preparation ABI. Keep all three binaries from the same image build. The runner handshake rejects an engine or protocol mismatch before Invoke. The Kernel latches a mismatch as `worker_protocol_mismatch`. Restart the service after upgrading, to retire hot workers and load the matching binaries.
+The Kernel and runner speak `konae-functions-ipc/8`. The Kernel and preparer use the `konae-functions-wasm/1` preparation ABI. Keep all three binaries from the same image build. The runner handshake rejects an engine or protocol mismatch before Invoke. The Kernel latches a mismatch as `worker_protocol_mismatch`. Restart the service after upgrading, to retire hot workers and load the matching binaries.
 
 The images set the preparer path and put the Wasm cache at `$KONAE_DATA_DIR/.konae/wasm-cache`. The entrypoint creates the cache before it drops to the Kernel UID. The cache holds validated native components outside the portable app files.
 
@@ -1095,7 +1173,7 @@ With local storage, `kernel` serves every eligible folder under `<KONAE_DATA_DIR
 - A schema change that loses data needs `KONAE_CONFIRM_SCHEMA` set to the confirmation it prints.
 - A folder that has no `.konae/` record yet answers at `<slug>.<KONAE_HOST_SUFFIX>`, or at `<slug>-<six characters>.<KONAE_HOST_SUFFIX>` when another app holds that address.
 
-While it serves, the Kernel reads an app's `konae.json` again when the file changes.
+While it serves, the Kernel reads an app's `konae.json` again within two seconds of a change to the file.
 
 ### App commands
 
@@ -1163,7 +1241,7 @@ Published apps get addresses such as `http://tiny-tasks.localhost:8080`, or `htt
 
 Compose publishes the gateway and the S3 API on `127.0.0.1` only. The Konae container binds `0.0.0.0` inside the Compose network with the development setup key, so the Compose file sets `KONAE_ALLOW_DEFAULT_KEY=1`. Do not copy that setting to a reachable installation.
 
-The S3 store is RustFS, in the Compose service named `minio`. Its API answers at [http://localhost:9000](http://localhost:9000) with the development credentials `konae` and `konae-secret`. Compose creates one private `konae` bucket and names it in `KONAE_S3_BUCKET`, so file bytes go under `<app id>/<file id>` at the bucket root. Set `KONAE_COPY_S3=1` to send copies under `copies/` as well. The bucket must exist before the Kernel starts. `docker compose down -v` starts the stack with empty volumes.
+The `rustfs` service keeps the existing `minio-data` volume so the file index still points to the same objects. Its API answers at [http://localhost:9000](http://localhost:9000) with the development credentials `konae` and `konae-secret`. Compose creates one private `konae` bucket and names it in `KONAE_S3_BUCKET`, so file bytes go under `<app id>/<file id>` at the bucket root. Set `KONAE_COPY_S3=1` to send copies under `copies/` as well. The bucket must exist before the Kernel starts. `docker compose down -v` starts the stack with empty volumes.
 
 Without `KONAE_STORAGE_*`, the Kernel's volume stays the authority. Every app folder lives there, and mutations run against the live database. A Kernel started on an empty volume serves nothing until `restore` installs a copy. See [Data directory and copies](#data-directory-and-copies).
 
@@ -1182,7 +1260,7 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_FUNCTIONS_RUNNER_KIND` | `wasm` | Selects StarlingMonkey. Set to `deno` for deno_core. An installed preparer checks function initialization for both runners. |
 | `KONAE_FUNCTIONS_DEPLOYMENT_ADMISSION` | `8` | Maximum admitted function requests per Deployment. The installation-wide cap remains `KONAE_FUNCTIONS_ADMISSION`. |
 | `KONAE_FUNCTIONS_PREPARER` | `/usr/local/lib/konae/functions-prepare` when installed | Absolute path to the matching Rust preparer. Required to serve function apps with Wasm. |
-| `KONAE_FUNCTIONS_WASM_CACHE` | `$KONAE_DATA_DIR/.konae/wasm-cache` in the images | Absolute path to the operator-owned native component cache. |
+| `KONAE_FUNCTIONS_WASM_CACHE` | `$KONAE_DATA_DIR/.konae/wasm-cache` in the images | Absolute path to the operator-owned native component cache. A Kernel process checks the SHA-256 of a component when it first uses the file and again when the file's identity, size or times change. |
 | `KONAE_FUNCTIONS_WASM_CACHE_BYTES` | `4294967296` | Maximum native cache size and in-flight reservation budget. |
 | `KONAE_FUNCTIONS_CGROUP` | unset | Writable cgroup v2 subtree for strict deno_core workers. |
 | `KONAE_FUNCTIONS_UID` / `KONAE_FUNCTIONS_GID` | `10002` in both images | Separate worker identity. The Kernel refuses to start the configured runner if either value matches its own identity or the required capabilities are missing. |
@@ -1190,7 +1268,10 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_FUNCTIONS_INSTANCES` | `8` | Maximum number of worker processes for the installation. |
 | `KONAE_FUNCTIONS_APP_SLOTS` | `2` | Maximum number of worker processes for one Deployment. Worker reservations queue in arrival order, and mutating Functions with Actions use at most half the Deployment's slots (1 to 4) at once so reads keep headroom. A slow request body holds one slot until its deadline. |
 | `KONAE_FUNCTIONS_ADMISSION` | `64` | Maximum number of authenticated, rate-limited function requests admitted at once, including requests waiting for a body or a worker. |
-| `KONAE_FUNCTIONS_TIMEOUT_MS` | `1000` | Deadline for each function request, including queueing, body upload, worker initialization and handler execution. |
+| `KONAE_EXTRACT_BIN` | `konae-extract` on PATH | Absolute path to the [document extractor](./guides/extract-text-from-files.md#read-a-page-range). Set it where OCR runs, in the sidecar when using one. |
+| `KONAE_BACKGROUND_FILE` | unset | Absolute path to the installation's [background grants](#let-a-trusted-app-process-work-after-sign-out). No grants by default. |
+| `KONAE_PROCESSING_TIMEOUT_MS` | Functions timeout | Maximum duration in milliseconds for Intake and background invocations. Set 1 to 300000. A grant can lower it per app. |
+| `KONAE_FUNCTIONS_TIMEOUT_MS` | `1000` | Deadline for HTTP and cron invocations, including queueing, body upload, worker initialization and handler execution. Intake and background work inherit this value unless configured separately. |
 | `KONAE_OTLP_TRACES_ENDPOINT` | unset | Full OTLP/HTTP traces URL. When set, the Kernel exports sampled function traces as JSON. The Kernel refuses an invalid URL at startup and does not follow redirects. |
 | `KONAE_OTLP_TRACES_HEADERS` | unset | JSON object of HTTP header names and values for the collector. The Kernel does not log header values. |
 | `KONAE_OTLP_TRACES_SAMPLE_RATE` | `1` | Trace sampling rate from `0` to `1`. Sampling affects export only. Usage and local event capture keep their own records. |
@@ -1220,10 +1301,11 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_MAIL_LIMIT_NOTIFY_APP_PER_DAY` | `200` | Notices one Deployment may queue per 24 hours. |
 | `KONAE_MAIL_LIMIT_NOTIFY_OWNER_PER_DAY` | `500` | Notices the apps of one owner may queue per 24 hours. `kernel` does not apply it. The old names `KONAE_MAIL_LIMIT_CREATOR_PER_DAY` and `KONAE_MAIL_LIMIT_NOTIFY_CREATOR_PER_DAY` are refused at startup with the new one. |
 | `KONAE_MAIL_LIMIT_NOTIFY_RECIPIENT_PER_DAY` | `50` | Notices one address may receive from one Deployment per 24 hours. |
-| `KONAE_MAIL_WORKER_INTERVAL_MS` | `5000` | How often the mail worker looks for due jobs. A new job also wakes it. |
+| `KONAE_MAIL_WORKER_INTERVAL_MS` | `5000` | How long the mail worker waits after a pass fails or leaves due work. The minimum is 50 ms. With nothing due, the worker waits for new work or for the next deadline, and it looks at the queue at least once a minute while a deadline is pending. The next check of a refused sender counts as a deadline. A Kernel in local test mode never waits longer than the interval, because `konae test` commands queue email from their own process. |
 | `KONAE_CALLS_PER_MINUTE` | `20` | Calls one app's call actions may queue in any 60 seconds, from 1 to 10000. The Kernel sends them from the app database. [Calls between apps](./reference/routes-and-calls.md#calls-between-apps) |
+| `KONAE_FILES_MAX_COUNT` | `10000` | Maximum file entries per Deployment. Set an integer from 1 through 20000. The byte quota and 32 MiB export index limit still apply. Match the count on recovery targets before importing. |
 | `KONAE_FILES_QUOTA_BYTES` | `20971520` (20 MiB) | Bytes the files of one Deployment may hold together. An upload past it is refused with the configured number, and so is an import whose files exceed it. |
-| `KONAE_FILE_MAX_BYTES` | `2097152` (2 MiB) | Bytes one file may hold. It must not exceed `KONAE_FILES_QUOTA_BYTES`, or the Kernel refuses to start. A browser upload sends the file in one request. An owner's transfers over MCP, exports among them, move in 4 MiB blocks, and `files.list` and copies read in 64 KiB blocks, so a larger file takes more calls there. The proxy in front of `/mcp` must accept bodies of about 5.4 MiB. |
+| `KONAE_FILE_MAX_BYTES` | `2097152` (2 MiB) | Bytes one file may hold. It must be below 8 GiB and must not exceed `KONAE_FILES_QUOTA_BYTES`, or the Kernel refuses to start. A browser upload sends the file in one request. An owner's transfers over MCP, exports among them, move in 4 MiB blocks, and `files.list` and copies read in 64 KiB blocks, so a larger file takes more calls there. The proxy in front of `/mcp` must accept bodies of about 5.4 MiB. |
 | `KONAE_SQLITE_HEAP_BYTES` | Half the lowest value detected at startup among physical RAM and visible Linux cgroup limits. 256 MiB when unknown | Ceiling on the memory SQLite may hold across every app of the process. A statement can fail with SQLite's out-of-memory error and the process can keep serving. See [SQLite memory](./limits.md#sqlite-memory). The figure is one for the whole process, so while one statement holds SQLite at the ceiling, other apps' statements can fail with out-of-memory too. The installation's own stores, owner sign-in and the mail queue, share the figure. The Kernel refuses to start on a value that is not a whole number of bytes above 0. |
 | `KONAE_S3_BUCKET` | unset | The live file bucket. File bytes go under `<app id>/<file id>` at the bucket root. Unset keeps file bytes in each app folder's `data/files/`. Legacy copy settings also use this bucket when no `KONAE_COPY_S3_*` settings are set. This file-only setting does not protect databases, accounts or sources. Installation recovery uses `KONAE_STORAGE_*`. See [File bytes in a bucket](#file-bytes-in-a-bucket). |
 | `KONAE_S3_ENDPOINT` | unset | S3 endpoint URL of `KONAE_S3_BUCKET`. |
@@ -1345,11 +1427,11 @@ Use `apply` within 24 hours with the same configuration. A broken baseline, lost
 
 ## Measure two apps on the same writer
 
-Build the release binary. Install MinIO and mc on the test host. The helper starts a temporary loopback bucket and the test creates two synthetic apps with separate accounts. Run this on a test volume with room for the publications and their recovery histories.
+Build the release binary. Install [RustFS and `mc`](../README.md#tests) on the test host. The helper starts a temporary loopback bucket and the test creates two synthetic apps with separate accounts. Run this on a test volume with room for the publications and their recovery histories.
 
 ```sh
 cargo build --manifest-path kernel-rs/Cargo.toml --release --locked --bin konae
-TOKIO_WORKER_THREADS=2 python3 tests/smoke/with-minio.py --isolate-cpus \
+TOKIO_WORKER_THREADS=2 python3 tests/smoke/with-rustfs.py --isolate-cpus \
   python3 tests/smoke/operating-capacity.py kernel-rs/target/release/konae \
   --delay-ms 30 --dormant 1 --report capacity.json
 ```
@@ -1358,7 +1440,7 @@ The test runs one writer, eight writers and a client alternating 32 KiB and 1 Mi
 
 Compare `neighborP95Ratio` with the idle sample in the same run. Check `alphaHeadPuts` and `writesPerHeadPut` for batching. The report sets `ok` to false if the idle p95 reaches 10 ms or a loaded p95 reaches 1.20 times the idle p95. Pass `--enforce` to make these failures exit nonzero. Short PR runs exercise the workload without qualifying the binary. A release uses [another rule](./releasing.md#how-the-workflow-builds-it), which compares two versions on the same worker.
 
-On Linux workers with enough cores, `--isolate-cpus` runs the Kernel on a separate CPU set from MinIO and the load generator. The reader runs in its own process so the simulated store and the writers cannot hold its Python interpreter lock. The report lists the server CPUs, reader CPU and remaining generator CPUs. A null `serverCpus` means the processes shared the worker. Compare trials with the same placement and inspect any failures before promotion.
+On Linux workers with enough cores, `--isolate-cpus` runs the Kernel on a separate CPU set from RustFS and the load generator. The reader runs in its own process so the simulated store and the writers cannot hold its Python interpreter lock. The report lists the server CPUs, reader CPU and remaining generator CPUs. A null `serverCpus` means the processes shared the worker. Compare trials with the same placement and inspect any failures before promotion.
 
 The report separates HTTP time from the delay before dispatch. The loopback drill sets `KONAE_TEST_TIMING` to `1` on a test process bound to `127.0.0.1`. Its runtime responses include `Server-Timing` values for installation admission, routing, caller lookup, action handling and final checks. Leave that setting off on a serving installation. The upload report measures reservation, the object PUT, the interval from the object store response to confirmation, and download. Percentiles of separate phases do not add up to the percentile of a whole request.
 

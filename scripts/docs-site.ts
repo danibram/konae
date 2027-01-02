@@ -146,9 +146,22 @@ export function seedStatements(site: Site) {
   return statements;
 }
 
-function llms(site: Site) {
+const siteOrigin = "https://konae.es";
+
+export function llms(site: Site) {
   const bySource = new Map(site.pages.map((entry) => [entry.source, entry]));
-  const lines = [`# ${site.config.title}`, "", `> ${site.config.summary}`, ""];
+  const lines = [
+    `# ${site.config.title}`, "", `> ${site.config.summary}`, "",
+    "## Developer resources", "",
+    "- [Konae guides](docs/)",
+    `- [OpenAPI specification](${siteOrigin}/openapi.json)`,
+    "- [Konae MCP server](docs/mcp-tools)",
+    "- [Konae SDK](docs/sdk)",
+    "- [Konae CLI](docs/cli)",
+    "- [AI catalog and MCP server card](discovery/ai-catalog.json)",
+    "- [API catalog](discovery/api-catalog.json)",
+    "- [Agent skills](discovery/agent-skills/index.json)", "",
+  ];
   for (const { section, pages } of site.config.nav) {
     lines.push(`## ${section}`);
     for (const entry of pages) {
@@ -161,9 +174,31 @@ function llms(site: Site) {
   return lines.join("\n");
 }
 
+export async function skillIndex(root: string) {
+  const folder = path.join(root, "public/discovery/agent-skills");
+  const entries = await readdir(folder, { withFileTypes: true });
+  const skills = [];
+  for (const dir of entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort()) {
+    const bytes = await readFile(path.join(folder, dir, "SKILL.md"));
+    const front = /^---\r?\n([\s\S]+?)\r?\n---\r?\n/.exec(bytes.toString("utf8"));
+    if (!front) throw Error(`Missing front matter in ${dir}/SKILL.md`);
+    const { name, description } = Bun.YAML.parse(front[1]) ?? {};
+    if (name !== dir || name.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || typeof description !== "string" || !description.trim()) {
+      throw Error(`Check the name and description in ${dir}/SKILL.md`);
+    }
+    skills.push({
+      name, type: "skill-md", description,
+      url: `${siteOrigin}/discovery/agent-skills/${name}/SKILL.md`,
+      digest: `sha256:${new Bun.CryptoHasher("sha256").update(bytes).digest("hex")}`,
+    });
+  }
+  return { $schema: "https://schemas.agentskills.io/discovery/0.2.0/schema.json", skills };
+}
+
 export async function writeSite(site: Site) {
   const template = await readFile(path.join(appRoot, "docs.template"), "utf8");
   const v = await assetsVersion();
+  const skills = await skillIndex(appRoot);
   for (const generated of ["pages/docs", "pages/docs.html", "public/docs/content", "public/docs/vendor", "public/llms.txt", "seed.sql"]) await rm(path.join(appRoot, generated), { recursive: true, force: true });
   const write = async (relative: string, contents: string) => {
     await mkdir(path.dirname(path.join(appRoot, relative)), { recursive: true });
@@ -175,6 +210,7 @@ export async function writeSite(site: Site) {
     if (page.route === "index") await write("pages/docs.html", renderPage(template, site, page, v, "docs/"));
   }
   await write("public/llms.txt", llms(site));
+  await write("public/discovery/agent-skills/index.json", JSON.stringify(skills, null, 2) + "\n");
   if (site.pages.some((page) => /^```mermaid$/m.test(page.markdown))) {
     const renderer = path.join(appRoot, "node_modules/@mermaid-js/tiny/dist/mermaid.tiny.js");
     await mkdir(path.join(appRoot, "public/docs/vendor"), { recursive: true });
@@ -185,19 +221,45 @@ export async function writeSite(site: Site) {
   await write("seed.sql", `-- The search rows, one per section. bun run docs:site --seed loads them.\n${seedStatements(site).join(";\n")};\n`);
 }
 
-async function seed(site: Site, folder: string) {
+async function publishedSite(folder: string) {
   const missing = () => { throw Error(`The docs are not published from ${folder} yet. examples/site/README.md has the commands.`); };
   const deployment = JSON.parse(await readFile(path.join(folder, ".konae/published.json"), "utf8").catch(missing));
   const saved = JSON.parse(await readFile(path.join(folder, ".konae/credentials.json"), "utf8").catch(missing)) as { url: string; token: string };
   const token = process.env.KONAE_MCP_TOKEN ?? saved.token;
   const client = new McpClient(`${saved.url.replace(/\/$/, "")}/mcp`, { token });
+  return { client, deployment };
+}
+
+export async function enableSiteSeo(client: McpClient, projectId: string) {
+  const { can } = await client.call<{ can: { read: boolean; publish: boolean } }>("session_inspect", {});
+  if (!can.read) throw Error("Reading the site's SEO settings requires read access.");
+  const read = async () => {
+    const result = await client.call<{ modules: { seo: { state: { on: boolean; image?: string | null } } } }>("modules_read", { projectId });
+    return result.modules.seo.state;
+  };
+  const expected = await read();
+  if (expected.on) return;
+  if (!can.publish) throw Error("Enabling SEO requires publish access.");
+  await client.call("module_set", { projectId, module: "seo", on: true, expected, options: { image: expected.image ?? "card.png" } });
+  if (!(await read()).on) throw Error("The site still has SEO turned off.");
+}
+
+async function seed(site: Site, folder: string) {
+  const { client, deployment } = await publishedSite(folder);
   const call = (name: string, args: object) => client.call<{ rows?: unknown[] }>(name, args);
   for (const sql of seedStatements(site)) await call("database_execute", { projectId: deployment.id, operation: "sql", input: { sql } });
   const count = await call("database_execute", { projectId: deployment.id, operation: "sql", input: { sql: "SELECT count(*) AS sections FROM sections LIMIT 1" } });
   console.log("Search rows on the Deployment:", JSON.stringify(count.rows ?? count));
 }
 
-if (import.meta.main) {
+if (import.meta.main && process.argv.includes("--enable-seo")) {
+  const folder = process.argv[process.argv.indexOf("--enable-seo") + 1];
+  if (!folder || folder.startsWith("--")) throw Error("Name the site folder after --enable-seo.");
+  if (process.argv.includes("--seed")) throw Error("Run --seed and --enable-seo separately.");
+  const { client, deployment } = await publishedSite(path.resolve(folder));
+  await enableSiteSeo(client, deployment.id);
+  console.log(`SEO is on for ${deployment.id}.`);
+} else if (import.meta.main) {
   const site = await readSite();
   await writeSite(site);
   console.log(`Wrote ${site.pages.length} pages into ${path.relative(repo, appRoot) || appRoot}.`);

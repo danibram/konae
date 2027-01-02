@@ -5,8 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    SignInMethod, SignupPolicy, default_sign_in_methods, deployment_url, functions, layout,
-    modules, write_atomic,
+    SignInMethod, SignupPolicy, default_sign_in_methods, deployment_url, functions, layout, modules, write_atomic,
 };
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -19,11 +18,8 @@ pub struct Deployment {
     pub url: String,
     pub created_at: u64,
 
-
     #[serde(default)]
     pub released_at: u64,
-
-
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_digest: Option<String>,
@@ -36,7 +32,6 @@ pub struct Deployment {
     #[serde(default = "modules::defaults", deserialize_with = "module_state")]
     pub modules: std::collections::BTreeMap<String, Value>,
 
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact_email: Option<String>,
     #[serde(skip, default)]
@@ -44,8 +39,6 @@ pub struct Deployment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<functions::Published>,
 }
-
-
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,14 +69,11 @@ pub struct Settings {
     pub released: Option<ReleasedSettings>,
 }
 
-
-
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Installed {
     pub hostname: String,
     pub created_at: u64,
-
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released_at: Option<u64>,
@@ -92,7 +82,6 @@ pub struct Installed {
     pub source_digest: Option<String>,
     pub actions: String,
     pub artifact_version: String,
-
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released: Option<ReleasedSettings>,
@@ -126,33 +115,49 @@ pub struct ReleasedSettings {
 
 /// Kernels before 0.29.0 saved the copy of the Signup Policy in `auth` as `closed`. SignupMode reads that word as `invitation`,
 /// so this copy does too. Otherwise the two fields of one record disagree when a restore compares them.
-fn module_state<'de, D: serde::Deserializer<'de>>(input: D) -> Result<std::collections::BTreeMap<String, Value>, D::Error> {
+fn module_state<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<std::collections::BTreeMap<String, Value>, D::Error> {
     let mut modules = std::collections::BTreeMap::<String, Value>::deserialize(input)?;
     let mode = modules.get_mut("auth").and_then(|auth| auth.pointer_mut("/signupPolicy/mode"));
-    if let Some(mode) = mode.filter(|mode| **mode == "closed") { *mode = json!("invitation"); }
+    if let Some(mode) = mode.filter(|mode| **mode == "closed") {
+        *mode = json!("invitation");
+    }
     Ok(modules)
 }
 
 /// The policy of a folder that names none. A published app keeps the one it runs with; a folder never published starts like any new app.
 fn published_policy(root: &Path, id: &str, settings: &Settings) -> SignupPolicy {
-    if let Some(released) = &settings.released { return released.signup_policy.clone(); }
+    if let Some(released) = &settings.released {
+        return released.signup_policy.clone();
+    }
     let Ok(record) = std::fs::read(layout::record(root, id)) else { return SignupPolicy::initial() };
-    serde_json::from_slice::<Installed>(&record).ok().and_then(|installed| installed.released)
+    serde_json::from_slice::<Installed>(&record)
+        .ok()
+        .and_then(|installed| installed.released)
         .map_or_else(|| SignupPolicy::unrecorded(&settings.visibility), |released| released.signup_policy)
 }
 
 pub(crate) fn released_settings(deployment: &Deployment) -> ReleasedSettings {
     let mut manifest = deployment.manifest.clone();
-    if let Some(object) = manifest.as_object_mut() { object.remove("visibility"); object.remove("runtime"); }
+    if let Some(object) = manifest.as_object_mut() {
+        object.remove("visibility");
+        object.remove("runtime");
+    }
     ReleasedSettings {
-        name: deployment.project_name.clone(), slug: deployment.slug.clone(),
+        name: deployment.project_name.clone(),
+        slug: deployment.slug.clone(),
         visibility: deployment.manifest["visibility"].as_str().unwrap_or("private").into(),
-        signup_policy: deployment.signup_policy.clone(), sign_in_methods: deployment.sign_in_methods.clone(),
-        contact_email: deployment.contact_email.clone(), manifest,
-        actions: deployment.actions.clone(), schema_sql: deployment.released_schema.clone(),
+        signup_policy: deployment.signup_policy.clone(),
+        sign_in_methods: deployment.sign_in_methods.clone(),
+        contact_email: deployment.contact_email.clone(),
+        manifest,
+        actions: deployment.actions.clone(),
+        schema_sql: deployment.released_schema.clone(),
         schema_transforms: None,
         server: deployment.server.clone(),
-        source_digest: deployment.source_digest.clone(), released_at: Some(deployment.released_at),
+        source_digest: deployment.source_digest.clone(),
+        released_at: Some(deployment.released_at),
         artifact_digest: None,
     }
 }
@@ -201,7 +206,8 @@ impl Settings {
             sign_in_methods: deployment.sign_in_methods.clone(),
             contact_email: deployment.contact_email.clone(),
             modules: deployment.modules.clone(),
-..Self::new(&deployment.id, &deployment.project_name, &deployment.slug, &deployment.manifest) };
+            ..Self::new(&deployment.id, &deployment.project_name, &deployment.slug, &deployment.manifest)
+        };
         settings.released = Some(released_settings(deployment));
         settings.sync_auth_options();
         settings
@@ -216,7 +222,8 @@ impl Settings {
     pub(crate) fn check_draft_access(&self) -> Result<()> {
         crate::app_accounts::policy::check_methods(
             &self.sign_in_methods,
-            modules::is_on(&self.modules, "auth"), &self.signup_policy,
+            modules::is_on(&self.modules, "auth"),
+            &self.signup_policy,
         )
     }
 
@@ -245,7 +252,11 @@ impl Settings {
             None => default_sign_in_methods(),
         };
         if let Some(released) = &settings.released {
-            crate::app_accounts::policy::check_methods(&released.sign_in_methods, modules::is_on(&settings.modules,"auth"), &released.signup_policy)?;
+            crate::app_accounts::policy::check_methods(
+                &released.sign_in_methods,
+                modules::is_on(&settings.modules, "auth"),
+                &released.signup_policy,
+            )?;
         }
         settings.check_draft_access()?;
         settings.sync_auth_options();
@@ -253,14 +264,19 @@ impl Settings {
             eprintln!("konae: ignoring invalid module state in apps/{id}/konae.json: {}", refusal.message);
             anyhow::bail!("{}", refusal.message);
         }
-        let old_file_access = raw["manifest"]["fileAccess"] == "app-users" || raw["released"]["manifest"]["fileAccess"] == "app-users";
+        let old_file_access =
+            raw["manifest"]["fileAccess"] == "app-users" || raw["released"]["manifest"]["fileAccess"] == "app-users";
         if raw["modules"]["files"].is_null() && old_file_access {
             let files = settings.modules.get_mut("files").expect("files is switchable");
             files["on"] = json!(true);
             files["fileAccess"] = json!("app-users");
         }
-        if let Some(manifest) = settings.manifest.as_object_mut() { manifest.remove("fileAccess"); }
-        if let Some(manifest) = settings.released.as_mut().and_then(|released| released.manifest.as_object_mut()) { manifest.remove("fileAccess"); }
+        if let Some(manifest) = settings.manifest.as_object_mut() {
+            manifest.remove("fileAccess");
+        }
+        if let Some(manifest) = settings.released.as_mut().and_then(|released| released.manifest.as_object_mut()) {
+            manifest.remove("fileAccess");
+        }
         Ok(settings)
     }
 
@@ -274,7 +290,9 @@ impl Settings {
         let mut settings = self.clone();
         settings.sync_auth_options();
         let mut value = serde_json::to_value(settings)?;
-        if let Some(auth) = value.get_mut("modules").and_then(|modules| modules.get_mut("auth")).and_then(Value::as_object_mut) {
+        if let Some(auth) =
+            value.get_mut("modules").and_then(|modules| modules.get_mut("auth")).and_then(Value::as_object_mut)
+        {
             auth.remove("signupPolicy");
             auth.remove("signInMethods");
         }
@@ -300,7 +318,10 @@ impl Settings {
             slug,
             url: deployment_url(public_origin, &installed.hostname),
             created_at: installed.created_at,
-            released_at: installed.released_at.or_else(|| released.as_ref().and_then(|r| r.released_at)).unwrap_or(installed.created_at),
+            released_at: installed
+                .released_at
+                .or_else(|| released.as_ref().and_then(|r| r.released_at))
+                .unwrap_or(installed.created_at),
             source_digest: installed.source_digest.or_else(|| released.as_ref().and_then(|r| r.source_digest.clone())),
             manifest,
             hostname: installed.hostname,
@@ -317,11 +338,7 @@ impl Settings {
 }
 
 pub fn is_private(deployment: &Deployment) -> bool {
-    deployment
-        .manifest
-        .get("visibility")
-        .and_then(Value::as_str)
-        != Some("public")
+    deployment.manifest.get("visibility").and_then(Value::as_str) != Some("public")
 }
 
 #[cfg(test)]
@@ -334,7 +351,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("konae-folder-policy-{}", uuid::Uuid::new_v4()));
         let id = "app_policy";
         std::fs::create_dir_all(layout::private(&root, id)).unwrap();
-        let mut folder = serde_json::to_value(Settings::new(id, "Policy", id, &json!({"visibility":"public"}))).unwrap();
+        let mut folder =
+            serde_json::to_value(Settings::new(id, "Policy", id, &json!({"visibility":"public"}))).unwrap();
         folder.as_object_mut().unwrap().remove("signupPolicy");
         folder["modules"]["auth"] = json!({"on": true});
         std::fs::write(layout::settings(&root, id), folder.to_string()).unwrap();

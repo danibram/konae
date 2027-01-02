@@ -159,7 +159,10 @@ impl Keys {
         }
 
         let jwk = if options.format == "jwk" {
-            Some(serde_json::from_slice::<Value>(&material).map_err(|_| DATA_ERROR)?) } else { None };
+            Some(serde_json::from_slice::<Value>(&material).map_err(|_| DATA_ERROR)?)
+        } else {
+            None
+        };
         let mut metadata = json!({ "name": options.algorithm.name() });
         let key = match options.algorithm {
             Algorithm::Hmac => {
@@ -184,7 +187,9 @@ impl Keys {
                     KeyMaterial::Public(key) => describe_key(key, &options, &mut metadata)?,
                     KeyMaterial::Secret(_) => unreachable!(),
                 }
-                material } };
+                material
+            }
+        };
         if let Some(hash) = options.hash {
             metadata["hash"] = json!({"name": hash.name()});
         }
@@ -194,7 +199,9 @@ impl Keys {
             KeyMaterial::Public(_) => ("public", &["verify"]),
         };
         if (kind != "public" && options.usages.is_empty())
-            || options.usages.iter().any(|usage| !allowed.contains(&usage.as_str())) { return Err(SYNTAX_ERROR);
+            || options.usages.iter().any(|usage| !allowed.contains(&usage.as_str()))
+        {
+            return Err(SYNTAX_ERROR);
         }
         if let Some(jwk) = jwk.as_ref() {
             validate_jwk(jwk, &options)?;
@@ -225,8 +232,9 @@ impl Keys {
 
 fn validate_jwk(jwk: &Value, options: &ImportOptions) -> CryptoResult<()> {
     if let Some(alg) = jwk.get("alg")
-        && (alg.as_str().is_none()
-            || alg.as_str() != options.algorithm.jwk_alg(options.hash).as_deref()) { return Err(DATA_ERROR);
+        && (alg.as_str().is_none() || alg.as_str() != options.algorithm.jwk_alg(options.hash).as_deref())
+    {
+        return Err(DATA_ERROR);
     }
     if options.extractable && jwk["ext"] == false {
         return Err(DATA_ERROR);
@@ -236,12 +244,10 @@ fn validate_jwk(jwk: &Value, options: &ImportOptions) -> CryptoResult<()> {
     }
     if let Some(ops) = jwk.get("key_ops") {
         let ops = ops.as_array().ok_or(DATA_ERROR)?;
-        if ops
-            .iter()
-            .enumerate()
-            .any(|(index, op)| !op.is_string() || ops[..index].contains(op))
-            || options
-.usages.iter().any(|usage| !ops.iter().any(|op| op.as_str() == Some(usage))) { return Err(DATA_ERROR);
+        if ops.iter().enumerate().any(|(index, op)| !op.is_string() || ops[..index].contains(op))
+            || options.usages.iter().any(|usage| !ops.iter().any(|op| op.as_str() == Some(usage)))
+        {
+            return Err(DATA_ERROR);
         }
     }
     Ok(())
@@ -257,10 +263,7 @@ fn map_operation<T>(result: Result<T, openssl::error::ErrorStack>) -> CryptoResu
 
 fn jwk_bytes(jwk: &Value, name: &str) -> CryptoResult<Zeroizing<Vec<u8>>> {
     let base64 = jwk[name].as_str().ok_or(DATA_ERROR)?;
-    URL_SAFE_NO_PAD
-        .decode(base64)
-        .map(Zeroizing::new)
-        .map_err(|_| DATA_ERROR)
+    URL_SAFE_NO_PAD.decode(base64).map(Zeroizing::new).map_err(|_| DATA_ERROR)
 }
 
 fn jwk_int(jwk: &Value, name: &str, max: usize) -> CryptoResult<BigNum> {
@@ -275,15 +278,9 @@ fn p256() -> CryptoResult<EcGroup> {
     map_operation(EcGroup::from_curve_name(Nid::X9_62_PRIME256V1))
 }
 
-fn import_asymmetric(
-    options: &ImportOptions,
-    bytes: &[u8],
-    jwk: Option<&Value>,
-) -> CryptoResult<KeyMaterial> {
+fn import_asymmetric(options: &ImportOptions, bytes: &[u8], jwk: Option<&Value>) -> CryptoResult<KeyMaterial> {
     match options.format.as_str() {
-        "spki" => Ok(KeyMaterial::Public(map_data(PKey::public_key_from_der(
-            bytes,
-        ))?)),
+        "spki" => Ok(KeyMaterial::Public(map_data(PKey::public_key_from_der(bytes))?)),
         "pkcs8" => {
             let key = map_data(PKey::private_key_from_pkcs8(bytes))?;
             if options.algorithm != Algorithm::Ecdsa {
@@ -345,7 +342,12 @@ fn rsa_bounds(n: &BigNumRef, e: &BigNumRef) -> CryptoResult<()> {
     if n.num_bits() > MAX_RSA_BITS
         || n.is_negative()
         || !n.is_odd()
-        || e.is_negative() || e.num_bits() > 32 || e.num_bits() < 2 || !e.is_odd() { return Err(DATA_ERROR);
+        || e.is_negative()
+        || e.num_bits() > 32
+        || e.num_bits() < 2
+        || !e.is_odd()
+    {
+        return Err(DATA_ERROR);
     }
     Ok(())
 }
@@ -390,11 +392,7 @@ fn import_rsa_jwk(jwk: &Value) -> CryptoResult<KeyMaterial> {
     }
 }
 
-fn describe_key<T: HasPublic>(
-    key: &PKeyRef<T>,
-    options: &ImportOptions,
-    metadata: &mut Value,
-) -> CryptoResult<()> {
+fn describe_key<T: HasPublic>(key: &PKeyRef<T>, options: &ImportOptions, metadata: &mut Value) -> CryptoResult<()> {
     if options.algorithm == Algorithm::Ecdsa {
         let ec = map_data(key.ec_key())?;
         if key.id() != Id::EC || ec.group().curve_name() != Some(Nid::X9_62_PRIME256V1) {
@@ -417,10 +415,7 @@ fn describe_key<T: HasPublic>(
 fn ec_public<T: HasPublic>(key: &PKeyRef<T>) -> CryptoResult<Vec<u8>> {
     let ec = map_operation(key.ec_key())?;
     let mut ctx = map_operation(BigNumContext::new())?;
-    map_operation(
-        ec.public_key()
-            .to_bytes(ec.group(), PointConversionForm::UNCOMPRESSED, &mut ctx),
-    )
+    map_operation(ec.public_key().to_bytes(ec.group(), PointConversionForm::UNCOMPRESSED, &mut ctx))
 }
 
 fn public_jwk<T: HasPublic>(key: &PKeyRef<T>, algorithm: Algorithm) -> CryptoResult<Value> {
@@ -430,7 +425,9 @@ fn public_jwk<T: HasPublic>(key: &PKeyRef<T>, algorithm: Algorithm) -> CryptoRes
             "kty": "EC", "crv": "P-256",
             "x": URL_SAFE_NO_PAD.encode(&point[1..1 + EC_BYTES]),
             "y": URL_SAFE_NO_PAD.encode(&point[1 + EC_BYTES..]),
-        })) } else { let rsa = map_operation(key.rsa())?;
+        }))
+    } else {
+        let rsa = map_operation(key.rsa())?;
         Ok(json!({"kty": "RSA", "n": encode_int(rsa.n()), "e": encode_int(rsa.e())}))
     }
 }
@@ -446,9 +443,7 @@ impl Key {
         }
         match (format, &self.material) {
             ("raw", KeyMaterial::Secret(bytes)) => Ok(bytes.to_vec()),
-            ("raw", KeyMaterial::Public(key)) if self.algorithm == Algorithm::Ecdsa => {
-                ec_public(key)
-            }
+            ("raw", KeyMaterial::Public(key)) if self.algorithm == Algorithm::Ecdsa => ec_public(key),
             ("spki", KeyMaterial::Public(key)) => map_operation(key.public_key_to_der()),
             ("pkcs8", KeyMaterial::Private(key)) => map_operation(key.private_key_to_pkcs8()),
             ("jwk", _) => {
@@ -476,9 +471,13 @@ impl Key {
                                 jwk[field] = json!(encode_int(number.ok_or(OPERATION_ERROR)?));
                             }
                         }
-                        jwk } };
+                        jwk
+                    }
+                };
                 if let Some(alg) = self.algorithm.jwk_alg(self.hash)
-                    && self.algorithm != Algorithm::Ecdsa { jwk["alg"] = json!(alg);
+                    && self.algorithm != Algorithm::Ecdsa
+                {
+                    jwk["alg"] = json!(alg);
                 }
                 jwk["ext"] = json!(true);
                 jwk["key_ops"] = json!(self.usages);
@@ -489,12 +488,7 @@ impl Key {
         }
     }
 
-    fn operation_hash(
-        &self,
-        usage: &str,
-        algorithm: &str,
-        hash: &str,
-    ) -> CryptoResult<MessageDigest> {
+    fn operation_hash(&self, usage: &str, algorithm: &str, hash: &str) -> CryptoResult<MessageDigest> {
         if self.algorithm.name() != algorithm || !self.usages.iter().any(|item| item == usage) {
             return Err(INVALID_ACCESS);
         }
@@ -530,14 +524,7 @@ impl Key {
         }
     }
 
-    fn verify(
-        &self,
-        algorithm: &str,
-        hash: &str,
-        salt: u32,
-        data: &[u8],
-        signature: &[u8],
-    ) -> CryptoResult<bool> {
+    fn verify(&self, algorithm: &str, hash: &str, salt: u32, data: &[u8], signature: &[u8]) -> CryptoResult<bool> {
         let digest = self.operation_hash("verify", algorithm, hash)?;
         match &self.material {
             KeyMaterial::Secret(bytes) => {
@@ -555,9 +542,13 @@ impl Key {
                     let s = map_operation(BigNum::from_slice(&signature[EC_BYTES..]))?;
                     let sig = map_operation(EcdsaSig::from_private_components(r, s))?;
                     der = map_operation(sig.to_der())?;
-                    &der } else { if signature.len() != key.size() { return Ok(false);
+                    &der
+                } else {
+                    if signature.len() != key.size() {
+                        return Ok(false);
                     }
-                    signature };
+                    signature
+                };
                 let mut verifier = map_operation(Verifier::new(digest, key))?;
                 if self.algorithm == Algorithm::RsaPss {
                     let Ok(salt) = pss_salt(key, digest, salt) else {
@@ -573,11 +564,7 @@ impl Key {
     }
 }
 
-fn pss_salt<T: HasPublic>(
-    key: &PKeyRef<T>,
-    digest: MessageDigest,
-    salt: u32,
-) -> CryptoResult<RsaPssSaltlen> {
+fn pss_salt<T: HasPublic>(key: &PKeyRef<T>, digest: MessageDigest, salt: u32) -> CryptoResult<RsaPssSaltlen> {
     let encoded_len = (key.bits() as usize - 1).div_ceil(8);
     if salt as usize + digest.size() + 2 > encoded_len {
         return Err(OPERATION_ERROR);
@@ -598,7 +585,6 @@ fn bounded_data(data: &[u8]) -> CryptoResult<()> {
     }
     Ok(())
 }
-
 
 pub type CryptoError = &'static str;
 
@@ -631,7 +617,15 @@ impl Keys {
         self.get(id)?.sign(algorithm, hash, salt, data)
     }
 
-    pub fn verify(&self, id: u32, algorithm: &str, hash: &str, salt: u32, data: &[u8], signature: &[u8]) -> CryptoResult<bool> {
+    pub fn verify(
+        &self,
+        id: u32,
+        algorithm: &str,
+        hash: &str,
+        salt: u32,
+        data: &[u8],
+        signature: &[u8],
+    ) -> CryptoResult<bool> {
         bounded_data(data)?;
         self.get(id)?.verify(algorithm, hash, salt, data, signature)
     }

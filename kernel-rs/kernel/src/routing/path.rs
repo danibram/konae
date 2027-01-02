@@ -1,9 +1,8 @@
-
-use crate::path_name::check_name;
 use super::records;
-use crate::refusal::{refuse, Refusal};
+use crate::path_name::check_name;
+use crate::refusal::{Refusal, refuse};
 use crate::*;
-use anyhow::{bail, Context};
+use anyhow::{Context, bail};
 use axum::http::Uri;
 use axum::middleware::Next;
 
@@ -47,7 +46,6 @@ pub struct Carried {
     pub accept_shared_origin: bool,
 }
 
-
 type Index = HashMap<String, String>;
 static RECORDS: records::Store<Record, Index> = records::Store::new(RECORD_FILE, load_index, update_index);
 
@@ -78,9 +76,8 @@ pub fn deployment_for_segment(state: &AppState, segment: &str) -> Option<String>
 
 pub const HOME_NAME: &str = "konae-home";
 
-
 pub fn path_host(state: &AppState) -> Option<String> {
-    url::Url::parse(state.path_origin.as_deref()?).ok()?.host_str().map(str::to_ascii_lowercase)
+    crate::domain::origin_host(state.path_origin.as_deref()?).map(|host| host.to_string())
 }
 
 fn request_host(headers: &HeaderMap) -> Option<String> {
@@ -89,10 +86,8 @@ fn request_host(headers: &HeaderMap) -> Option<String> {
 }
 
 pub fn on_path_host(state: &AppState, headers: &HeaderMap) -> bool {
-    match (request_host(headers), path_host(state)) {
-        (Some(requested), Some(path)) => requested == path,
-        _ => false,
-    }
+    let Some(path) = path_host(state) else { return false };
+    request_host(headers) == Some(path)
 }
 
 pub struct Resolution {
@@ -100,32 +95,34 @@ pub struct Resolution {
     pub prefix: Option<String>,
 }
 
-pub async fn resolve(state: &AppState, headers: &HeaderMap, path: &str) -> Option<Resolution> {
+pub async fn resolve(state: &AppState, headers: &HeaderMap, path: &str) -> anyhow::Result<Option<Resolution>> {
     if !on_path_host(state, headers) {
-        return None;
+        return Ok(None);
     }
     let segment = path_segment(path);
     let name = segment.unwrap_or(HOME_NAME).to_ascii_lowercase();
     let deployment_id = if crate::installation::app_catalog::enabled(state) {
-        crate::installation::app_catalog::route(state, "path", &name).await.ok().flatten()
+        crate::installation::app_catalog::route(state, "path", &name).await?
     } else {
         deployment_for_segment(state, &name)
     };
-    Some(Resolution { deployment_id, prefix: segment.map(|segment| format!("/p/{segment}")) })
+    Ok(Some(Resolution { deployment_id, prefix: segment.map(|segment| format!("/p/{segment}")) }))
 }
 
 fn path_segment(path: &str) -> Option<&str> {
     path.strip_prefix("/p/")?.split('/').next()
 }
 
-pub async fn route(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
+pub async fn route(State(state): State<Arc<AppState>>, mut request: Request, next: Next) -> Response {
     let headers = request.headers_mut();
     headers.remove(RESOLVED_HEADER);
     headers.remove(PREFIX_HEADER);
 
-    let Some(Resolution { deployment_id: Some(id), prefix }) =
-        resolve(&state, request.headers(), request.uri().path()).await else { return next.run(request).await;
+    let resolution = match resolve(&state, request.headers(), request.uri().path()).await {
+        Ok(resolution) => resolution,
+        Err(failure) => return crate::security::address_unavailable(&failure),
     };
+    let Some(Resolution { deployment_id: Some(id), prefix }) = resolution else { return next.run(request).await };
     if let Some(prefix) = prefix.as_deref() {
         let rest = &request.uri().path()[prefix.len()..];
         let query = request.uri().query().map(|query| format!("?{query}")).unwrap_or_default();
@@ -144,14 +141,13 @@ pub async fn route(State(state): State<AppState>, mut request: Request, next: Ne
 
     request.headers_mut().insert(RESOLVED_HEADER, HeaderValue::from_str(&id).unwrap());
     let mut response = next.run(request).await;
-    if let (Some(prefix), Some(location)) = (
-        prefix,
-        response.headers().get(header::LOCATION).and_then(|value| value.to_str().ok()),
-    ) {
-        if location.starts_with('/') && !location.starts_with("//") {
-            let located = format!("{prefix}{location}");
-            response.headers_mut().insert(header::LOCATION, HeaderValue::from_str(&located).unwrap());
-        }
+    if let (Some(prefix), Some(location)) =
+        (prefix, response.headers().get(header::LOCATION).and_then(|value| value.to_str().ok()))
+        && location.starts_with('/')
+        && !location.starts_with("//")
+    {
+        let located = format!("{prefix}{location}");
+        response.headers_mut().insert(header::LOCATION, HeaderValue::from_str(&located).unwrap());
     }
     response
 }
@@ -160,7 +156,11 @@ pub fn foreign_referer(state: &AppState, headers: &HeaderMap, deployment_id: &st
     if !on_path_host(state, headers) {
         return false;
     }
-    let Some(referer) = headers.get(header::REFERER).and_then(|value| value.to_str().ok()).and_then(|value| url::Url::parse(value).ok()) else {
+    let Some(referer) = headers
+        .get(header::REFERER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| url::Url::parse(value).ok())
+    else {
         return false;
     };
     if referer.host_str().map(str::to_ascii_lowercase) != path_host(state) {
@@ -170,7 +170,6 @@ pub fn foreign_referer(state: &AppState, headers: &HeaderMap, deployment_id: &st
         .and_then(|segment| deployment_for_segment(state, &segment.to_ascii_lowercase()))
         .is_some_and(|holder| holder != deployment_id)
 }
-
 
 pub fn read_record(state: &AppState, id: &str) -> Option<Record> {
     RECORDS.read(&state.data_root, id)
@@ -207,11 +206,17 @@ pub async fn forget(state: &AppState, id: &str) -> Result<()> {
 }
 
 /// Refuses to add accounts, privacy or open signup to an app whose path shares its origin, unless the owner accepted that.
-pub fn check_shared_sessions(state: &AppState, before: &Deployment, after: &Deployment) -> std::result::Result<(), Refusal> {
+pub fn check_shared_sessions(
+    state: &AppState,
+    before: &Deployment,
+    after: &Deployment,
+) -> std::result::Result<(), Refusal> {
     let shares = read_record(state, &after.id).is_some_and(|record| record.needs_shared_origin_acceptance(after));
     let opens = |app: &Deployment| app.signup_policy.mode == crate::SignupMode::Open;
     let adds = !has_accounts(before) || (is_private(after) && !is_private(before)) || (opens(after) && !opens(before));
-    if !shares || !adds { return Ok(()); }
+    if !shares || !adds {
+        return Ok(());
+    }
     Err(refuse(
         "path.shared-origin",
         "This app has a path address, which shares its origin with other apps, and this change lets people keep sessions there. Turn the path off, or call path_set with acceptSharedOrigin true, then try again.".to_owned(),
@@ -219,8 +224,10 @@ pub fn check_shared_sessions(state: &AppState, before: &Deployment, after: &Depl
 }
 
 pub fn has_accounts(deployment: &Deployment) -> bool {
-    is_private(deployment) || crate::files::app_user_files(deployment)
-        || crate::modules::is_on(&deployment.modules, "auth") || actions_need_accounts(&deployment.actions)
+    is_private(deployment)
+        || crate::files::app_user_files(deployment)
+        || crate::modules::is_on(&deployment.modules, "auth")
+        || actions_need_accounts(&deployment.actions)
 }
 
 fn actions_need_accounts(actions: &str) -> bool {
@@ -229,7 +236,6 @@ fn actions_need_accounts(actions: &str) -> bool {
         Err(_) => true,
     }
 }
-
 
 fn taken(name: &str) -> Refusal {
     refuse("path.taken", format!("{name} is taken on this installation. Choose another name, such as spring-menu."))
@@ -256,7 +262,6 @@ async fn ensure_free(state: &AppState, id: &str, name: &str) -> std::result::Res
     }
 }
 
-
 fn view(state: &AppState, id: &str, record: Option<Record>) -> Value {
     let record = record.unwrap_or_default();
     let mut addresses = Vec::new();
@@ -275,7 +280,8 @@ fn view(state: &AppState, id: &str, record: Option<Record>) -> Value {
         "domainConfigured": state.path_origin.is_some(),
     });
     if state.path_origin.is_none() {
-        value["next"] = json!("Path addresses need KONAE_DOMAIN on this installation. Set it, then call path_set again.");
+        value["next"] =
+            json!("Path addresses need KONAE_DOMAIN on this installation. Set it, then call path_set again.");
     } else if !record.enabled {
         value["next"] = json!("The path is off. Call path_set with enabled true to get its addresses.");
     } else {
@@ -290,9 +296,7 @@ pub async fn admin_call(state: &AppState, deployment: &Deployment, name: &str, a
 
 async fn admin_call_inner(state: &AppState, deployment: &Deployment, name: &str, a: &Value) -> Result<Value> {
     match name {
-        "path_read" => {
-            Ok(view(state, &deployment.id, read_record(state, &deployment.id)))
-        }
+        "path_read" => Ok(view(state, &deployment.id, read_record(state, &deployment.id))),
         "path_clear" => {
             let _paths = database_lock(state, "paths").await;
             write_record(state, &deployment.id, None).await?;
@@ -318,11 +322,17 @@ async fn set(state: &AppState, deployment: &Deployment, a: &Value) -> Result<Val
         accept_shared_origin: a["acceptSharedOrigin"].as_bool().unwrap_or(previous.accept_shared_origin),
     };
     if record.enabled {
-        anyhow::ensure!(!crate::app_accounts::policy::passkeys(deployment), "Passkeys require an isolated app hostname.");
+        anyhow::ensure!(
+            !crate::app_accounts::policy::passkeys(deployment),
+            "Passkeys require an isolated app hostname."
+        );
         if let Some(name) = &record.name {
             ensure_free(state, &deployment.id, name).await?;
         }
-        let origin = state.path_origin.as_deref().context("Path addresses need KONAE_DOMAIN on this installation. Set it, then turn the path on again.")?;
+        let origin = state
+            .path_origin
+            .as_deref()
+            .context("Path addresses need KONAE_DOMAIN on this installation. Set it, then turn the path on again.")?;
         if record.needs_shared_origin_acceptance(deployment) {
             return Err(shared_origin(&domain_of(origin)).into());
         }
@@ -331,14 +341,20 @@ async fn set(state: &AppState, deployment: &Deployment, a: &Value) -> Result<Val
     Ok(view(state, &deployment.id, Some(record)))
 }
 
-
 pub fn for_package(state: &AppState, id: &str) -> Option<Carried> {
-    read_record(state, id).map(|record| Carried { enabled: record.enabled, name: record.name, accept_shared_origin: record.accept_shared_origin })
+    read_record(state, id).map(|record| Carried {
+        enabled: record.enabled,
+        name: record.name,
+        accept_shared_origin: record.accept_shared_origin,
+    })
 }
 
 pub async fn arrive(state: &AppState, deployment: &Deployment, carried: Option<&Carried>) -> Result<Vec<String>> {
     let Some(carried) = carried else { return Ok(Vec::new()) };
-    anyhow::ensure!(!carried.enabled || !crate::app_accounts::policy::passkeys(deployment), "Passkeys require an isolated app hostname.");
+    anyhow::ensure!(
+        !carried.enabled || !crate::app_accounts::policy::passkeys(deployment),
+        "Passkeys require an isolated app hostname."
+    );
     let _paths = database_lock(state, "paths").await;
     let mut notices = Vec::new();
     let name = match carried.name.as_deref() {
@@ -352,15 +368,22 @@ pub async fn arrive(state: &AppState, deployment: &Deployment, carried: Option<&
                 }
             },
             Err(refusal) => {
-                notices.push(format!("The export's path name {raw} is not valid here, so the import dropped it. {refusal}"));
-                None } }, };
+                notices.push(format!(
+                    "The export's path name {raw} is not valid here, so the import dropped it. {refusal}"
+                ));
+                None
+            }
+        },
+    };
     let mut record = Record { enabled: carried.enabled, name, accept_shared_origin: carried.accept_shared_origin };
     if record.needs_shared_origin_acceptance(deployment) {
         record.enabled = false;
         notices.push("The path stays off: the app has accounts or is private, and the export does not accept the shared origin. Call path_set with acceptSharedOrigin true to turn it on.".to_owned());
     }
     if record.enabled && state.path_origin.is_none() {
-        notices.push("This installation has no KONAE_DOMAIN, so the path address does not answer until it is set.".to_owned());
+        notices.push(
+            "This installation has no KONAE_DOMAIN, so the path address does not answer until it is set.".to_owned(),
+        );
     }
     write_record(state, &deployment.id, Some(&record)).await?;
     Ok(notices)
@@ -389,7 +412,7 @@ mod tests {
             public_origin: "https://app.konae.es".into(),
             host_suffix: "konae.es".into(),
             path_origin: origin.map(str::to_owned),
-            ..AppState::for_test(&root)
+            ..AppState::for_test(root)
         }
     }
 
@@ -407,7 +430,7 @@ mod tests {
             "visibility": "public",
             "artifact": {"version": 1, "entrypoint": "index.html", "files": {"index.html": "<p>shell</p>"}}
         });
-        assert_eq!(deploy(&state, body.to_string().as_bytes()).await.status(), StatusCode::OK);
+        assert_eq!(deploy(state, body.to_string().as_bytes()).await.status(), StatusCode::OK);
         state.deployments.read().await.values().find(|d| d.project_id == project).cloned().unwrap()
     }
 
@@ -427,8 +450,20 @@ mod tests {
         let state = test_state(&root, Some("https://konae.es"));
         folder(&state, "d1").await;
         folder(&state, "d2").await;
-        write_record(&state, "d1", Some(&Record { enabled: true, name: Some("spring-menu".into()), accept_shared_origin: true })).await.unwrap();
-        write_record(&state, "d2", Some(&Record { enabled: false, name: Some("winter-menu".into()), accept_shared_origin: false })).await.unwrap();
+        write_record(
+            &state,
+            "d1",
+            Some(&Record { enabled: true, name: Some("spring-menu".into()), accept_shared_origin: true }),
+        )
+        .await
+        .unwrap();
+        write_record(
+            &state,
+            "d2",
+            Some(&Record { enabled: false, name: Some("winter-menu".into()), accept_shared_origin: false }),
+        )
+        .await
+        .unwrap();
 
         assert_eq!(deployment_for_segment(&state, "d1").as_deref(), Some("d1"));
         assert_eq!(deployment_for_segment(&state, "spring-menu").as_deref(), Some("d1"));
@@ -436,10 +471,22 @@ mod tests {
         assert_eq!(deployment_for_segment(&state, "winter-menu"), None);
         assert_eq!(deployment_for_segment(&state, "missing"), None);
 
-        write_record(&state, "d1", Some(&Record { enabled: false, name: Some("spring-menu".into()), accept_shared_origin: true })).await.unwrap();
+        write_record(
+            &state,
+            "d1",
+            Some(&Record { enabled: false, name: Some("spring-menu".into()), accept_shared_origin: true }),
+        )
+        .await
+        .unwrap();
         assert_eq!(deployment_for_segment(&state, "d1"), None);
         assert_eq!(deployment_for_segment(&state, "spring-menu"), None);
-        write_record(&state, "d2", Some(&Record { enabled: true, name: Some("spring-menu".into()), accept_shared_origin: false })).await.unwrap();
+        write_record(
+            &state,
+            "d2",
+            Some(&Record { enabled: true, name: Some("spring-menu".into()), accept_shared_origin: false }),
+        )
+        .await
+        .unwrap();
         assert_eq!(deployment_for_segment(&state, "spring-menu").as_deref(), Some("d2"));
 
         assert_eq!(load_index(&root).get("spring-menu").map(String::as_str), Some("d2"));
@@ -473,10 +520,16 @@ mod tests {
         assert!(check_shared_sessions(&state, &closed, &invitation).is_ok(), "no path, nothing shared");
         write_record(&state, &app.id, Some(&path(false))).await.unwrap();
         assert_eq!(check_shared_sessions(&state, &closed, &invitation).unwrap_err().code, "path.shared-origin");
-        assert!(check_shared_sessions(&state, &invitation, &invitation).is_ok(), "an app that already had accounts keeps changing its options");
+        assert!(
+            check_shared_sessions(&state, &invitation, &invitation).is_ok(),
+            "an app that already had accounts keeps changing its options"
+        );
         let mut closing = invitation.clone();
         closing.manifest["visibility"] = json!("private");
-        assert!(check_shared_sessions(&state, &invitation, &closing).is_err(), "going private needs the acceptance too");
+        assert!(
+            check_shared_sessions(&state, &invitation, &closing).is_err(),
+            "going private needs the acceptance too"
+        );
         let mut opening = invitation.clone();
         opening.signup_policy.mode = SignupMode::Open;
         assert!(check_shared_sessions(&state, &invitation, &opening).is_err(), "so does open signup");
@@ -514,15 +567,25 @@ mod tests {
         assert!(read_record(&state, &notes.id).is_none(), "a refused call writes nothing");
         assert_eq!(deployment_for_segment(&state, &notes.id), None);
 
-        let on = set(&state, &notes.id, json!({"enabled": true, "name": "Spring-Menu", "acceptSharedOrigin": true})).await.unwrap();
+        let on = set(&state, &notes.id, json!({"enabled": true, "name": "Spring-Menu", "acceptSharedOrigin": true}))
+            .await
+            .unwrap();
         assert_eq!(on["name"], "spring-menu");
-        assert_eq!(on["addresses"], json!([format!("https://konae.es/p/{}", notes.id), "https://konae.es/p/spring-menu"]));
+        assert_eq!(
+            on["addresses"],
+            json!([format!("https://konae.es/p/{}", notes.id), "https://konae.es/p/spring-menu"])
+        );
         assert_eq!(deployment_for_segment(&state, "spring-menu").as_deref(), Some(notes.id.as_str()));
 
-        let taken = set(&state, &other.id, json!({"enabled": true, "name": "spring-menu", "acceptSharedOrigin": true})).await.unwrap_err();
+        let taken = set(&state, &other.id, json!({"enabled": true, "name": "spring-menu", "acceptSharedOrigin": true}))
+            .await
+            .unwrap_err();
         let refusal = crate::refusal::of(&taken).expect("path_set refuses with a code");
         assert_eq!(refusal.code, "path.taken");
-        assert_eq!(refusal.message, "spring-menu is taken on this installation. Choose another name, such as spring-menu.");
+        assert_eq!(
+            refusal.message,
+            "spring-menu is taken on this installation. Choose another name, such as spring-menu."
+        );
         assert!(!refusal.message.contains(&notes.id));
 
         let bad = set(&state, &other.id, json!({"enabled": false, "name": "app"})).await.unwrap_err();
@@ -532,7 +595,10 @@ mod tests {
         assert_eq!(off["name"], "spring-menu", "the name stays on the record");
         assert_eq!(off["addresses"], json!([]));
         assert_eq!(deployment_for_segment(&state, "spring-menu"), None);
-        let other_on = set(&state, &other.id, json!({"enabled": true, "name": "spring-menu", "acceptSharedOrigin": true})).await.unwrap();
+        let other_on =
+            set(&state, &other.id, json!({"enabled": true, "name": "spring-menu", "acceptSharedOrigin": true}))
+                .await
+                .unwrap();
         assert_eq!(other_on["addresses"].as_array().unwrap().len(), 2);
 
         let back = set(&state, &notes.id, json!({"enabled": true})).await.unwrap_err();
@@ -562,9 +628,15 @@ mod tests {
         let app = publish(&state, "solo").await;
         let read = tool(&state, &app.id, "path_read", json!({})).await.unwrap();
         assert_eq!(read["addresses"], json!([]));
-        assert_eq!(read["next"], "Path addresses need KONAE_DOMAIN on this installation. Set it, then call path_set again.");
+        assert_eq!(
+            read["next"],
+            "Path addresses need KONAE_DOMAIN on this installation. Set it, then call path_set again."
+        );
         let refused = set(&state, &app.id, json!({"enabled": true, "acceptSharedOrigin": true})).await.unwrap_err();
-        assert_eq!(refused.to_string(), "Path addresses need KONAE_DOMAIN on this installation. Set it, then turn the path on again.");
+        assert_eq!(
+            refused.to_string(),
+            "Path addresses need KONAE_DOMAIN on this installation. Set it, then turn the path on again."
+        );
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 
@@ -574,7 +646,9 @@ mod tests {
         tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
         let state = test_state(&root, Some("https://konae.es"));
         let notes = publish(&state, "notes").await;
-        set(&state, &notes.id, json!({"enabled": true, "acceptSharedOrigin": true, "name": "spring-menu"})).await.unwrap();
+        set(&state, &notes.id, json!({"enabled": true, "acceptSharedOrigin": true, "name": "spring-menu"}))
+            .await
+            .unwrap();
 
         let carried = for_package(&state, &notes.id).unwrap();
         let wire = serde_json::to_value(&carried).unwrap();
@@ -585,9 +659,15 @@ mod tests {
         folder(&state, "arriving").await;
         let notices = arrive(&state, &arriving, Some(&carried)).await.unwrap();
         assert_eq!(notices.len(), 1);
-        assert!(notices[0].starts_with("The export's path name spring-menu is taken on this installation"), "{notices:?}");
+        assert!(
+            notices[0].starts_with("The export's path name spring-menu is taken on this installation"),
+            "{notices:?}"
+        );
         assert!(!notices[0].contains(&notes.id), "the notice does not name the holder");
-        assert_eq!(read_record(&state, "arriving"), Some(Record { enabled: true, name: None, accept_shared_origin: true }));
+        assert_eq!(
+            read_record(&state, "arriving"),
+            Some(Record { enabled: true, name: None, accept_shared_origin: true })
+        );
         assert_eq!(deployment_for_segment(&state, "arriving").as_deref(), Some("arriving"));
 
         let mut invalid = carried.clone();
@@ -602,14 +682,24 @@ mod tests {
         let notices = arrive(&state, &arriving, Some(&unaccepted)).await.unwrap();
         assert_eq!(notices.len(), 1);
         assert!(notices[0].starts_with("The path stays off"), "{notices:?}");
-        assert_eq!(read_record(&state, "arriving"), Some(Record { enabled: false, name: Some("fresh-menu".into()), accept_shared_origin: false }));
+        assert_eq!(
+            read_record(&state, "arriving"),
+            Some(Record { enabled: false, name: Some("fresh-menu".into()), accept_shared_origin: false })
+        );
         assert_eq!(deployment_for_segment(&state, "arriving"), None);
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 
     const PATH_HOST: &str = "konae.es";
 
-    async fn call(state: &AppState, method: &str, host: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Response {
+    async fn call(
+        state: &AppState,
+        method: &str,
+        host: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> Response {
         use tower::ServiceExt;
         let mut builder = Request::builder().method(method).uri(path).header(header::HOST, host);
         for (name, value) in headers {
@@ -632,8 +722,12 @@ mod tests {
         let state = test_state(root, Some("https://konae.es"));
         let first = publish(&state, "spring").await;
         let second = publish(&state, "winter").await;
-        set(&state, &first.id, json!({"enabled": true, "name": "spring-menu", "acceptSharedOrigin": true})).await.unwrap();
-        set(&state, &second.id, json!({"enabled": true, "name": "winter-menu", "acceptSharedOrigin": true})).await.unwrap();
+        set(&state, &first.id, json!({"enabled": true, "name": "spring-menu", "acceptSharedOrigin": true}))
+            .await
+            .unwrap();
+        set(&state, &second.id, json!({"enabled": true, "name": "winter-menu", "acceptSharedOrigin": true}))
+            .await
+            .unwrap();
         (state, first, second)
     }
 
@@ -648,7 +742,9 @@ mod tests {
         let root = scratch("serve").await;
         let (state, first, second) = two_path_apps(&root).await;
 
-        for path in [format!("/p/{}/", first.id), "/p/spring-menu/".to_owned(), format!("/p/{}/", first.id.to_uppercase())] {
+        for path in
+            [format!("/p/{}/", first.id), "/p/spring-menu/".to_owned(), format!("/p/{}/", first.id.to_uppercase())]
+        {
             let response = get(&state, &path).await;
             assert_eq!(response.status(), 200, "{path}");
             assert!(text(response).await.contains("shell"), "{path}");
@@ -666,7 +762,8 @@ mod tests {
             &format!("/p/{}/_konae/mcp", first.id),
             &[("content-type", "application/json"), ("accept", "application/json, text/event-stream")],
             &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string(),
-).await;
+        )
+        .await;
         assert_eq!(runtime.status(), 200);
         assert!(text(runtime).await.contains("result"));
         let _ = tokio::fs::remove_dir_all(root).await;
@@ -678,9 +775,14 @@ mod tests {
         let (state, first, _) = two_path_apps(&root).await;
         for path in ["/p/missing/", "/p/missing", "/p/", "/p/missing/_konae/mcp"] {
             let response = call(
-                &state, "GET", PATH_HOST, path,
-                &[(RESOLVED_HEADER, &first.id), (PREFIX_HEADER, "/p/spring-menu")], "",
-            ).await;
+                &state,
+                "GET",
+                PATH_HOST,
+                path,
+                &[(RESOLVED_HEADER, &first.id), (PREFIX_HEADER, "/p/spring-menu")],
+                "",
+            )
+            .await;
             assert_eq!(response.status(), 404, "{path}");
             let body: Value = serde_json::from_str(&text(response).await).unwrap();
             assert_eq!(body["error"], "Konae deployment not found.", "{path}");
@@ -747,14 +849,26 @@ mod tests {
                     "POST",
                     PATH_HOST,
                     &path,
-                    &[("content-type", "application/json"), ("accept", "application/json, text/event-stream"), ("referer", referer.as_str())],
+                    &[
+                        ("content-type", "application/json"),
+                        ("accept", "application/json, text/event-stream"),
+                        ("referer", referer.as_str()),
+                    ],
                     &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string(),
-).await.status() } };
+                )
+                .await
+                .status()
+            }
+        };
         assert_eq!(call_with(&format!("https://konae.es/p/{}/", first.id)).await, 200);
         assert_eq!(call_with("https://konae.es/p/spring-menu/").await, 200);
         assert_eq!(call_with(&format!("https://konae.es/p/{}/", second.id)).await, 403);
         assert_eq!(call_with("https://konae.es/p/winter-menu/x").await, 403);
-        assert_eq!(call_with("https://example.org/p/winter-menu/").await, 200, "a Referer on another host is not this rule's");
+        assert_eq!(
+            call_with("https://example.org/p/winter-menu/").await,
+            200,
+            "a Referer on another host is not this rule's"
+        );
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 
@@ -770,7 +884,8 @@ mod tests {
             &format!("/p/{}/_konae/auth/signup", first.id),
             &[("content-type", "application/json")],
             &json!({"email": "reader@example.com", "password": "correct horse battery"}).to_string(),
-).await;
+        )
+        .await;
         assert_eq!(signup.status(), 200);
         let cookie = signup.headers()[header::SET_COOKIE].to_str().unwrap().to_owned();
         let name = format!("__Secure-konae_app_session_{}", first.id);
@@ -780,16 +895,36 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, PATH_HOST.parse().unwrap());
         assert_eq!(crate::app_cookie_name(&state, &first.id, &headers), name);
-        assert_eq!(crate::app_cookie_name(&state, &second.id, &headers), format!("__Secure-konae_app_session_{}", second.id));
+        assert_eq!(
+            crate::app_cookie_name(&state, &second.id, &headers),
+            format!("__Secure-konae_app_session_{}", second.id)
+        );
         let session = cookie.split(';').next().unwrap().split_once('=').unwrap().1.to_owned();
 
         let signed_in = call(
-            &state, "GET", PATH_HOST, &format!("/p/{}/_konae/login", first.id),
-            &[("cookie", &format!("{name}={session}")), (RESOLVED_HEADER, &second.id), (PREFIX_HEADER, "/p/winter-menu")], "",
-        ).await;
+            &state,
+            "GET",
+            PATH_HOST,
+            &format!("/p/{}/_konae/login", first.id),
+            &[
+                ("cookie", &format!("{name}={session}")),
+                (RESOLVED_HEADER, &second.id),
+                (PREFIX_HEADER, "/p/winter-menu"),
+            ],
+            "",
+        )
+        .await;
         assert_eq!(signed_in.status(), 303);
         assert_eq!(signed_in.headers()[header::LOCATION], format!("/p/{}/", first.id).as_str());
-        let other_app = call(&state, "GET", PATH_HOST, &format!("/p/{}/_konae/login", second.id), &[("cookie", &format!("{name}={session}"))], "").await;
+        let other_app = call(
+            &state,
+            "GET",
+            PATH_HOST,
+            &format!("/p/{}/_konae/login", second.id),
+            &[("cookie", &format!("{name}={session}"))],
+            "",
+        )
+        .await;
         assert_eq!(other_app.status(), 200, "the first app's session does not sign in the second");
         let _ = tokio::fs::remove_dir_all(root).await;
     }
@@ -804,7 +939,12 @@ mod tests {
         assert_eq!(response.status(), 200);
         assert!(text(response).await.contains("shell"));
         let response = call(&state, "GET", &host, "/", &[], "").await;
-        assert!(response.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().starts_with("default-src 'self'; script-src 'self';"));
+        assert!(
+            response.headers()[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .starts_with("default-src 'self'; script-src 'self';")
+        );
 
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, host.parse().unwrap());

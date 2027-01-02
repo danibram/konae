@@ -38,10 +38,10 @@ pub struct Declaration {
 impl Declaration {
     pub fn returning(&self) -> Vec<String> {
         let mut columns = self.changes.clone();
-        if let Recipient::Column(column) = &self.to {
-            if !columns.contains(column) {
-                columns.push(column.clone());
-            }
+        if let Recipient::Column(column) = &self.to
+            && !columns.contains(column)
+        {
+            columns.push(column.clone());
         }
         columns
     }
@@ -49,9 +49,7 @@ impl Declaration {
 
 fn is_column_name(value: &str) -> bool {
     let mut chars = value.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
         && value.len() <= 64
 }
@@ -63,15 +61,18 @@ pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Option<Decla
     if action.kind == "query" {
         return Err(refuse(
             "notify.not-mutation",
-            format!("Action {name} is a query, so it cannot declare notify. Declare it on a mutation.")));
+            format!("Action {name} is a query, so it cannot declare notify. Declare it on a mutation."),
+        ));
     }
     if action.kind != "mutation" {
         return Err(refuse(
             "notify.not-mutation",
-            format!("Action {name} is a signal action, so it cannot declare notify. Declare it on a mutation.")));
+            format!("Action {name} is a signal action, so it cannot declare notify. Declare it on a mutation."),
+        ));
     }
     let has_input = |key: &str| {
-        action.bindings.iter().any(|binding| binding.source == "input" && binding.key.as_deref() == Some(key)) };
+        action.bindings.iter().any(|binding| binding.source == "input" && binding.key.as_deref() == Some(key))
+    };
     parse_declaration(name, value, has_input).map(Some)
 }
 
@@ -79,11 +80,7 @@ pub(super) fn saved_declaration(name: &str, value: &Value) -> Result<Declaration
     parse_declaration(name, value, |_| true)
 }
 
-fn parse_declaration(
-    name: &str,
-    value: &Value,
-    has_input: impl Fn(&str) -> bool,
-) -> Result<Declaration, Refusal> {
+fn parse_declaration(name: &str, value: &Value, has_input: impl Fn(&str) -> bool) -> Result<Declaration, Refusal> {
     let record = value
         .as_object()
         .filter(|record| record.keys().all(|key| matches!(key.as_str(), "to" | "subject" | "body" | "changes")))
@@ -95,7 +92,9 @@ fn parse_declaration(
         .get("to")
         .and_then(Value::as_object)
         .filter(|to| to.len() == 1)
-.and_then(|to| to.get("column")).and_then(Value::as_str).filter(|column| is_column_name(column));
+        .and_then(|to| to.get("column"))
+        .and_then(Value::as_str)
+        .filter(|column| is_column_name(column));
     let to = match (record.get("to").and_then(Value::as_str), column) {
         (Some("owner"), _) => Recipient::Owner,
         (Some("actor"), _) => Recipient::Actor,
@@ -112,19 +111,13 @@ fn parse_declaration(
     let changes = match record.get("changes") {
         None => Vec::new(),
         Some(value) => {
-            let columns: Option<Vec<String>> = value
-                .as_array()
-                .filter(|list| (1..=MAX_CHANGES_COLUMNS).contains(&list.len()))
-                .and_then(|list| {
-                    list.iter()
-                        .map(|item| {
-                            item.as_str().filter(|c| is_column_name(c)).map(str::to_owned) }).collect() });
+            let columns: Option<Vec<String>> =
+                value.as_array().filter(|list| (1..=MAX_CHANGES_COLUMNS).contains(&list.len())).and_then(|list| {
+                    list.iter().map(|item| item.as_str().filter(|c| is_column_name(c)).map(str::to_owned)).collect()
+                });
             match columns {
                 Some(columns)
-                    if columns
-                        .iter()
-                        .enumerate()
-                        .all(|(index, column)| !columns[..index].contains(column)) =>
+                    if columns.iter().enumerate().all(|(index, column)| !columns[..index].contains(column)) =>
                 {
                     columns
                 }
@@ -140,13 +133,11 @@ fn parse_declaration(
         }
     };
     let subject = record["subject"].as_str().unwrap_or_default();
-    if subject.trim().is_empty()
-        || subject.chars().count() > MAX_SUBJECT_CHARS
-        || subject.chars().any(is_control)
-    {
+    if subject.trim().is_empty() || subject.chars().count() > MAX_SUBJECT_CHARS || subject.chars().any(is_control) {
         return Err(refuse(
             "notify.subject-invalid",
-            format!("Action {name} has an invalid notify subject. Use 1 to 120 characters on one line.")));
+            format!("Action {name} has an invalid notify subject. Use 1 to 120 characters on one line."),
+        ));
     }
     let body = record["body"].as_str().unwrap_or_default();
     if body.trim().is_empty()
@@ -178,24 +169,14 @@ fn parse_declaration(
             ),
         ));
     }
-    Ok(Declaration {
-        to,
-        changes,
-        subject,
-        body,
-    })
+    Ok(Declaration { to, changes, subject, body })
 }
 
 fn is_control(c: char) -> bool {
     (c as u32) < 0x20 || c as u32 == 0x7f
 }
 
-fn parts(
-    name: &str,
-    field: &str,
-    template: &str,
-    has_input: &impl Fn(&str) -> bool,
-) -> Result<Vec<Part>, Refusal> {
+fn parts(name: &str, field: &str, template: &str, has_input: &impl Fn(&str) -> bool) -> Result<Vec<Part>, Refusal> {
     let mut parts = Vec::new();
     let mut rest = template;
     while let Some(open) = rest.find('{') {
@@ -205,9 +186,7 @@ fn parts(
         let Some(close) = rest[open..].find('}') else {
             return Err(refuse(
                 "notify.placeholder-unclosed",
-                format!(
-                    r#"Action {name} has an unclosed placeholder in its notify {field}. Close it with "}}"."#
-                ),
+                format!(r#"Action {name} has an unclosed placeholder in its notify {field}. Close it with "}}"."#),
             ));
         };
         let token = &rest[open + 1..open + close];
@@ -267,11 +246,7 @@ pub fn returning(name: &str, action: &ActionDefinition) -> Vec<String> {
     }
 }
 
-pub fn check_columns(
-    connection: &Connection,
-    name: &str,
-    action: &ActionDefinition,
-) -> Result<(), Refusal> {
+pub fn check_columns(connection: &Connection, name: &str, action: &ActionDefinition) -> Result<(), Refusal> {
     let columns = returning(name, action);
     if columns.is_empty() {
         return Ok(());
@@ -312,8 +287,8 @@ mod returning_tests {
     #[test]
     #[ignore]
     fn bench_round7_returning() {
-        let columns: Vec<_> = ["title", "owner", "status", "due", "id", "team", "zone", "tag"]
-            .into_iter().map(str::to_owned).collect();
+        let columns: Vec<_> =
+            ["title", "owner", "status", "due", "id", "team", "zone", "tag"].into_iter().map(str::to_owned).collect();
         let plain = "UPDATE tasks SET status=?1 WHERE id=?2 AND owner=?3";
         let quoted = "UPDATE tasks SET title='La reunión; mañana' WHERE id=?1";
         for (case, statement, body, count) in [

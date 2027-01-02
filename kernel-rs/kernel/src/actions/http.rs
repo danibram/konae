@@ -66,15 +66,7 @@ pub(crate) async fn invoke_action_pinned(
     input: Value,
     deferred_app: Option<&str>,
 ) -> ActionReply {
-    run_action(
-        state,
-        name,
-        headers,
-        input,
-        Some((deployment, actor)),
-        deferred_app,
-    )
-    .await
+    run_action(state, name, headers, input, Some((deployment, actor)), deferred_app).await
 }
 
 async fn run_action(
@@ -106,18 +98,19 @@ async fn run_action(
         traceparent: state.otlp.as_ref().and_then(|_| {
             let name = crate::functions::trace::TRACEPARENT;
             (headers.get_all(name).iter().count() == 1)
-.then(|| headers.get(name).and_then(|value| value.to_str().ok())).flatten() }), };
+                .then(|| headers.get(name).and_then(|value| value.to_str().ok()))
+                .flatten()
+        }),
+    };
     invocation
         .run(name, input, async {
             match actor {
                 Some(RuntimeActionActor::Sdk(actor)) => Ok(actor),
                 Some(RuntimeActionActor::AppMcp(actor)) => Ok(Some(actor)),
-                None => authenticate_session(&state, &deployment, &headers)
-                    .await
-                    .map_err(|failure| match failure {
-                        IdentityFailure::Busy(wait) => ActionFailure::Busy(wait),
-                        IdentityFailure::Storage(message) => ActionFailure::Internal(message),
-                    }),
+                None => authenticate_session(&state, &deployment, &headers).await.map_err(|failure| match failure {
+                    IdentityFailure::Busy(wait) => ActionFailure::Busy(wait),
+                    IdentityFailure::Storage(message) => ActionFailure::Internal(message),
+                }),
             }
         })
         .await

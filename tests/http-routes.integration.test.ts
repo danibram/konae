@@ -1,3 +1,4 @@
+import { buildKernel, setSignupPolicy } from "./kernel-harness";
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -19,11 +20,6 @@ const password = crypto.randomUUID();
 const secret = "orders-webhook-secret-0123456789";
 let address = 0;
 const freshAddress = () => `198.18.1.${++address}`;
-
-async function setSignupPolicy(projectId: string) {
-  const before = await owner.call<any>("modules_read", { projectId });
-  await owner.call("module_set", { projectId, module: "auth", options: { signupPolicy: { mode: "open", allowlist: [] } }, expected: before.modules.auth.state });
-}
 
 const actions = {
   version: 1,
@@ -124,8 +120,7 @@ async function startKernel() {
 }
 
 beforeAll(async () => {
-  const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], { stdout: "ignore", stderr: "inherit" });
-  expect(await build.exited).toBe(0);
+  await buildKernel();
   root = await mkdtemp(path.join(tmpdir(), "konae-http-routes-"));
   port = Number(process.env.KONAE_HTTP_TEST_PORT ?? 19700 + Math.floor(Math.random() * 40));
   url = `http://127.0.0.1:${port}`;
@@ -272,7 +267,7 @@ describe("HTTP routes", () => {
   });
 
   test("a session cookie counts only from the app's own origin", async () => {
-    await setSignupPolicy(deploymentId);
+    await setSignupPolicy(owner, deploymentId, { mode: "open" });
     const signup = await route("/_konae/auth/signup", { method: "POST", body: JSON.stringify({ email: "ana@routes.test", password }) });
     expect(signup.status).toBe(200);
     const cookie = signup.headers.get("set-cookie")!.split(";")[0];

@@ -1,10 +1,12 @@
+pub(crate) mod background;
 pub mod cron;
-pub(crate) mod intake;
 mod file_resources;
 pub mod http;
+pub(crate) mod intake;
 pub mod invocation;
 mod manifest_artifact;
 mod pinned_release;
+pub(crate) use pinned_release::forget as forget_release;
 pub(crate) mod otlp;
 mod preparation;
 pub mod runtime;

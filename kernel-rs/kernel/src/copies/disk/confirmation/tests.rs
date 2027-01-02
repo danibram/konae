@@ -1,7 +1,10 @@
 use super::*;
 use crate::{
     AppState, Deployment,
-    functions::{runtime::Runtime, tests::{publish, release}},
+    functions::{
+        runtime::Runtime,
+        tests::{publish, release},
+    },
     tests::{TempRoot, body_json},
 };
 use axum::{body::Body, extract::Request, http::StatusCode};
@@ -24,8 +27,21 @@ fn durable_actions_require_full_disk_replication_and_exact_names() {
     for scope in ["assets", "databases"] {
         assert!(Replica::parse(names, true, scope).is_err());
     }
-    for invalid in ["", "*", "*/notes.save", "/notes.save", "a/", "a/save", "a/x..y", "A/x.y",
-        "a/x.y,", "a/x.y/z", "a/x.y,a/x.y", "a/x.y, b/x.y", "domains/a.b"] {
+    for invalid in [
+        "",
+        "*",
+        "*/notes.save",
+        "/notes.save",
+        "a/",
+        "a/save",
+        "a/x..y",
+        "A/x.y",
+        "a/x.y,",
+        "a/x.y/z",
+        "a/x.y,a/x.y",
+        "a/x.y, b/x.y",
+        "domains/a.b",
+    ] {
         assert!(Replica::parse(invalid, true, "all").is_err(), "{invalid:?}");
     }
 }
@@ -38,11 +54,14 @@ async fn each_attempt_confirms_only_its_own_waiters() {
     let mut later = std::pin::pin!(replica.confirm());
     assert!(first.as_mut().now_or_never().is_none());
     assert!(same.as_mut().now_or_never().is_none());
-    replica.attempt(async {
-        assert!(later.as_mut().now_or_never().is_none());
-        assert!(first.as_mut().now_or_never().is_none());
-        Ok(())
-    }).await.unwrap();
+    replica
+        .attempt(async {
+            assert!(later.as_mut().now_or_never().is_none());
+            assert!(first.as_mut().now_or_never().is_none());
+            Ok(())
+        })
+        .await
+        .unwrap();
     first.await.unwrap();
     same.await.unwrap();
     assert!(later.as_mut().now_or_never().is_none());
@@ -61,10 +80,15 @@ const PATH: &str = "/api/orders";
 
 fn request(deployment: &Deployment, name: &str) -> Request {
     Request::post("/_konae/mcp")
-        .header("host", &deployment.hostname).header("content-type", "application/json")
-        .body(Body::from(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
-            "name":"actions_invoke","arguments":{"name":name,"input":{}}
-        }}).to_string())).unwrap()
+        .header("host", &deployment.hostname)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                "name":"actions_invoke","arguments":{"name":name,"input":{}}
+            }})
+            .to_string(),
+        ))
+        .unwrap()
 }
 
 async fn fixture(root: &TempRoot, replica: Replica) -> (AppState, Deployment) {
@@ -90,8 +114,10 @@ async fn fixture(root: &TempRoot, replica: Replica) -> (AppState, Deployment) {
 }
 
 fn count(root: &std::path::Path) -> i64 {
-    rusqlite::Connection::open(crate::layout::database(root, APP)).unwrap()
-        .query_row("SELECT count(*) FROM orders", [], |row| row.get(0)).unwrap()
+    rusqlite::Connection::open(crate::layout::database(root, APP))
+        .unwrap()
+        .query_row("SELECT count(*) FROM orders", [], |row| row.get(0))
+        .unwrap()
 }
 
 async fn waiting(state: &AppState, request: Request) -> tokio::task::JoinHandle<axum::response::Response> {
@@ -114,20 +140,32 @@ async fn sdk_waits_after_commit_and_ordinary_writes_continue_during_upload() -> 
         let (state, deployment) = fixture(&root, Replica::parse("orders/orders.save", true, "all")?).await;
         let reply = waiting(&state, request(&deployment, "orders.save")).await;
         assert_eq!(count(&root), 1);
-        state.copies.replica.attempt(async {
-            let stage = TempRoot::new("konae-durable-stage");
-            crate::copies::cut::stage_with_storage(&state, &stage, &HashMap::new(),
-                &mut *state.copies.worker.lock().await, None, true).await?;
-            assert_eq!(count(&stage), 1);
-            let local = crate::stack(state.clone(), axum::Router::new())
-                .oneshot(request(&deployment, "orders.add")).await?;
-            assert_eq!(local.status(), StatusCode::OK);
-            assert_eq!(body_json(local).await["result"]["structuredContent"]["result"]["changes"], 1);
-            assert_eq!(count(&root), 2);
-            assert_eq!(count(&stage), 1);
-            assert!(!reply.is_finished());
-            Ok(())
-        }).await?;
+        state
+            .copies
+            .replica
+            .attempt(async {
+                let stage = TempRoot::new("konae-durable-stage");
+                crate::copies::cut::stage_with_storage(
+                    &state,
+                    &stage,
+                    &HashMap::new(),
+                    &mut *state.copies.worker.lock().await,
+                    None,
+                    true,
+                )
+                .await?;
+                assert_eq!(count(&stage), 1);
+                let local = crate::stack(state.clone(), axum::Router::new())
+                    .oneshot(request(&deployment, "orders.add"))
+                    .await?;
+                assert_eq!(local.status(), StatusCode::OK);
+                assert_eq!(body_json(local).await["result"]["structuredContent"]["result"]["changes"], 1);
+                assert_eq!(count(&root), 2);
+                assert_eq!(count(&stage), 1);
+                assert!(!reply.is_finished());
+                Ok(())
+            })
+            .await?;
         let answer = body_json(reply.await?).await;
         assert_eq!(answer["result"]["structuredContent"]["result"]["changes"], 1);
         let failed = waiting(&state, request(&deployment, "orders.save")).await;
@@ -136,7 +174,8 @@ async fn sdk_waits_after_commit_and_ordinary_writes_continue_during_upload() -> 
         assert_eq!(failed.await?.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(count(&root), 3);
         Ok(())
-    }).await?
+    })
+    .await?
 }
 
 #[tokio::test]
@@ -147,8 +186,10 @@ async fn critical_signal_waits_for_usage_before_requesting_a_cut() -> Result<()>
     crate::usage::count(&root, APP, crate::usage::Operation::Session);
     assert!(crate::usage::flush_status());
     let db = rusqlite::Connection::open(&path)?;
-    db.execute_batch("CREATE TRIGGER reject_signal BEFORE INSERT ON signals
-        BEGIN SELECT RAISE(ABORT, 'reject signal'); END;")?;
+    db.execute_batch(
+        "CREATE TRIGGER reject_signal BEFORE INSERT ON signals
+        BEGIN SELECT RAISE(ABORT, 'reject signal'); END;",
+    )?;
 
     let service = crate::stack(state.clone(), axum::Router::new());
     let failed = service.oneshot(request(&deployment, "order.placed"));
@@ -179,8 +220,13 @@ async fn http_function_post_and_replay_wait_for_new_cuts_without_repeating_sql()
             call("action", json!({"name": "orders.save", "input": {}})).unwrap();
             Output { status: 204, headers: vec![], body: String::new() }
         }));
-        let post = || Request::post(PATH).header("host", &deployment.hostname)
-            .header("idempotency-key","once").body(Body::empty()).unwrap();
+        let post = || {
+            Request::post(PATH)
+                .header("host", &deployment.hostname)
+                .header("idempotency-key", "once")
+                .body(Body::empty())
+                .unwrap()
+        };
         for _ in 0..2 {
             let reply = waiting(&state, post()).await;
             assert_eq!(count(&root), 1);
@@ -195,7 +241,8 @@ async fn http_function_post_and_replay_wait_for_new_cuts_without_repeating_sql()
         assert_eq!(body_json(response).await["code"], "idempotency_replay");
         assert_eq!(count(&root), 1);
         Ok(())
-    }).await?
+    })
+    .await?
 }
 
 #[tokio::test]
@@ -208,9 +255,12 @@ async fn disk_worker_publishes_and_restores_the_acknowledged_row() -> Result<()>
         std::fs::create_dir_all(&authority)?;
         let (endpoint, metrics) = crate::file_store::tests::fake_s3_with_metrics().await;
         let mut child = tokio::process::Command::new(std::env::current_exe()?);
-        child.kill_on_drop(true).arg("--exact").arg(std::thread::current().name().unwrap())
-            .env_clear().env(CHILD, "1")
-            .env("RUST_MIN_STACK", "16777216")
+        child
+            .kill_on_drop(true)
+            .arg("--exact")
+            .arg(std::thread::current().name().unwrap())
+            .env_clear()
+            .env(CHILD, "1")
             .env("KONAE_STORAGE_MODE", "disk-async")
             .env("KONAE_STORAGE_AUTHORITY_DIR", authority.canonicalize()?)
             .env(SELECTOR, "orders/orders.save")

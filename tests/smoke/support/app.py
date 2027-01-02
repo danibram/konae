@@ -305,13 +305,13 @@ def durability_settings(env, app_id=APP_ID, bootstrap=False, endpoint=None):
 
 def delete_lab_object(env, key):
     mc = shutil.which("mc")
-    assert mc, "MinIO client is missing from PATH."
+    assert mc, "mc is missing from PATH."
     endpoint = urlsplit(env["KONAE_TEST_S3_ENDPOINT"])
     alias = urlsplit(env["MC_HOST_lab"])
     assert (endpoint.scheme, endpoint.hostname, endpoint.port) == (
         alias.scheme, alias.hostname, alias.port
     ) and endpoint.hostname == "127.0.0.1" and env["KONAE_TEST_S3_BUCKET"] == "konae-test", (
-        "Dependency removal needs the disposable loopback MinIO bucket."
+        "Dependency removal needs the disposable loopback RustFS bucket."
     )
     removal = subprocess.run([mc, "rm", "lab/konae-test/" + key],
                              capture_output=True, timeout=30)

@@ -45,10 +45,7 @@ impl Index {
 }
 
 fn inspect(path: &Path) -> Result<(SystemTime, u64)> {
-    ensure!(
-        path.symlink_metadata()?.is_dir(),
-        "Invalid SQLite cache directory."
-    );
+    ensure!(path.symlink_metadata()?.is_dir(), "Invalid SQLite cache directory.");
     let receipt = path.join("receipt").symlink_metadata()?;
     let image = path.join("image.sqlite").symlink_metadata()?;
     ensure!(
@@ -67,10 +64,7 @@ impl DiskCache {
     fn with_reserve(data: &Path, limit: u64, reserve: u64) -> Result<Self> {
         let root = data.join(".s3-sqlite-cache-v1");
         private_dir_builder().recursive(true).create(&root)?;
-        ensure!(
-            root.symlink_metadata()?.is_dir(),
-            "Invalid SQLite cache root."
-        );
+        ensure!(root.symlink_metadata()?.is_dir(), "Invalid SQLite cache root.");
         let mut index = Index::default();
         for entry in fs::read_dir(&root)? {
             let entry = entry?;
@@ -83,15 +77,10 @@ impl DiskCache {
                 index.insert(key, time, bytes);
                 continue;
             }
-            let pending = key
-                .strip_prefix("pending-")
-                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
+            let pending = key.strip_prefix("pending-").is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
             let interrupted = published
                 && entry.file_type()?.is_dir()
-                && path
-                    .join("receipt")
-                    .symlink_metadata()
-                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+                && path.join("receipt").symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
             if (pending || interrupted) && entry.file_type()?.is_dir() {
                 // An interrupted move has no readers after the volume lock
                 // is reacquired. Only remove the two files we created.
@@ -117,10 +106,7 @@ impl DiskCache {
     }
 
     fn check_root(&self) -> Result<()> {
-        ensure!(
-            self.root.symlink_metadata()?.is_dir(),
-            "Invalid SQLite cache root."
-        );
+        ensure!(self.root.symlink_metadata()?.is_dir(), "Invalid SQLite cache root.");
         Ok(())
     }
 
@@ -143,13 +129,10 @@ impl DiskCache {
     }
 
     fn trim(&self, index: &mut Index) -> Result<()> {
-        while !index.order.is_empty() && (index.bytes > self.limit
-            || self.reserve > 0 && crate::package::free_bytes(&self.root)? < self.reserve) {
-            let (_, key) = index
-                .order
-                .first()
-                .context("SQLite cache index is empty.")?
-                .clone();
+        while !index.order.is_empty()
+            && (index.bytes > self.limit || self.reserve > 0 && crate::package::free_bytes(&self.root)? < self.reserve)
+        {
+            let (_, key) = index.order.first().context("SQLite cache index is empty.")?.clone();
             self.discard(index, &key)?;
         }
         Ok(())
@@ -206,35 +189,26 @@ impl DiskCache {
 
 impl AppRecovery {
     pub(crate) fn configure_cache(&self, data: &Path, bytes: &str) -> Result<()> {
-        let limit = bytes
+        let limit = bytes.trim().parse::<u64>().context("KONAE_STORAGE_CACHE_BYTES must be a non-negative integer.")?;
+        let reserve = std::env::var("KONAE_STORAGE_RESERVE_BYTES")
+            .unwrap_or_else(|_| "0".into())
             .trim()
             .parse::<u64>()
-            .context("KONAE_STORAGE_CACHE_BYTES must be a non-negative integer.")?;
-        let reserve = std::env::var("KONAE_STORAGE_RESERVE_BYTES")
-            .unwrap_or_else(|_| "0".into()).trim().parse::<u64>()
             .context("KONAE_STORAGE_RESERVE_BYTES must be a non-negative integer.")?;
         let cache = DiskCache::with_reserve(data, limit, reserve)?;
-        ensure!(
-            self.cache.set(Arc::new(cache)).is_ok(),
-            "SQLite cache already initialized."
-        );
+        ensure!(self.cache.set(Arc::new(cache)).is_ok(), "SQLite cache already initialized.");
         Ok(())
     }
 
     pub(super) fn resume_installation(&self, generation: Option<[u8; 16]>) -> Result<()> {
         if let (Some(cache), Some(generation)) = (self.cache.get(), generation) {
-            ensure!(
-                cache.previous.set(generation).is_ok(),
-                "Already resumed an installation."
-            );
+            ensure!(cache.previous.set(generation).is_ok(), "Already resumed an installation.");
         }
         Ok(())
     }
 
     pub(crate) fn resumed_installation(&self) -> bool {
-        self.cache
-            .get()
-            .is_some_and(|cache| cache.previous.get().is_some())
+        self.cache.get().is_some_and(|cache| cache.previous.get().is_some())
     }
 
     pub(crate) fn resumed_database(&self, recovery: &Recovery) -> bool {
@@ -282,14 +256,10 @@ impl AppRecovery {
             let directory = destination.with_extension("cache");
             match cache.take(id, &directory) {
                 Ok(true) if startup => {
-                    return repository
-                        .begin_cached_startup(destination, &directory)
-                        .await;
+                    return repository.begin_cached_startup(destination, &directory).await;
                 }
                 Ok(true) => {
-                    return repository
-                        .begin_cached_recovery(destination, &directory)
-                        .await;
+                    return repository.begin_cached_recovery(destination, &directory).await;
                 }
                 Ok(false) => {}
                 Err(error) => eprintln!("Skipping SQLite cache for {id}: {error:#}"),
@@ -359,12 +329,7 @@ mod tests {
         let cache = DiskCache::open(&root.0, 50)?;
         publish(&cache, "example", 1, 4)?;
         for kind in super::super::auxiliary::KINDS {
-            publish(
-                &cache,
-                &super::super::auxiliary::identity("example", kind)?,
-                2,
-                4,
-            )?;
+            publish(&cache, &super::super::auxiliary::identity("example", kind)?, 2, 4)?;
         }
         publish(&cache, "other", 3, 4)?;
         cache.forget_app("example")?;
@@ -373,11 +338,7 @@ mod tests {
         let cache = DiskCache::open(&root.0, 0)?;
         publish(&cache, "next", 4, 1)?;
         assert_eq!(fs::read_dir(&cache.root)?.count(), 0);
-        assert!(
-            AppRecovery::default()
-                .configure_cache(&root.0, "-1")
-                .is_err()
-        );
+        assert!(AppRecovery::default().configure_cache(&root.0, "-1").is_err());
         Ok(())
     }
 

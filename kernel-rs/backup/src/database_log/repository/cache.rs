@@ -58,10 +58,7 @@ impl ClosedImage {
         ensure!(sidecar_bytes("-journal")? == 0, "SQLite still has a journal.");
         let pinned = sidecar_bytes("-wal")? > 0;
         let image = directory.join("image.sqlite");
-        ensure!(
-            !image.try_exists()?,
-            "SQLite cache staging directory is occupied."
-        );
+        ensure!(!image.try_exists()?, "SQLite cache staging directory is occupied.");
         let (bytes, sha256) = if pinned {
             // A reader can outlive the writer. Let SQLite read the latest committed
             // pages into a separate file without moving the reader's database.
@@ -76,15 +73,8 @@ impl ClosedImage {
         } else {
             crate::checksum_file(&self.path)?
         };
-        let receipt = Receipt {
-            head: self.head,
-            generation,
-            bytes,
-            sha256,
-        };
-        let sealed = self
-            .key
-            .seal(&self.scope, RECEIPT, serde_json::to_vec(&receipt)?)?;
+        let receipt = Receipt { head: self.head, generation, bytes, sha256 };
+        let sealed = self.key.seal(&self.scope, RECEIPT, serde_json::to_vec(&receipt)?)?;
         fs::File::create_new(directory.join("receipt"))?.write_all(&sealed)?;
         if !copy && !pinned {
             fs::rename(&self.path, image)?;
@@ -98,13 +88,8 @@ impl ClosedImage {
 
 fn verify(directory: &Path, key: &CopyKey, scope: &str, head: &Head) -> Result<Receipt> {
     let receipt = directory.join("receipt");
-    ensure!(
-        regular(&receipt)? <= (HEAD_BYTES * 2) as u64,
-        "Oversized cache receipt."
-    );
-    let plain = key
-        .open(scope, RECEIPT, &fs::read(receipt)?)
-        .context("Invalid cache receipt.")?;
+    ensure!(regular(&receipt)? <= (HEAD_BYTES * 2) as u64, "Oversized cache receipt.");
+    let plain = key.open(scope, RECEIPT, &fs::read(receipt)?).context("Invalid cache receipt.")?;
     let old: Receipt = serde_json::from_slice(&plain)?;
     ensure!(
         old.head.snapshot == head.snapshot && old.head.sequence <= head.sequence,
@@ -119,11 +104,7 @@ fn verify(directory: &Path, key: &CopyKey, scope: &str, head: &Head) -> Result<R
 }
 
 impl Repository {
-    pub(in crate::database_log) fn closed_image(
-        &self,
-        lease: &Lease,
-        path: &Path,
-    ) -> Option<ClosedImage> {
+    pub(in crate::database_log) fn closed_image(&self, lease: &Lease, path: &Path) -> Option<ClosedImage> {
         if (self.app_read_window.is_none() && !self.installation_store())
             || lease.pending().is_some()
             || !(matches!(lease.state, LeaseState::ReadOnly) || lease.is_reclaimable())
@@ -141,41 +122,20 @@ impl Repository {
 
     /// The caller has removed this private directory from its LRU. Never
     /// admit a local image without a fresh, authenticated remote head.
-    pub async fn begin_cached_recovery(
-        &self,
-        destination: &Path,
-        directory: &Path,
-    ) -> Result<Recovery> {
-        ensure!(
-            self.app_read_window.is_some(),
-            "Only app volumes support cached recovery."
-        );
+    pub async fn begin_cached_recovery(&self, destination: &Path, directory: &Path) -> Result<Recovery> {
+        ensure!(self.app_read_window.is_some(), "Only app volumes support cached recovery.");
         let version = self.versioned_head().await?;
         let previous = version.head.clone();
-        let lease = Lease {
-            scope: self.scope.clone(),
-            version,
-            state: LeaseState::ReadOnly,
-            recovered: false,
-        };
-        self.recover_cached(destination, directory, lease, previous)
-            .await
+        let lease = Lease { scope: self.scope.clone(), version, state: LeaseState::ReadOnly, recovered: false };
+        self.recover_cached(destination, directory, lease, previous).await
     }
 
-    pub async fn begin_cached_startup(
-        &self,
-        destination: &Path,
-        directory: &Path,
-    ) -> Result<Recovery> {
-        ensure!(
-            self.installation_store(),
-            "Cached startup requires the installation database."
-        );
+    pub async fn begin_cached_startup(&self, destination: &Path, directory: &Path) -> Result<Recovery> {
+        ensure!(self.installation_store(), "Cached startup requires the installation database.");
         let version = self.versioned_head().await?;
         let previous = version.head.clone();
         let lease = self.claim_startup_version(version).await?;
-        self.recover_cached(destination, directory, lease, previous)
-            .await
+        self.recover_cached(destination, directory, lease, previous).await
     }
 
     async fn recover_cached(
@@ -185,14 +145,9 @@ impl Repository {
         mut lease: Lease,
         previous: Head,
     ) -> Result<Recovery> {
-        let parent = destination
-            .parent()
-            .context("Missing recovery directory.")?;
+        let parent = destination.parent().context("Missing recovery directory.")?;
         for path in crate::sqlite_files::paths(destination) {
-            ensure!(
-                !path.try_exists()?,
-                "Durable recovery needs an empty SQLite destination."
-            );
+            ensure!(!path.try_exists()?, "Durable recovery needs an empty SQLite destination.");
         }
         let temporary = Temporary(parent.join(format!(".sqlite-cache-{}", id())));
         let candidate = {
@@ -206,12 +161,8 @@ impl Repository {
             let base = receipt.head;
             let replay = async {
                 fs::rename(directory.join("image.sqlite"), &temporary.0)?;
-                let mut image = fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(&temporary.0)?;
-                self.apply_history(&mut lease, parent, &mut image, Some(&base))
-                    .await?;
+                let mut image = fs::OpenOptions::new().read(true).write(true).open(&temporary.0)?;
+                self.apply_history(&mut lease, parent, &mut image, Some(&base)).await?;
                 image.sync_all()?;
                 drop(image);
                 validate_image(&temporary.0)

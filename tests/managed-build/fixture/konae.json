@@ -2,7 +2,7 @@
   "id": "managed_build_fixture",
   "slug": "managed-build-fixture",
   "name": "Build review",
-  "kernel": "0.14.4",
+  "kernel": "0.35.1",
   "visibility": "public",
   "signupPolicy": { "mode": "open", "allowlist": [] },
   "signInMethods": ["password"],

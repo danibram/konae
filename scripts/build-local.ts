@@ -18,7 +18,7 @@ import { actionsModuleBody } from "../src/sdk/functions";
 import { commitBuildGeneration, commitLegacyBuild, withBuildGeneration, type BuildProvenance } from "./build-generation";
 import { collectBuildOutputs, collectBuildPages, finishRecipeServer } from "./build-outputs";
 import { readSourceTree } from "./source-tree";
-import { readJson, resolveBuildRecipe } from "./build-recipe";
+import { generatedRecipeFiles, readJson, resolveBuildRecipe } from "./build-recipe";
 import { folderBuildCandidate, rebuildBeforeReuse } from "./folder-build-candidate";
 import {
   buildDirectoryExists, buildPageEntries, buildServerEntries, prepareBuildTypes,
@@ -49,11 +49,6 @@ async function runRecipe(root: string, development: boolean | undefined) {
       else reject(Error(`npm run build failed (${signal ?? code}).`));
     });
   });
-}
-
-async function generatedHelpers(root: string, authored: Set<string>, host: BuildHost) {
-  const entries = generatedBuilderFiles(await host.resources());
-  await writeBuildEntries(root, entries.filter(({ path }) => !authored.has(path)));
 }
 
 const linkedLegacyPaths = new Set([".git", ".konae", DATA_FOLDER]);
@@ -152,7 +147,8 @@ export async function buildLocal(root: string, options: LocalBuildOptions, host:
   const { kind, producers, projection: project } = recipe;
   const declared = kind === "declared";
   const legacyDev = kind === "legacy" && options.development;
-  const authored = new Set(project.map(entry => entry.path));
+  const writeHelpers = async (target: string) =>
+    writeBuildEntries(target, generatedRecipeFiles(recipe, await host.resources()));
   const usesScript = producers.pages === "recipe";
   const provenance: BuildProvenance | undefined = options.managed ? undefined : {
     candidateDigest: (await folderBuildCandidate(root, source, settings)).candidateDigest,
@@ -246,11 +242,11 @@ export async function buildLocal(root: string, options: LocalBuildOptions, host:
   }
 
   if (options.managed) {
-    if (declared) await generatedHelpers(root, authored, host);
+    if (declared) await writeHelpers(root);
     return (await execute(root, root)).result;
   }
 
-  if (kind === "generated") await generatedHelpers(root, authored, host);
+  if (kind === "generated") await writeHelpers(root);
   if (kind === "legacy" && !legacyDev) {
     return commitLegacyBuild(root, async () => (await execute(root, root)).result, provenance && {
 ...provenance, externalInputs: true }, released);
@@ -265,7 +261,7 @@ export async function buildLocal(root: string, options: LocalBuildOptions, host:
     }
     if (declared) {
       await writeBuildEntries(scratch, project);
-      await generatedHelpers(scratch, authored, host);
+      await writeHelpers(scratch);
     }
     const { result, configDigest, externalInputs } = await execute(scratch, scratch, declared || legacy ? undefined : root);
     if (!declared) await writeBuildTypes(root, files, functions);

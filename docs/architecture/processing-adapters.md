@@ -14,6 +14,7 @@ El Kernel compone los adaptadores al arrancar. Cada operación declara su identi
 
 | Operación privada | Entrada que prepara el módulo | Salida del adaptador |
 | --- | --- | --- |
+| `ocr.pages/1` | Misma versión autorizada, tipo, idioma y rango inclusivo de hasta 32 páginas | Informe JSON con total, número, método, estado y texto por página |
 | `ocr.scan/1` | Bytes de una versión autorizada, longitud, tipo y modelos de idioma | Texto UTF-8 acotado |
 | `documents.render/1` | Plantilla, snapshot, recursos y versión de Typst | PDF validado y acotado, legible por bloques |
 
@@ -24,6 +25,8 @@ Compartir la interfaz de ejecución evita repetir transporte, admisión y plazos
 ## OCR
 
 El módulo comprueba permiso, formato, longitud e idiomas. Después abre la versión concreta y entrega al adaptador un lector cancelable. Para PDF, el procesador conserva la extracción de texto por página y rasteriza solo las páginas que necesitan OCR. Para imágenes usa Tesseract. La primera entrega conserva los formatos actuales y los límites de 64 MiB de entrada, 32 páginas y 512 KiB de texto. El límite de Files o de la invocación puede reducir el efectivo. [Implementación actual](../../kernel-rs/processing/src/ocr.rs#L15)
+
+La llamada por rango usa `/v1/ocr/pages` en el socket Unix. El Kernel exige que el adaptador anuncie tanto `ocr.scan/1` como `ocr.pages/1` al publicar o importar una Function con permiso de OCR. El conversor `konae-extract` se compila aparte para aislar las dependencias de AnyDoc del analizador JavaScript del Kernel. El procesador limita el archivo comprimido a 2.048 entradas y 128 MiB expandidos, con 32 MiB por entrada. Rechaza paquetes cifrados, enlaces y proyectos VBA. Solo guarda las imágenes en el directorio temporal del trabajo. El perfil OCR de Compose ejecuta el adaptador sin red.
 
 Ambos adaptadores distinguen un resultado vacío de un error. En TypeScript, `null` conserva su significado de archivo ausente o inaccesible. Un documento autorizado sin texto devuelve una cadena vacía. El módulo traduce entrada inválida, límite, indisponibilidad y plazo a los códigos vigentes. Las salidas de herramientas y las rutas temporales quedan en el diagnóstico del operador. El valor de `KONAE_OCR_LANGUAGES` sigue resolviéndose en el Kernel. La app puede fijar el idioma en su llamada para conservar esa elección al trasladarse.
 

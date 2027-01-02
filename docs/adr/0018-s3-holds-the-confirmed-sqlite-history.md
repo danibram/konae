@@ -15,8 +15,10 @@ sequenceDiagram
   participant S as S3
   K->>L: Commit the change
   L-->>K: Committed WAL pages
-  K->>S: Upload segments
-  K->>S: Conditional head update
+  opt Earlier WAL pages fill a segment
+    K->>S: Store the sealed segment
+  end
+  K->>S: Conditional head update with the WAL tail
   alt S3 confirms
     S-->>K: New head
   else Reply lost
@@ -29,13 +31,29 @@ The head identifies the snapshot and log segments that make up the confirmed dat
 
 The installation keeps internal records in `konae.sqlite`. Each app keeps separate business, identity, Usage and secrets databases. Each protected database has one writer and an authenticated S3 head with its owner, fencing epoch, revision, lease deadline, snapshot, WAL tail and committed sequence. There is no cross-app transaction.
 
-1. The writer validates complete SQLite WAL commits and uploads encrypted, immutable segments. Storing only changed pages avoids uploading the entire database per commit.
-2. It publishes the references and renewed deadline together with `If-Match` on the last head ETag. Creation uses `If-None-Match: *`. A separate app lease would leave a gap between checking ownership and publishing data.
+1. The writer validates complete SQLite WAL commits and appends their pages in order. Storing only changed pages avoids uploading the entire database per commit.
+2. It publishes the WAL tail, segment references and renewed deadline together with `If-Match` on the last head ETag. Creation uses `If-None-Match: *`. A separate app lease would leave a gap between checking ownership and publishing data.
 3. The Kernel acknowledges the write only after confirmation. An ambiguous response requires a read-back matching the exact proposed head. If the result stays unknown, the writer stops admitting writes.
 
-Up to eight eligible queued SQL mutations can share a publication. Actions with Signals, notices, document issue or `subscribe` stay separate. Segments split at 64 MiB on commit boundaries. Online snapshots rotate after 32 MiB of WAL or 64 segments. A new snapshot uploads only the blocks that differ from the current one.
+Up to eight eligible queued SQL mutations can share a publication. Actions with Signals, notices, document issue or `subscribe` stay separate. A segment holds at most 64 MiB and ends on a commit boundary. Online snapshots rotate after 32 MiB of WAL or 64 segments. A new snapshot uploads only the blocks that differ from the current one. A release stores up to eight of its changed files at a time and confirms the app only after all of them.
 
-The Kernel reuses bounded SQLite connections and prepared statements. It attaches the WAL commit fence per transaction. Synchronous durability hooks require a multithread runtime or a blocking thread.
+Under installation storage, the Kernel pins a read-only SQLite transaction before the first mutation in a group. While S3 confirms the group, a Server Action query can read that earlier state if the app revision, visibility and verification window still match. The Kernel checks the data and identity stores before sending the response. Search and queries without a usable snapshot wait for the app lock. When confirmation ends, the Kernel closes the snapshot before recovery or the next batch can use the database. A query interrupted by that close retries under the app lock.
+
+An account must see its own save. If it has one queued or awaiting confirmation, the next Server Action query from its page waits for the latest one and then reads under the app lock. Functions, app MCP and HTTP routes read under the app lock without that wait, so they can still miss a save queued behind another account's group. The Kernel cannot tell anonymous visitors apart, so their queries take turns at the app lock while any anonymous save is pending. Uploads, Functions and mutations with Signals or notices wait for the lock outside the group. While one of them waits, every query takes its turn behind it.
+
+The Kernel opens a SQLite connection for each action, or group of queued mutations, on a protected app's business database. It can reuse a verified identity connection. It attaches the WAL commit fence per transaction. Synchronous durability hooks require a multithread runtime or a blocking thread.
+
+### Keep the active WAL tail in the head
+
+For an app's business database under installation storage, every commit ends in the encrypted head. The conditional PUT publishes all its pages together. Closing an app leaves the tail in place. The installation database, auxiliary stores and legacy single-app storage keep their existing publication rules.
+
+A write sends one PUT when the new pages fit in the active tail, even after its lease expires. It starts immediately. [The latency trials](../plans/evidence/confirmed-writes-2026-12-27.md) measured the cost of the second round trip and of waiting for more requests.
+
+The writer extends the tail while its encoded segment fits in 128 KiB and compresses to at most 16 KiB with Zstandard. When the next commit would cross a limit, the writer seals the earlier segment under its reserved immutable key. If the incoming segment alone exceeds a limit, S3 holds its prefix under a separate key and the head contains its final 12 KiB, compressed. Recovery checks the prefix and the entire segment against their digests before replay. A cached image ending inside an extended tail must match the earlier commits and their predecessor before the Kernel applies the remaining commits.
+
+If the transfer is still running halfway through a lease, the writer renews the last confirmed head. It publishes the new pages with the latest ETag only after all segments are durable. A takeover stops the old writer.
+
+Version 2 of the head identifies the embedded tail on either bucket layout. The reader accepts version 1, so upgrading needs no conversion. [Copies](0021-historical-copies-run-per-app-in-object-storage.md#capture-a-complete-point) and [restore points](0028-a-restore-point-names-what-the-bucket-already-holds.md#the-sweep) keep their existing references to complete immutable segments.
 
 ### Claim each database head on write
 
@@ -44,8 +62,14 @@ A read can recover a confirmed app image without claiming it. A writer claims an
 | Policy | App databases under `KONAE_STORAGE_*` | Installation database and legacy `KONAE_DURABILITY_*` |
 | --- | --- | --- |
 | Startup | Only the same stable identity holding the exclusive volume lock may reclaim a live head. A replacement volume waits for release or expiry. | `HeadClaim::Startup` can take over immediately by conditional write. Offline `WhenFree` claims refuse active leases. |
-| Renewal | No heartbeat while idle. Long writes and snapshots can renew. The next writer checks that the confirmed state still matches before reclaiming an expired head. | The installation renews on write and during snapshot work. Offline commands and legacy writers renew near half-life. |
+| Renewal | No heartbeat while idle. Long writes and snapshots can renew. The next writer reclaims an expired head with `If-Match` on the last confirmed ETag. | The installation renews on write and during snapshot work. Offline commands and legacy writers renew near half-life. |
 | Reads | Concurrent reads share verification for `KONAE_STORAGE_REVALIDATE_SECONDS`, five seconds by default. A changed app cut invalidates the image even at the same WAL sequence. A failed check when due refuses the read. | Installation reads reuse the verified head for the same window, even after the lease expires. The next check compares the exact head and ETag. Legacy readers check within the two-second margin. |
+
+If the installation's read window expires during publication, concurrent requests can [check the last confirmed head together](../../tests/smoke/durable-demand.py) while the writer waits for S3. Only an exact match of the head and ETag during the same publication can refresh the window. A failed GET refuses the request. If the head differs or publication finishes during the GET, the writer resolves the check. The check grants no access to unconfirmed SQLite rows and never renews the writer lease.
+
+A small commit to an app's business database can claim an expired lease with its own head PUT. The PUT publishes the pages, the next epoch and the new deadline together. The transaction runs in SQLite without a lease, and nobody can read its rows before S3 confirms them. If another writer claimed the head meanwhile, `If-Match` refuses the PUT and the old writer stops. A commit that uploads a segment claims the lease first. If the writer stalls after the upload, the lease expires before a [sweep](0028-a-restore-point-names-what-the-bucket-already-holds.md#the-sweep) can delete the unnamed segment, and the writer refuses to publish it. A commit with an app cut and the first claim of a recovered image also claim first. A mutation that changes no row publishes nothing, so its result can be as old as a read's.
+
+On an app's hostname or custom domain, the Kernel starts to check the app heads while it checks the installation head. It finds the app in memory without waiting for a lock, and the catalog still decides the route. Each database runs one early check per read window and gives it a quarter of the head timeout. No request receives its result. The request's own check runs next and decides, so a lost early check can delay a request but never refuse it. A path address has no early check, because the Kernel resolves the app after it checks the installation.
 
 A check on every read would add network round trips to each query. The verification window bounds how long readers can use an older image. A read response in the final 350 ms of a cached window can queue one early head check. The worker cancels that check at the old deadline or when foreground work arrives. Only a matching head starts a new window, measured from the start of the check. A full queue or a transient error leaves the previous deadline in place. Sleeping apps schedule no checks. For renewing writers, an outage through expiry suspends service with HTTP 503. They can reclaim an unchanged head conditionally. A replacement head stops the old writer permanently. See [Writer leases in S3](../operate.md#writer-leases-in-s3).
 
@@ -64,6 +88,8 @@ See the [database lifecycle and remaining work](../plans/durable-database.md).
 Startup recovers the installation database, configuration and routing catalog. On a verified restart it defers source downloads for installed publications until needed. Bootstrap, migrations, unresolved publications, imports and due work can require individual opens. Otherwise the first dynamic request, runtime MCP call, owner operation, upload or scheduled job opens the app. A [public asset from a stored build](#recover-the-published-build) can bypass this step. Concurrent callers share one open. A failed recovery leaves that app unavailable with HTTP 503.
 
 The catalog holds routes, revision, app cut, schedules, cron declarations, next wake and deletion state. The Kernel stages catalog changes before publication and reconciles them against the confirmed cut after a crash. It reserves a wake before confirming queued work in an app. Restart reconciles incomplete reservations. The app's rows determine what runs.
+
+The [mail worker](0012-email-leaves-through-one-queue-to-addresses-the-app-has-proved.md#waking-the-worker) opens a sleeping app when its retry or receipt falls due. An explicit [background grant](0029-background-work-for-an-app-account.md) also lets the Kernel open the app to check for work. Those checks can keep the app resident even without visitors.
 
 Deletion records a tombstone before draining work and removing routes or data. An in-flight open checks the tombstone before installing handles. Restart resumes interrupted cleanup.
 

@@ -251,7 +251,7 @@ A page cannot import a Node.js module such as `fs` or `node:path`. The build sto
 
 When the Capsule declares npm dependencies, commit its `package-lock.json` in version 2 or 3 format. A guest with access to the public npm registry converts that lock to a temporary `bun.lock` and runs `bun install --frozen-lockfile --ignore-scripts`. The app folder keeps its original lock. A second guest without Internet access runs `bun install --offline --frozen-lockfile` from the cache. Root lifecycle hooks and custom recipes still run through `npm run`. A custom recipe chooses its own bundler.
 
-Run the first build with registry access to populate Bun's cache. An old npm cache cannot supply that build. Use `--offline` for subsequent builds to require cached tools and packages.
+Run the first build with registry access to populate Bun's cache. After an upgrade that changes the install command or the toolchain, run another build with registry access. Each guest uses hard links within its own filesystem to keep package files from taking up space twice. Use `--offline` for subsequent builds to require cached tools and packages.
 
 The default uses the recipe in `app/build.json` when present. Use `--standard` for the built-in recipe on a Capsule without `app/build.json`. To compile a custom root script, move its files and lock into `app/build/` and list them in `app/build.json`. For native development with a legacy root script, use `konae dev`.
 

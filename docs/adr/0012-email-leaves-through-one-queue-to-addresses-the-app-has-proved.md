@@ -14,6 +14,14 @@ The worker drains a persistent queue in `konae.sqlite`. Jobs belong to the insta
 
 A mutation that changes rows commits its `notify` intent with the business change. The worker hands the intent to the installation queue and records the outcome. A delivery failure cannot undo the mutation. Usage reports notice failures separately.
 
+### Waking the worker
+
+The queue owns the transaction for notices, receipt deduplication and provider events. It wakes the worker after attempting the commit, even if SQLite reports an error after storing it. The identity store still owns the challenge transaction. The queue wakes the worker when that operation returns, including on error. The worker reads durable state to decide what to send.
+
+With no work or deadline, the production worker waits for a notification. A retry, an expiring lease, an outstanding receipt or a sender check can set the next deadline. In local test mode a separate process can enqueue mail, so the worker also checks at the [configured interval](../operate.md#environment-variables).
+
+A due job or receipt can reopen a [sleeping app](0018-s3-holds-the-confirmed-sqlite-history.md#open-apps-on-demand). The worker holds one app handle at a time and limits claims, expired SMTP leases and receipt updates to that app. If a copy blocks admission, the worker leaves that app's work pending and continues to the next app.
+
 ### Recipients and content
 
 | Target | Recipient |
