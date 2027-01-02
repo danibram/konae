@@ -1,4 +1,8 @@
 [
+  {"case":"repeated publication","value":{"version":1,"sources":[],"consumers":[{"id":"ocr","source":"files:nas","function":"extract","publish":["nas.add","nas.add"]}]},"valid":false,"message":"File intake consumer ocr must publish through 1 to 4 distinct mutations from a Files Function."},
+  {"case":"unbound derivative","value":{"version":1,"sources":[{"id":"mail","version":1}],"consumers":[{"id":"ocr","source":"mail","function":"extract","publish":["nas.add"]}]},"valid":false,"message":"File intake consumer ocr must publish through 1 to 4 distinct mutations from a Files Function."},
+  {"case":"retained Files action","value":{"version":1,"sources":[],"consumers":[{"id":"record","source":"files:nas","action":"nas.record"}]},"valid":true},
+  {"case":"Files cannot start a Function","value":{"version":1,"sources":[],"consumers":[{"id":"record","source":"files:nas","function":"run"}]},"valid":false,"message":"File intake consumer record must name an action for a Files destination."},
   {"case":"one source","value":{"version":1,"sources":[{"id":"camera","version":1,"replay":"delivery-key-or-current-path-sha256"}],"consumers":[]},"valid":true},
   {"case":"duplicate source field","raw":"{\"version\":1,\"sources\":[{\"id\":\"a\",\"id\":\"b\",\"version\":1}],\"consumers\":[]}","valid":false,"message":"file-intake.json is not valid JSON."},
   {"case":"decimal declaration version","raw":"{\"version\":1.0,\"sources\":[{\"id\":\"a\",\"version\":1}],\"consumers\":[]}","valid":false,"message":"file-intake.json is not valid JSON."},

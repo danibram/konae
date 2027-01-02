@@ -42,6 +42,8 @@ pub struct Consumer {
     pub action: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub function: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub publish: Vec<String>,
     #[serde(default = "empty_input")]
     pub input: Value,
 }
@@ -64,10 +66,10 @@ pub fn validate_declaration(raw: &str) -> Result<Declaration> {
     ensure!(
         declaration.sources.len() <= MAX_SOURCES
             && (!declaration.sources.is_empty()
-                || declaration
-                    .consumers
-                    .iter()
-                    .any(|consumer| { consumer.function.is_some() && consumer.source.starts_with("ftps:") })),
+                || declaration.consumers.iter().any(|consumer| {
+                    consumer.source.starts_with("files:")
+                        || (consumer.function.is_some() && consumer.source.starts_with("ftps:"))
+                })),
         "file-intake.json must declare between 1 and 32 sources."
     );
     ensure!(declaration.consumers.len() <= MAX_CONSUMERS, "file-intake.json may declare at most 32 consumers.");
@@ -100,9 +102,32 @@ pub fn validate_declaration(raw: &str) -> Result<Declaration> {
         ensure!(sources.insert(source.id.as_str()), "file-intake.json declares source {} twice.", source.id);
     }
     let mut consumers = std::collections::HashSet::new();
-    for consumer in &declaration.consumers {
+    let raw: Value = serde_json::from_str(raw)?;
+    for (position, consumer) in declaration.consumers.iter().enumerate() {
         valid_id(&consumer.id, "consumer")?;
-        if let Some(destination) = consumer.source.strip_prefix("ftps:") {
+        if raw["consumers"][position].get("publish").is_some() {
+            ensure!(
+                consumer.source.starts_with("files:")
+                    && consumer.function.is_some()
+                    && consumer.action.is_none()
+                    && (1..=4).contains(&consumer.publish.len())
+                    && consumer.publish.iter().collect::<std::collections::HashSet<_>>().len()
+                        == consumer.publish.len()
+                    && consumer.publish.iter().all(|name| name.len() <= 128
+                        && name.split('.').count() == 2
+                        && name.split('.').all(valid_component)),
+                "File intake consumer {} must publish through 1 to 4 distinct mutations from a Files Function.",
+                consumer.id
+            );
+        }
+        if let Some(destination) = consumer.source.strip_prefix("files:") {
+            valid_id(destination, "source")?;
+            ensure!(
+                !consumer.publish.is_empty() || (consumer.action.is_some() && consumer.function.is_none()),
+                "File intake consumer {} must name an action for a Files destination.",
+                consumer.id
+            );
+        } else if let Some(destination) = consumer.source.strip_prefix("ftps:") {
             valid_id(destination, "source")?;
             ensure!(
                 consumer.function.is_some(),
@@ -162,11 +187,24 @@ pub(super) fn validate_consumer_action(
 
 pub fn validate_consumers(declaration: &Declaration, program: &crate::actions::ActionProgram) -> Result<()> {
     for consumer in &declaration.consumers {
+        for name in &consumer.publish {
+            ensure!(
+                program.actions.get(name).is_some_and(|action| action.access == "scheduled"
+                    && validate_consumer_action(&consumer.id, name, action).is_ok()),
+                "File intake consumer {} requires a scheduled SQL mutation for {name}.",
+                consumer.id
+            );
+        }
         let Some(name) = &consumer.action else { continue };
         let action = program
             .actions
             .get(name)
             .with_context(|| format!("File intake consumer {} names missing action {}.", consumer.id, name))?;
+        ensure!(
+            !consumer.source.starts_with("files:") || action.access == "scheduled",
+            "File intake consumer {} requires a scheduled Files action.",
+            consumer.id
+        );
         validate_consumer_action(&consumer.id, name, action)?;
         let allowed = action.input_keys().collect::<std::collections::HashSet<_>>();
         let input = consumer.input.as_object().context("File intake consumer input must be an object.")?;
@@ -202,6 +240,15 @@ pub fn validate_function_consumers(
     for consumer in &declaration.consumers {
         let Some(name) = &consumer.function else { continue };
         validate_function_target(&consumer.id, name, functions)?;
+        if !consumer.publish.is_empty() {
+            ensure!(
+                functions
+                    .and_then(|m| m.functions.get(name))
+                    .is_some_and(|f| f.actions.is_empty() && f.operations.iter().all(|op| op == "ocr.scan")),
+                "File intake consumer {} may only compute a result with optional ocr.scan.",
+                consumer.id
+            );
+        }
         if let Some(id) = consumer.source.strip_prefix("ftps:") {
             ensure!(
                 ftps.and_then(|declaration| declaration.destinations.get(id))
@@ -311,7 +358,7 @@ enum SavedConsumer {
     Function { name: String },
 }
 
-const FUNCTION_JOBS_SCHEMA: &str = "
+pub(super) const FUNCTION_JOBS_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS __konae_intake_function_jobs (
   job_id TEXT PRIMARY KEY REFERENCES __konae_intake_jobs(id),
   function_name TEXT NOT NULL,

@@ -95,7 +95,10 @@ fn the_s3_settings_name_one_bucket() {
 
 #[test]
 fn limits_default_to_todays_numbers_and_refuse_nonsense() {
-    assert_eq!(FileLimits::parse(None, None).unwrap(), FileLimits { quota_bytes: 20 * MIB, max_file_bytes: 2 * MIB });
+    assert_eq!(
+        FileLimits::parse(None, None).unwrap(),
+        FileLimits { max_count: 10_000, quota_bytes: 20 * MIB, max_file_bytes: 2 * MIB }
+    );
     assert_eq!(FileLimits::parse(Some(""), Some(" ")).unwrap(), FileLimits::default());
     let raised = FileLimits::parse(Some("1073741824"), Some("26214400")).unwrap();
     assert_eq!((raised.quota(), raised.max_file()), ("1 GiB".into(), "25 MiB".into()));

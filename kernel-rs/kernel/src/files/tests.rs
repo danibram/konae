@@ -414,6 +414,12 @@ async fn a_deployment_holds_a_bounded_number_of_files_with_bounded_names(s3: boo
     std::fs::write(directory.join("index.json"), serde_json::to_vec(&full).unwrap()).unwrap();
     let refused = upload_file(State(state.clone()), alice.clone(), upload_body(1, None)).await;
     assert_eq!(status_and_error(refused).await, (StatusCode::PAYLOAD_TOO_LARGE, json!(TOO_MANY_FILES)));
+    let mut expanded = state.clone();
+    expanded.files.limits.max_count = MAX_FILES + 1;
+    let stored = upload_file(State(expanded.clone()), alice.clone(), upload_body(1, None)).await;
+    assert!(stored.status().is_success());
+    let refused = upload_file(State(expanded), alice, upload_body(1, None)).await;
+    assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
     let _ = tokio::fs::remove_dir_all(root).await;
 }
 

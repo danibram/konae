@@ -1,3 +1,4 @@
+pub(crate) mod background;
 pub mod cron;
 mod file_resources;
 pub mod http;

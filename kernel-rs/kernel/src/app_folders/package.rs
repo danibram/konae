@@ -114,7 +114,7 @@ pub fn component_limit(name: &str, files: &file_store::FileLimits) -> Result<u64
         "database" => Ok(MAX_APP_DATABASE_BYTES),
         "identity" => Ok(auth::MAX_IDENTITY_DATABASE_BYTES),
         "files" => {
-            Ok(MAX_COMPONENT_BYTES.max(files.quota_bytes + MAX_FILE_INDEX_BYTES + (files::MAX_FILES as u64 + 2) * 1024))
+            Ok(MAX_COMPONENT_BYTES.max(files.quota_bytes + MAX_FILE_INDEX_BYTES + (files.max_count as u64 + 2) * 1024))
         }
         "usage" => Ok(usage::MAX_USAGE_DATABASE_BYTES),
         other => bail!("Unknown package component {other}."),
@@ -826,6 +826,21 @@ impl ImportFiles<'_> {
             );
             restored[files::FILE_DESTINATION] = destination.clone();
         }
+        if let Some(retained) = file.get("retained") {
+            ensure!(
+                retained == true && restored.get(files::FILE_DESTINATION).is_some(),
+                "File {id} has an invalid retention flag."
+            );
+            restored["retained"] = json!(true);
+        }
+        let marker = crate::file_intake::retained::MARKER;
+        if let Some(plan) = file.get(marker) {
+            ensure!(
+                restored["retained"] == true && save_key.is_some() && plan.as_str().is_some_and(crate::is_lower_sha256),
+                "File {id} has an invalid Files intake plan."
+            );
+            restored[marker] = plan.clone();
+        }
         Ok(restored)
     }
 }
@@ -840,6 +855,9 @@ fn materialize_files(
     let index_bytes = read_file_index(&mut input)?;
     skip(&mut input, tar_padding(index_bytes.len() as u64) as u64)?;
     let index: Vec<Value> = serde_json::from_slice(&index_bytes).context("The file index is not valid JSON.")?;
+    if let Some(policy) = &policy {
+        ensure!(index.len() <= policy.limits.max_count, "Too many files for the destination installation.");
+    }
     let mut expected = HashMap::new();
     let mut total = 0u64;
     let mut normalized = Vec::new();

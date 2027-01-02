@@ -275,22 +275,35 @@ pub(crate) const MAX_ARCHIVED_FILE_BYTES: u64 = 8 * 1024 * MIB - 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileLimits {
+    pub max_count: usize,
     pub quota_bytes: u64,
     pub max_file_bytes: u64,
 }
 
 impl Default for FileLimits {
     fn default() -> Self {
-        Self { quota_bytes: DEFAULT_QUOTA_BYTES, max_file_bytes: DEFAULT_FILE_MAX_BYTES }
+        Self {
+            max_count: crate::files::MAX_FILES,
+            quota_bytes: DEFAULT_QUOTA_BYTES,
+            max_file_bytes: DEFAULT_FILE_MAX_BYTES,
+        }
     }
 }
 
 impl FileLimits {
     pub fn from_env() -> Result<Self> {
-        Self::parse(
+        let mut limits = Self::parse(
             std::env::var("KONAE_FILES_QUOTA_BYTES").ok().as_deref(),
             std::env::var("KONAE_FILE_MAX_BYTES").ok().as_deref(),
-        )
+        )?;
+        if let Some(count) = env_var("KONAE_FILES_MAX_COUNT") {
+            limits.max_count = count
+                .parse()
+                .ok()
+                .filter(|n| (1..=20_000).contains(n))
+                .context("KONAE_FILES_MAX_COUNT must be an integer between 1 and 20000.")?;
+        }
+        Ok(limits)
     }
 
     pub fn parse(quota: Option<&str>, max_file: Option<&str>) -> Result<Self> {
@@ -304,6 +317,7 @@ impl FileLimits {
             }
         };
         let limits = Self {
+            max_count: crate::files::MAX_FILES,
             quota_bytes: number("KONAE_FILES_QUOTA_BYTES", quota, DEFAULT_QUOTA_BYTES)?,
             max_file_bytes: number("KONAE_FILE_MAX_BYTES", max_file, DEFAULT_FILE_MAX_BYTES)?,
         };

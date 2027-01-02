@@ -95,6 +95,7 @@ struct PreparedRelease {
 pub struct Runtime {
     config: Option<Config>,
     pub deadline: Duration,
+    pub(super) processing: super::background::Processing,
     idle: Duration,
     state: Mutex<State>,
     admission: Arc<Semaphore>,
@@ -190,6 +191,7 @@ impl Runtime {
     fn new(config: Option<Config>, deadline: Duration, idle: Duration) -> Self {
         Self {
             config,
+            processing: Default::default(),
             deadline,
             idle,
             state: Mutex::new(State::default()),
@@ -794,6 +796,7 @@ mod kernel_environment {
             deadline,
             idle,
         );
+        runtime.processing = super::super::background::Processing::load(deadline)?;
         runtime.preparation_enabled = true;
         Ok(runtime)
     }

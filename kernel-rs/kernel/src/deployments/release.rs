@@ -289,6 +289,13 @@ async fn release_in(
         remove_database_files(&staged_database);
         remove_staged_dist(state, &id, artifact_version).await;
     };
+    if matches!(validation, ReleaseValidation::Publish)
+        && let Some(live) = existing.as_ref()
+        && let Err(failure) = functions::background::check_release(state, live, deployment).await
+    {
+        discard_staged_release().await;
+        return failed(FailureKind::Conflict, &failure.to_string());
+    }
     let candidate_transforms = candidate.transforms();
     let saved_transforms =
         std::fs::read_to_string(layout::sources(&state.data_root, &id).join("schema-transforms.json")).ok();

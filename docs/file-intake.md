@@ -43,6 +43,61 @@ The Kernel stores each accepted version in the app's shared blob store. File int
 - Source and consumer IDs use ASCII letters, digits, `_` and `-`.
 - Source version 1 is the only supported declaration version. Each source supports the `delivery-key-or-current-path-sha256` replay rule.
 
+## Record a file saved by a signed-in Function
+
+A consumer can subscribe to a destination in `files.json` that sets `retain` to true. Enable Files, Auth, Actions, Functions and File intake. Use a scheduled SQL mutation for the consumer.
+
+```json
+{
+  "version": 1,
+  "sources": [],
+  "consumers": [
+    { "id": "inbox", "source": "files:nas", "action": "nas.record" }
+  ]
+}
+```
+
+The signed-in Function calls `ctx.files.save` with `to: "nas"`, the destination inputs and a stable save key. The upload query decides the folder. The action receives the Files ID as `versionId`, the logical folder and name as `path`, and the usual `sourceId`, `sha256` and `size` fields. Files and Intake reference the same object. The inventory counts its bytes once. Downloads still use the destination read query. A direct upload, a previous file or a change to the declaration alone creates no event.
+
+The index records a digest of the consumers and their SQL definitions. After publication the dispatcher checks for unregistered files and inserts versions and jobs together. Recovery uses the same ID after a restart. The digest travels with the app folder. Drain deliveries before changing consumers. If the digest differs before registration, restore the original definitions to resume that queue. Consumers already in SQLite keep their saved action definitions.
+
+This path records metadata. The scheduled action cannot download files or create derivatives. A client can finish the work through a signed-in Function after the action records the delivery.
+
+## Publish Markdown without a session
+
+A retained Files consumer can ask a scheduled Function to compute a Markdown file. The Kernel saves the result and runs the listed mutations. For example, an inbox can create a document, add a revision and close the pending entry.
+
+```json
+{
+  "version": 1,
+  "sources": [],
+  "consumers": [
+    {
+      "id": "transcribe",
+      "source": "files:nas",
+      "function": "extract",
+      "publish": ["nas.add", "nas.revision", "nas.finish"]
+    }
+  ]
+}
+```
+
+Declare the Function with scheduled access, an empty `actions` list and at most the `ocr.scan` operation. The request supplies the accepted bytes and version parameters. The actor has no user ID. OCR can read only this version. Return a successful JSON response with a nonempty `markdown` string of up to 200,000 UTF-8 bytes and a `fields` object. The whole response must fit in 512 KiB.
+
+```ts
+export async function handle(request, ctx) {
+  const id = new URL(request.url).searchParams.get("versionId");
+  const text = await ctx.ocr.scan(id, { language: "spa+eng" });
+  return Response.json({ markdown: "# Scan\n\n" + (text || ""), fields: { transcript: text || null } });
+}
+```
+
+List one to four distinct scheduled SQL mutations. Each receives only the fields it declares. The Kernel supplies `versionId`, `derivedId`, `ownerId`, `filename`, `sourceId`, `path`, `sha256` and `size`, overriding any matching response fields. The first statement must change exactly one row. Use a unique original ID or a conditional update to reject stale results. A failed statement rolls back every mutation, the effect record and the completion flag together.
+
+The Kernel checks the release, active account, source digest, read rule and upload folder before processing and again before confirmation. It saves `<versionId>.md` with the original destination inputs and owner. This write bypasses event creation. A job-specific save key reuses the same bytes across retries and rejects a different result. A file can exist before SQL commits. Make the read rule require a committed revision for other readers.
+
+A Files computation gets up to three attempts. Temporary failures such as HTTP 429 or 5xx schedule retries after 1.5 and 5 seconds. After a restart a leased computation with attempts left can run again. A release or access change blocks confirmation. For the uploader, `miniapp.files.list` includes `intakeStatus` on originals with Function jobs. It reports `processing`, `done`, `failed` or `blocked` and the highest attempt count. An exported package pauses unfinished Functions. Drain the queue before changing releases or moving a live installation.
+
 ## Process a version with a Function
 
 Turn on `functions`, then declare a Function with `access: "scheduled"` in `functions.json`. List the Server Actions the handler may call. In `file-intake.json`, point a consumer at that Function.

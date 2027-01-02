@@ -110,10 +110,14 @@ pub fn file_view(deployment: &Deployment, file: &Value, actor_id: Option<&str>) 
 
 pub(super) fn redact_file_view(deployment: &Deployment, view: &mut Value, actor_id: Option<&str>) {
     let hide_owner = file_owner(view) != actor_id;
+    if super::destinations::retained(deployment, view) {
+        view["retained"] = json!(true);
+    }
     if let Some(object) = view.as_object_mut() {
         object.remove("url");
         object.remove("sha256");
         object.remove("ftpsUploadId");
+        object.remove(crate::file_intake::retained::MARKER);
         object.remove(super::save::SAVE_KEY);
         object.remove(super::save::SAVE_FINGERPRINT);
         if let Some(binding) = object.remove(super::FILE_DESTINATION)

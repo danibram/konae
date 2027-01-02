@@ -140,7 +140,7 @@ async fn publish_upload(
 }
 
 pub(super) async fn publish_index_entry(
-    mut index: WritableFileIndex<'_>,
+    index: WritableFileIndex<'_>,
     deployment: &Deployment,
     owner_id: &str,
     metadata: Value,
@@ -148,8 +148,7 @@ pub(super) async fn publish_index_entry(
 ) -> Result<Value, Response> {
     let view = file_view(deployment, &metadata, Some(owner_id));
     let id = metadata["id"].as_str().expect("Upload has a file ID").to_owned();
-    index.files.insert(0, metadata);
-    index.publish_upload(staged.map(|path| (id.as_str(), path))).await?;
+    index.prepend(metadata, staged.map(|path| (id.as_str(), path))).await?;
     Ok(view)
 }
 
@@ -172,7 +171,7 @@ pub async fn upload_body(
     let directory = crate::layout::files(&state.data_root, &deployment.id);
     {
         let index = WritableFileIndex::open(state, deployment).await?;
-        if let Some(stored) = index.files.iter().find(|file| file["id"] == id) {
+        if let Some(stored) = index.entries().iter().find(|file| file["id"] == id) {
             if stored["ownerId"] != actor.user_id || stored["sha256"] != sha256 || stored["size"] != size {
                 return Err(error(StatusCode::CONFLICT, "This upload already names a different file."));
             }

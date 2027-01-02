@@ -13,6 +13,8 @@ RUN mkdir backup/src functions-executor/src kernel/src konae/src \
   && printf 'fn main() {}\n' > konae/src/main.rs \
   && cargo build --release --locked -p konae-processing
 
+RUN cargo build --manifest-path processing/office/Cargo.toml --release --locked
+
 FROM debian:bookworm-slim
 RUN apt-get update \
   && apt-get install -y --no-install-recommends poppler-utils tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa \
@@ -20,6 +22,7 @@ RUN apt-get update \
   && mkdir /run/konae-ocr \
   && chown 10003:10001 /run/konae-ocr \
   && chmod 0750 /run/konae-ocr
+COPY --from=build /src/processing/office/target/release/konae-extract /usr/local/bin/konae-extract
 COPY --from=build /src/target/release/konae-processing /usr/local/bin/konae-ocr
 USER 10003:10001
 ENTRYPOINT ["/usr/local/bin/konae-ocr"]

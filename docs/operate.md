@@ -1026,6 +1026,31 @@ Each app database is capped at 256 MiB and each identity database at 64 MiB. Wri
 - [Documents](./documents.md#renderer-setup-and-limits) uses the Typst version bundled in the images. Native Kernels can set `KONAE_DOCUMENTS_TYPST_BIN` to the executable path.
 - [OCR](./guides/extract-text-from-files.md) uses Poppler and Tesseract. The default images and the OCR sidecar include English and Spanish language data. For native installations, set `KONAE_OCR_PDFINFO_BIN`, `KONAE_OCR_PDFTOTEXT_BIN`, `KONAE_OCR_PDFTOPPM_BIN` or `KONAE_OCR_TESSERACT_BIN` to override the corresponding executable. `KONAE_OCR_LANGUAGES` defaults to `eng`. Combine installed languages with `+`, such as `spa+eng`.
 
+### Let a trusted app process work after sign-out
+
+The Kernel can run a specific authenticated Function on behalf of an active app account after its session ends. This gives future releases of that app the same authority. Inspect its code and account filters before granting access. Use a dedicated account when possible. The Kernel checks that queries bind the actor ID. The app must use that binding to restrict the rows it returns.
+
+Set `KONAE_PROCESSING_TIMEOUT_MS=30000` and mount a read-only JSON file at the absolute path in `KONAE_BACKGROUND_FILE`. Replace the example IDs with the deployment ID and the app account ID. Restart the Kernel to load or revoke grants. A transfer carries the app's tables and Functions. The operator at the destination must grant access separately.
+
+```json
+[
+  {
+    "app": "app_example",
+    "user": "account_example",
+    "function": "archive",
+    "ready": "jobs.ready",
+    "pending": "jobs.outstanding",
+    "timeoutMs": 20000
+  }
+]
+```
+
+The Kernel accepts up to 64 grants in 64 KiB, one per account in each app. Grants for the same app must specify the same timeout. The worker visits those accounts in turn, with one active job per app and two across the installation. It waits three seconds after an idle pass. The app must enable auth, actions and functions. Both selectors are authenticated queries with an actor ID binding, no inputs, no pagination and at most one row. The ready row must fit in 2 MiB of JSON.
+
+The worker posts that row to the named authenticated Function using `?op=background&phase=claim&key=UUID`. A 204 ends the step. A 200 starts the run phase with the same key and body. A non-success response from run triggers the fail phase. Each phase has a separate idempotency key and deadline. Check the actor, job version, lease and page in the app's mutations. HTTP clients can also call this route. Use an expiring lease so another worker can recover after a restart.
+
+Before publishing, drain retained Files deliveries and pause or finish work for each granted account. A row from the pending query blocks publication, even while the worker is between steps. Keep both selectors and the authenticated POST Function in the next release. When upgrading an app without these selectors, check its existing backlog before enabling grants. Resume paused work only with a compatible processor and base revision.
+
 ### Deploy OCR as a sidecar
 
 The Kernel uses the local OCR executables by default. To run OCR in a separate container, apply `docker-compose.ocr.yml` to the local Compose stack and enable the `ocr` profile.
@@ -1241,6 +1266,8 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_FUNCTIONS_INSTANCES` | `8` | Maximum number of worker processes for the installation. |
 | `KONAE_FUNCTIONS_APP_SLOTS` | `2` | Maximum number of worker processes for one Deployment. Worker reservations queue in arrival order, and mutating Functions with Actions use at most half the Deployment's slots (1 to 4) at once so reads keep headroom. A slow request body holds one slot until its deadline. |
 | `KONAE_FUNCTIONS_ADMISSION` | `64` | Maximum number of authenticated, rate-limited function requests admitted at once, including requests waiting for a body or a worker. |
+| `KONAE_BACKGROUND_FILE` | unset | Absolute path to the installation's [background grants](#let-a-trusted-app-process-work-after-sign-out). No grants by default. |
+| `KONAE_PROCESSING_TIMEOUT_MS` | Functions timeout | Maximum duration in milliseconds for Intake and background invocations. Set 1 to 300000. A grant can lower it per app. |
 | `KONAE_FUNCTIONS_TIMEOUT_MS` | `1000` | Deadline for each function request, including queueing, body upload, worker initialization and handler execution. |
 | `KONAE_OTLP_TRACES_ENDPOINT` | unset | Full OTLP/HTTP traces URL. When set, the Kernel exports sampled function traces as JSON. The Kernel refuses an invalid URL at startup and does not follow redirects. |
 | `KONAE_OTLP_TRACES_HEADERS` | unset | JSON object of HTTP header names and values for the collector. The Kernel does not log header values. |
@@ -1273,6 +1300,7 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_MAIL_LIMIT_NOTIFY_RECIPIENT_PER_DAY` | `50` | Notices one address may receive from one Deployment per 24 hours. |
 | `KONAE_MAIL_WORKER_INTERVAL_MS` | `5000` | How long the mail worker waits after a pass fails or leaves due work. The minimum is 50 ms. With nothing due, the worker waits for new work or for the next deadline, and it looks at the queue at least once a minute while a deadline is pending. The next check of a refused sender counts as a deadline. A Kernel in local test mode never waits longer than the interval, because `konae test` commands queue email from their own process. |
 | `KONAE_CALLS_PER_MINUTE` | `20` | Calls one app's call actions may queue in any 60 seconds, from 1 to 10000. The Kernel sends them from the app database. [Calls between apps](./reference/routes-and-calls.md#calls-between-apps) |
+| `KONAE_FILES_MAX_COUNT` | `10000` | Maximum file entries per Deployment. Set an integer from 1 through 20000. The byte quota and 32 MiB export index limit still apply. Match the count on recovery targets before importing. |
 | `KONAE_FILES_QUOTA_BYTES` | `20971520` (20 MiB) | Bytes the files of one Deployment may hold together. An upload past it is refused with the configured number, and so is an import whose files exceed it. |
 | `KONAE_FILE_MAX_BYTES` | `2097152` (2 MiB) | Bytes one file may hold. It must be below 8 GiB and must not exceed `KONAE_FILES_QUOTA_BYTES`, or the Kernel refuses to start. A browser upload sends the file in one request. An owner's transfers over MCP, exports among them, move in 4 MiB blocks, and `files.list` and copies read in 64 KiB blocks, so a larger file takes more calls there. The proxy in front of `/mcp` must accept bodies of about 5.4 MiB. |
 | `KONAE_SQLITE_HEAP_BYTES` | Half the lowest value detected at startup among physical RAM and visible Linux cgroup limits. 256 MiB when unknown | Ceiling on the memory SQLite may hold across every app of the process. A statement can fail with SQLite's out-of-memory error and the process can keep serving. See [SQLite memory](./limits.md#sqlite-memory). The figure is one for the whole process, so while one statement holds SQLite at the ceiling, other apps' statements can fail with out-of-memory too. The installation's own stores, owner sign-in and the mail queue, share the figure. The Kernel refuses to start on a value that is not a whole number of bytes above 0. |

@@ -44,6 +44,7 @@ pub(crate) struct FileSave {
     staged: TemporaryFile,
     metadata: Value,
     destination: Option<DestinationRef>,
+    original: Option<Value>,
     digest: Sha256,
     size: u64,
     maximum: u64,
@@ -63,6 +64,57 @@ async fn stage_upload(root: &Path) -> Result<(TemporaryFile, tokio::fs::File), S
 }
 
 impl FileSave {
+    pub(crate) async fn retained_source(
+        state: &AppState,
+        deployment: &Deployment,
+        id: &str,
+        destination: &str,
+        sha256: &str,
+    ) -> anyhow::Result<Value> {
+        let source = super::find_file_metadata(state, &deployment.id, id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("Missing retained source."))?;
+        let owner = source["ownerId"].as_str().unwrap_or_default();
+        let binding = &source[FILE_DESTINATION];
+        anyhow::ensure!(
+            source["retained"] == true
+                && source["sha256"] == sha256
+                && source[crate::file_intake::retained::MARKER].is_string()
+                && binding["id"] == destination
+                && crate::accounts::app_store(state, deployment)?.is_active(owner)?
+                && super::destinations::readable(state, deployment, owner, binding).await?,
+            "The original is no longer available."
+        );
+        let folder = upload_folder(state, deployment, owner, &serde_json::from_value(binding.clone())?).await?;
+        anyhow::ensure!(
+            folder.as_deref() == Some(source["folder"].as_str().unwrap_or_default()),
+            "The destination changed."
+        );
+        Ok(source)
+    }
+
+    pub(crate) async fn derive(
+        state: &AppState,
+        deployment: &Deployment,
+        source: &Value,
+        job: &str,
+        markdown: &[u8],
+    ) -> Result<Value, SaveError> {
+        let actor = source["ownerId"].as_str().ok_or(SaveError::DestinationRefused)?;
+        let id = source["id"].as_str().ok_or(SaveError::DestinationRefused)?;
+        let binding = &source[FILE_DESTINATION];
+        let options: FileSaveOptions = serde_json::from_value(json!({
+            "name": format!("{id}.md"), "type": "text/markdown", "to": binding["id"],
+            "input": binding["input"], "idempotencyKey": job,
+        }))
+        .map_err(unavailable)?;
+        let mut writer = Self::begin(state, deployment, actor, options).await?;
+        writer.metadata[SAVE_KEY] = json!(digest_fields(b"konae-derived-markdown-v1", &[actor, id, job]));
+        writer.original = Some(source.clone());
+        writer.append(markdown).await?;
+        writer.finish(state, deployment, actor, std::future::pending(), || Ok(())).await
+    }
+
     pub(crate) async fn begin(
         state: &AppState,
         deployment: &Deployment,
@@ -106,6 +158,7 @@ impl FileSave {
             staged,
             metadata,
             destination,
+            original: None,
             digest: Sha256::new(),
             size: 0,
             maximum: state.files.limits.max_file_bytes,
@@ -131,7 +184,7 @@ impl FileSave {
         interrupted: impl Future<Output = &'static str>,
         check: impl Fn() -> Result<(), &'static str>,
     ) -> Result<Value, SaveError> {
-        let Self { mut output, staged, mut metadata, destination, digest, size, .. } = self;
+        let Self { mut output, staged, mut metadata, destination, original, digest, size, .. } = self;
         modules::require_on(&deployment.modules, "files").map_err(SaveError::Module)?;
         if size == 0 {
             return Err(SaveError::Limit);
@@ -164,11 +217,30 @@ impl FileSave {
             ));
             metadata[FILE_DESTINATION] = binding;
             metadata["ownerOnly"] = json!(true);
+            if super::destinations::retained(deployment, &metadata) {
+                metadata["retained"] = json!(true);
+            }
             if !folder.is_empty() {
                 metadata["folder"] = json!(folder);
             }
         }
-        if let Some(previous) = index.files.iter().find(|file| file[SAVE_KEY] == metadata[SAVE_KEY]) {
+        let wake = if let Some(source) = original {
+            if source[FILE_DESTINATION] != metadata[FILE_DESTINATION]
+                || source["folder"] != metadata["folder"]
+                || metadata["retained"] != true
+                || !index.entries().iter().any(|entry| entry == &source)
+                || crate::deployments::deployment_at_release(state, deployment).await.is_none()
+                || !crate::accounts::app_store(state, deployment)
+                    .and_then(|store| store.is_active(actor))
+                    .unwrap_or(false)
+            {
+                return Err(SaveError::DestinationRefused);
+            }
+            None
+        } else {
+            crate::file_intake::retained::prepare(state, deployment, &mut metadata).await.map_err(unavailable)?
+        };
+        if let Some(previous) = index.entries().iter().find(|file| file[SAVE_KEY] == metadata[SAVE_KEY]) {
             if previous["ownerId"] != actor
                 || previous[SAVE_FINGERPRINT] != metadata[SAVE_FINGERPRINT]
                 || previous["sha256"] != metadata["sha256"]
@@ -190,9 +262,11 @@ impl FileSave {
         let id = metadata["id"].as_str().expect("A staged file has an ID");
         // Keep the index lock until the blob and catalog entry have been published.
         state.files.store.put(&deployment.id, id, staged.path()).await.map_err(unavailable)?;
-        publish_index_entry(index, deployment, actor, metadata, Some(staged.path()))
+        let result = publish_index_entry(index, deployment, actor, metadata, Some(staged.path()))
             .await
-            .map_err(|_| SaveError::Unavailable)
+            .map_err(|_| SaveError::Unavailable);
+        drop(wake);
+        result
     }
 }
 
@@ -274,6 +348,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_destination_rechecks_upload_at_confirmation_and_read_on_every_path() {
+        retained_destination(false).await;
+    }
+
+    #[tokio::test]
+    async fn retained_destination_on_s3() {
+        retained_destination(true).await;
+    }
+
+    async fn retained_destination(s3: bool) {
         use crate::tests::{response_json, signed_in};
         use axum::{
             extract::{Path as AxumPath, State},
@@ -283,13 +366,16 @@ mod tests {
 
         let fixtures: Value = serde_json::from_str(include_str!("../file-destinations-cases.json")).unwrap();
         let root = std::env::temp_dir().join(format!("konae-save-destination-{}", Uuid::new_v4()));
-        let (state, visitor) = crate::tests::login_test_state(&root, "public").await;
+        let (mut state, visitor) = crate::tests::login_test_state(&root, "public").await;
+        if s3 {
+            state.files.store = std::sync::Arc::new(crate::file_store::tests::test_s3_store().await);
+        }
         let mut deployment = state.deployments.read().await.values().next().unwrap().clone();
         deployment.actions = fixtures["program"].to_string();
         let program = crate::action_shape::read(&deployment.actions).unwrap();
         super::super::pin_destinations(
             &mut deployment.manifest,
-            Some(&fixtures["cases"][0]["value"].to_string()),
+            Some(&fixtures["cases"][1]["value"].to_string()),
             &program,
         )
         .unwrap();
@@ -337,6 +423,9 @@ mod tests {
         let id = saved["id"].as_str().unwrap();
         assert_eq!(saved["folder"], "patients/demo");
         assert_eq!(saved["destination"], "attachments");
+        assert_eq!(saved["retained"], true);
+        assert_eq!(super::super::delete_file(&state, &alice, id).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(super::super::update_file(&state, &alice, id, Some("public")).await.status(), StatusCode::FORBIDDEN);
         assert!(saved.get(FILE_DESTINATION).is_none());
         let files = super::super::FileReads::open(&state, &deployment).unwrap();
         assert!(files.open_file(Some(&alice_id), id, 100).await.unwrap().is_some());
