@@ -6,8 +6,16 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Added
+
+- A [retained Files destination](./docs/file-intake.md#record-a-file-saved-by-a-signed-in-function) can send an original to File intake without copying its bytes. A scheduled Function can compute a Markdown revision for the Kernel to publish.
+- Operators can [grant an authenticated Function](./docs/operate.md#let-a-trusted-app-process-work-after-sign-out) permission to process one app account's queue after sign-out. A grant can keep an idle app open. The grant stays on the installation.
+- [OCR page ranges](./docs/guides/extract-text-from-files.md#read-a-page-range) let an app resume a long PDF or extract text and images from Office documents. `KONAE_PROCESSING_TIMEOUT_MS` sets a separate deadline for Intake and background work.
+- `KONAE_FILES_MAX_COUNT` raises the file count limit to at most 20,000 per Deployment. The default remains 10,000.
+
 ### Changed
 
+- Publication checks for unregistered Files deliveries, pending retained Intake Functions and outstanding work for granted accounts. [Transfers and restores](./docs/file-intake.md#move-and-recover) check that the database matches the retained deliveries in the Files index.
 - A request to a [Function](./docs/functions.md) uses less CPU in the Kernel and in the worker. A reply travels in one frame with its body as raw bytes, and the start of a POST body travels with the request. The worker builds the URL and the headers of a request when the handler first reads them. Each request still gets a new instance.
 - A Kernel with open apps and no requests wakes less often. The timer that stops idle workers sleeps until the next worker expires, and a request that waits for a worker no longer wakes every 5 ms.
 - The Kernel no longer reads its mail queue every 5 seconds when nothing in it is due. New email wakes the mail worker, and a retry wakes it when it falls due. `KONAE_MAIL_WORKER_INTERVAL_MS` now sets how long the worker waits after a pass that failed or left due work, and how often a Kernel in local test mode looks at the queue.
@@ -27,6 +35,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Upgrade
 
+- Upgrade the [OCR sidecar](./docs/operate.md#deploy-ocr-as-a-sidecar) before the Kernel. Publication and import check both `ocr.scan/1` and `ocr.pages/1` for the shared `ocr.scan` grant. Match the file count limit on recovery targets before importing.
 - The new version prepares every published Function again. Run [`prepare-functions`](./docs/operate.md#prepare-functions-before-an-upgrade) with the new image before you change it, so the Functions are ready at the first start.
 - The Kernel and the Functions runner now speak `konae-functions-ipc/8`. Install the Kernel, the runner and the preparer from the same release, and restart the service. Mixing the StarlingMonkey runner and Kernel from this release and 0.36.0 returns `503 worker_protocol_mismatch` before the Function runs.
 

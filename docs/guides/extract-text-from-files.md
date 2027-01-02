@@ -1,12 +1,12 @@
 # Extract text from files
 
-Use the `ocr` module to read text from an uploaded PDF or image. A Function receives the extracted text. An Intake Function can record the text with a Server Action. An authenticated HTTP POST Function can also save a new file if it declares `files.save`. Cron Functions cannot declare `ocr.scan`.
+Use the `ocr` module to read text from a PDF or image, or [extract pages from a document](#read-a-page-range). A Function receives the extracted text. An Intake Function can record the text with a Server Action. An authenticated HTTP POST Function can also save a new file if it declares `files.save`. Cron Functions cannot declare `ocr.scan`.
 
 ## Before you start
 
 - Enable `auth`, then `files`, then `ocr`. Enable `functions` for the handler. Files requires Auth even for Intake, whose handler runs without a signed-in user. The owner enables Files in **Settings > Features** or through owner MCP. Changing Auth requires `manage_users`. Changing Files and OCR requires `publish`. In a local app, set each module's `on` field in `konae.json`. For a published app, use [Settings > Features or the owner's MCP](./manage-modules.md#turn-on-an-app-module).
 - Run the app on `konae dev` or a Deployment with a configured Functions runner. The installation needs an [OCR adapter and language models](../operate.md#configure-documents-ocr-ftps-and-app-mcp). The default images include English and Spanish.
-- Upload a PDF, PNG, JPEG, TIFF, or WebP file through [Files](./upload-files.md). Use a file ID returned by the upload. OCR accepts up to 64 MiB per file and 32 pages per PDF, and returns up to 512 KiB of text. The installation's upload limit still applies.
+- Upload a PDF, PNG, JPEG, TIFF, or WebP file through [Files](./upload-files.md). Use a file ID returned by the upload. The whole-file call accepts up to 64 MiB per file and 32 pages per PDF, and returns up to 512 KiB of text. For longer PDFs, request a page range. The installation's upload limit still applies.
 
 ## Scan an uploaded file
 
@@ -66,7 +66,7 @@ return Response.json(report);
 
 A version 1 report includes `total` and `pages`. Each page has a one-based `page`, a `method` of `native` or `ocr`, a `status` of `ok` or `empty`, and `text`. A failed range raises an error. Save the last confirmed page before moving on. Each inclusive range covers at most 32 pages. The final range stops at the last page. A starting page outside the document fails. PDF input can contain up to 1,000 pages. The report must fit in 512 KiB, including JSON. Use a smaller range for dense pages.
 
-For DOCX, PPTX, XLSX, ODT, ODS, ODP, EPUB, RTF and CSV, use the standard MIME type and the range overload. Page 1 contains the native Markdown. The following pages correspond to embedded images in extraction order. A scan of page 2 repeats the OCR of the first image. Unsupported embedded image formats fail the operation. The installation needs `konae-extract` on PATH or an absolute path in `KONAE_EXTRACT_BIN`. Build the helper with `cargo build --locked --release --manifest-path kernel-rs/processing/office/Cargo.toml`. Use the OCR sidecar with networking disabled when processing untrusted files.
+For DOCX, PPTX, XLSX, ODT, ODS, ODP, EPUB, RTF and CSV, use the standard MIME type and the range overload. Page 1 contains the native Markdown. The following pages correspond to embedded images in extraction order. Page 2 scans the first image. The extractor accepts up to 32 embedded images of at most 16 MiB each. Unsupported embedded image formats fail the operation. The installation needs `konae-extract` on PATH or an absolute path in `KONAE_EXTRACT_BIN`. Build the helper with `cargo build --locked --release --manifest-path kernel-rs/processing/office/Cargo.toml`. Use the OCR sidecar with networking disabled when processing untrusted files.
 
 ## Scan files from a device or mailbox
 

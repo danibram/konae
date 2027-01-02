@@ -70,7 +70,7 @@ An IPv6 client counts as its /64, and as its /48 for OAuth registration.
 | --- | --- |
 | One file | 2 MiB, or `KONAE_FILE_MAX_BYTES`. `konae dev` applies the same 2 MiB |
 | Deployment file quota | 20 MiB, the sum of the files it holds, or `KONAE_FILES_QUOTA_BYTES`. `konae dev` allows 1 TiB unless that names another |
-| Files per Deployment | 10,000 |
+| Files per Deployment | 10,000 by default. Set `KONAE_FILES_MAX_COUNT` from 1 to 20,000. The byte quota and 32 MiB export index limit still apply. |
 | File name | First 180 characters kept |
 
 ## Email

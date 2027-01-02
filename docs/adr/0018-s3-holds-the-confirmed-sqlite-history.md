@@ -89,6 +89,8 @@ Startup recovers the installation database, configuration and routing catalog. O
 
 The catalog holds routes, revision, app cut, schedules, cron declarations, next wake and deletion state. The Kernel stages catalog changes before publication and reconciles them against the confirmed cut after a crash. It reserves a wake before confirming queued work in an app. Restart reconciles incomplete reservations. The app's rows determine what runs.
 
+The [mail worker](0012-email-leaves-through-one-queue-to-addresses-the-app-has-proved.md#waking-the-worker) opens a sleeping app when its retry or receipt falls due. An explicit [background grant](0029-background-work-for-an-app-account.md) also lets the Kernel open the app to check for work. Those checks can keep the app resident even without visitors.
+
 Deletion records a tombstone before draining work and removing routes or data. An in-flight open checks the tombstone before installing handles. Restart resumes interrupted cleanup.
 
 ### Idle close and verified reuse

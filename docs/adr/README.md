@@ -35,6 +35,7 @@ Update the existing record when a decision changes. Git keeps the previous text.
 | [0014](0014-an-app-answers-on-its-hostname-a-custom-domain-or-a-path.md) | Which hosts and path addresses can serve a Deployment? |
 | [0016](0016-public-pages-and-search-indexing.md) | How do page queries, canonical URLs and search indexing work? |
 | [0017](0017-typescript-functions-and-wasm-runner.md) | Which contract must every Functions runner implement? |
+| [0029](0029-background-work-for-an-app-account.md) | Who can authorize a Function to keep working for an app account after sign-out? |
 
 ## Transfer and recovery
 
