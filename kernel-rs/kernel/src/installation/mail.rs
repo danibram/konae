@@ -638,18 +638,69 @@ impl MailQueue {
     }
 
     pub async fn run_once(&self) -> Result<usize> {
-        self.run_once_excluding(&[]).await
+        let mut remaining = BATCH;
+        self.run_scope(None, &mut remaining).await
     }
 
-    async fn run_once_excluding(&self, protected_scopes: &[String]) -> Result<usize> {
-        let protected_scopes = serde_json::to_string(protected_scopes)?;
-        self.sync_notice_results(&protected_scopes)?;
+    const DEADLINES: &str = "SELECT scope, CASE
+        WHEN leased_until IS NULL THEN next_attempt_at
+        WHEN ?1 AND purpose='notify' THEN leased_until + 1
+        ELSE max(next_attempt_at, leased_until + 1)
+    END AS due FROM jobs WHERE state='pending' AND ?2
+    UNION ALL
+    SELECT j.scope, r.sync_after FROM notice_receipts r JOIN jobs j ON j.id=r.job_id
+    WHERE r.reflected_result IS NULL";
+
+    fn due_scopes(&self, at: i64) -> Result<Vec<String>> {
+        let connection = self.read_connection()?;
+        Ok(crate::query_rows(
+            &connection,
+            &format!("SELECT scope FROM ({}) WHERE due <= ?3 GROUP BY scope ORDER BY min(due), scope", Self::DEADLINES),
+            params![self.transport.name() == "smtp", self.preflight().state == "ready", at],
+            |row| row.get(0),
+        )?)
+    }
+
+    async fn run_due(&self, state: &AppState, at: i64) -> Result<usize> {
+        let mut remaining = BATCH;
+        let mut sent = 0;
+        let mut scopes = self.due_scopes(at)?;
+        scopes
+            .sort_by_key(|scope| scope.strip_prefix("deployment:").is_some_and(|app| state.app_recovery.protects(app)));
+        for scope in scopes {
+            let _handle = if let Some(app) = scope.strip_prefix("deployment:") {
+                let handle = match tokio::time::timeout(Duration::from_secs(1), state.open_app(app)).await {
+                    Ok(Ok(handle)) => handle,
+                    Ok(Err(error)) => {
+                        eprintln!("Mail worker could not open app {app}: {error:#}");
+                        continue;
+                    }
+                    Err(_) => continue,
+                };
+                if state.app_recovery.allow_store_change(app, "deliver app email").is_err() {
+                    continue;
+                }
+                handle
+            } else {
+                None
+            };
+            sent += self.run_scope(Some(&scope), &mut remaining).await?;
+            if remaining == 0 {
+                break;
+            }
+        }
+        Ok(sent)
+    }
+
+    async fn run_scope(&self, scope: Option<&str>, remaining: &mut usize) -> Result<usize> {
+        self.sync_notice_results(scope)?;
         if self.preflight().state != "ready" {
             return Ok(0);
         }
         let mut sent = 0;
-        for _ in 0..BATCH {
-            let Some(job) = self.claim(&protected_scopes)? else { break };
+        while *remaining > 0 {
+            let Some(job) = self.claim(scope)? else { break };
+            *remaining -= 1;
             if self.process(job).await? {
                 sent += 1;
             }
@@ -663,23 +714,14 @@ impl MailQueue {
     fn next_due_at(&self) -> Result<Option<i64>> {
         let connection = self.read_connection()?;
         let due: Option<i64> = connection.query_row(
-            "SELECT min(due) FROM (
-                SELECT min(CASE
-                    WHEN leased_until IS NULL THEN next_attempt_at
-                    WHEN ?1 AND purpose='notify' THEN leased_until + 1
-                    ELSE max(next_attempt_at, leased_until + 1)
-                END) AS due FROM jobs WHERE state='pending'
-                UNION ALL
-                SELECT min(r.sync_after) FROM notice_receipts r JOIN jobs j ON j.id=r.job_id
-                WHERE r.reflected_result IS NULL
-            )",
-            [self.transport.name() == "smtp"],
+            &format!("SELECT min(due) FROM ({})", Self::DEADLINES),
+            params![self.transport.name() == "smtp", true],
             |row| row.get(0),
         )?;
         Ok(due.into_iter().chain(self.preflight().retry_at()).min())
     }
 
-    fn has_due_jobs(&self, at: i64, protected_scopes: &str) -> Result<bool> {
+    fn has_due_jobs(&self, at: i64, allowed: Option<&str>) -> Result<bool> {
         let connection = self.read_connection()?;
         let smtp = self.transport.name() == "smtp";
         Ok(connection.query_row(
@@ -691,16 +733,16 @@ impl MailQueue {
                     UNION ALL
                     SELECT scope FROM jobs
                     WHERE ?3=1 AND state='pending' AND purpose='notify' AND leased_until < ?1
-                ) WHERE scope NOT IN (SELECT value FROM json_each(?2))
+                ) WHERE (?2 IS NULL OR scope=?2)
             )",
-            params![at, protected_scopes, i64::from(smtp)],
+            params![at, allowed, i64::from(smtp)],
             |row| row.get(0),
         )?)
     }
 
-    fn claim(&self, protected_scopes: &str) -> Result<Option<Claimed>> {
+    fn claim(&self, allowed: Option<&str>) -> Result<Option<Claimed>> {
         let at = now();
-        if !self.has_due_jobs(at, protected_scopes)? {
+        if !self.has_due_jobs(at, allowed)? {
             return Ok(None);
         }
         if self.transport.name() == "smtp" {
@@ -710,9 +752,9 @@ impl MailQueue {
                     "UPDATE jobs SET state='failed', error_kind='delivery-uncertain', link_nonce=NULL, link_sealed=NULL,
                        leased_until=NULL, updated_at=?1
                     WHERE purpose='notify' AND state='pending' AND leased_until IS NOT NULL AND leased_until < ?1
-                      AND scope NOT IN (SELECT value FROM json_each(?2))
+                      AND (?2 IS NULL OR scope=?2)
                      RETURNING id",
-                    params![at, protected_scopes], |row| row.get::<_, String>(0),
+                    params![at, allowed], |row| row.get::<_, String>(0),
 )?
             };
             for id in uncertain {
@@ -725,12 +767,12 @@ impl MailQueue {
                 "UPDATE jobs SET leased_until = ?1, attempts = attempts + 1, updated_at = ?2
              WHERE id IN (
                  SELECT id FROM jobs WHERE state = 'pending' AND next_attempt_at <= ?2
-                   AND scope NOT IN (SELECT value FROM json_each(?3))
+                   AND (?3 IS NULL OR scope=?3)
                  AND (leased_until IS NULL OR leased_until < ?2)
                ORDER BY next_attempt_at LIMIT 1)
              RETURNING id, purpose, recipient, scope, app_name, token_hash, link_nonce, link_sealed,
                        link_expires_at, attempts, created_at, inviter, action",
-                params![at + LEASE_MS, at, protected_scopes],
+                params![at + LEASE_MS, at, allowed],
                 |row| {
                     Ok(Claimed {
                         id: row.get(0)?,
@@ -979,8 +1021,8 @@ impl MailQueue {
         Ok(())
     }
 
-    fn sync_notice_results(&self, protected_scopes: &str) -> Result<()> {
-        let receipts = self.notice_receipts_to_sync(None, protected_scopes, now())?;
+    fn sync_notice_results(&self, allowed: Option<&str>) -> Result<()> {
+        let receipts = self.notice_receipts_to_sync(allowed, now())?;
         for receipt in &receipts {
             self.try_sync_notice_result(receipt, true)?;
         }
@@ -989,7 +1031,7 @@ impl MailQueue {
 
     fn sync_notice_results_for_scope(&self, scope: &str) -> Result<()> {
         loop {
-            let receipts = self.notice_receipts_to_sync(Some(scope), "[]", i64::MAX)?;
+            let receipts = self.notice_receipts_to_sync(Some(scope), i64::MAX)?;
             if receipts.is_empty() {
                 return Ok(());
             }
@@ -1004,12 +1046,7 @@ impl MailQueue {
         }
     }
 
-    fn notice_receipts_to_sync(
-        &self,
-        scope: Option<&str>,
-        protected_scopes: &str,
-        at: i64,
-    ) -> Result<Vec<NoticeReceiptSync>> {
+    fn notice_receipts_to_sync(&self, scope: Option<&str>, at: i64) -> Result<Vec<NoticeReceiptSync>> {
         let connection = self.read_connection()?;
         let query = "SELECT r.job_id,r.intent_id,r.recipient,j.scope,
                     CASE WHEN r.outcome <> 'queued' THEN 'refused:' || r.outcome
@@ -1018,9 +1055,8 @@ impl MailQueue {
                          ELSE 'queued' END
              FROM notice_receipts r JOIN jobs j ON j.id=r.job_id
              WHERE r.reflected_result IS NULL AND r.sync_after<=?2 AND (?1 IS NULL OR j.scope=?1)
-               AND j.scope NOT IN (SELECT value FROM json_each(?4))
              ORDER BY r.created_at,r.job_id LIMIT ?3";
-        Ok(crate::query_rows(&connection, query, params![scope, at, NOTICE_SYNC_BATCH, protected_scopes], |row| {
+        Ok(crate::query_rows(&connection, query, params![scope, at, NOTICE_SYNC_BATCH], |row| {
             Ok(NoticeReceiptSync {
                 job_id: row.get(0)?,
                 intent_id: row.get(1)?,
@@ -1508,17 +1544,7 @@ pub fn spawn_worker(queue: Arc<MailQueue>, _copies: Arc<crate::copies::CopyStatu
             if queue.preflight().retry_at().is_some_and(|at| at <= pass_began_at) {
                 queue.check_sender().await;
             }
-            let protected_scopes = state
-                .deployments
-                .read()
-                .await
-                .values()
-                .filter(|deployment| {
-                    state.app_recovery.allow_store_change(&deployment.id, "deliver app email").is_err()
-                })
-                .map(|deployment| auth::deployment_scope(&deployment.id))
-                .collect::<Vec<_>>();
-            let pass = queue.run_once_excluding(&protected_scopes).await;
+            let pass = queue.run_due(&state, pass_began_at).await;
             let timed_wait = match pass.and_then(|_| queue.next_due_at()) {
                 Ok(next_due) => {
                     wait_before_next_pass(next_due, pass_began_at, now(), queue.interval, other_processes_queue_mail)
@@ -1952,9 +1978,9 @@ mod tests {
         let fixture = fixture(transport.clone()).await;
         fixture.signup(&fixture.app, "person@example.test").await.unwrap();
         fixture.due_now();
-        let scope = auth::deployment_scope(&fixture.app.id);
-
-        assert_eq!(fixture.queue().run_once_excluding(&[scope]).await.unwrap(), 0);
+        let allowed = auth::deployment_scope(&fixture.other.id);
+        let mut remaining = BATCH;
+        assert_eq!(fixture.queue().run_scope(Some(&allowed), &mut remaining).await.unwrap(), 0);
         assert!(transport.sent().is_empty());
         assert_eq!(fixture.jobs()[0].1, "pending");
 
@@ -2212,7 +2238,7 @@ mod tests {
         assert_eq!(transport.sent().len(), 1, "an accepted job is never sent again");
 
         fixture.signup(&fixture.other, "second@example.test").await.unwrap();
-        let claimed = again.claim("[]").unwrap().unwrap();
+        let claimed = again.claim(None).unwrap().unwrap();
         assert_eq!(again.run_once().await.unwrap(), 0, "a leased job is not claimed twice");
         fixture.db().execute("UPDATE jobs SET leased_until = 1 WHERE state = 'pending'", []).unwrap();
         assert_eq!(again.run_once().await.unwrap(), 1);
@@ -2289,6 +2315,30 @@ mod tests {
         assert_eq!(fixture.jobs()[0].1, "pending");
         fixture.state.app_recovery.clear_dormant_for_test(&fixture.app.id);
         wait_until(|| transport.sent().iter().any(|email| email.to == "held@example.test")).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_copy_barrier_defers_only_its_own_mail_until_the_next_pass() -> Result<()> {
+        let transport = Scripted::new();
+        let fixture = fixture(transport.clone()).await;
+        fixture.signup(&fixture.app, "held@example.test").await?;
+        fixture.signup(&fixture.other, "ready@example.test").await?;
+        fixture.due_now();
+        fixture.state.app_recovery.mark_dormant(&fixture.app.id);
+        fixture.state.app_recovery.mark_dormant(crate::app_recovery::storage::INSTALLATION_ID);
+        let barrier = fixture.state.app_lifecycle.copy_barrier(&fixture.app.id).await?;
+        let queue = fixture.queue();
+        let sent = tokio::time::timeout(Duration::from_secs(3), queue.run_due(&fixture.state, now())).await??;
+        assert_eq!(sent, 1);
+        assert_eq!(transport.sent()[0].to, "ready@example.test");
+        assert_eq!(fixture.jobs()[0].1, "pending");
+        assert_eq!(fixture.jobs()[0].2, 0);
+
+        drop(barrier);
+        fixture.state.app_recovery.clear_dormant_for_test(&fixture.app.id);
+        assert_eq!(queue.run_due(&fixture.state, now()).await?, 1);
+        assert_eq!(transport.sent()[1].to, "held@example.test");
         Ok(())
     }
 
@@ -3501,22 +3551,22 @@ mod tests {
         let db = fixture.db();
         let other = fixture.queue();
         let smtp = queue_in(&fixture.root, scripted_as(Scripted::new(), "smtp"), Limits::default());
-        let protected = r#"["deployment:a"]"#;
+        let protected = Some("deployment:other");
         pending_notices(&db, 1, 100)?;
-        assert!(!other.has_due_jobs(99, "[]")?);
-        assert!(other.has_due_jobs(100, "[]")?);
+        assert!(!other.has_due_jobs(99, None)?);
+        assert!(other.has_due_jobs(100, None)?);
         assert!(!other.has_due_jobs(100, protected)?);
         db.execute("UPDATE jobs SET leased_until=120", [])?;
-        assert!(!smtp.has_due_jobs(120, "[]")?);
-        assert!(other.has_due_jobs(121, "[]")?);
+        assert!(!smtp.has_due_jobs(120, None)?);
+        assert!(other.has_due_jobs(121, None)?);
         db.execute("UPDATE jobs SET next_attempt_at=200", [])?;
-        assert!(!other.has_due_jobs(121, "[]")?);
-        assert!(smtp.has_due_jobs(121, "[]")?);
+        assert!(!other.has_due_jobs(121, None)?);
+        assert!(smtp.has_due_jobs(121, None)?);
         assert!(!smtp.has_due_jobs(121, protected)?);
         db.execute("UPDATE jobs SET purpose='invitation'", [])?;
-        assert!(!smtp.has_due_jobs(121, "[]")?);
+        assert!(!smtp.has_due_jobs(121, None)?);
         db.execute("UPDATE jobs SET purpose='notify', state='failed'", [])?;
-        assert!(!smtp.has_due_jobs(201, "[]")?);
+        assert!(!smtp.has_due_jobs(201, None)?);
         Ok(())
     }
 
@@ -3526,12 +3576,15 @@ mod tests {
         let db = fixture.db();
         let queue = fixture.queue();
         let smtp = queue_in(&fixture.root, scripted_as(Scripted::new(), "smtp"), Limits::default());
-        let protected = r#"["deployment:a"]"#;
+        let protected = Some("deployment:other");
+        smtp.run_preflight().await;
         let check_job = |worker: &MailQueue, expected: i64| -> Result<()> {
             let at = worker.next_due_at()?.unwrap();
             assert_eq!(at, expected);
-            assert!(!worker.has_due_jobs(at - 1, "[]")?);
-            assert!(worker.has_due_jobs(at, "[]")?);
+            assert!(worker.due_scopes(at - 1)?.is_empty());
+            assert_eq!(worker.due_scopes(at)?, ["deployment:a"]);
+            assert!(!worker.has_due_jobs(at - 1, None)?);
+            assert!(worker.has_due_jobs(at, None)?);
             assert!(!worker.has_due_jobs(at, protected)?);
             Ok(())
         };
@@ -3552,9 +3605,11 @@ mod tests {
         )?;
         let at = queue.next_due_at()?.unwrap();
         assert_eq!(at, 150);
-        assert!(queue.notice_receipts_to_sync(None, "[]", at - 1)?.is_empty());
-        assert!(queue.notice_receipts_to_sync(None, protected, at)?.is_empty());
-        assert_eq!(queue.notice_receipts_to_sync(None, "[]", at)?[0].job_id, "job-1");
+        assert!(queue.due_scopes(at - 1)?.is_empty());
+        assert_eq!(queue.due_scopes(at)?, ["deployment:a"]);
+        assert!(queue.notice_receipts_to_sync(None, at - 1)?.is_empty());
+        assert!(queue.notice_receipts_to_sync(protected, at)?.is_empty());
+        assert_eq!(queue.notice_receipts_to_sync(None, at)?[0].job_id, "job-1");
         Ok(())
     }
 
@@ -3636,7 +3691,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "measures mail queue polling and lease writes"]
     async fn bench_round5_maildue() -> Result<()> {
-        let protected = r#"["deployment:other"]"#;
+        let allowed = Some("deployment:a");
         for (case, transport, count, due) in [
             ("small", "scripted", 8, false),
             ("future_10000", "scripted", 10_000, false),
@@ -3653,7 +3708,7 @@ mod tests {
             let mut samples = Vec::new();
             for run in 0..36 {
                 let start = std::time::Instant::now();
-                let ready = queue.has_due_jobs(at, protected)?;
+                let ready = queue.has_due_jobs(at, allowed)?;
                 let elapsed = start.elapsed().as_nanos();
                 assert_eq!(ready, due);
                 if run >= 5 {
@@ -3672,7 +3727,7 @@ mod tests {
             fixture.db().execute("UPDATE jobs SET leased_until=NULL, attempts=0", [])?;
             let start = std::time::Instant::now();
             for _ in 0..BATCH {
-                assert!(queue.claim(protected)?.is_some());
+                assert!(queue.claim(allowed)?.is_some());
             }
             let elapsed = start.elapsed().as_nanos();
             if run >= 5 {
@@ -3702,7 +3757,7 @@ mod tests {
             intent_id: Some("intent-crashed-send"),
         };
         fixture.queue().record_notice_intent(&notice).unwrap();
-        assert!(fixture.queue().claim("[]").unwrap().is_some(), "the first worker acquired the job before stopping");
+        assert!(fixture.queue().claim(None).unwrap().is_some(), "the first worker acquired the job before stopping");
         fixture.db().execute("UPDATE jobs SET leased_until=1 WHERE purpose='notify'", []).unwrap();
         assert_eq!(fixture.queue().run_once().await.unwrap(), 0);
         assert!(transport.sent().is_empty(), "the restarted SMTP worker must not resend an unacknowledged message");

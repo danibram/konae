@@ -226,7 +226,7 @@ jobs:
         if: matrix.shard == 'b'
         run: |
           scripts/ci-test.sh backup 2 snapshot::tests::
-          scripts/ci-test.sh kernel 20 --test-threads=1 \
+          scripts/ci-test.sh kernel 21 --test-threads=1 \
             dispatcher_gives_a_ready_app_a_turn_while_another_app_is_saturated \
             direct_upgrade_backfill_schedules_an_overdue_legacy_call \
             test_calls_are_captured_across_restart_and_replies_run_then_once \
@@ -238,6 +238,7 @@ jobs:
             idle_mail_waits_for_a_committed_job \
             the_mail_worker_retries_at_the_stored_time_without_a_wake \
             the_mail_worker_revisits_protected_scopes_without_a_wake \
+            a_copy_barrier_defers_only_its_own_mail_until_the_next_pass \
             a_delivery_webhook_wakes_the_idle_worker_to_update_the_app \
             a_test_kernel_sends_mail_that_another_process_queued \
             the_mail_worker_tries_again_after_a_failed_pass \
