@@ -868,6 +868,7 @@ fn request_web_apis_use_fresh_clock_entropy_and_cancelled_timers() {
             .unwrap()["count"],
         3
     );
+    assert_eq!(invoke(&mut worker, input("/cancel", "alice"), timeout).unwrap().body, "cleared");
     let pending = invoke(&mut worker, input("/pending", "alice"), Duration::from_millis(50)).unwrap_err();
     assert_eq!(konae_functions_executor::error_code(&pending), "deadline_exceeded");
     assert_eq!(invoke(&mut worker, input("/retire", "alice"), timeout).unwrap().body, "retired");

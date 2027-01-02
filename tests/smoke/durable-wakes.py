@@ -653,9 +653,9 @@ def main():
     parser.add_argument("--functions-runner", required=True, type=Path, help="Konae functions runner")
     parser.add_argument("--functions-preparer", required=True, type=Path,
                         help="Component preparer from the same build as the runner")
-    parser.add_argument("--source-builder", type=Path,
+    parser.add_argument("--source-builder", required=True, type=Path,
                         help="Konae source checkout used by the supported rebuild command")
-    parser.add_argument("--bun", type=Path,
+    parser.add_argument("--bun", required=True, type=Path,
                         help="Bun executable used by the standard app builder")
     parser.add_argument("--typst", type=Path, default=Path("/opt/homebrew/bin/typst"))
     parser.add_argument("--evidence", type=Path, required=True, help="JSONL evidence output")
@@ -667,13 +667,11 @@ def main():
     binary, kernel_binary = args.binary.resolve(strict=True), args.kernel_cli.resolve(strict=True)
     runner, typst = args.functions_runner.resolve(strict=True), args.typst.resolve(strict=True)
     preparer = args.functions_preparer.resolve(strict=True)
-    source_builder = args.source_builder.resolve(strict=True) if args.source_builder else None
-    bun = args.bun.resolve(strict=True) if args.bun else None
+    source_builder = args.source_builder.resolve(strict=True)
+    bun = args.bun.resolve(strict=True)
     evidence, failures = [], []
     selected = set(args.case or ("notices-before", "notices-after", "documents-before",
                                  "documents-after", "file-intake-before", "file-intake-after", "cron"))
-    if "cron" in selected and (not source_builder or not bun):
-        parser.error("cron recovery requires --source-builder and --bun for the supported rebuild path")
     args.evidence.parent.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="konae-durable-wakes-", dir=args.evidence.parent))
     def persist():

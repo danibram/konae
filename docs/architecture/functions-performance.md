@@ -11,7 +11,7 @@ The [comparison with 0.13.0](functions-release-comparison.md) repeats the refere
 A warm StarlingMonkey request for a Kaminando read took 35 to 50 ms, against 11 to 29 ms on deno_core. Almost all of it was Hono rebuilding its router in every request. Building the router at the top level of the module removes that work. Each request still starts in a fresh instance and keeps durable state in SQLite.
 
 To compare two local Kernel images, use the [warm Functions benchmark](../../spikes/functions-performance/k6/README.md). It checks anonymous and authenticated GET and POST requests with and without a SQLite Action. The smoke run verifies replies and stored rows. Use the timed profile on an idle host for throughput. k6 shares the CPUs with the Kernel, so this test cannot attribute CPU time or memory to either process.
-Konae had two engines when these measurements were taken. [ADR-0017](../adr/0017-typescript-functions-and-wasm-runner.md#engine-independent-adapters-and-starlingmonkey-default) records the removal of deno_core after v0.30.
+Konae had two engines when these measurements were taken. [ADR-0017](../adr/0017-typescript-functions-and-wasm-runner.md#engine-independent-adapters-and-starlingmonkey-default) records the removal of deno_core after v0.36.0.
 
 ## Run the paired HTTP benchmark
 
@@ -116,7 +116,7 @@ Warm GET and POST used 200 samples per session. The alternating case used 100 pe
 
 The follow-up [keeps several components linked per worker](https://github.com/danibram/konae/pull/65). On that VM, alternating p50 fell from 37.6–38.6 ms to 17.3–17.6 ms in a separate comparison. Cold p50 went from 139.8–167.3 ms to 35.0–35.2 ms. Worker spawns reuse verified file descriptors and map native code and memory images from them. [IPC/4 removes `shutdown`](https://github.com/danibram/konae/pull/64), so each request ends with its Store.
 
-The Functions runner workflow runs a synthetic Hono fixture on native Ubuntu 24.04 amd64 and arm64. It compares the Kernel image under test with the last release on HTTP GET, POST and alternating function paths, checks every response against the expected SQLite count, and verifies that the worker retires before each cold sample. Through v0.30 the workflow compared StarlingMonkey with deno_core instead, as in the table below. The workflow uploads the samples for [ADR-0017](../adr/0017-typescript-functions-and-wasm-runner.md).
+The Functions runner workflow runs a synthetic Hono fixture on native Ubuntu 24.04 amd64 and arm64. It compares the Kernel image under test with the last release on HTTP GET, POST and alternating function paths, checks every response against the expected SQLite count, and verifies that the worker retires before each cold sample. Through v0.36.0 the workflow compared StarlingMonkey with deno_core instead, as in the table below. The workflow uploads the samples for [ADR-0017](../adr/0017-typescript-functions-and-wasm-runner.md).
 
 ### Native Ubuntu results
 

@@ -12,6 +12,8 @@ def main():
     parser.add_argument("--kernel-cli", required=True, type=Path)
     parser.add_argument("--functions-runner", required=True, type=Path)
     parser.add_argument("--functions-preparer", required=True, type=Path)
+    parser.add_argument("--source-builder", required=True, type=Path)
+    parser.add_argument("--bun", required=True, type=Path)
     parser.add_argument("--typst", type=Path, default=Path("/opt/homebrew/bin/typst"))
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
@@ -28,6 +30,7 @@ def main():
                    "--kernel-cli", str(args.kernel_cli.resolve()), "--functions-runner",
                    str(args.functions_runner.resolve()), "--functions-preparer",
                    str(args.functions_preparer.resolve()), "--typst", str(args.typst.resolve()),
+                   "--source-builder", str(args.source_builder.resolve()), "--bun", str(args.bun.resolve()),
                    "--evidence", str(evidence), "--case", case]
         with log.open("wb") as stream:
             status = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT)
