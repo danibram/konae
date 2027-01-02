@@ -1,3 +1,4 @@
+use super::repository::InstallationCheck;
 use super::{AppCutRef, HeadClaim, Lease, PreparedAppCut, Recovery, Repository, WalCursor};
 use crate::SqliteSnapshot;
 use crate::TemporaryFile;
@@ -73,16 +74,45 @@ pub(super) enum MaintenanceStep {
     Stop { failure: anyhow::Error },
 }
 
+type SharedCheck = Arc<tokio::sync::Mutex<InstallationCheck>>;
+
 #[derive(Default)]
 pub(super) struct ExternalState {
     pub access: Arc<tokio::sync::RwLock<()>>,
     pub active: AtomicBool,
     pub uncertain: AtomicBool,
     availability: Mutex<Availability>,
+    publishing: Mutex<Option<SharedCheck>>,
     read_margin_ms: AtomicU64,
 }
 
 impl ExternalState {
+    pub(super) async fn verify_during_publication(&self) -> Result<bool> {
+        let Some(publication) = self.publishing.lock().ok().and_then(|current| current.clone()) else {
+            return Ok(false);
+        };
+        let check = publication.lock().await;
+        if self.fresh() {
+            self.record_skipped();
+            return Ok(true);
+        }
+        let current = || {
+            self.publishing
+                .lock()
+                .ok()
+                .filter(|slot| slot.as_ref().is_some_and(|active| Arc::ptr_eq(active, &publication)))
+        };
+        if current().is_none() || !self.ready() {
+            return Ok(false);
+        }
+        self.record_verified();
+        // Only the writer can tell its own completed PUT from a takeover.
+        let Some(deadline) = check.verify().await? else { return Ok(false) };
+        let Some(_current) = current() else { return Ok(false) };
+        self.extend_cached(deadline);
+        Ok(self.fresh())
+    }
+
     pub(super) fn availability(&self) -> Availability {
         self.availability.lock().map(|state| *state).unwrap_or(Availability::Stopped)
     }
@@ -188,6 +218,16 @@ impl ExternalState {
 
     fn record_verified(&self) {
         LEASE_READS_VERIFIED.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+struct InstallationPublication(Arc<ExternalState>);
+
+impl Drop for InstallationPublication {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.0.publishing.lock() {
+            *slot = None;
+        }
     }
 }
 
@@ -413,6 +453,7 @@ impl Writer {
 
     pub async fn renew(&mut self) -> Result<()> {
         self.require_ready()?;
+        let _publication = self.share_installation_head();
         let result = self.repository.renew(&mut self.lease).await;
         self.after_lease_check(result)?;
         Ok(())
@@ -506,6 +547,12 @@ impl Writer {
     #[doc(hidden)]
     pub fn set_read_margin_for_test(&self, margin: Duration) {
         self.external.set_read_margin_for_test(margin);
+    }
+
+    fn share_installation_head(&self) -> Option<InstallationPublication> {
+        let check = self.repository.installation_check(&self.lease)?;
+        *self.external.publishing.lock().ok()? = Some(Arc::new(tokio::sync::Mutex::new(check)));
+        Some(InstallationPublication(self.external.clone()))
     }
 
     fn begin_unusable(&mut self) -> LeaseGuard {
@@ -710,8 +757,9 @@ impl Writer {
         for boundaries in cursor.plan_segments(frames)? {
             let segment = cursor.capture_commits(&mut input, boundaries)?;
             if !self.repository.commit_can_claim(&self.lease) {
-                self.repository.renew_if_due(&mut self.lease).await?;
+                self.renew_if_due().await?;
             }
+            let _publication = self.share_installation_head();
             self.repository.append(&mut self.lease, &segment).await?;
             self.wal = Some(cursor.clone());
             self.sync_deadline();
@@ -739,6 +787,7 @@ impl Writer {
             self.wal = Some(cursor);
             segment
         };
+        let _publication = self.share_installation_head();
         let sequence = match (segment, app_cut) {
             (Some(segment), Some(cut)) => self.repository.append_with_app_cut(&mut self.lease, &segment, cut).await?,
             (Some(segment), None) => self.repository.append(&mut self.lease, &segment).await?,
@@ -774,16 +823,25 @@ impl Writer {
         Ok(())
     }
 
+    async fn renew_if_due(&mut self) -> Result<()> {
+        if self.repository.renewal_due(&self.lease) {
+            let _publication = self.share_installation_head();
+            self.repository.renew(&mut self.lease).await?;
+        }
+        Ok(())
+    }
+
     async fn maintain_lease(&mut self) -> Result<()> {
         self.require_ready()?;
         if self.lease.is_read_only() {
             let result = self.repository.claim_recovered_image(&mut self.lease).await;
             self.after_lease_check(result)?;
         } else if !self.keeps_lease_warm() && !self.lease.is_live() {
+            let _publication = self.share_installation_head();
             let result = self.repository.reclaim_if_unchanged(&mut self.lease).await;
             self.after_lease_check(result)?;
         } else {
-            let result = self.repository.renew_if_due(&mut self.lease).await;
+            let result = self.renew_if_due().await;
             self.after_lease_check(result)?;
         }
         if self.connection.is_none() {
@@ -819,6 +877,7 @@ impl Writer {
         let image = TemporaryFile(path);
         SqliteSnapshot::pin(&self.path)?.materialize(&image.0, || Ok(()))?;
         let ordinary = app_cut.is_none();
+        let _publication = self.share_installation_head();
         let result = self.repository.checkpoint_with_app_cut(&mut self.lease, &image.0, app_cut).await;
         if result.is_err() && !self.lease.is_reclaimable() && self.lease.can_restore() {
             let guard = self.begin_unusable();

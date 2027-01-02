@@ -51,10 +51,37 @@ def main(binary):
 
             write("before")
             assert read() == ["before"]
+
+            def installation_head(path):
+                return urlsplit(path).path.endswith("/installation/head")
+
+            with ThreadPoolExecutor(4) as pool:
+                gate.arm(installation_head, "before")
+                try:
+                    pending = pool.submit(app.upload_private, port, fixtures.HOST, sibling, "held.txt", b"held")
+                    assert gate.reached.wait(5), "No installation publication during upload"
+                    time.sleep(1.1)
+                    gate.edit_body = lambda path, body: b"damaged" if installation_head(path) else body
+                    try:
+                        pool.submit(refused, read).result(timeout=1)
+                    finally:
+                        gate.edit_body = None
+                    offset = len(gate.observe())
+                    readers = [pool.submit(read) for _ in range(3)]
+                    for reader in readers:
+                        assert reader.result(timeout=1) == ["before"]
+                    checks = [e for e in gate.observe()[offset:] if e["method"] == "GET" and installation_head(e["path"])]
+                    assert len(checks) == 1, "Readers must share one installation head check after expiry"
+                    assert not pending.done(), "The upload finished before the reads"
+                finally:
+                    gate.open()
+                pending.result(timeout=10)
+                print("the sibling verified its reads during an installation write", flush=True)
+
             offset = len(gate.observe())
             time.sleep(17)
             puts = [e for e in gate.observe()[offset:] if e["method"] == "PUT"
-                    and urlsplit(e["path"]).path.endswith("/installation/head")]
+                    and installation_head(e["path"])]
             print("idle installation PUTs", len(puts), flush=True)
             expected = ["before"]
             for role in ["usage", "secrets", "identity"]:
