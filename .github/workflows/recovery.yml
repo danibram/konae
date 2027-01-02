@@ -226,7 +226,7 @@ jobs:
         if: matrix.shard == 'b'
         run: |
           scripts/ci-test.sh backup 2 snapshot::tests::
-          scripts/ci-test.sh kernel 20 --test-threads=1 \
+          scripts/ci-test.sh kernel 21 --test-threads=1 \
             dispatcher_gives_a_ready_app_a_turn_while_another_app_is_saturated \
             direct_upgrade_backfill_schedules_an_overdue_legacy_call \
             test_calls_are_captured_across_restart_and_replies_run_then_once \
