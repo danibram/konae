@@ -30,6 +30,7 @@ use crate::{
     ocr::{LocalOcr, MAX_SCAN_DURATION, MAX_TEXT_BYTES, Scan, ScanInput, bounded_scan, supports_language},
 };
 
+pub const PAGES_ID: &str = "ocr.pages/1";
 const PAGES_PATH: &str = "/v1/ocr/pages";
 const RANGE: &str = "x-konae-ocr-pages";
 const SCAN_PATH: &str = "/v1/ocr/scan";
@@ -65,7 +66,7 @@ impl UnixOcr {
             .map_err(|_| Error::Unavailable)??;
         let capabilities: Capabilities = serde_json::from_slice(&response).map_err(|_| Error::Unavailable)?;
         if status == StatusCode::OK
-            && capabilities.operations.iter().any(|id| id == Scan::ID)
+            && [Scan::ID, PAGES_ID].iter().all(|required| capabilities.operations.iter().any(|id| id == required))
             && supports_language(&capabilities.languages, &self.language)
         {
             Ok(())
@@ -138,7 +139,7 @@ impl Adapter<Scan> for UnixOcr {
 }
 
 fn router(processor: Arc<dyn Adapter<Scan>>, languages: Vec<String>) -> Router {
-    let capabilities = Capabilities { operations: vec![Scan::ID.into(), "ocr.pages/1".into()], languages };
+    let capabilities = Capabilities { operations: vec![Scan::ID.into(), PAGES_ID.into()], languages };
     Router::new()
         .route(CAPABILITIES_PATH, get(move || async move { Json(capabilities) }))
         .route(SCAN_PATH, post(scan))
@@ -248,6 +249,21 @@ mod tests {
         fn execute(&self, input: ScanInput, _: Instant) -> ProcessingFuture<'_, String> {
             Box::pin(async move { Ok("\0".repeat(MAX_TEXT_BYTES + usize::from(input.language == "spa"))) })
         }
+    }
+
+    #[tokio::test]
+    async fn a_scan_only_sidecar_cannot_serve_the_range_overload() {
+        let socket = Path::new("/tmp").join(format!("legacy-ocr-{}.sock", uuid::Uuid::new_v4().simple()));
+        let listener = listen(&socket).await.unwrap();
+        let app = Router::new().route(
+            CAPABILITIES_PATH,
+            get(|| async { Json(Capabilities { operations: vec![Scan::ID.into()], languages: vec!["eng".into()] }) }),
+        );
+        let worker = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let result = UnixOcr::new(socket.clone(), "eng".into()).check().await;
+        worker.abort();
+        tokio::fs::remove_file(socket).await.unwrap();
+        assert_eq!(result, Err(Error::Unavailable));
     }
 
     #[tokio::test]

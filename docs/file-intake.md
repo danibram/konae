@@ -59,7 +59,7 @@ A consumer can subscribe to a destination in `files.json` that sets `retain` to 
 
 The signed-in Function calls `ctx.files.save` with `to: "nas"`, the destination inputs and a stable save key. The upload query decides the folder. The action receives the Files ID as `versionId`, the logical folder and name as `path`, and the usual `sourceId`, `sha256` and `size` fields. Files and Intake reference the same object. The inventory counts its bytes once. Downloads still use the destination read query. A direct upload, a previous file or a change to the declaration alone creates no event.
 
-The index records a digest of the consumers and their SQL definitions. After publication the dispatcher checks for unregistered files and inserts versions and jobs together. Recovery uses the same ID after a restart. The digest travels with the app folder. Drain deliveries before changing consumers. If the digest differs before registration, restore the original definitions to resume that queue. Consumers already in SQLite keep their saved action definitions.
+The index records a digest of the consumers and their SQL definitions. After publication the dispatcher checks for unregistered files and inserts versions and jobs together. Recovery uses the same ID after a restart. The digest travels with the app folder. Drain deliveries before changing consumers. If a digest differs before registration, republish the definitions that match every unregistered file. The Kernel checks each digest against the proposed release before allowing this recovery. Consumers already in SQLite keep their saved action definitions.
 
 This path records metadata. The scheduled action cannot download files or create derivatives. A client can finish the work through a signed-in Function after the action records the delivery.
 
@@ -174,7 +174,7 @@ The dispatcher starts pending jobs after a restart. Each Function job runs once 
 
 ## Move and recover
 
-Package export includes Intake versions, private blobs, jobs and their recorded outcomes. If a consumer has an active lease, retry the export after the attempt finishes. The exported database pauses pending Function jobs because the destination may lack the accepted release ID. Completed jobs keep their results. Import restores the blob references and wakes pending direct Action jobs.
+Package export includes Intake versions, private blobs, jobs and their recorded outcomes. Export and import reject retained Files deliveries that lack a matching Intake version. Wait for registration on the source and retry the export. If a consumer has an active lease, retry the export after the attempt finishes. The exported database pauses pending Function jobs because the destination may lack the accepted release ID. Completed jobs keep their results. Import restores the blob references and wakes pending direct Action jobs.
 
 ## FTPS and File intake
 

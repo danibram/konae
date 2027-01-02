@@ -235,6 +235,13 @@ pub(crate) async fn record_backfill(
         return Ok(());
     }
     reconcile(state, resource, app, async || Ok(deadline)).await?;
+    advance_reconciled_backfill(state, resource, app).await
+}
+
+pub(crate) async fn advance_reconciled_backfill(state: &AppState, resource: WorkResource, app: &str) -> Result<()> {
+    if !enabled(state) {
+        return Ok(());
+    }
     let resource = name(resource);
     let app = app.to_owned();
     database::transaction(state, move |tx| {
@@ -417,6 +424,13 @@ mod tests {
         assert_eq!(backfill_after(&state, WorkResource::Calls).await?, Some("fixture-due".into()));
         assert!(!migrated(&state, WorkResource::Calls).await?);
         assert_eq!(deadlines(&state, WorkResource::Calls).await?, vec![("fixture-due".into(), deadline)]);
+
+        let resource = WorkResource::FileIntake;
+        reconcile(&state, resource, "archive", async || Ok(None)).await?;
+        drop(reserve(&state, resource, "archive").await?);
+        advance_reconciled_backfill(&state, resource, "archive").await?;
+        assert_eq!(backfill_after(&state, resource).await?.as_deref(), Some("archive"));
+        assert_eq!(deadlines(&state, resource).await?.len(), 1);
 
         finish_migration(&state, WorkResource::Calls).await?;
         assert!(migrated(&state, WorkResource::Calls).await?);

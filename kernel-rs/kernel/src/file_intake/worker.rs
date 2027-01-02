@@ -110,7 +110,8 @@ async fn recover_legacy_wakes(state: &AppState, timers: &mut AppTimers) -> Resul
             state.app_recovery.allow_store_change(id, "backfill File intake deadlines")?;
             reset_expired_action_leases(state, id).await?;
             let deadline = intake_deadline_held(state, id).await?;
-            app_wakes::record_backfill(state, resource, id, deadline).await?;
+            // The probe already persisted its result. A new upload can reserve a wake before the cursor advances.
+            app_wakes::advance_reconciled_backfill(state, resource, id).await?;
             if let Some(at) = deadline {
                 timers.schedule(id.clone(), app_wakes::instant(at));
             }
@@ -158,24 +159,63 @@ async fn reset_expired_action_leases(state: &AppState, app: &str) -> Result<()> 
 async fn intake_deadline_held(state: &AppState, app: &str) -> Result<Option<i64>> {
     let _operation = state.copies.operations.read().await;
     app_wakes::reconcile(state, WorkResource::FileIntake, app, async || {
+        let retained =
+            crate::deployments::deployment_by_id(state, app).await.as_ref().is_some_and(super::retained::enabled);
         let path = crate::layout::database(&state.data_root, app);
-        tokio::task::spawn_blocking(move || -> Result<Option<i64>> {
-            let Some(db) = crate::app_db::read_optional(&path)? else { return Ok(None) };
-            if !crate::exact_table_exists(&db, "__konae_intake_jobs")? {
-                return db.verified_read(None);
-            }
-            let due = db.query_row(
-                "SELECT MIN(CASE WHEN action='' AND state='leased' THEN 0
-                    ELSE MAX(next_attempt_at,COALESCE(leased_until+1,0)) END)
-                 FROM __konae_intake_jobs WHERE state IN ('pending','leased')",
-                [],
-                |row| row.get(0),
-            )?;
-            db.verified_read(due)
-        })
-        .await?
+        let index = retained.then(|| crate::layout::files(&state.data_root, app).join("index.json"));
+        tokio::task::spawn_blocking(move || intake_deadline(&path, index.as_deref())).await?
     })
     .await
+}
+
+fn intake_deadline(path: &std::path::Path, index: Option<&std::path::Path>) -> Result<Option<i64>> {
+    let db = crate::app_db::read_optional(path)?;
+    let mut due: Option<i64> = None;
+    if let Some(db) = &db
+        && crate::exact_table_exists(db, "__konae_intake_jobs")?
+    {
+        due = db.query_row(
+            "SELECT MIN(CASE WHEN action='' AND state='leased' THEN 0
+                ELSE MAX(next_attempt_at,COALESCE(leased_until+1,0)) END)
+             FROM __konae_intake_jobs WHERE state IN ('pending','leased')",
+            [],
+            |row| row.get(0),
+        )?;
+    }
+    if let Some(index) = index
+        && super::retained::needs_registration(db.as_deref(), index)?
+    {
+        let retry = crate::now_ms() as i64 + FIRST_RETRY_MS;
+        due = Some(due.map_or(retry, |at| at.min(retry)));
+    }
+    if let Some(db) = db {
+        db.verify_read()?;
+    }
+    Ok(due)
+}
+
+#[test]
+fn an_intent_saved_after_the_last_scan_keeps_a_deadline_and_blocks_transfer() {
+    let root = crate::tests::TempRoot::new("konae-intent-wake");
+    std::fs::create_dir_all(&root.0).unwrap();
+    let index = root.0.join("index.json");
+    let database = root.0.join("database.sqlite");
+    assert_eq!(intake_deadline(&database, Some(&index)).unwrap(), None);
+    let files = [serde_json::json!({"id":"original", "intakePlan":"pinned"})];
+    std::fs::write(&index, serde_json::to_vec(&files).unwrap()).unwrap();
+    assert!(intake_deadline(&database, Some(&index)).unwrap().is_some());
+    assert!(super::retained::check_transfer(Some(&database), &files).is_err());
+    let db = Connection::open(&database).unwrap();
+    super::accept::ensure_schema(&db).unwrap();
+    assert!(intake_deadline(&database, Some(&index)).unwrap().is_some());
+    db.execute(
+        "INSERT INTO __konae_intake_versions(id,source_id,source_version,path,sha256,size,created_at)
+        VALUES('original','files:nas',1,'a.pdf','hash',12,0)",
+        [],
+    )
+    .unwrap();
+    assert_eq!(intake_deadline(&database, Some(&index)).unwrap(), None);
+    super::retained::check_transfer(Some(&database), &files).unwrap();
 }
 
 #[cfg(test)]

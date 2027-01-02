@@ -94,7 +94,7 @@ export function parseFileIntake(raw: string): FileIntakeDeclaration {
     if (destination && target === undefined) throw new Error(`File intake consumer ${consumer.id} must name a Function for an FTPS destination.`);
     const publish = consumer.publish;
     if (publish !== undefined && (!Array.isArray(publish) || publish.some(name => typeof name !== "string"))) throw invalidJson();
-    if (publish && (!files || !target || action || !publish.length || publish.length > 4 || new Set(publish).size !== publish.length ||
+    if (publish && (!files || target === undefined || action !== undefined || !publish.length || publish.length > 4 || new Set(publish).size !== publish.length ||
         publish.some(name => name.length > 128 || !/^[A-Za-z0-9_-]{1,64}\.[A-Za-z0-9_-]{1,64}$/.test(name)))) {
       throw new Error(`File intake consumer ${consumer.id} must publish through 1 to 4 distinct mutations from a Files Function.`);
     }

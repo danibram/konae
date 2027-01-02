@@ -95,6 +95,10 @@ fn the_s3_settings_name_one_bucket() {
 
 #[test]
 fn limits_default_to_todays_numbers_and_refuse_nonsense() {
+    let limits = FileLimits::default();
+    limits.check_count(10_000).unwrap();
+    assert!(limits.check_count(15_000).is_err());
+    FileLimits { max_count: 15_000, ..limits }.check_count(15_000).unwrap();
     assert_eq!(
         FileLimits::parse(None, None).unwrap(),
         FileLimits { max_count: 10_000, quota_bytes: 20 * MIB, max_file_bytes: 2 * MIB }

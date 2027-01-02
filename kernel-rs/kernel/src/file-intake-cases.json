@@ -1,4 +1,5 @@
 [
+  {"case":"empty Files Function name","value":{"version":1,"sources":[],"consumers":[{"id":"ocr","source":"files:nas","function":"","publish":["nas.add"]}]},"valid":false,"message":"File intake consumer ocr must name a Function with access scheduled in functions.json. Check ."},
   {"case":"repeated publication","value":{"version":1,"sources":[],"consumers":[{"id":"ocr","source":"files:nas","function":"extract","publish":["nas.add","nas.add"]}]},"valid":false,"message":"File intake consumer ocr must publish through 1 to 4 distinct mutations from a Files Function."},
   {"case":"unbound derivative","value":{"version":1,"sources":[{"id":"mail","version":1}],"consumers":[{"id":"ocr","source":"mail","function":"extract","publish":["nas.add"]}]},"valid":false,"message":"File intake consumer ocr must publish through 1 to 4 distinct mutations from a Files Function."},
   {"case":"retained Files action","value":{"version":1,"sources":[],"consumers":[{"id":"record","source":"files:nas","action":"nas.record"}]},"valid":true},

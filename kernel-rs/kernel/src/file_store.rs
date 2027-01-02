@@ -291,6 +291,11 @@ impl Default for FileLimits {
 }
 
 impl FileLimits {
+    pub(crate) fn check_count(&self, count: usize) -> Result<()> {
+        ensure!(count <= self.max_count, "Too many files for the destination installation.");
+        Ok(())
+    }
+
     pub fn from_env() -> Result<Self> {
         let mut limits = Self::parse(
             std::env::var("KONAE_FILES_QUOTA_BYTES").ok().as_deref(),

@@ -103,6 +103,22 @@ fn page_report(total: u32, records: Vec<serde_json::Value>) -> Result<String, Er
     Ok(report)
 }
 
+const DOCUMENT_FORMATS: &[(&str, &str)] = &[
+    ("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+    ("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+    ("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+    ("odt", "application/vnd.oasis.opendocument.text"),
+    ("ods", "application/vnd.oasis.opendocument.spreadsheet"),
+    ("odp", "application/vnd.oasis.opendocument.presentation"),
+    ("epub", "application/epub+zip"),
+    ("rtf", "application/rtf"),
+    ("csv", "text/csv"),
+];
+
+pub fn document_content_type(extension: &str) -> Option<&'static str> {
+    DOCUMENT_FORMATS.iter().find(|(ext, _)| extension.eq_ignore_ascii_case(ext)).map(|(_, mime)| *mime)
+}
+
 pub struct ScanInput {
     pub range: Option<PageRange>,
     pub body: Pin<Box<dyn AsyncRead + Send>>,
@@ -128,24 +144,14 @@ impl ScanInput {
             range.bounds(if self.content_type.starts_with("image/") { 1 } else { 1000 })?;
         }
         match self.content_type.as_str() {
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" if self.range.is_some() => {
-                Ok("docx")
-            }
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if self.range.is_some() => Ok("xlsx"),
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation" if self.range.is_some() => {
-                Ok("pptx")
-            }
-            "application/vnd.oasis.opendocument.text" if self.range.is_some() => Ok("odt"),
-            "application/vnd.oasis.opendocument.spreadsheet" if self.range.is_some() => Ok("ods"),
-            "application/vnd.oasis.opendocument.presentation" if self.range.is_some() => Ok("odp"),
-            "application/epub+zip" if self.range.is_some() => Ok("epub"),
-            "application/rtf" if self.range.is_some() => Ok("rtf"),
-            "text/csv" if self.range.is_some() => Ok("csv"),
             "application/pdf" => Ok("pdf"),
             "image/png" => Ok("png"),
             "image/jpeg" => Ok("jpg"),
             "image/tiff" => Ok("tiff"),
             "image/webp" => Ok("webp"),
+            mime if self.range.is_some() => {
+                DOCUMENT_FORMATS.iter().find(|(_, value)| *value == mime).map(|(ext, _)| *ext).ok_or(Error::Invalid)
+            }
             _ => Err(Error::Invalid),
         }
     }
@@ -402,6 +408,24 @@ mod tests {
 #[cfg(test)]
 mod range_tests {
     use super::*;
+    #[test]
+    fn intake_and_files_select_the_same_document_extractor_for_ranges() {
+        for &(ext, mime) in DOCUMENT_FORMATS {
+            let from_path = document_content_type(&ext.to_ascii_uppercase()).unwrap();
+            assert_eq!(from_path, mime);
+            let mut input = ScanInput {
+                body: Box::pin(tokio::io::empty()),
+                size: 0,
+                content_type: from_path.into(),
+                language: "eng".into(),
+                range: Some(PageRange { first: 1, last: 1 }),
+            };
+            assert_eq!(input.extension(), Ok(ext));
+            input.range = None;
+            assert_eq!(input.extension(), Err(Error::Invalid));
+        }
+    }
+
     #[test]
     fn page_windows_are_inclusive_and_bounded() {
         for total in [32, 33, 100] {

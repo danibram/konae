@@ -421,7 +421,11 @@ fn snapshot_data(
     let references = crate::modules::blob_references_in_data_dir(folder)?;
     if folder.join("files").is_dir() || !references.is_empty() {
         let files = target.join("files.tar");
-        let encoding = if portable.is_some() { IndexEncoding::Portable } else { IndexEncoding::Preserve };
+        let encoding = if portable.is_some() {
+            IndexEncoding::Snapshot(target.join("database.sqlite"))
+        } else {
+            IndexEncoding::Preserve
+        };
         write_files_tar_with_references(&folder.join("files"), &files, &references, encoding, |id| blobs.open(id))
             .context("files")?;
         if folder.join("files/index.json").is_file() || !references.is_empty() {
@@ -465,6 +469,7 @@ fn write_files_tar<R: Read>(
 }
 
 enum IndexEncoding {
+    Snapshot(PathBuf),
     Portable,
     Preserve,
 }
@@ -508,11 +513,15 @@ fn write_files_tar_with_references<R: Read>(
         *listed = true;
     }
     live_files.extend(inventory.into_iter().filter_map(|(id, (size, listed))| (!listed).then_some((id, size))));
-    let mut output = std::io::BufWriter::new(std::fs::File::create(target)?);
     let index_bytes = match encoding {
+        IndexEncoding::Snapshot(database) => {
+            crate::file_intake::retained::check_transfer(Some(&database), &index)?;
+            serde_json::to_vec(&index)?
+        }
         IndexEncoding::Portable => serde_json::to_vec(&index)?,
         IndexEncoding::Preserve => index_bytes,
     };
+    let mut output = std::io::BufWriter::new(std::fs::File::create(target)?);
     output.write_all(&tar_header("index.json", index_bytes.len() as u64))?;
     output.write_all(&index_bytes)?;
     output.write_all(&[0; 512][..tar_padding(index_bytes.len() as u64)])?;
@@ -734,7 +743,7 @@ pub(crate) fn unpack_files_with_references(
     limits: &file_store::FileLimits,
     references: &[crate::modules::BlobReference],
 ) -> Result<usize> {
-    materialize_files(archive, destination, references, Some(ImportFiles { accounts, limits }))
+    materialize_files(archive, None, destination, references, Some(ImportFiles { accounts, limits }))
 }
 
 pub(super) fn materialize_archive(
@@ -745,7 +754,7 @@ pub(super) fn materialize_archive(
     policy: Option<ImportFiles<'_>>,
 ) -> Result<usize> {
     let references = references_for_archive(archive, database, scratch)?;
-    materialize_files(archive, destination, &references, policy)
+    materialize_files(archive, database, destination, &references, policy)
 }
 
 pub(super) struct ImportFiles<'a> {
@@ -847,6 +856,7 @@ impl ImportFiles<'_> {
 
 fn materialize_files(
     archive: &Path,
+    database: Option<&Path>,
     destination: Option<(&Path, &file_store::BlockingFiles)>,
     references: &[crate::modules::BlobReference],
     policy: Option<ImportFiles<'_>>,
@@ -856,7 +866,8 @@ fn materialize_files(
     skip(&mut input, tar_padding(index_bytes.len() as u64) as u64)?;
     let index: Vec<Value> = serde_json::from_slice(&index_bytes).context("The file index is not valid JSON.")?;
     if let Some(policy) = &policy {
-        ensure!(index.len() <= policy.limits.max_count, "Too many files for the destination installation.");
+        policy.limits.check_count(index.len())?;
+        crate::file_intake::retained::check_transfer(database, &index)?;
     }
     let mut expected = HashMap::new();
     let mut total = 0u64;
@@ -1959,6 +1970,27 @@ mod tests {
         serving.abort();
         destination.abort();
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn unregistered_files_cannot_move_in_a_snapshot_or_a_legacy_archive() {
+        let root = crate::tests::TempRoot::new("konae-unregistered-transfer");
+        let folder = crate::layout::data(&root, "app");
+        let files = folder.join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let index = json!([{"id":id,"name":"input.csv","size":4,"retained":true,"intakePlan":"a".repeat(64)}]);
+        std::fs::write(files.join("index.json"), index.to_string()).unwrap();
+        std::fs::write(files.join(format!("{id}.blob")), b"data").unwrap();
+        let store = std::sync::Arc::new(file_store::LocalFolder::new(&root));
+        let blobs = file_store::BlockingFiles::new(store, "app");
+        let modules = crate::modules::defaults();
+        let error = snapshot(&folder, &root.join("snapshot"), &blobs, &modules).unwrap_err();
+        assert!(format!("{error:#}").contains("register all accepted deliveries"), "{error:#}");
+        let legacy = root.join("legacy.tar");
+        folder_files_tar(&files, &legacy).unwrap();
+        let error = unpack_files(&legacy, None, None, &file_store::FileLimits::default()).unwrap_err();
+        assert!(error.to_string().contains("register all accepted deliveries"), "{error:#}");
     }
 
     #[tokio::test]

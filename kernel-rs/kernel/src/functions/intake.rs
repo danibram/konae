@@ -47,14 +47,18 @@ impl IntakeEvent {
     }
 
     pub(super) fn content_type(&self) -> &'static str {
-        let extension = self.path.rsplit_once('.').map(|(_, extension)| extension).unwrap_or_default();
+        Self::path_content_type(&self.path)
+    }
+
+    fn path_content_type(path: &str) -> &'static str {
+        let extension = path.rsplit_once('.').map(|(_, extension)| extension).unwrap_or_default();
         match extension.to_ascii_lowercase().as_str() {
             "pdf" => "application/pdf",
             "png" => "image/png",
             "jpg" | "jpeg" => "image/jpeg",
             "tif" | "tiff" => "image/tiff",
             "webp" => "image/webp",
-            _ => "application/octet-stream",
+            ext => konae_processing::ocr::document_content_type(ext).unwrap_or("application/octet-stream"),
         }
     }
 
@@ -224,4 +228,14 @@ async fn intake_request(
         .header("idempotency-key", format!("intake:{}", event.job_id))
         .body(body)
         .map_err(|error| IntakeResult::Failed(None, error.to_string()))
+}
+
+#[test]
+fn office_intake_uses_the_same_content_type_as_a_files_upload() {
+    assert_eq!(IntakeEvent::path_content_type("nas/invoice.CSV"), "text/csv");
+    assert_eq!(
+        IntakeEvent::path_content_type("nas/invoice.docx"),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    );
+    assert_eq!(IntakeEvent::path_content_type("nas/invoice.bin"), "application/octet-stream");
 }

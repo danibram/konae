@@ -123,7 +123,7 @@ pub(crate) async fn check_release(state: &AppState, live: &Deployment, next: &De
 }
 
 fn check_locked(state: &AppState, live: &Deployment, next: &Deployment) -> Result<()> {
-    crate::file_intake::retained::check_release(state, live)?;
+    crate::file_intake::retained::check_release(state, live, next)?;
     let Some(queues) = state.functions.processing.queues.get(&live.id) else { return Ok(()) };
     let program = crate::action_shape::read(&next.actions)?;
     let previous = crate::actions::checked_program(&state.data_root, live)?;

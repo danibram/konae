@@ -82,26 +82,78 @@ pub(crate) async fn prepare<'a>(
     Ok(Some(Wake(state, &app.id, reservation)))
 }
 
-pub(crate) fn check_release(state: &AppState, app: &Deployment) -> Result<()> {
+fn read_index(path: &std::path::Path) -> Result<Vec<Value>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn unregistered<'a>(db: Option<&rusqlite::Connection>, files: &'a [Value]) -> Result<Vec<&'a Value>> {
+    let mut pending: Vec<_> = files.iter().filter(|file| file.get(MARKER).is_some()).collect();
+    if !pending.is_empty()
+        && let Some(db) = db
+        && crate::exact_table_exists(db, "__konae_intake_versions")?
+    {
+        let mut stmt = db.prepare("SELECT id FROM __konae_intake_versions WHERE source_id GLOB 'files:*'")?;
+        let ids = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+        pending.retain(|file| !file["id"].as_str().is_some_and(|id| ids.contains(id)));
+    }
+    Ok(pending)
+}
+
+pub(crate) fn check_transfer(database: Option<&std::path::Path>, files: &[Value]) -> Result<()> {
+    if !files.iter().any(|file| file.get(MARKER).is_some()) {
+        return Ok(());
+    }
+    let db = database.map(crate::app_db::read_optional).transpose()?.flatten();
+    let ready = unregistered(db.as_deref(), files)?.is_empty();
+    if let Some(db) = db {
+        db.verify_read()?;
+    }
+    ensure!(ready, "Wait for Files to register all accepted deliveries before transferring the app.");
+    Ok(())
+}
+
+pub(super) fn needs_registration(db: Option<&rusqlite::Connection>, index: &std::path::Path) -> Result<bool> {
+    Ok(!unregistered(db, &read_index(index)?)?.is_empty())
+}
+
+pub(crate) fn check_release(state: &AppState, app: &Deployment, next: &Deployment) -> Result<()> {
     if !enabled(app) {
         return Ok(());
     }
     let db = crate::app_db::read_optional(&crate::layout::database(&state.data_root, &app.id))?;
-    let path = crate::layout::files(&state.data_root, &app.id).join("index.json");
-    let files: Vec<Value> =
-        if path.try_exists()? { serde_json::from_slice(&std::fs::read(path)?)? } else { Vec::new() };
-    check_registered(db.as_ref().map(|db| &**db), &files)?;
+    let files = read_index(&crate::layout::files(&state.data_root, &app.id).join("index.json"))?;
+    let pending = unregistered(db.as_deref(), &files)?;
     if let Some(db) = db {
+        check_drained(&db)?;
         db.verify_read()?;
+    }
+    if !pending.is_empty() {
+        ensure!(
+            enabled(next) && restores_definitions(&pending, &plans(app)?, &plans(next)?),
+            "Wait for Files to register all accepted deliveries or restore the original consumer definitions."
+        );
     }
     Ok(())
 }
 
-fn check_registered(db: Option<&rusqlite::Connection>, files: &[Value]) -> Result<()> {
-    let mut ids = std::collections::HashSet::new();
-    if let Some(db) = db
-        && crate::exact_table_exists(db, "__konae_intake_versions")?
-    {
+fn restores_definitions(pending: &[&Value], live: &BTreeMap<String, Plan>, next: &BTreeMap<String, Plan>) -> bool {
+    let matches = |file: &&Value, plans: &BTreeMap<String, Plan>| {
+        file[crate::files::FILE_DESTINATION]["id"]
+            .as_str()
+            .and_then(|id| plans.get(id))
+            .is_some_and(|plan| file[MARKER] == plan.digest)
+    };
+    pending.iter().any(|file| !matches(file, live)) && pending.iter().all(|file| matches(file, next))
+}
+
+fn check_drained(db: &rusqlite::Connection) -> Result<()> {
+    if crate::exact_table_exists(db, "__konae_intake_jobs")? {
         let busy: bool = db.query_row(
             "SELECT EXISTS(
             SELECT 1 FROM __konae_intake_jobs j JOIN __konae_intake_versions v ON v.id=j.version_id
@@ -111,16 +163,6 @@ fn check_registered(db: Option<&rusqlite::Connection>, files: &[Value]) -> Resul
             |r| r.get(0),
         )?;
         ensure!(!busy, "Drain pending retained Intake Functions before publishing a new release.");
-        let mut stmt = db.prepare("SELECT id FROM __konae_intake_versions WHERE source_id GLOB 'files:*'")?;
-        for id in stmt.query_map([], |row| row.get::<_, String>(0))? {
-            ids.insert(id?);
-        }
-    }
-    for file in files.iter().filter(|file| file.get(MARKER).is_some()) {
-        ensure!(
-            file["id"].as_str().is_some_and(|id| ids.contains(id)),
-            "Wait for Files to register all accepted deliveries before publishing a new release."
-        );
     }
     Ok(())
 }
@@ -223,18 +265,21 @@ fn replay_indexes_once_without_a_second_blob_or_changed_consumer() {
     let mut files = [json!({"id":"original", "name":"one.pdf","folder":"archive/ana",
         "sha256":"digest","size":12,"retained":true,"fileDestination":{"id":"nas"},"intakePlan":"stale"})];
     assert!(enqueue(&tx, &plans, &files, "release").is_err());
-    assert!(check_registered(None, &files).is_err());
-    assert!(check_registered(Some(&tx), &files).is_err());
+    assert_eq!(unregistered(None, &files).unwrap().len(), 1);
+    assert_eq!(unregistered(Some(&tx), &files).unwrap().len(), 1);
+    assert!(!restores_definitions(&[&files[0]], &BTreeMap::new(), &plans));
     files[0][MARKER] = json!("pinned");
+    assert!(restores_definitions(&[&files[0]], &BTreeMap::new(), &plans));
+    assert!(!restores_definitions(&[&files[0]], &plans, &plans));
     assert!(enqueue(&tx, &plans, &files, "release").unwrap());
-    check_registered(Some(&tx), &files).unwrap();
+    assert!(unregistered(Some(&tx), &files).unwrap().is_empty());
     assert!(!enqueue(&tx, &plans, &files, "release").unwrap());
     let count: usize = tx.query_row("SELECT count(*) FROM __konae_intake_jobs", [], |row| row.get(0)).unwrap();
     assert_eq!(count, 1);
     tx.execute("UPDATE __konae_intake_jobs SET action=''", []).unwrap();
-    assert!(check_registered(Some(&tx), &files).is_err());
+    assert!(check_drained(&tx).is_err());
     tx.execute("UPDATE __konae_intake_jobs SET state='done'", []).unwrap();
-    check_registered(Some(&tx), &files).unwrap();
+    check_drained(&tx).unwrap();
     let versions = super::blob_references_from_view(&tx).unwrap();
     assert_eq!(versions, vec![("original".to_owned(), 12)]);
     let providers =

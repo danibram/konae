@@ -1117,6 +1117,7 @@ fn validate_files(
     let index_path = layout::files(root, app_id).join("index.json");
     let index: Vec<Value> = serde_json::from_slice(&fs::read(index_path)?)?;
     let limits = crate::file_store::FileLimits::from_env()?;
+    limits.check_count(index.len())?;
     let mut listed = HashSet::new();
     let mut total = 0u64;
     for file in index {
