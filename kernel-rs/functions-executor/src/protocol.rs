@@ -25,6 +25,8 @@ pub const ALLOWED_COMPONENT_IMPORTS: [&str; 16] = [
 ];
 
 pub const ABI: &str = "konae-functions-ipc/8";
+// Keep InitPrepared readable by IPC/7 until the runner has checked the ABI.
+pub const INTERRUPT_FD_ENV: &str = "KONAE_INTERNAL_FUNCTIONS_INTERRUPT_FD";
 pub const STRICT_WORKER_BOOTSTRAP: [u8; 4] = *b"KFS1";
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
@@ -192,7 +194,6 @@ pub enum ParentMessage {
         generation: String,
         limits: WorkerLimits,
         components: BTreeMap<String, u32>,
-        interrupts: u32,
     },
     Invoke {
         capability: Capability,

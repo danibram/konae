@@ -345,6 +345,9 @@ impl Worker {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(reader) = &interrupt_reader {
+            child_command.env(protocol::INTERRUPT_FD_ENV, reader.as_raw_fd().to_string());
+        }
         if let WorkerInit::Prepared(components) = &init {
             let mut inherited: Vec<RawFd> = components
                 .values()
@@ -503,7 +506,6 @@ impl Worker {
                     abi: protocol::ABI.into(),
                     generation,
                     limits,
-                    interrupts: interrupt_reader.as_ref().map_or(0, |reader| reader.as_raw_fd() as u32),
                     components: components.iter().map(|(name, file)| (name.clone(), file.as_raw_fd() as u32)).collect(),
                 },
             };

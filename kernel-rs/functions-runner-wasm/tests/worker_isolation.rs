@@ -1225,6 +1225,47 @@ fn a_worker_waiting_for_a_body_is_cancelled_and_used_again() {
     }
 }
 
+#[test]
+fn prepared_handshake_checks_the_abi_before_requiring_the_interrupt_pipe() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    for (abi, descriptor, expected) in [
+        ("konae-functions-ipc/7", None, "worker_protocol_mismatch"),
+        (protocol::ABI, None, "invalid_init"),
+        (protocol::ABI, Some("3"), "invalid_init"),
+    ] {
+        let mut child = Command::new(RUNNER)
+            .arg("--function-worker")
+            .env_clear()
+            .envs(descriptor.map(|fd| (protocol::INTERRUPT_FD_ENV, fd)))
+            .env("KONAE_INTERNAL_FUNCTIONS_SANDBOX", "disabled")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let init = ParentMessage::InitPrepared {
+            abi: abi.into(),
+            generation: "test".into(),
+            limits: WorkerLimits::default(),
+            components: [("orders".into(), 5)].into(),
+        };
+        let frame = protocol::encode_parent(&init).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&frame[4..]).unwrap(),
+            json!({
+                "kind": "InitPrepared", "abi": abi, "generation": "test",
+                "limits": WorkerLimits::default(), "components": {"orders": 5}
+            })
+        );
+        child.stdin.take().unwrap().write_all(&frame).unwrap();
+        let reply = protocol::read_child(&mut child.stdout.take().unwrap()).unwrap();
+        assert!(matches!(reply, ChildMessage::Failure { capability: None, code, .. } if code == expected));
+        assert!(!child.wait().unwrap().success());
+    }
+}
+
 struct PipedWorker {
     process: std::process::Child,
     requests: std::process::ChildStdin,
@@ -1245,6 +1286,7 @@ impl PipedWorker {
         let mut command = std::process::Command::new(RUNNER);
         command
             .arg("--function-worker")
+            .env(protocol::INTERRUPT_FD_ENV, inherited[1].to_string())
             .env("KONAE_INTERNAL_FUNCTIONS_SANDBOX", "disabled")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped());
@@ -1262,7 +1304,6 @@ impl PipedWorker {
             generation: "piped".into(),
             limits: WorkerLimits::default(),
             components: [("orders".into(), inherited[0] as u32)].into(),
-            interrupts: inherited[1] as u32,
         });
         assert!(matches!(worker.receive(), ChildMessage::Ready { .. }));
         worker

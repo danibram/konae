@@ -25,7 +25,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 ### Upgrade
 
 - The new version prepares every published Function again. Run [`prepare-functions`](./docs/operate.md#prepare-functions-before-an-upgrade) with the new image before you change it, so the Functions are ready at the first start.
-- The Kernel and the Functions runner now speak `konae-functions-ipc/8`. Install the Kernel, the runner and the preparer from the same release, and restart the service. With StarlingMonkey, if only one of the Kernel and the runner has this change, every Function request gets a 502. The code is `worker_failed`, or sometimes `worker_memory_limit` when the Kernel is the older one. It is not `worker_protocol_mismatch`.
+- The Kernel and the Functions runner now speak `konae-functions-ipc/8`. Install the Kernel, the runner and the preparer from the same release, and restart the service. Mixing the StarlingMonkey runner and Kernel from this release and 0.36.0 returns `503 worker_protocol_mismatch` before the Function runs.
 
 ## [0.36.0] - 2027-01-01
 
